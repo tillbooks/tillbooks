@@ -1,0 +1,152 @@
+/* D243 R02, the Kassensturz tab: layout A (list with a row detail). Tokens only (brand/DESIGN.md). */
+.kassensturz {
+  display: grid;
+  gap: var(--t-space-3);
+  min-width: 0;
+}
+.kassensturz__head,
+.kassensturz__acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-2);
+  align-items: center;
+}
+.kassensturz__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.kassensturz__list--closed .kassensturz__line {
+  color: var(--t-text-dim);
+}
+.kassensturz__num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+/* The opened day: a block in the flow (class k), its figures in one strip, one line per denomination. */
+.kassensturz__detail {
+  display: grid;
+  gap: var(--t-space-3);
+  min-width: 0;
+  padding: var(--t-space-2) 0 var(--t-space-3);
+}
+.kassensturz__figs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-2) var(--t-space-3);
+  margin: 0;
+}
+.kassensturz__figs > div {
+  display: grid;
+  gap: 2px;
+}
+.kassensturz__figs dt {
+  font-size: var(--t-font-xs);
+  color: var(--t-text-dim);
+}
+.kassensturz__figs dd {
+  margin: 0;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* The denominations in content-sized tracks (class j): a cell is face, count and subtotal side by side, each as wide
+   as its content, so the subtotal sits right after its field and as many cells fit in a row as the panel holds (five
+   at 1512). The tracks are shared by every row, so the columns line up; one cell per row on the phone. */
+.kassensturz__dgrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 12.5rem), max-content));
+  gap: var(--t-space-1) var(--t-space-4);
+}
+.kassensturz__den {
+  display: grid;
+  grid-template-columns: 4ch 4.5rem minmax(9ch, max-content);
+  gap: var(--t-space-2);
+  align-items: center;
+}
+.kassensturz__den > span:last-child {
+  text-align: right;
+  white-space: nowrap;
+}
+.kassensturz__den input {
+  width: 100%;
+  text-align: right;
+}
+.kassensturz__booking {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-1) var(--t-space-2);
+  align-items: center;
+  font-size: var(--t-font-sm);
+}
+.kassensturz__line {
+  margin: 0;
+}
+.kassensturz__pieces {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-2) var(--t-space-4);
+  margin: 0;
+}
+.kassensturz__pieces div {
+  display: flex;
+  gap: var(--t-space-1);
+}
+.kassensturz__pieces dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.kassensturz__form {
+  display: grid;
+  gap: var(--t-space-3);
+}
+.kassensturz__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(6.5rem, 1fr));
+  gap: var(--t-space-2);
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.kassensturz__grid label {
+  display: grid;
+  gap: var(--t-space-1);
+}
+.kassensturz__grid input {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.kassensturz__sums {
+  display: flex;
+  gap: var(--t-space-4);
+  margin: 0;
+}
+.kassensturz__sums dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.kassensturz__reopen {
+  display: flex;
+  gap: var(--t-space-2);
+}
+/* D248 round 6: the one act a refusal offers (reverse the carrier, reopen a day, close an earlier day). */
+.kassensturz__remedy {
+  display: flex;
+  gap: var(--t-space-2);
+  margin-block: var(--t-space-2);
+}
+/* Layout A (UI pass 25.11.2026): the shared list's group heads and the state word. */
+.kassensturz__group {
+  margin: 0;
+  font-size: var(--t-font-sm);
+  font-weight: 600;
+}
+.kassensturz__dim,
+.kassensturz__state--closed,
+.kassensturz__state--counted {
+  color: var(--t-text-dim);
+}
+
+.kassensturz__row--closed > * {
+  color: var(--t-text-dim);
+}

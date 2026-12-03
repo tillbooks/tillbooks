@@ -233,7 +233,9 @@ test('G04 invariant: a doctored but checksum-consistent unbalanced backup fails 
   writeFileSync(manifestPath, JSON.stringify(manifest));
 
   const before = countWorkspaces(w.deps.store);
-  const restore = getAction('restore_backup').run(w.deps, {
+  // D258: a doctored snapshot is no longer the one this book recorded, so an agent seat is refused it before the
+  // gate (raw_copy_needs_person); a person's restore reaches the pre-commit gate this test is about.
+  const restore = getAction('restore_backup').run({ ...w.deps, actor: 'studio' }, {
     source: bkp.artifactRef,
     newWorkspaceName: 'Should Not Exist',
     confirmed: true,
@@ -362,7 +364,8 @@ test('G04 invariant: a .tillexport is never accepted as a restore source', () =>
   const exp = w.call('export_workspace', { idempotencyKey: 'exp' });
   assert.equal(exp.ok, true);
   assert.ok(exp.artifactRef.endsWith('.tillexport'), 'export must produce a .tillexport bundle');
-  const restore = getAction('restore_backup').run(w.deps, {
+  // D258: an export is no backup this book recorded, so a person tries it (an agent seat is refused earlier).
+  const restore = getAction('restore_backup').run({ ...w.deps, actor: 'studio' }, {
     source: exp.artifactRef,
     newWorkspaceName: 'FromExport',
     confirmed: true,

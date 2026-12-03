@@ -40,17 +40,21 @@ import { reverseOwnedEntry, DOCUMENT_REVERSAL_OWNER } from '../ledger/reverseEnt
 import { baseCurrencyOf } from '../fx/rates.js';
 import { parseRate, convertMinor, RATE_ONE } from '../fx/rateMath.js';
 import { ROLE_ACCOUNT_NUMBER } from '../payments/accounts.js';
+// D249: a LEAF of payments (SQL only), so no cycle through the payments barrel.
+import { writtenOffNetByPosition, hasLiveWriteOff } from '../payments/writeOffReads.js';
+import { getSetting } from '../settings/settings.js';
 import { computeLineTax } from '../vat/applyVat.js';
 import { apportionNet } from './apportion.js';
-import { createDocument, transitionDocument, getDocument, lineSupplyDate } from './document.js';
+import { createDocument, transitionDocument, getDocument, lineSupplyDate, passWarnings } from './document.js';
 import type { DocumentRow, DocumentPoster, DocumentLineInput } from './document.js';
 // D192: a LEAF of the assets module (it imports nothing from sales or payments), so no cycle.
 import { invoiceClearedByDisposal } from '../assets/invoiceClearing.js';
+import { linkCreditLines, validateCreditOrderLines } from './orderInvoiceLink.js';
+import type { CreditOrderLine } from './orderInvoiceLink.js';
 // G05: the template seam (layout-only footer lines; see the A11 note on `resolveRenderTemplate`).
 import { resolveRenderTemplate } from '../customization/documentTemplates.js';
 import {
   accountByNumber,
-  revenueAccountFor,
   verifyPostedEntryIsOurs,
   pdfEscape,
   buildMinimalPdf,
@@ -71,6 +75,8 @@ interface DocumentLineRow {
   tax_code: string | null;
   supply_date: string | null;
   credited_line_position: number | null;
+  /** The revenue account an issued INVOICE line booked (stamped at issue); NULL before the column. */
+  revenue_account_id: string | null;
 }
 
 function readDocRow(ctx: WorkspaceContext, id: string): DocumentRow | undefined {
@@ -116,6 +122,17 @@ function creditableInvoice(
         fromInvoiceId: invoiceId,
         status: invoice.status,
         reason: 'invoice_cancelled',
+      }),
+    };
+  }
+  // D249 guard 2, `payments.credit_after_write_off = refuse`: a live write-off is undone before a credit.
+  if (getSetting<string>(ctx, 'payments.credit_after_write_off') === 'refuse' && hasLiveWriteOff(ctx, invoiceId)) {
+    return {
+      refusal: err('invoice_not_creditable', {
+        fromInvoiceId: invoiceId,
+        reason: 'written_off',
+        setting: 'payments.credit_after_write_off',
+        hint: 'reverse the payment that wrote it off (reverse_payment, or reopen_bank_line for a bank line), then credit the invoice',
       }),
     };
   }
@@ -168,7 +185,14 @@ function creditedNetByPosition(ctx: WorkspaceContext, invoiceId: string, exclude
     position: number;
     net: number;
   }[];
-  return new Map(rows.map((r) => [r.position, r.net]));
+  const taken = new Map(rows.map((r) => [r.position, r.net]));
+  // D249 guard 2 (`payments.credit_after_write_off = cap`, the default): the net still written off on a position
+  // is taken too, so no credit releases VAT a write-off already released, and none reaches the exhausting
+  // per-class closure while a written-off net stands.
+  for (const [position, net] of writtenOffNetByPosition(ctx, invoiceId)) {
+    taken.set(position, (taken.get(position) ?? 0) + net);
+  }
+  return taken;
 }
 
 // The apportionment arithmetic moved to `apportion.ts` (a dependency-free leaf) so the Studio's
@@ -181,7 +205,7 @@ export interface CreateCreditNoteInput {
   /** 'full' (the default) derives every line; 'partial' takes `lines` or `amountMinor`. */
   mode?: string;
   /** Partial by position: a subset of the invoice's positions, quantity at most the original. */
-  lines?: { position: number; quantityMilli?: number }[];
+  lines?: { position: number; quantityMilli?: number; soLineId?: string }[];
   /** Partial by amount: a NET amount in Rappen, apportioned over the REMAINING per-line nets. */
   amountMinor?: number;
   /** Free-text reason (Rückgabe, Kulanz, Korrektur); lands in `document.notes`. */
@@ -218,6 +242,8 @@ export function createCreditNote(ctx: WorkspaceContext, input: CreateCreditNoteI
   if (invoiceLines.length === 0) return err('needs_lines', { fromInvoiceId: invoice.id });
 
   let derived: DocumentLineInput[];
+  // D235 W0 (choice 5): the order lines whose goods come back; a credit naming none releases nothing.
+  let named: CreditOrderLine[] = [];
   if (mode === 'full') {
     if (input.lines !== undefined || input.amountMinor !== undefined) {
       return err('invalid_input', { field: 'mode', reason: 'full mode derives every line; pass mode partial to select' });
@@ -233,6 +259,7 @@ export function createCreditNote(ctx: WorkspaceContext, input: CreateCreditNoteI
     const byPosition = new Map(invoiceLines.map((l) => [l.position, l]));
     const seen = new Set<number>();
     derived = [];
+    named = [];
     for (const [index, sel] of input.lines.entries()) {
       if (sel === null || typeof sel !== 'object' || !Number.isInteger(sel.position)) {
         return err('invalid_input', { field: `lines[${index}].position` });
@@ -262,7 +289,11 @@ export function createCreditNote(ctx: WorkspaceContext, input: CreateCreditNoteI
         });
       }
       derived.push(cloneLine(original, invoice, quantity));
+      if (sel.soLineId !== undefined) named.push({ index, position: sel.position, soLineId: sel.soLineId });
     }
+    // D235 W0 (US-D03.9): a named order line must be the one the invoice line bills (one chokepoint check).
+    const namedErr = validateCreditOrderLines(ctx, invoice.id, named);
+    if (namedErr) return namedErr;
   } else if (input.amountMinor !== undefined) {
     if (!Number.isInteger(input.amountMinor) || input.amountMinor <= 0) {
       return err('invalid_input', { field: 'amountMinor' });
@@ -311,6 +342,9 @@ export function createCreditNote(ctx: WorkspaceContext, input: CreateCreditNoteI
       currency: invoice.currency,
       lines: derived,
       notes: input.reason ?? null,
+      // K2 integration critic 23.11.2026 (probe P3): a credit note continues an issued invoice, so an
+      // archived customer is no refusal; the continuation is recorded as an audited override instead.
+      overrideReason: `Fortsetzung: Gutschrift zu Rechnung ${invoice.number ?? invoice.id}`,
     });
     if (!created.ok) throw new CreateAbort(created);
     const documentId = (created.document as { id: string }).id;
@@ -320,10 +354,11 @@ export function createCreditNote(ctx: WorkspaceContext, input: CreateCreditNoteI
     ctx.store.db
       .prepare('UPDATE document SET credited_document_id = ? WHERE workspace_id = ? AND id = ?')
       .run(invoice.id, ctx.workspaceId, documentId);
+    linkCreditLines(ctx, documentId, named);
     const doc = getDocument(ctx, { documentId });
     // D192 point 2: a credit note on an invoice a fixed-asset disposal cleared says so before it is issued.
     const cleared = invoiceClearedByDisposal(ctx, invoice.id);
-    return doc.ok && cleared !== null ? { ...doc, warnings: [cleared] } : doc;
+    return doc.ok ? { ...doc, ...passWarnings(created, cleared !== null ? [cleared] : []) } : doc;
   };
 
   try {
@@ -390,6 +425,74 @@ function priorCredits(
     grossMinor: rows.reduce((n, r) => n + r.total_minor, 0),
     entryIds: rows.map((r) => r.posted_entry_id).filter((id): id is string => id !== null),
   };
+}
+
+/**
+ * The revenue account an invoice position BOOKED, which is the account its Gutschrift mirror debits.
+ *
+ * Never the item's current account: an item's `revenue_account_id` may change at any time, also after
+ * the item was invoiced, and a credit resolved live then debits an account the sale never touched (the
+ * sale's account keeps refunded revenue and the other goes negative). The invoice poster stamps the
+ * account on the line at issue, and that stamp is the answer.
+ *
+ * A line issued before the stamp existed reads NULL, and its answer comes off the invoice's posted
+ * entry, whose revenue legs are the rows on neither the receivable nor output VAT:
+ *  - one revenue account on the whole entry: that account (every position booked it);
+ *  - several: a position's own leg is a pure credit of exactly its net (the poster writes one leg per
+ *    position; a zero or negative position is refused at issue). So every leg with that credit is a
+ *    CANDIDATE, and when all candidates sit on one account, the position's own leg sits there too,
+ *    whatever order the rows come back in. Candidates on two accounts (two positions with the same net
+ *    on different accounts) or no candidate at all are refused by name (`revenue_account_unknown`)
+ *    rather than guessed.
+ * Row ORDER is never relied on: a backup restore re-inserts `journal_line` in account order (critic
+ * G1), and the item's CURRENT account is never consulted, because "the entry booked it somewhere" does
+ * not say this position booked it (critic F1, 22.11.2026).
+ */
+function bookedRevenueAccount(
+  invoice: DocumentRow,
+  invoiceLine: DocumentLineRow,
+  postedRevenueRows: () => PostedRevenueRow[],
+): Result {
+  if (invoiceLine.revenue_account_id !== null) return ok({ accountId: invoiceLine.revenue_account_id });
+  const rows = postedRevenueRows();
+  const accounts = [...new Set(rows.map((r) => r.account_id))];
+  if (accounts.length === 1) return ok({ accountId: accounts[0] as string });
+  const candidates = [
+    ...new Set(
+      rows
+        .filter((r) => r.debit_minor === 0 && r.credit_minor === invoiceLine.line_total_minor)
+        .map((r) => r.account_id),
+    ),
+  ];
+  if (candidates.length === 1) return ok({ accountId: candidates[0] as string });
+  return err('revenue_account_unknown', {
+    fromInvoiceId: invoice.id,
+    position: invoiceLine.position,
+    postedRevenueAccountIds: accounts,
+    reason:
+      'the invoice was issued before TILL recorded each line\'s revenue account and its posting does not say which account this position booked; book the correction by hand',
+  });
+}
+
+interface PostedRevenueRow {
+  account_id: string;
+  debit_minor: number;
+  credit_minor: number;
+}
+
+/** An invoice entry's revenue legs (not the receivable, not output VAT). Unordered on purpose: see `bookedRevenueAccount`. */
+function postedRevenueRowsOf(ctx: WorkspaceContext, entryId: string, excluded: readonly (string | undefined)[]): PostedRevenueRow[] {
+  const skip = excluded.filter((a): a is string => a !== undefined);
+  const rows = ctx.store.db
+    .prepare(
+      // §H-TENANT through the entry join, as everywhere `journal_line` is read.
+      `SELECT l.account_id AS account_id, l.debit_minor AS debit_minor, l.credit_minor AS credit_minor
+         FROM journal_line l
+         JOIN journal_entry e ON e.id = l.entry_id AND e.workspace_id = ?
+        WHERE l.entry_id = ?`,
+    )
+    .all(ctx.workspaceId, entryId) as PostedRevenueRow[];
+  return rows.filter((r) => !skip.includes(r.account_id));
 }
 
 /** Signed net movements per account (debit minus credit) over a set of posted entries. */
@@ -571,7 +674,8 @@ export function buildCreditNotePosting(ctx: WorkspaceContext, doc: DocumentRow):
   const debtor = accountByNumber(ctx, ROLE_ACCOUNT_NUMBER.receivable);
   if (debtor === undefined) return err('missing_account', { account: ROLE_ACCOUNT_NUMBER.receivable });
 
-  const entryDate = ctx.clock.now().slice(0, 10);
+  // The issue date A10 hands over (its document-zone day, read once with the number): entry and document agree.
+  const entryDate = doc.issue_date ?? ctx.clock.now().slice(0, 10);
   const workspaceBase = baseCurrencyOf(ctx);
   const foreign = statesConversionBasis({ currency: doc.currency, baseCurrency: workspaceBase });
 
@@ -600,9 +704,22 @@ export function buildCreditNotePosting(ctx: WorkspaceContext, doc: DocumentRow):
 
   // --- Derive the positions and their canonical VAT (A06, P6) -----------------------------------
   const derived: DerivedPosting[] = [];
+  let postedRevenue: PostedRevenueRow[] | null = null;
+  const postedRevenueRows = (): PostedRevenueRow[] =>
+    (postedRevenue ??= postedRevenueRowsOf(ctx, invoice.posted_entry_id as string, [
+      debtor,
+      accountByNumber(ctx, ROLE_ACCOUNT_NUMBER.outputVat),
+    ]));
   for (const line of lines) {
-    const revenue = revenueAccountFor(ctx, line);
-    if (revenue === undefined) return err('missing_account', { account: '3200' });
+    // The account the ATTRIBUTED invoice position booked (§4b.1 guarantees the attribution exists),
+    // never the item's current account: the pair nets on the account the sale was booked to.
+    const booked = bookedRevenueAccount(
+      invoice,
+      invoiceByPos.get(line.credited_line_position as number) as DocumentLineRow,
+      postedRevenueRows,
+    );
+    if (!booked.ok) return { ...booked, documentId: doc.id } as Result;
+    const revenue = booked.accountId as string;
     const netMinor = line.line_total_minor;
     // D164: one rule for the date (a derived line carries its own, pinned).
     const supplyDate = lineSupplyDate(line, doc);

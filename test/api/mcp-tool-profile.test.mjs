@@ -1,7 +1,7 @@
 // @ts-nocheck
 /**
- * N01 US-N01.9: THE TOOL PROFILE of `till mcp`. `full` (the default, D183 rule 5) lists every verb;
- * `essentials` lists about forty, every one a registered verb, including the two doors to the rest
+ * N01 US-N01.9: THE TOOL PROFILE of `till mcp`. `full` lists every verb; `essentials` (the default since
+ * D213, R7 of the MCP-first audit) lists about forty, every one a registered verb, including the two doors to the rest
  * (`get_api_catalog { query }`, `call_tool`). The profile changes what is LISTED, never what may run.
  * The measured `tools/list` sizes are printed (tokens estimated at four characters each).
  */
@@ -13,11 +13,14 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
 import { ACTIONS, getAction } from '../../dist/api/registry.js';
+import { callToolExclusion } from '../../dist/api/batch-actions.js';
 import {
+  DEFAULT_TOOL_PROFILE,
   ESSENTIALS_TOOLS,
   TOOL_PROFILE_ENV,
   actionsForProfile,
   buildMcpServer,
+  httpToolProfile,
   instructionsFor,
   resolveToolProfile,
   toolFor,
@@ -74,8 +77,10 @@ test('tools/list follows the process profile, and a verb outside the list still 
   }
 });
 
-test('resolveToolProfile: --profile wins over TILL_MCP_PROFILE, full is the default, a typo is refused', () => {
-  assert.equal(resolveToolProfile([], {}), 'full');
+test('resolveToolProfile: --profile wins over TILL_MCP_PROFILE, essentials is the default (D213), a typo is refused', () => {
+  assert.equal(resolveToolProfile([], {}), 'essentials');
+  assert.equal(resolveToolProfile([], { [TOOL_PROFILE_ENV]: 'full' }), 'full');
+  assert.equal(resolveToolProfile([], { [TOOL_PROFILE_ENV]: '  ' }), 'essentials', 'a blank variable is unset');
   assert.equal(resolveToolProfile([], { [TOOL_PROFILE_ENV]: 'essentials' }), 'essentials');
   assert.equal(resolveToolProfile(['--profile', 'essentials'], {}), 'essentials');
   assert.equal(resolveToolProfile(['--profile=full'], { [TOOL_PROFILE_ENV]: 'essentials' }), 'full');
@@ -88,4 +93,36 @@ test('call_tool advertises its own class: a final write the dial does not govern
   const tool = toolFor(getAction('call_tool'));
   assert.equal(tool.annotations.destructiveHint, true);
   assert.equal(tool.annotations.idempotentHint, true, 'keyless: the named verb keys itself');
+});
+
+test('D213 (R7): essentials is the default, and every verb call_tool cannot dispatch for being async keeps a listed door', () => {
+  assert.equal(DEFAULT_TOOL_PROFILE, 'essentials');
+  const asyncVerbs = ACTIONS.filter((a) => callToolExclusion(a) === 'async').map((a) => a.name);
+  assert.ok(asyncVerbs.length > 0, 'bank_sync runs off the main thread');
+  assert.deepEqual(asyncVerbs.filter((n) => !ESSENTIALS_TOOLS.includes(n)), [], 'an async verb an essentials connection could not reach');
+});
+
+test('P8 critic M7: every decision verb an owner can grant the agent keeps a listed door on essentials', async () => {
+  const { DECISION_VERBS } = await import('../../dist/core/agent/decisionGrant.js');
+  const missing = Object.keys(DECISION_VERBS).filter((n) => !ESSENTIALS_TOOLS.includes(n));
+  assert.deepEqual(missing, [], 'a decision verb an essentials connection could not reach under the grant');
+});
+
+test('D213 P4a: every verb with a secret argument keeps a listed door on essentials (call_tool never carries one)', async () => {
+  const { hasSecretArgs } = await import('../../dist/core/agent/secretArgs.js');
+  const secret = ACTIONS.filter((a) => hasSecretArgs(a.name)).map((a) => a.name);
+  assert.ok(secret.includes('set_settlement_source'));
+  for (const name of secret) assert.notEqual(callToolExclusion(/** @type {any} */ (ACTIONS.find((a) => a.name === name))), undefined, `${name}: call_tool refuses it`);
+  assert.deepEqual(secret.filter((n) => !ESSENTIALS_TOOLS.includes(n)), [], 'a secret-argument verb an essentials connection could not reach');
+});
+
+test('D257 item 5: the HTTP door lists essentials when the agent.http_tools read fails (fail closed, the session still opens)', () => {
+  const deps = freshDeps();
+  try {
+    assert.equal(httpToolProfile(deps.store), 'essentials', 'no workspace holds full: essentials');
+    const broken = { db: { prepare: () => { throw new Error('SQLITE_IOERR: disk I/O error'); } } };
+    assert.equal(httpToolProfile(broken), 'essentials', 'a failed read never widens the list and never throws');
+  } finally {
+    deps.store.close();
+  }
 });

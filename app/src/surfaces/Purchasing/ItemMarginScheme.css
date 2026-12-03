@@ -1,0 +1,3 @@
+/* D236 ek-ch-margin: the item page's margin-scheme flag (ItemMarginScheme.tsx). Pressed, it carries the accent. */
+.item-margin { display: flex; align-items: center; gap: var(--t-space-1); margin-top: var(--t-space-2); }
+.item-margin [aria-pressed='true'] { background: var(--t-accent-soft); color: var(--t-accent); }

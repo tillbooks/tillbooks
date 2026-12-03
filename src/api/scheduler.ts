@@ -51,7 +51,11 @@
  *  - `dauerbuchungen`: a Vorlage schedule proposes (as `system`) or posts (through `post_entry`, as the person
  *    who set it, `post` checked live, else proposed) the periods that are due;
  *  - `recurring_invoices`: A12's due run as the owner seat (`studio`, its `issue` right checked live, never a
- *    governed seat), drafts only under `recurring.auto_generate` = `draft` (the default).
+ *    governed seat), drafts only under `recurring.auto_generate` = `draft` (the default);
+ *  - `retainer_invoices` (D234 W1, B04 US-B04.13): B04's `retainer_run_due` as the same owner seat (its
+ *    `retainer.manage` right checked live), drafts only under `retainers.auto_generate` = `draft`;
+ *  - `asset_auto_run` (D241 an-run-auto): H04's `asset_depreciation_run_prepare` as the same owner seat (its
+ *    `post` right checked live), drafts the last ended period's run only under `assets.auto_run` (off), never posts.
  * A failure is a diagnostics entry and never stops the next workspace; the next tick decides again.
  *
  * `run_due_automations` NEVER THROWS PAST HERE. It always RETURNS a Result (P9), and the shared
@@ -181,12 +185,21 @@ export interface SchedulerOptions {
   dauerbuchungen?: boolean;
   /** N04: turn the recurring-invoices step off. Defaults to on. */
   recurringInvoices?: boolean;
+  /** D234 W1 (B04 US-B04.13): turn the Mandat step off. Defaults to on (it drafts only under retainers.auto_generate = draft). */
+  retainerInvoices?: boolean;
+  /** D241 an-run-auto: turn the prepared depreciation run off. Defaults to on (it drafts only under assets.auto_run). */
+  assetAutoRun?: boolean;
   /** D198: turn the daily settlement feed pull off. Defaults to on (it runs only under settlement.pull_mode daily). */
   settlementPull?: boolean;
+  /** D236 Einkauf (REQ): turn the Einkauf step off. Defaults to on (it runs only when one of its keys is on). */
+  procurement?: boolean;
 }
 
 /** N04 (D183): the seat the recurring-invoices step runs as: the owner seat, the D142 fallback. */
 export const RECURRING_SEAT = 'studio';
+
+/** D236 Einkauf (slice C2): at most this many overdue orders are reported per workspace and tick. */
+export const OVERDUE_SCAN_PER_TICK = 50;
 
 /** Every non-archived workspace id, the default population a tick drives. */
 function liveWorkspaceIds(deps: ApiDeps): string[] {
@@ -288,6 +301,70 @@ export function createScheduler(deps: ApiDeps, opts: SchedulerOptions = {}): Sch
         }
       } catch (e) {
         stepFailed('recurring_step_failed', 'run_due_recurring', e);
+      }
+    }
+    if (opts.retainerInvoices !== false) {
+      try {
+        // D234 W1 (B04 US-B04.13): due Mandat periods drafted as the owner seat, its `retainer.manage` right
+        // checked live, never a governed seat; through the registry's own `retainer_run_due` (drafts only,
+        // at most 24 periods per Mandat per tick, failures on the run log and retried next tick).
+        const mode = getSetting<string>(system(), 'retainers.auto_generate');
+        if (mode === 'draft' && !isGovernedSeat(deps.store, RECURRING_SEAT) && capabilityFor(deps.store, workspaceId, RECURRING_SEAT, 'retainer.manage')) {
+          registryWrite('retainer_run_due')(RECURRING_SEAT, { workspaceId });
+        }
+      } catch (e) {
+        stepFailed('retainer_step_failed', 'retainer_run_due', e);
+      }
+    }
+    if (opts.assetAutoRun !== false) {
+      try {
+        // D241 an-run-auto (US-H04.12, a14): the last ended period's depreciation run, PREPARED as a draft under
+        // `assets.auto_run` as the owner seat, its `post` right checked live, never a governed seat; through the
+        // registry's own `asset_depreciation_run_prepare`, which never posts and stacks no second draft.
+        if (getSetting<boolean>(system(), 'assets.auto_run') === true && !isGovernedSeat(deps.store, RECURRING_SEAT) && capabilityFor(deps.store, workspaceId, RECURRING_SEAT, 'post')) {
+          // A minted key (K1): the verb is idempotent on STATE (a live run for the period answers run_exists), so
+          // each tick needs no replay of the last, and no caller can spend the tick's key first.
+          registryWrite('asset_depreciation_run_prepare')(RECURRING_SEAT, { workspaceId, idempotencyKey: `assets-auto-run:${deps.ids.next('aar')}` });
+        }
+      } catch (e) {
+        stepFailed('asset_auto_run_step_failed', 'asset_depreciation_run_prepare', e);
+      }
+    }
+    if (opts.procurement !== false) {
+      try {
+        // D236 Einkauf (REQ): reorder drafts (purchasing.reorder_auto = draft) and backorder requisitions
+        // (purchasing.backorder_requisition, purchasing.buy_on_order), all off by default, so nothing is called
+        // until a key is on. The owner seat, its `manage_master_data` right checked live, never a governed seat.
+        const sys = system();
+        const on =
+          getSetting<string>(sys, 'purchasing.reorder_auto') === 'draft' ||
+          getSetting<boolean>(sys, 'purchasing.backorder_requisition') === true ||
+          getSetting<boolean>(sys, 'purchasing.buy_on_order') === true;
+        if (on && !isGovernedSeat(deps.store, RECURRING_SEAT) && capabilityFor(deps.store, workspaceId, RECURRING_SEAT, 'manage_master_data')) {
+          registryWrite('procurement_run_due')(RECURRING_SEAT, { workspaceId });
+        }
+      } catch (e) {
+        stepFailed('procurement_step_failed', 'procurement_run_due', e);
+      }
+      try {
+        // D236 Einkauf (slice C2, ek-send-reminder): the overdue deliveries under purchasing.overdue_event (off by
+        // default). `po_overdue_scan` reports ONE order per call (one `po.overdue` occurrence each, the Pendenz
+        // `po_overdue` follows), and marks it for its expected date, so a second tick the same day reports nothing
+        // again: idempotent per order and date. Bounded per tick; what is left waits for the next tick.
+        const sys = system();
+        if (
+          getSetting<boolean>(sys, 'purchasing.overdue_event') === true &&
+          !isGovernedSeat(deps.store, RECURRING_SEAT) &&
+          capabilityFor(deps.store, workspaceId, RECURRING_SEAT, 'manage_master_data')
+        ) {
+          const scan = registryWrite('po_overdue_scan');
+          for (let i = 0; i < OVERDUE_SCAN_PER_TICK; i += 1) {
+            const r = scan(RECURRING_SEAT, { workspaceId });
+            if (!r.ok || (r as unknown as { overduePoId: string | null }).overduePoId === null) break;
+          }
+        }
+      } catch (e) {
+        stepFailed('procurement_step_failed', 'po_overdue_scan', e);
       }
     }
   }

@@ -3,6 +3,7 @@
  * `/procurement-analytics` in one line.
  */
 import { ProcurementAnalytics } from './ProcurementAnalytics';
+import { withEinkaufNav } from '../../components/EinkaufNav';
 
-export default ProcurementAnalytics;
+export default withEinkaufNav(ProcurementAnalytics);
 export { ProcurementAnalytics };

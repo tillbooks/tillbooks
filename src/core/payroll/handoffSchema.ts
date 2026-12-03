@@ -20,6 +20,8 @@
  * touching these rows.
  */
 
+import { PAYROLL_LEDGER_SCHEMA_SQL } from './ledgerSchema.js';
+
 export const PAYROLL_HANDOFF_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS payroll_handoff_exports (
   id                    TEXT PRIMARY KEY,
@@ -82,4 +84,5 @@ BEFORE DELETE ON wage_journal_posts
 BEGIN
   SELECT RAISE(ABORT, 'wage_journal_post_immutable');
 END;
-`;
+
+${PAYROLL_LEDGER_SCHEMA_SQL}`;

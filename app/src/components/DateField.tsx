@@ -7,10 +7,12 @@
  * reads like a value. The text field shows exactly the person's format, and an empty one shows its placeholder,
  * never today.
  *
- * THE CALENDAR is the browser's own: a hidden `type="date"` beside the text, opened with `showPicker()`. A
- * click on the calendar glyph inside the field opens it, and so does Alt+ArrowDown in the text (the native
- * date field's own key), so the glyph needs no button of its own: it is not one of the vocabulary's glyphs
- * (DESIGN.md "Icon vocabulary"), and a pointer-only shortcut beside a keyboard one is not a hidden control.
+ * THE CALENDAR (D216 W7, `appearance.calendar`, `studio` default) is the Studio's own popover (`DateCalendar`),
+ * the same in the Mac app's WKWebView and every browser. `native` keeps D195's browser picker: a hidden
+ * `type="date"` beside the text, opened with `showPicker()`. A click on the calendar glyph inside the field
+ * opens either, and so does Alt+ArrowDown in the text (the native date field's own key), so the glyph needs no
+ * button of its own: it is not one of the vocabulary's glyphs (DESIGN.md "Icon vocabulary"), and a pointer-only
+ * shortcut beside a keyboard one is not a hidden control.
  *
  * A typed date is read when the field is left or on Enter. Text that is not a real date in the chosen format
  * stays as typed, marked invalid with the format in words; nothing is guessed. An emptied field is "no date".
@@ -19,6 +21,8 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 
 import { useT, formatDateAs, formatPrefsNow, parseDateAs, type DateFormat } from '../i18n';
 import { CalendarGlyph } from './icons';
+import { DateCalendar } from './DateCalendar';
+import { usePref } from '../lib/prefs';
 import './DateField.css';
 
 export interface DateFieldProps {
@@ -39,6 +43,8 @@ export interface DateFieldProps {
   disabled?: boolean;
   /** Pin the format (a suite); the person's `appearance.date_format` otherwise. */
   format?: DateFormat;
+  /** Pin the calendar (a suite); the person's `appearance.calendar` otherwise (D216 W7). */
+  calendar?: 'studio' | 'native';
 }
 
 /** Opens the browser's own date picker on a `type="date"` input, where it can. */
@@ -57,8 +63,22 @@ function openPicker(input: HTMLInputElement | null): void {
   input.click();
 }
 
-export function DateField({ value, onChange, ariaLabel, id, min = null, max = null, invalid = false, describedBy, className, disabled = false, format }: DateFieldProps) {
+export function DateField({ value, onChange, ariaLabel, id, min = null, max = null, invalid = false, describedBy, className, disabled = false, format, calendar }: DateFieldProps) {
   const t = useT();
+  const [calendarPref] = usePref<string>('appearance.calendar');
+  const studio = (calendar ?? (calendarPref === 'native' ? 'native' : 'studio')) === 'studio';
+  const [calOpen, setCalOpen] = useState(false);
+  const rootRef = useRef<HTMLSpanElement | null>(null);
+  const textRef = useRef<HTMLInputElement | null>(null);
+  const openCalendar = () => {
+    if (disabled) return;
+    if (studio) setCalOpen(true);
+    else openPicker(picker.current);
+  };
+  const closeCalendar = () => {
+    setCalOpen(false);
+    textRef.current?.focus();
+  };
   const fmt: DateFormat = format ?? formatPrefsNow().dateFormat;
   const own = useId();
   const inputId = id ?? `date-field-${own}`;
@@ -96,23 +116,18 @@ export function DateField({ value, onChange, ariaLabel, id, min = null, max = nu
     }
     if (e.key === 'ArrowDown' && e.altKey) {
       e.preventDefault();
-      openPicker(picker.current);
+      openCalendar();
     }
   };
   const described = [describedBy, unreadable ? whyId : undefined].filter((x): x is string => x !== undefined && x !== '').join(' ');
 
   return (
-    <span className={`date-field${className !== undefined ? ` ${className}` : ''}`} data-invalid={invalid || unreadable ? 'true' : undefined}>
-      <span
-        className="date-field__glyph"
-        aria-hidden="true"
-        onClick={() => {
-          if (!disabled) openPicker(picker.current);
-        }}
-      >
+    <span ref={rootRef} className={`date-field${className !== undefined ? ` ${className}` : ''}`} data-invalid={invalid || unreadable ? 'true' : undefined}>
+      <span className="date-field__glyph" aria-hidden="true" onClick={openCalendar}>
         <CalendarGlyph size={16} />
       </span>
       <input
+        ref={textRef}
         id={inputId}
         type="text"
         inputMode="numeric"
@@ -124,6 +139,9 @@ export function DateField({ value, onChange, ariaLabel, id, min = null, max = nu
         aria-invalid={invalid || unreadable || undefined}
         aria-describedby={described === '' ? undefined : described}
         aria-keyshortcuts="Alt+ArrowDown"
+        // A text box may say it opens a dialog, not whether it is open (axe aria-allowed-attr): the open calendar
+        // takes the focus, which says it.
+        aria-haspopup={studio ? 'dialog' : undefined}
         title={unreadable ? t('date.unreadable', { format: t(`date.placeholder.${fmt}`) }) : undefined}
         disabled={disabled}
         onChange={(e) => setText(e.target.value)}
@@ -145,6 +163,21 @@ export function DateField({ value, onChange, ariaLabel, id, min = null, max = nu
           if (iso !== value) onChange(iso);
         }}
       />
+      {calOpen && studio ? (
+        <DateCalendar
+          value={value}
+          min={min}
+          max={max}
+          anchor={rootRef.current}
+          onClose={closeCalendar}
+          onPick={(iso) => {
+            setText(formatDateAs(iso, fmt));
+            setUnreadable(false);
+            closeCalendar();
+            if (iso !== value) onChange(iso);
+          }}
+        />
+      ) : null}
       {unreadable && (
         <span id={whyId} className="visually-hidden" role="status">
           {t('date.unreadable', { format: t(`date.placeholder.${fmt}`) })}

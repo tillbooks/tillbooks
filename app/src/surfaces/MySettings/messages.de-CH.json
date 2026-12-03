@@ -4,11 +4,10 @@
   },
   "mySettings": {
     "title": "Meine Einstellungen",
-    "subtitle": "Gilt nur für dich und folgt dir in jeden Browser. Für alle anderen bleibt TILL, wie es ist.",
     "loading": "Deine Einstellungen werden geladen…",
     "search": {
       "label": "Einstellungen durchsuchen",
-      "placeholder": "Zum Beispiel Farbschema"
+      "placeholder": "Einstellung suchen"
     },
     "empty": {
       "title": "Noch keine persönlichen Einstellungen.",
@@ -29,7 +28,6 @@
     "reset": "Zurücksetzen",
     "resetKey": "{setting} zurücksetzen",
     "resetGroup": "Alle zurücksetzen",
-    "resetGroupContext": "{area}: alle zurücksetzen",
     "yes": "Ja",
     "no": "Nein",
     "bounds": "Von {min} bis {max}",

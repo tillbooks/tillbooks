@@ -1,11 +1,14 @@
 /* SettingRow, SettingGroup (the owner's pick A of the Einstellungen redesign, 18.11.2026; DESIGN.md
    "The seven screen types", Settings). One visible line per setting, at least 40px tall: the label and
-   its changed dot on the left, the hover icons, then the control in one fixed 240px column on the right.
+   its changed dot on the left, the control column on the right with the hover icons just left of the
+   control (D214 rules: never beside or over the label).
    A hairline between rows, a small dim heading over each group. Only --t-* tokens. */
 
+/* D214 rules: every settings page uses the full width (Einstellungen, Meine Einstellungen, Diagnose, Sync,
+   Schreibstil), so the group carries no reading-width cap of its own. */
 .setting-group {
   display: grid;
-  max-width: 860px;
+  min-width: 0;
 }
 
 .setting-group + .setting-group {
@@ -31,7 +34,7 @@
 
 .setting-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(240px, max-content);
+  grid-template-columns: minmax(0, 1fr) minmax(240px, max-content);
   align-items: center;
   column-gap: var(--t-space-1);
   min-height: 40px;
@@ -84,9 +87,11 @@
   background: var(--t-warn);
 }
 
-/* The row's icons appear on its hover or focus, and always on touch (DESIGN.md "Surface hierarchy"). */
+/* The row's icons appear on its hover or focus, and always on touch (DESIGN.md "Surface hierarchy"). They
+   sit inside the control column, just left of the control, so their place never moves the label. */
 .setting-row-tools {
   display: inline-flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: 2px;
   opacity: 0;
@@ -118,6 +123,20 @@
   min-width: 0;
 }
 
+.setting-row-tools:empty {
+  display: none;
+}
+
+/* D214 rules, no hover effect over a self-explanatory item: a choice in a settings row keeps its ink under
+   the pointer; the chosen segment and the focus ring say all there is. */
+.setting-row .segmented-option:hover {
+  color: var(--t-text-dim);
+}
+
+.setting-row .segmented-option[aria-checked='true']:hover {
+  color: var(--t-text);
+}
+
 /* The rare visible line (`note`): read before the click, so it is not hidden behind the label. */
 .setting-row-note {
   grid-column: 1 / -1;
@@ -142,24 +161,6 @@
   margin: 0 0 var(--t-space-0-5);
 }
 
-/* MySettings' "reset the area" beside a group heading: a quiet word. */
-.setting-row-reset {
-  height: 28px;
-  padding: 0 var(--t-space-1);
-  border: 0;
-  border-radius: var(--t-radius-sm);
-  background: none;
-  color: var(--t-text-dim);
-  font: inherit;
-  font-size: var(--t-font-sm);
-  cursor: pointer;
-}
-
-.setting-row-reset:hover {
-  color: var(--t-text);
-  background: var(--t-bg-soft);
-}
-
 /* Phone width: a label wraps to two lines instead of cutting; the control stays below it. */
 @media (max-width: 600px) {
   .setting-row-label {
@@ -174,13 +175,140 @@
 
 @media (max-width: 767px) {
   .setting-row {
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr);
     row-gap: var(--t-space-0-5);
     padding-block: var(--t-space-1);
   }
 
+  /* The control on its own line under the label, its glyphs after it. */
   .setting-row-control {
     grid-column: 1 / -1;
     justify-content: flex-start;
+  }
+
+  .setting-row-tools {
+    order: 1;
+  }
+}
+
+/* --- D216 E1 (version A, `settings.layout`): the name and its control close together ------------------------
+   The controls of a column start 24px after its longest name (a fit-content track shared by every row of the
+   column through subgrid), the reset and history glyphs after the control. `two_columns`: the groups side by
+   side from 1200px, one column below, where every group shares ONE edge. `one_column`: always one. `full_row`
+   keeps the row above (the control at the far end). A phone stacks the name over its control. */
+.setting-cols:not([data-layout='full_row']) {
+  display: grid;
+  grid-template-columns: fit-content(20rem) minmax(max-content, 1fr);
+  column-gap: var(--t-space-3);
+  align-items: start;
+  min-width: 0;
+}
+
+.setting-cols:not([data-layout='full_row']) > .setting-col {
+  display: contents;
+}
+
+@media (min-width: 1200px) {
+  .setting-cols[data-layout='two_columns'] {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    column-gap: var(--t-space-6);
+  }
+
+  .setting-cols[data-layout='two_columns'] > .setting-col {
+    display: grid;
+    grid-template-columns: fit-content(20rem) minmax(max-content, 1fr);
+    column-gap: var(--t-space-3);
+    align-content: start;
+    min-width: 0;
+  }
+}
+
+.setting-cols:not([data-layout='full_row']) .setting-group {
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+}
+
+.setting-cols:not([data-layout='full_row']) .setting-group > * {
+  grid-column: 1 / -1;
+}
+
+.setting-cols:not([data-layout='full_row']) .setting-group + .setting-group {
+  margin-top: 20px;
+}
+
+.setting-cols:not([data-layout='full_row']) .setting-group-head {
+  min-height: 28px;
+}
+
+.setting-cols:not([data-layout='full_row']) .setting-row {
+  grid-template-columns: subgrid;
+  column-gap: var(--t-space-3);
+  min-height: 44px;
+}
+
+.setting-cols:not([data-layout='full_row']) .setting-row-control {
+  justify-content: flex-start;
+}
+
+.setting-cols:not([data-layout='full_row']) .setting-row-tools {
+  order: 1;
+}
+
+.setting-col {
+  min-width: 0;
+}
+
+@media (max-width: 767px) {
+  .setting-cols:not([data-layout='full_row']) {
+    display: block;
+  }
+
+  .setting-cols:not([data-layout='full_row']) .setting-group {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .setting-cols:not([data-layout='full_row']) .setting-row {
+    grid-template-columns: minmax(0, 1fr);
+    min-height: 52px;
+  }
+}
+
+/* The slot a group takes in its column (D216 E1): no box of its own, so the group stays on its column's grid. */
+.setting-col-slot {
+  display: contents;
+}
+
+/* D216 E1: in two columns, a row whose choices are wider than the room beside its name sets them on its second line,
+   under the name, from the column's left edge; every other row keeps its control beside its name. */
+/* Judge round 4 (E1, E3): the control track is as wide as the column's widest control beside its name, so no value
+   is ever cut while the name column can give way (a long name takes a second line). SettingRow.tsx stacks a whole
+   group, the widest first, only while the names would be squeezed under 11rem. */
+/* A long name takes a second line instead of an ellipsis beside free space. */
+.setting-cols:not([data-layout='full_row']) .setting-row-label {
+  white-space: normal;
+  overflow-wrap: break-word;
+  hyphens: auto;
+}
+
+/* Judge round 4, round 2 (E1): a row that sets its choices under its name gives the name the whole column too, never
+   the narrow name track beside an empty half. */
+.setting-cols[data-layout='two_columns'] .setting-row[data-stack] > .setting-row-name {
+  grid-column: 1 / -1;
+}
+
+.setting-cols[data-layout='two_columns'] .setting-row[data-stack] > .setting-row-control {
+  grid-column: 1 / -1;
+  /* A stacked control spans both tracks without sizing them (its own width is the row's), so stacking a group frees
+     the control track for the groups beside their names. */
+  contain: inline-size;
+  justify-self: stretch;
+  padding-bottom: var(--t-space-0-5);
+}
+
+/* Judge round 4, round 2: on a touch screen (no hover) a row shows its reset and history icons only while its value
+   differs from the default; an unchanged row carries no icons at all. */
+@media (hover: none) {
+  .setting-row:not([data-changed]) .setting-row-tools {
+    display: none;
   }
 }

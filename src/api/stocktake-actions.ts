@@ -87,7 +87,7 @@ export function stocktakeActions(h: StocktakeActionHelpers): readonly ActionDef[
     ctxAction(
       'inventory_stocktake_count',
       'write:reversible:internal',
-      'Record counted quantities for one or more lines of an open session. Each line names itemId + locationId (+ optional lotId / serialId) and countedQty (integer thousandths, may be 0 for an explicit empty bin). Last write wins while the session is open. A line with zero variance auto-approves; a material variance (over threshold) becomes review_required; else counted. A blind session still hides book_qty in the response until review. A line not in the session is not_found; a non-open session is stocktake_not_open.',
+      'Record counted quantities for one or more lines of an open session. Each line names itemId + locationId (+ optional lotId / serialId) and countedQty (integer whole units, the J02 ledger unit, may be 0 for an explicit empty bin). Last write wins while the session is open. A line with zero variance auto-approves; a material variance (over threshold) becomes review_required; else counted. A blind session still hides book_qty in the response until review. A line not in the session is not_found; a non-open session is stocktake_not_open.',
       ctxSchema(
         {
           sessionId: STR,

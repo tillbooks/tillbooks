@@ -57,6 +57,8 @@ export interface PaymentAllocation {
   skontoVatMinor: number;
   /** The engine's spelling: lower-case `o`. See the header note. */
   writeoffMinor: number;
+  /** US-A14.13: the Bankspesen deducted (absent from an older engine). */
+  feeMinor?: number;
   taxBaseMinor: number | null;
   taxAmountMinor: number | null;
   recognizedAt: string | null;
@@ -128,6 +130,9 @@ export interface SuggestMatches {
   referenceMatchCount: number;
   writeOffThresholdMinor: number;
   candidates: Candidate[];
+  /** US-A14.14: the "Rest verteilen" proposal (absent from an older engine). */
+  distribution?: { targetKind: 'document' | 'dunning_fee'; targetId: string; amountMinor: number }[];
+  distributionRestMinor?: number;
 }
 
 /** One planned settlement row from `preview_payment`. */
@@ -146,6 +151,8 @@ export interface PreviewRow {
   skontoVatMinor: number;
   /** The engine's spelling on a PREVIEW row: capital `O`. See the header note. */
   writeOffMinor: number;
+  /** US-A14.13: the Bankspesen deducted (absent from an older engine). */
+  feeMinor?: number;
   settlementMinor: number;
   settlementBaseMinor: number;
   resultingOpenMinor: number;

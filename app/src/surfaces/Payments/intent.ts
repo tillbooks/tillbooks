@@ -38,6 +38,12 @@ export interface AllocationRequest {
   amountMinor: number;
   skontoMinor?: number;
   writeOffMinor?: number;
+  /** US-A14.13: the Bankspesen the payer's bank deducted. */
+  feeMinor?: number;
+  /** D249 per-call overrides of a write-off's VAT correction, each with its audited reason. */
+  writeOffVat?: 'none';
+  writeOffNetAccountId?: string;
+  writeOffReason?: string;
 }
 
 export interface RecordPaymentFields {
@@ -52,6 +58,8 @@ export interface RecordPaymentFields {
   reference?: string | null;
   allocations: AllocationRequest[];
   onAccountMinor?: number;
+  /** US-A14.11: `guthaben` or `anzahlung`; absent means the engine's default (`guthaben`). */
+  onAccountKind?: 'guthaben' | 'anzahlung';
   /** Minted once per allocator session, so a double submit converges on one payment (§4 rule 6). */
   idempotencyKey: string;
 }
@@ -86,6 +94,7 @@ export function recordPaymentRequest(fields: RecordPaymentFields): Record<string
     amountMinor: fields.amountMinor,
     allocations: fields.allocations,
     ...(fields.onAccountMinor === undefined ? {} : { onAccountMinor: fields.onAccountMinor }),
+    ...(fields.onAccountKind === undefined ? {} : { onAccountKind: fields.onAccountKind }),
     intent: PAYMENT_INTENT.record,
   };
 }
@@ -148,5 +157,6 @@ export function previewPaymentRequest(
     amountMinor: fields.amountMinor,
     allocations: fields.allocations,
     ...(fields.onAccountMinor === undefined ? {} : { onAccountMinor: fields.onAccountMinor }),
+    ...(fields.onAccountKind === undefined ? {} : { onAccountKind: fields.onAccountKind }),
   };
 }

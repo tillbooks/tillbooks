@@ -368,6 +368,9 @@ test('preview over the whole workspace computes only its own assets and writes n
   mkAsset(ctxA, wsA);
   mkAsset(ctxA, wsA);
   mkAsset(ctxB, wsB);
+  // D241 an-use-yearclose-draft: the sweep previews assets on the books only, never drafts, so the
+  // tenant check stands the fixtures up as active (a draft-only sweep is asserted in an0 tests).
+  store.db.prepare("UPDATE asset SET status = 'active'").run();
   const snapshotBefore = store.db.prepare('SELECT count(*) AS n FROM asset').get().n;
   const a = getAction('asset_depreciation_preview').run(deps, { workspaceId: wsA, period: '2026-07' });
   assert.equal(a.ok, true);
@@ -389,8 +392,10 @@ test('methods list defaults to all enabled; disabling one is reflected and idemp
   const { deps, wsA } = setup();
   const before = getAction('asset_depreciation_methods').run(deps, { workspaceId: wsA });
   assert.equal(before.ok, true);
-  assert.equal(before.methods.length, 4);
-  assert.ok(before.methods.every((m) => m.enabled));
+  // D241: five methods; the Sofortabschreibung (`immediate`, an-meth-immediate) is off until enabled.
+  assert.equal(before.methods.length, 5);
+  assert.ok(before.methods.filter((m) => m.key !== 'immediate').every((m) => m.enabled));
+  assert.equal(before.methods.find((m) => m.key === 'immediate').enabled, false);
 
   const set1 = getAction('asset_depreciation_method_set_enabled').run(deps, { workspaceId: wsA, methodKey: 'declining_balance', enabled: false, idempotencyKey: 'k1' });
   assert.equal(set1.ok, true);

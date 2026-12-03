@@ -26,7 +26,7 @@
  */
 
 import type { WorkspaceContext } from '../context.js';
-import { previewDepreciation } from '../assets/index.js';
+import { getSetting } from '../settings/settings.js';
 import { listVatPeriods } from '../vat/index.js';
 import { settlementModelOf, DISPOSAL_SOURCE_REF_PREFIX } from '../accruals/index.js';
 import { lockOnMonth, lockOnYear, sealOnYear } from './checks.js';
@@ -114,33 +114,109 @@ function fxRevaluationPosted(ctx: WorkspaceContext, period: ChecklistPeriod): Pr
 function depreciationCharged(ctx: WorkspaceContext, period: ChecklistPeriod): ProbeResult {
   const key = 'depreciation_charged';
   const months = monthsBetween(period.periodStart, period.periodEnd);
+  const first = months[0] ?? period.periodStart.slice(0, 7);
+  const last = months[months.length - 1] ?? period.periodEnd.slice(0, 7);
+  // D241 (an-run-yearly): a run names a month, a quarter or a year; it covers its period_start to
+  // period_end (a pre-D241 run: the one month it names). A run overlapping the checklist window counts.
   const posted = ctx.store.db
     .prepare(
-      `SELECT id, period, journal_entry_id FROM asset_depreciation_run
-        WHERE workspace_id = ? AND status = 'posted' AND period >= ? AND period <= ? ORDER BY period ASC`,
+      `SELECT id, period, journal_entry_id, COALESCE(period_start, period) AS ps, COALESCE(period_end, period) AS pe
+         FROM asset_depreciation_run
+        WHERE workspace_id = ? AND status = 'posted' AND COALESCE(period_end, period) >= ? AND COALESCE(period_start, period) <= ?
+        ORDER BY COALESCE(period_end, period) ASC`,
     )
-    .all(ctx.workspaceId, months[0] ?? period.periodStart.slice(0, 7), months[months.length - 1] ?? period.periodEnd.slice(0, 7)) as {
-    id: string;
-    period: string;
-    journal_entry_id: string | null;
-  }[];
-  const postedMonths = new Set(posted.map((r) => r.period));
+    .all(ctx.workspaceId, first, last) as { id: string; period: string; journal_entry_id: string | null; ps: string; pe: string }[];
+  const postedMonths = new Set(months.filter((m) => posted.some((r) => r.ps <= m && m <= r.pe)));
+  // an-ch-nachholung (Fix, D241, G22 owner note n5) and an-use-yearclose-draft: a month is MISSING when
+  // some asset on the books was due in it and no posted line charged it. The old rule asked a preview,
+  // which answered `period_already_processed` for a month a later run skipped past, so a lost month read
+  // "nothing eligible" and the checklist turned green over it; and it previewed drafts, so one draft
+  // kept the checklist red for every month. Drafts and leased assets are not on the books.
+  const missingByMonth = depreciationGaps(ctx, months);
   const missing: string[] = [];
   const nothingEligible: string[] = [];
   for (const month of months) {
-    if (postedMonths.has(month)) continue;
-    const preview = previewDepreciation(ctx, { period: month });
-    if (!preview.ok) return unavailable(key, preview.error ?? 'asset_depreciation_preview refused');
-    const results = Array.isArray(preview.results) ? (preview.results as { amountRappen: number }[]) : [];
-    if (results.some((r) => r.amountRappen > 0)) missing.push(month);
-    else nothingEligible.push(month);
+    if ((missingByMonth.get(month) ?? []).length > 0) missing.push(month);
+    else if (!postedMonths.has(month)) nothingEligible.push(month);
   }
   const entryIds = posted.map((r) => r.journal_entry_id).filter((id): id is string => id !== null);
-  const detail = { months, postedMonths: [...postedMonths], nothingEligible, missingMonths: missing, runIds: posted.map((r) => r.id) };
+  const detail = {
+    months,
+    postedMonths: [...postedMonths],
+    nothingEligible,
+    missingMonths: missing,
+    missingAssets: Object.fromEntries(missing.map((m) => [m, missingByMonth.get(m) ?? []])),
+    runIds: posted.map((r) => r.id),
+  };
   if (missing.length > 0) return { key, found: false, entryIds, reversalDate: null, detail };
-  // Every month is either posted or had nothing to charge. A period where NOTHING was ever
+  // Every month is either charged or had nothing due. A period where NOTHING was ever
   // eligible has no artefact either: that is the paired preview's `excluded` case, not a posting.
   return { key, found: posted.length > 0, entryIds, reversalDate: null, detail };
+}
+
+/** Per month, the numbers of the assets due in it that no posted run line charged (D241). Time-based
+ * methods only: units of production has no month of its own, `none` never charges, and a
+ * Sofortabschreibung is due once, in its first month. */
+function depreciationGaps(ctx: WorkspaceContext, months: string[]): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  if (months.length === 0) return out;
+  const assets = ctx.store.db
+    .prepare(
+      `SELECT id, number, status, depreciation_method, acquisition_date, depreciation_start_date,
+              last_depreciation_period, disposed_at, accumulated_depr_rappen, acquisition_cost_rappen, residual_value_rappen
+         FROM asset
+        WHERE workspace_id = ? AND status IN ('active', 'fully_depreciated', 'disposed')
+          AND depreciation_method IN ('straight_line', 'declining_balance', 'immediate')
+          AND COALESCE(ownership, 'owned') != 'leased'`,
+    )
+    .all(ctx.workspaceId) as {
+    id: string; number: string; status: string; depreciation_method: string; acquisition_date: string;
+    depreciation_start_date: string | null; last_depreciation_period: string | null; disposed_at: string | null;
+    accumulated_depr_rappen: number; acquisition_cost_rappen: number; residual_value_rappen: number;
+  }[];
+  const lineStmt = ctx.store.db.prepare(
+    `SELECT COALESCE(l.from_period, r.period) AS f, COALESCE(r.period_end, r.period) AS t
+       FROM asset_depreciation_line l
+       JOIN asset_depreciation_run r ON r.id = l.run_id AND r.workspace_id = l.workspace_id
+      WHERE l.workspace_id = ? AND l.asset_id = ? AND r.status = 'posted'`,
+  );
+  const openingStmt = ctx.store.db.prepare(
+    `SELECT o.date AS d FROM asset_transaction o WHERE o.workspace_id = ? AND o.asset_id = ? AND o.type = 'opening'
+       AND NOT EXISTS (SELECT 1 FROM asset_transaction r WHERE r.workspace_id = o.workspace_id
+                        AND r.source_document_type = 'asset_transaction' AND r.source_document_id = o.id)`,
+  );
+  const nextMonthStart = getSetting<string>(ctx, 'assets.pro_rata') === 'next_month';
+  const nextMonth = (m: string): string => {
+    const y = Number(m.slice(0, 4));
+    const mo = Number(m.slice(5, 7));
+    return mo === 12 ? `${y + 1}-01` : `${y}-${String(mo + 1).padStart(2, '0')}`;
+  };
+  for (const a of assets) {
+    let start = (a.depreciation_start_date ?? a.acquisition_date).slice(0, 7);
+    if (nextMonthStart) start = nextMonth(start);
+    const opening = openingStmt.get(ctx.workspaceId, a.id) as { d: string } | undefined;
+    if (opening !== undefined) {
+      const om = opening.d.slice(0, 7);
+      const lastDay = new Date(Date.UTC(Number(om.slice(0, 4)), Number(om.slice(5, 7)), 0)).getUTCDate();
+      const resume = Number(opening.d.slice(8, 10)) >= lastDay ? nextMonth(om) : om;
+      if (resume > start) start = resume;
+    }
+    const lines = lineStmt.all(ctx.workspaceId, a.id) as { f: string; t: string }[];
+    const disposedMonth = a.disposed_at !== null ? a.disposed_at.slice(0, 7) : null;
+    for (const m of months) {
+      if (m < start) continue;
+      if (disposedMonth !== null && m >= disposedMonth) continue;
+      if (a.depreciation_method === 'immediate' && m !== start) continue;
+      // Finished before this month: fully depreciated (or at residual) with its last charge earlier.
+      const done = a.status === 'fully_depreciated' || a.accumulated_depr_rappen >= a.acquisition_cost_rappen - a.residual_value_rappen;
+      if (done && (a.last_depreciation_period === null || m > a.last_depreciation_period)) continue;
+      if (lines.some((l) => l.f <= m && m <= l.t)) continue;
+      const list = out.get(m) ?? [];
+      list.push(a.number);
+      out.set(m, list);
+    }
+  }
+  return out;
 }
 
 // --- A38 (D129 leg 2) ----------------------------------------------------------------------------

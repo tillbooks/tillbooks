@@ -34,7 +34,7 @@
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Err, Result } from '../result.js';
-import { requireString, requireDate, optionalText, optionalId } from '../ledger/inputGuards.js';
+import { requireString, requireDate, optionalDate, optionalText, optionalId } from '../ledger/inputGuards.js';
 import { postEntry } from '../ledger/postEntry.js';
 import { reverseOwnedEntry, EXPENSE_CLAIM_REVERSAL_OWNER } from '../ledger/reverseEntry.js';
 import type { LineInput } from '../ledger/postEntry.js';
@@ -43,19 +43,18 @@ import { resolveFxRate, baseCurrencyOf } from '../fx/rates.js';
 import { ROLE_ACCOUNT_NUMBER, resolveBankAccount } from '../payments/accounts.js';
 import { recordPayment, PAYMENT_INTENTS } from '../payments/payment.js';
 import { applySavedView } from '../customization/views.js';
-import {
-  isExpenseCategory,
-  expenseCategoryDef,
-  canTransition,
-  EXPENSE_CLAIM_SOURCE,
-  EXPENSE_CATEGORY_IDS,
-} from './enums.js';
-import { readClaimRow, readLineRows, readEmployeeRow, claimEcho, holds, ownEmployeeId } from './reads.js';
+import { canTransition, EXPENSE_CLAIM_SOURCE } from './enums.js';
+import { resolveCategory, categoriesOf, type CategoryDef } from './categories.js';
+import { readClaimRow, readLineRows, readEmployeeRow, claimEcho, holds, ownEmployeeId, parseWarnings } from './reads.js';
 import type { ClaimRow, LineRow, EmployeeRow } from './reads.js';
 import { ReceiptGuardAbort, receiptHolderGuard } from '../files/receiptGuard.js';
 import { deriveStatutoryOnPost } from '../files/postedFloor.js';
 import { linkFile, refuseReceiptLink } from '../files/files.js';
 import { holdPlan, type HoldPlan } from '../banking/belegHold.js';
+import { getSetting } from '../settings/settings.js';
+import { isGovernedSeat, capabilityFor } from '../access/capability.js';
+import { createTask } from '../tasks/tasks.js';
+import { offsetAdvances, plannedOffset, releaseAdvanceOffsets, claimHasLiveOffsets } from './advances.js';
 
 /** The receipt threshold (spec §2.3): a line whose base amount exceeds this needs a receipt at submit.
  *  CHF 50.00. A configurable per-workspace `receipt_required_over_rappen` is a documented follow-up;
@@ -71,9 +70,25 @@ export const DEFAULT_RECEIPT_REQUIRED_OVER_MINOR = 5000;
  * canonical social-insurance/pension current account, so employee-payable takes the free 2260 slot.
  */
 const EMPLOYEE_PAYABLE_ACCOUNT = '2260';
+/** sp-acct-payable (D240): the account owed expenses stand on, `spesen.payable_account` (default 2260). */
+function payableNumber(ctx: WorkspaceContext): string {
+  const v = getSetting<string>(ctx, 'spesen.payable_account').trim();
+  return v === '' ? EMPLOYEE_PAYABLE_ACCOUNT : v;
+}
 const EXPENSE_ACCOUNT_TYPES: ReadonlySet<string> = new Set(['expense', 'asset']);
 /** Accounts a claim line may never book its cost side to: the money, engine-role and payable accounts. */
 const RESERVED_EXPENSE_ACCOUNTS: ReadonlySet<string> = new Set([...Object.values(ROLE_ACCOUNT_NUMBER), EMPLOYEE_PAYABLE_ACCOUNT, '1000', '1020']);
+
+/**
+ * sp-perm-own-writes (D240, a Fix row): the WRITE twin of the read self-scope. `hr.manage` or `spesen.approve`
+ * writes onto any employee's claim; anyone else only onto their own employee's, and a colleague's answers
+ * `not_found`, the same answer `expense_claim_get` gives, so a write never reveals what the read hides.
+ */
+function mayWriteFor(ctx: WorkspaceContext, employeeId: string): boolean {
+  if (holds(ctx, 'hr.manage') || holds(ctx, 'spesen.approve')) return true;
+  const own = ownEmployeeId(ctx);
+  return own !== null && own === employeeId;
+}
 
 /** Abort a write transaction with a structured cause, so nothing is memoised on a rejection. */
 class ClaimAbort {
@@ -119,6 +134,8 @@ export interface ClaimCreateInput {
   employeeId: string;
   title: string;
   currency?: string;
+  /** sp-rep-period (D240): the month the claim covers, YYYY-MM. */
+  period?: string;
   idempotencyKey: string;
 }
 
@@ -131,6 +148,19 @@ export function createClaim(ctx: WorkspaceContext, input: ClaimCreateInput): Res
     requireString(input.idempotencyKey, 'idempotencyKey');
   if (guard) return guard;
   if (employeeRow(ctx, input.employeeId) === undefined) return err('not_found', { employeeId: input.employeeId });
+  if (!mayWriteFor(ctx, input.employeeId)) return err('not_found', { employeeId: input.employeeId });
+  // sp-pay-currency (D240 e17): a claim stands in the book currency; a line may be foreign.
+  const base = baseCurrencyOf(ctx);
+  if (input.currency !== undefined && input.currency !== base) {
+    return err('claim_currency_is_base', { field: 'currency', currency: input.currency, baseCurrency: base, hint: 'a claim is paid in the book currency; enter a foreign receipt as a foreign line' });
+  }
+  if (input.period !== undefined && (typeof input.period !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(input.period))) {
+    return err('invalid_input', { field: 'period', expected: 'YYYY-MM' });
+  }
+  // sp-rep-period (D240, `spesen.period` off): under `month` a claim names the month it covers.
+  if (input.period === undefined && getSetting<string>(ctx, 'spesen.period') === 'month') {
+    return err('needs_period', { field: 'period', expected: 'YYYY-MM' });
+  }
 
   const scopedKey = JSON.stringify(['expense_claim_create', input.idempotencyKey]);
   const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, scopedKey, 'expense_claim_create');
@@ -143,13 +173,12 @@ export function createClaim(ctx: WorkspaceContext, input: ClaimCreateInput): Res
   return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'expense_claim_create', () => {
     const id = ctx.ids.next('clm');
     const now = ctx.clock.now();
-    const currency = input.currency ?? baseCurrencyOf(ctx);
     ctx.store.db
       .prepare(
-        `INSERT INTO expense_claim (id, workspace_id, employee_id, title, status, currency, idempotency_key, created_by, created_at)
-         VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?)`,
+        `INSERT INTO expense_claim (id, workspace_id, employee_id, title, status, currency, idempotency_key, created_by, created_at, period)
+         VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?)`,
       )
-      .run(id, ctx.workspaceId, input.employeeId, input.title, currency, input.idempotencyKey, ctx.actor, now);
+      .run(id, ctx.workspaceId, input.employeeId, input.title, base, input.idempotencyKey, ctx.actor, now, input.period ?? null);
     ctx.audit.record({ entityKind: 'expense_claim', entityId: id, action: 'create', actor: ctx.actor, at: now });
     return ok({ claimId: id, claim: claimEcho(ctx, readClaimRow(ctx, id) as ClaimRow) });
   });
@@ -171,6 +200,25 @@ export interface ClaimLineInput {
   costCenterId?: string;
   receiptDocumentId?: string;
   projectId?: string;
+  /** D240 US-E02.8: kilometres or meals for a `km` / `meal` category (amountMinor is then computed). */
+  quantity?: number;
+  unitPriceMinor?: number;
+  /** Critic 25.11 P5: why the line's unit price differs from the category's (the audited override, required then). */
+  unitPriceReason?: string;
+  merchant?: string;
+  merchantVatNo?: string;
+  /** sp-exp-eigenbeleg: an own note in place of a receipt, up to `spesen.eigenbeleg_max_minor`. */
+  ownNote?: string;
+  /** sp-exp-invitation */
+  guests?: string;
+  venue?: string;
+  purpose?: string;
+  /** sp-use-billable: offered for re-billing to the project's customer (area 9's seam). */
+  billable?: boolean;
+  /** sp-card-paid-by (`spesen.card_paid_by`): `company` books on the card account, not against the person. */
+  paidBy?: 'employee' | 'company';
+  /** sp-exp-tax-manual: refused (not built, see the D240 handoff); split the receipt instead. */
+  taxAmountMinor?: number;
 }
 export interface LineUpsertInput {
   claimId: string;
@@ -194,6 +242,14 @@ function convertMinorOnce(amountMinor: number, rate: string): number {
   return Number(q);
 }
 
+/** The rate a typed base amount implies, six places, half up (base per unit of the txn currency). */
+function impliedRate(baseMinor: number, txnMinor: number): string {
+  const scaled = (BigInt(Math.abs(baseMinor)) * 1000000n * 2n + BigInt(Math.abs(txnMinor))) / (2n * BigInt(Math.abs(txnMinor)));
+  const whole = scaled / 1000000n;
+  const frac = (scaled % 1000000n).toString().padStart(6, '0');
+  return `${whole}.${frac}`;
+}
+
 export function upsertLine(ctx: WorkspaceContext, input: LineUpsertInput): Result {
   const capable = ctx.capabilities.assert('spesen.submit');
   if (!capable.ok) return capable;
@@ -207,13 +263,59 @@ export function upsertLine(ctx: WorkspaceContext, input: LineUpsertInput): Resul
     optionalId(input.line?.receiptDocumentId, 'receiptDocumentId') ??
     optionalId(input.line?.projectId, 'projectId');
   if (guard) return guard;
-  const line = input.line;
-  if (!isExpenseCategory(line.category)) return err('invalid_category', { field: 'category', allowed: [...EXPENSE_CATEGORY_IDS] });
-  if (!isPositiveMinor(line.amountMinor)) return err('invalid_input', { field: 'amountMinor' });
+  const line = { ...input.line };
+  const cat = resolveCategory(ctx, line.category);
+  if (cat === undefined || (cat.archived && !cat.builtin)) return err('invalid_category', { field: 'category', allowed: categoriesOf(ctx).map((c) => c.id) });
+  for (const f of ['merchant', 'merchantVatNo', 'ownNote', 'guests', 'venue', 'purpose', 'unitPriceReason'] as const) {
+    const g = optionalText(line[f], f);
+    if (g) return g;
+  }
+  // sp-km-rate, sp-pd-meal-flat, sp-km-no-vat: a unit line is quantity x unit price, once rounded, in the
+  // book currency, with no VAT code. The price is the category's unless the line names one (sp-km-dated:
+  // the line keeps the price it was written with, so a later rate change never moves it).
+  let quantityMilli: number | null = null;
+  let unitPrice: number | null = null;
+  if (cat.unit !== 'amount') {
+    if (typeof line.quantity !== 'number' || !Number.isFinite(line.quantity) || line.quantity <= 0) return err('invalid_input', { field: 'quantity', reason: `a ${cat.unit} line needs a quantity` });
+    quantityMilli = Math.round(line.quantity * 1000);
+    unitPrice = line.unitPriceMinor ?? cat.unitPriceMinor;
+    if (!isPositiveMinor(unitPrice)) return err('invalid_input', { field: 'unitPriceMinor' });
+    if (line.taxCode !== undefined && line.taxCode !== null && line.taxCode !== 'none') return err('unit_line_no_vat', { field: 'taxCode', category: cat.id, hint: 'a km or meal allowance carries no input VAT' });
+    if (line.currency !== undefined && line.currency !== baseCurrencyOf(ctx)) return err('invalid_input', { field: 'currency', reason: 'a unit line is in the book currency' });
+    line.amountMinor = Math.round((quantityMilli * unitPrice) / 1000);
+    line.taxCode = null;
+  }
+  // sp-exp-negative (`spesen.negative_lines`, default off): a refunded ticket or a private share. A
+  // negative line carries no VAT code (a Vorsteuer correction is not a claim line).
+  const negativeOn = getSetting<string>(ctx, 'spesen.negative_lines') === 'on';
+  if (!Number.isSafeInteger(line.amountMinor) || line.amountMinor === 0 || (line.amountMinor < 0 && !negativeOn)) return err('invalid_input', { field: 'amountMinor', ...(line.amountMinor < 0 ? { reason: 'negative lines are off (spesen.negative_lines)' } : {}) });
+  if (line.amountMinor < 0 && line.taxCode !== undefined && line.taxCode !== null && line.taxCode !== 'none') return err('invalid_input', { field: 'taxCode', reason: 'a negative line carries no VAT code' });
+  if (line.paidBy !== undefined && line.paidBy !== 'employee' && line.paidBy !== 'company') return err('invalid_input', { field: 'paidBy' });
+  if (line.paidBy === 'company' && getSetting<string>(ctx, 'spesen.card_paid_by') !== 'on') return err('invalid_input', { field: 'paidBy', reason: 'company card lines are off (spesen.card_paid_by)' });
+  // sp-exp-tax-manual is not built (D240 handoff): A02 recomputes the tax from the booked base, so a typed
+  // tax needs the receipt split into a taxed and an untaxed line (expense_line_split does that by hand).
+  if (line.taxAmountMinor !== undefined) return err('invalid_input', { field: 'taxAmountMinor', reason: 'split the receipt into a taxed and an untaxed line (expense_line_split)' });
+  const ownNoteMax = getSetting<number>(ctx, 'spesen.eigenbeleg_max_minor');
+  if (line.ownNote !== undefined && line.ownNote.trim() !== '' && Math.abs(line.amountMinor) > ownNoteMax) {
+    return err('own_note_over_limit', { field: 'ownNote', limitMinor: ownNoteMax, hint: 'over this amount a receipt is needed (spesen.eigenbeleg_max_minor)' });
+  }
 
   const claim = readClaimRow(ctx, input.claimId);
-  if (claim === undefined) return err('not_found', { claimId: input.claimId });
+  if (claim === undefined || !mayWriteFor(ctx, claim.employee_id)) return err('not_found', { claimId: input.claimId });
   if (claim.status !== 'draft') return err('invalid_transition', { claimId: claim.id, status: claim.status, reason: 'lines are editable only in draft' });
+  // sp-emp-defaults (D240, `spesen.employee_defaults` off): a NEW line without a cost centre or project takes
+  // the person's. An edit keeps what it names; the defaults never overwrite a choice.
+  if (line.lineId === undefined && getSetting<string>(ctx, 'spesen.employee_defaults') === 'on') {
+    const emp = employeeRow(ctx, claim.employee_id);
+    if (line.costCenterId === undefined && emp?.default_cost_center_id) line.costCenterId = emp.default_cost_center_id;
+    if (line.projectId === undefined && emp?.default_project_id) line.projectId = emp.default_project_id;
+  }
+  // sp-use-project-tenant (D240, D239 pj-exp-tenant, a Fix row): the project must be THIS workspace's, the
+  // cost-centre pattern below; the FK alone checks existence in any workspace.
+  if (line.projectId !== undefined) {
+    const project = ctx.store.db.prepare('SELECT id FROM project WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, line.projectId) as { id: string } | undefined;
+    if (project === undefined) return err('invalid_reference', { field: 'projectId' });
+  }
 
   const base = baseCurrencyOf(ctx);
   const currency = line.currency ?? base;
@@ -232,14 +334,42 @@ export function upsertLine(ctx: WorkspaceContext, input: LineUpsertInput): Resul
       ...(line.fxRate !== undefined ? { explicitRate: line.fxRate } : {}),
     });
     if (!resolution.ok) return resolution;
-    fxRate = resolution.resolved.rate;
-    amountBase = line.amountBaseMinor ?? convertMinorOnce(line.amountMinor, fxRate);
+    if (line.amountBaseMinor !== undefined) {
+      // sp-exp-fx-base (D240, a Fix row): a typed CHF amount (the card statement's) is the paid figure, so the
+      // stored rate is the one it implies, never a resolved rate it does not match (the trio always agrees).
+      if (!Number.isSafeInteger(line.amountBaseMinor) || line.amountBaseMinor === 0) return err('invalid_input', { field: 'amountBaseMinor' });
+      amountBase = line.amountBaseMinor;
+      fxRate = impliedRate(line.amountBaseMinor, line.amountMinor);
+    } else {
+      fxRate = resolution.resolved.rate;
+      amountBase = convertMinorOnce(line.amountMinor, fxRate);
+    }
   }
 
   // The tax code (§H-VAT-TRACE): resolved ONCE by A05 through the SAME `computeLineTax` that
   // `buildVatLines` will use at post, so the stored trace and the posted figures cannot drift. Only
   // an input-side code is admitted on an expense (an output/exempt code describes turnover).
-  let taxCode: string | null = line.taxCode ?? null;
+  // sp-cat-default-tax: an absent code takes the category's; an explicit null or 'none' is no code.
+  // Critic 25.11 P4 (`spesen.foreign_receipt_vat`, default `none`): a receipt in a foreign currency carries
+  // foreign VAT, which is no Swiss Vorsteuer, so it takes no code from its category; a code the person names
+  // stays (an import or Bezugsteuer case). `category_code` keeps the category's code, with the foreign_vat warning.
+  const foreignNone = currency !== base && getSetting<string>(ctx, 'spesen.foreign_receipt_vat') === 'none';
+  let taxCode: string | null = line.taxCode === undefined ? (foreignNone ? null : cat.defaultTaxCode) : line.taxCode;
+  const warnings: string[] = [];
+  // Critic 25.11 P5: a unit price above the category's warns, on the line and again at approval.
+  if (unitPrice !== null && cat.unitPriceMinor !== null && unitPrice > cat.unitPriceMinor) warnings.push('over_unit_rate');
+  // sp-rule-vat-no-receipt (D240, a Fix row, e20, MWSTG Art. 28): no receipt and no own note means no
+  // Vorsteuer. `drop_code` (default) drops the code with a warning; `warn` keeps it and warns.
+  const hasReceipt = line.receiptDocumentId !== undefined;
+  const hasOwnNote = typeof line.ownNote === 'string' && line.ownNote.trim() !== '';
+  if (taxCode !== null && taxCode !== 'none' && !hasReceipt && !hasOwnNote) {
+    if (getSetting<string>(ctx, 'spesen.vat_without_receipt') === 'drop_code') {
+      taxCode = null;
+      warnings.push('vat_dropped_no_receipt');
+    } else {
+      warnings.push('vat_without_receipt');
+    }
+  }
   let taxBase: number | null = null;
   let taxAmount: number | null = null;
   if (taxCode !== null && taxCode !== 'none') {
@@ -260,10 +390,9 @@ export function upsertLine(ctx: WorkspaceContext, input: LineUpsertInput): Resul
   if (line.expenseAccountId !== undefined && (explicitAcc === undefined || explicitAcc.archived === 1)) {
     return err('needs_account', { field: 'expenseAccountId', reason: explicitAcc === undefined ? 'unknown' : 'archived' });
   }
-  const catDef = expenseCategoryDef(line.category);
-  const acc = explicitAcc ?? (catDef !== undefined ? readAccountByNumber(ctx, catDef.accountNumber) : undefined);
+  const acc = explicitAcc ?? readAccountByNumber(ctx, cat.accountNumber);
   if (acc === undefined || acc.archived === 1) {
-    return err('needs_account', { field: 'category', reason: 'missing', number: catDef?.accountNumber });
+    return err('needs_account', { field: 'category', reason: 'missing', number: cat.accountNumber });
   }
   if (!EXPENSE_ACCOUNT_TYPES.has(acc.type)) {
     return err('needs_account', { field: 'expenseAccountId', reason: 'not_an_expense_or_asset_account', accountNumber: acc.number });
@@ -289,6 +418,8 @@ export function upsertLine(ctx: WorkspaceContext, input: LineUpsertInput): Resul
   }
 
 
+  warnings.push(...lineRuleWarnings(ctx, claim, cat, { ...line, amountBase, currency, taxCode }));
+
   const scopedKey = JSON.stringify(['expense_line_upsert', input.claimId, input.idempotencyKey]);
   const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, scopedKey, 'expense_line_upsert');
   if (replayed !== undefined) return replayed;
@@ -297,6 +428,19 @@ export function upsertLine(ctx: WorkspaceContext, input: LineUpsertInput): Resul
     ? (ctx.store.db.prepare('SELECT * FROM expense_line WHERE workspace_id = ? AND id = ? AND claim_id = ?').get(ctx.workspaceId, line.lineId, claim.id) as LineRow | undefined)
     : undefined;
   if (line.lineId !== undefined && existing === undefined) return err('not_found', { lineId: line.lineId });
+  // Critic 25.11 P5 (sp-km-rate): a unit price other than the category's is an override, so it carries the
+  // person's reason (kept on the line). An edit that keeps the price the line was written with keeps its
+  // reason (sp-km-dated: a later category rate change never asks again); back at the category rate, none.
+  let unitPriceReason: string | null = null;
+  if (unitPrice !== null && cat.unitPriceMinor !== null && unitPrice !== cat.unitPriceMinor) {
+    const given = typeof line.unitPriceReason === 'string' && line.unitPriceReason.trim() !== '' ? line.unitPriceReason.trim() : null;
+    const kept = existing !== undefined && existing.unit_price_minor === unitPrice ? (existing.unit_price_reason ?? null) : null;
+    const dated = existing !== undefined && existing.unit_price_minor === unitPrice;
+    unitPriceReason = given ?? kept;
+    if (unitPriceReason === null && !dated) {
+      return err('needs_reason', { field: 'unitPriceReason', category: cat.id, unitPriceMinor: unitPrice, categoryUnitPriceMinor: cat.unitPriceMinor, hint: 'say why this line uses a rate other than the category rate' });
+    }
+  }
   // The raw key is unique per workspace on `expense_line` (the partial index), so a NEW line under a key
   // another line already holds (another claim's, or an inner write's from K1's own scope) is refused by
   // name here, as `createClaim` does, rather than escaping as a driver constraint throw.
@@ -339,8 +483,9 @@ export function upsertLine(ctx: WorkspaceContext, input: LineUpsertInput): Resul
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(id, ctx.workspaceId, claim.id, line.expenseDate, line.category, line.description ?? null, line.amountMinor, currency, amountBase, fxRate, taxCode, taxBase, taxAmount, acc.id, line.costCenterId ?? null, line.receiptDocumentId ?? null, line.projectId ?? null, input.idempotencyKey, now, now);
+      writeLineExtras(ctx, id, line, cat, quantityMilli, unitPrice, warnings, unitPriceReason);
       linkLineReceipt(ctx, line.receiptDocumentId, claim.id);
-      return ok({ lineId: id, claim: claimEcho(ctx, claim) });
+      return ok({ lineId: id, warnings, ...suggestion(ctx, line), claim: claimEcho(ctx, claim) });
     }
     ctx.store.db
       .prepare(
@@ -350,9 +495,95 @@ export function upsertLine(ctx: WorkspaceContext, input: LineUpsertInput): Resul
           WHERE workspace_id = ? AND id = ?`,
       )
       .run(line.expenseDate, line.category, line.description ?? null, line.amountMinor, currency, amountBase, fxRate, taxCode, taxBase, taxAmount, acc.id, line.costCenterId ?? null, line.receiptDocumentId ?? null, line.projectId ?? null, now, ctx.workspaceId, existing.id);
+    writeLineExtras(ctx, existing.id, line, cat, quantityMilli, unitPrice, warnings, unitPriceReason);
     linkLineReceipt(ctx, line.receiptDocumentId, claim.id);
-    return ok({ lineId: existing.id, claim: claimEcho(ctx, claim) });
+    return ok({ lineId: existing.id, warnings, ...suggestion(ctx, line), claim: claimEcho(ctx, claim) });
   });
+}
+
+/** The D240 columns of a line, written in the line's own transaction. */
+function writeLineExtras(ctx: WorkspaceContext, lineId: string, line: ClaimLineInput, cat: CategoryDef, quantityMilli: number | null, unitPrice: number | null, warnings: string[], unitPriceReason: string | null): void {
+  ctx.store.db
+    .prepare(
+      `UPDATE expense_line SET merchant = ?, merchant_vat_no = ?, quantity_milli = ?, unit_price_minor = ?, own_note = ?, billable = ?, paid_by = ?,
+              guests = ?, venue = ?, purpose = ?, lohnausweis_class = ?, tax_manual = ?, warnings_json = ?, unit_price_reason = ?
+        WHERE workspace_id = ? AND id = ?`,
+    )
+    .run(
+      line.merchant?.trim() || null,
+      line.merchantVatNo?.trim() || null,
+      quantityMilli,
+      unitPrice,
+      line.ownNote?.trim() || null,
+      line.billable === true ? 1 : 0,
+      line.paidBy ?? 'employee',
+      line.guests?.trim() || null,
+      line.venue?.trim() || null,
+      line.purpose?.trim() || null,
+      cat.lohnausweisClass,
+      line.taxAmountMinor !== undefined ? 1 : 0,
+      warnings.length > 0 ? JSON.stringify(warnings) : null,
+      unitPriceReason,
+      ctx.workspaceId,
+      lineId,
+    );
+}
+
+/**
+ * sp-rule-* (D240, sp-rule-warn): every rule WARNS, on the line and again at approval; none refuses by itself.
+ * The receipt rule is the one that may refuse, at submit and only by `spesen.receipt_missing`.
+ */
+function lineRuleWarnings(
+  ctx: WorkspaceContext,
+  claim: ClaimRow,
+  cat: CategoryDef,
+  l: ClaimLineInput & { amountBase: number; currency: string; taxCode: string | null; lineId?: string },
+): string[] {
+  const w: string[] = [];
+  const today = ctx.clock.now().slice(0, 10);
+  const abs = Math.abs(l.amountBase);
+  if (getSetting<string>(ctx, 'spesen.future_check') === 'warn' && l.expenseDate > today) w.push('future_date');
+  const maxAge = getSetting<number>(ctx, 'spesen.max_age_days');
+  if (maxAge > 0 && daysBetween(l.expenseDate, today) > maxAge) w.push('too_old');
+  const maxAmount = getSetting<number>(ctx, 'spesen.line_warn_over_minor');
+  if (maxAmount > 0 && abs > maxAmount) w.push('over_amount');
+  if (cat.capMinor !== null && abs > cat.capMinor) w.push('over_category_cap');
+  const text = (l.description ?? '').trim() !== '' || (l.purpose ?? '').trim() !== '';
+  if (cat.requires.includes('text') && !text) w.push('needs_text');
+  if (cat.requires.includes('guests') && (l.guests ?? '').trim() === '') w.push('needs_guests');
+  if (cat.requires.includes('receipt') && l.receiptDocumentId === undefined) w.push('needs_receipt');
+  // MWSTV Art. 57: over CHF 400 the receipt must name the company as recipient to carry Vorsteuer.
+  if (getSetting<string>(ctx, 'spesen.vat_receipt_check') === 'warn' && l.taxCode !== null && abs > 40000) w.push('vat_receipt_company');
+  // e13: a foreign receipt carries foreign VAT, which is no Swiss Vorsteuer.
+  if (getSetting<string>(ctx, 'spesen.foreign_vat_check') === 'warn' && l.taxCode !== null && l.currency !== baseCurrencyOf(ctx)) w.push('foreign_vat');
+  if (getSetting<string>(ctx, 'spesen.duplicate_check') === 'warn') {
+    const dup = ctx.store.db
+      .prepare(
+        `SELECT 1 AS one FROM expense_line l JOIN expense_claim c ON c.id = l.claim_id
+          WHERE l.workspace_id = ? AND c.employee_id = ? AND c.status NOT IN ('cancelled', 'rejected', 'reversed')
+            AND l.amount_minor = ? AND l.currency = ? AND l.expense_date = ? AND l.id <> ? LIMIT 1`,
+      )
+      .get(ctx.workspaceId, claim.employee_id, l.amountMinor, l.currency ?? baseCurrencyOf(ctx), l.expenseDate, l.lineId ?? '') as { one: number } | undefined;
+    if (dup !== undefined) w.push('duplicate_amount');
+  }
+  // sp-emp-ended: a line after the person's exit warns.
+  const emp = ctx.store.db.prepare('SELECT ends_on FROM employee WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, claim.employee_id) as { ends_on: string | null } | undefined;
+  if (emp?.ends_on && l.expenseDate > emp.ends_on) w.push('after_exit');
+  if (cat.lohnausweisClass === 'salary') w.push('salary_not_expense');
+  return w;
+}
+
+function daysBetween(a: string, b: string): number {
+  return Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400000);
+}
+
+/** sp-rule-merchant (`spesen.merchant_memory`, default off): the merchant's last category and code, proposed. */
+function suggestion(ctx: WorkspaceContext, line: ClaimLineInput): { suggestion?: { category: string; taxCode: string | null } } {
+  if (getSetting<string>(ctx, 'spesen.merchant_memory') !== 'on' || (line.merchant ?? '').trim() === '') return {};
+  const row = ctx.store.db
+    .prepare('SELECT category, tax_code FROM expense_line WHERE workspace_id = ? AND lower(merchant) = lower(?) ORDER BY updated_at DESC, id DESC LIMIT 1 OFFSET 1')
+    .get(ctx.workspaceId, (line.merchant as string).trim()) as { category: string; tax_code: string | null } | undefined;
+  return row === undefined ? {} : { suggestion: { category: row.category, taxCode: row.tax_code } };
 }
 
 /**
@@ -372,6 +603,16 @@ function linkLineReceipt(ctx: WorkspaceContext, fileId: string | undefined, clai
 
 // --- submit ---------------------------------------------------------------------------------------
 
+/** A line needs a receipt when its base amount is over the threshold, it is not a unit line (km, meal flat),
+ *  and neither a receipt nor an own note within its limit backs it. */
+export function receiptMissing(l: LineRow, thresholdMinor: number, ownNoteMaxMinor: number): boolean {
+  if (l.receipt_document_id !== null) return false;
+  if (l.quantity_milli !== null && l.quantity_milli !== undefined) return false;
+  if (Math.abs(l.amount_base_minor) <= thresholdMinor) return false;
+  const ownNote = typeof l.own_note === 'string' && l.own_note.trim() !== '';
+  return !(ownNote && Math.abs(l.amount_base_minor) <= ownNoteMaxMinor);
+}
+
 export interface ClaimSubmitInput {
   claimId: string;
   idempotencyKey: string;
@@ -388,25 +629,74 @@ export function submitClaim(ctx: WorkspaceContext, input: ClaimSubmitInput): Res
   if (replayed !== undefined) return replayed;
 
   const claim = readClaimRow(ctx, input.claimId);
-  if (claim === undefined) return err('not_found', { claimId: input.claimId });
+  if (claim === undefined || !mayWriteFor(ctx, claim.employee_id)) return err('not_found', { claimId: input.claimId });
   if (claim.status !== 'draft') return err('invalid_transition', { claimId: claim.id, status: claim.status });
 
   const lines = readLineRows(ctx, claim.id);
   if (lines.length === 0) return err('empty_claim', { claimId: claim.id });
 
-  const missing = lines.filter((l) => l.amount_base_minor > DEFAULT_RECEIPT_REQUIRED_OVER_MINOR && l.receipt_document_id === null).map((l) => l.id);
-  if (missing.length > 0) return err('receipt_required', { claimId: claim.id, lineIds: missing, thresholdMinor: DEFAULT_RECEIPT_REQUIRED_OVER_MINOR });
+  // sp-rule-receipt-amount and sp-rule-receipt-mode (D240): the threshold and what a missing receipt does are
+  // settings (defaults: over CHF 50, refuse, today's rule). An Eigenbeleg (own note) up to its own limit counts.
+  const threshold = getSetting<number>(ctx, 'spesen.receipt_required_over_minor');
+  const ownNoteMax = getSetting<number>(ctx, 'spesen.eigenbeleg_max_minor');
+  const missing = lines.filter((l) => receiptMissing(l, threshold, ownNoteMax)).map((l) => l.id);
+  const receiptMode = getSetting<string>(ctx, 'spesen.receipt_missing');
+  if (missing.length > 0 && receiptMode === 'refuse') return err('receipt_required', { claimId: claim.id, lineIds: missing, thresholdMinor: threshold });
 
-  const totalBase = lines.reduce((n, l) => n + l.amount_base_minor, 0);
+  const totalBase = payableTotal(lines);
+  if (totalBase < 0) return err('negative_claim', { claimId: claim.id, totalBaseMinor: totalBase, hint: 'a claim owes the person a positive amount' });
 
   return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'expense_claim_submit', () => {
     const now = ctx.clock.now();
+    // Critic 25.11 P2: the claimant's login is stamped here, and the first stamp sticks (a resubmit after a
+    // return keeps it), so four-eyes reads it whatever the roster link says at decision time.
+    const claimant = employeeRow(ctx, claim.employee_id)?.actor_ref ?? null;
     ctx.store.db
-      .prepare("UPDATE expense_claim SET status = 'submitted', total_base_minor = ?, submitted_at = ? WHERE workspace_id = ? AND id = ? AND status = 'draft'")
-      .run(totalBase, now, ctx.workspaceId, claim.id);
+      .prepare("UPDATE expense_claim SET status = 'submitted', total_base_minor = ?, submitted_at = ?, claimant_actor = COALESCE(claimant_actor, ?) WHERE workspace_id = ? AND id = ? AND status = 'draft'")
+      .run(totalBase, now, claimant, ctx.workspaceId, claim.id);
+    // sp-rep-number (D240, `spesen.number_mask` empty = none): the number is given once, at the first submit.
+    if ((claim.number ?? null) === null) {
+      const number = nextClaimNumber(ctx, now);
+      if (number !== null) ctx.store.db.prepare('UPDATE expense_claim SET number = ? WHERE workspace_id = ? AND id = ? AND number IS NULL').run(number, ctx.workspaceId, claim.id);
+    }
     ctx.audit.record({ entityKind: 'expense_claim', entityId: claim.id, action: 'submit', actor: ctx.actor, at: now });
-    return ok({ claimId: claim.id, claim: claimEcho(ctx, readClaimRow(ctx, claim.id) as ClaimRow) });
+    // sp-rep-notify (D240, `spesen.notify` on): the person's approver gets a Pendenz for the claim.
+    notify(ctx, claim, 'approver', `Spesen genehmigen: ${claim.title}`);
+    return ok({ claimId: claim.id, ...(missing.length > 0 ? { warnings: [{ code: 'receipt_missing', lineIds: missing }] } : {}), claim: claimEcho(ctx, readClaimRow(ctx, claim.id) as ClaimRow) });
   });
+}
+
+/**
+ * sp-rep-number (D240): the next number under `spesen.number_mask`, or null when the mask is empty. The mask
+ * knows {YYYY} (the submit year) and {N...} (the running number, zero-padded to the count of N), counted per
+ * year over the claims already numbered for that year.
+ */
+function nextClaimNumber(ctx: WorkspaceContext, now: string): string | null {
+  const mask = getSetting<string>(ctx, 'spesen.number_mask').trim();
+  if (mask === '') return null;
+  const year = now.slice(0, 4);
+  const pad = /\{(N+)\}/.exec(mask)?.[1]?.length ?? 3;
+  const prefix = mask.split(/\{N+\}/)[0]?.replace('{YYYY}', year) ?? '';
+  const taken = ctx.store.db
+    .prepare("SELECT COUNT(*) AS n FROM expense_claim WHERE workspace_id = ? AND number IS NOT NULL AND substr(submitted_at, 1, 4) = ? AND number LIKE ? ESCAPE '!'")
+    .get(ctx.workspaceId, year, `${prefix.replace(/[!%_]/g, '!$&')}%`) as { n: number };
+  const seq = String(taken.n + 1).padStart(pad, '0');
+  return mask.replace('{YYYY}', year).replace(/\{N+\}/, seq);
+}
+
+/**
+ * sp-rep-notify (D240, `spesen.notify` on): a Pendenz (E03 task) for the person's approver on submit, or for
+ * the claimant on return. It needs a login to land on: an approver or claimant with no user is skipped.
+ */
+function notify(ctx: WorkspaceContext, claim: ClaimRow, who: 'approver' | 'claimant', title: string): void {
+  if (getSetting<string>(ctx, 'spesen.notify') !== 'on') return;
+  const emp = employeeRow(ctx, claim.employee_id);
+  const actor = who === 'approver' ? (emp?.approver_actor ?? null) : (emp?.actor_ref ?? null);
+  if (actor === null || actor === ctx.actor) return;
+  const user = ctx.store.db.prepare('SELECT id FROM user WHERE actor_id = ?').get(actor) as { id: string } | undefined;
+  if (user === undefined) return;
+  const made = createTask(ctx, { title, assigneeUserId: user.id, entityKind: 'expense_claim', entityId: claim.id });
+  if (!made.ok) throw new ClaimAbort(made);
 }
 
 // --- the shared posting-leg builder (approve preview + post read the SAME function) ---------------
@@ -417,18 +707,43 @@ interface PostingPlan {
   payableAccountId: string;
 }
 
+/** What the claim owes the PERSON: every line but the salary-class ones and those the company card paid. */
+export function payableTotal(lines: LineRow[]): number {
+  return lines.filter((l) => l.lohnausweis_class !== 'salary' && l.paid_by !== 'company').reduce((n, l) => n + l.amount_base_minor, 0);
+}
+
 function buildPostingPlan(ctx: WorkspaceContext, lines: LineRow[]): PostingPlan | Result {
-  const payable = readAccountByNumber(ctx, EMPLOYEE_PAYABLE_ACCOUNT);
+  const payableNo = payableNumber(ctx);
+  const payable = readAccountByNumber(ctx, payableNo);
   if (payable === undefined || payable.archived === 1) {
-    return err('needs_account', { role: 'employee_payable', number: EMPLOYEE_PAYABLE_ACCOUNT, reason: payable === undefined ? 'missing' : 'archived' });
+    return err('needs_account', { role: 'employee_payable', number: payableNo, reason: payable === undefined ? 'missing' : 'archived' });
   }
   const legs: LineInput[] = [];
+  let card: AccountRow | undefined;
   for (const l of lines) {
     if (l.expense_account_id === null) return err('needs_account', { field: 'expenseAccountId', lineId: l.id, reason: 'missing' });
+    // sp-acct-commute (D240): a line in the `salary` class (the commute, ESTV Ziffer 2) is pay, not Spesen:
+    // it is not posted here and not reimbursed; approve lists it for the payroll (area 12).
+    if (l.lohnausweis_class === 'salary') continue;
+    // sp-card-paid-by: a company card line books on the card account, never against the person.
+    let counter = payable.id;
+    if (l.paid_by === 'company') {
+      const cardNo = getSetting<string>(ctx, 'spesen.card_account').trim();
+      if (cardNo === '') return err('needs_setting', { key: 'spesen.card_account', hint: 'name the company card account first' });
+      card = card ?? readAccountByNumber(ctx, cardNo);
+      if (card === undefined || card.archived === 1) return err('needs_account', { role: 'company_card', number: cardNo, reason: card === undefined ? 'missing' : 'archived' });
+      counter = card.id;
+    }
+    // sp-exp-negative: a refunded ticket or a private share reduces the cost and the debt, no VAT.
+    if (l.amount_base_minor < 0) {
+      const abs = -l.amount_base_minor;
+      legs.push({ account: counter, debit: abs }, { account: l.expense_account_id, credit: abs, ...(l.cost_center_id !== null ? { costCenter: l.cost_center_id } : {}) });
+      continue;
+    }
     let vatLines: LineInput[];
     try {
       vatLines = buildVatLines(ctx, {
-        counterAccount: payable.id,
+        counterAccount: counter,
         revenueOrExpenseAccount: l.expense_account_id,
         amountMinor: l.amount_base_minor,
         amountIsGross: true,
@@ -446,7 +761,7 @@ function buildPostingPlan(ctx: WorkspaceContext, lines: LineRow[]): PostingPlan 
     }
     legs.push(...vatLines);
   }
-  const totalBaseMinor = lines.reduce((n, l) => n + l.amount_base_minor, 0);
+  const totalBaseMinor = payableTotal(lines);
   return { lines: legs, totalBaseMinor, payableAccountId: payable.id };
 }
 
@@ -475,16 +790,101 @@ function verifyPosting(ctx: WorkspaceContext, entryId: string, expected: { date:
 export interface ClaimApproveInput {
   claimId: string;
   confirm?: boolean;
+  /**
+   * e21 (D240, sp-rep-four-eyes): the claimant has no linked login, so TILL cannot tell whether the approver
+   * is the claimant. The approver states they are not (`confirmNotClaimant: true`); a given reason is kept.
+   */
+  confirmNotClaimant?: boolean;
+  /** sp-rep-sole (D240): a person approves their OWN claim under `spesen.self_approval = allow_with_reason`. */
+  confirmSelfApproval?: boolean;
+  /** D204: optional; recorded on the claim and in the audit row when given. */
+  reason?: string;
   idempotencyKey: string;
 }
 
-/** Would approving this claim be a self-approval? True when the actor IS the claimant. */
-function isSelfApproval(ctx: WorkspaceContext, claim: ClaimRow, employee: EmployeeRow): boolean {
-  return (
+/**
+ * THE FOUR-EYES CHOKEPOINT (D240 sp-rep-four-eyes, a Fix row). Every approval, from the Studio, the agent,
+ * a rule firing (it runs as its author) or a bulk call, passes here BEFORE anything is written.
+ *
+ *  - `agent_cannot_approve`: a governed seat (the local agent, a served agent member, a plugin call) never
+ *    approves (e7, sp-perm-agent-draft). The agent drafts; a person approves. This also closes the agent path
+ *    of the self-approval: an agent acting for the claimant cannot approve on the claimant's behalf.
+ *  - `self_approval`: the approver created the claim, IS the employee's linked login, or IS the linked
+ *    contact. Under `spesen.self_approval = allow_with_reason` a PERSON may pass with `confirmSelfApproval`
+ *    when nobody else in the workspace holds `spesen.approve` (sp-rep-sole), never inside a rule firing.
+ *  - `claimant_unlinked`: the employee has no linked login, so a claim someone ELSE drafted could be the
+ *    approver's own (the defect: the old rule only compared the creator). The approver confirms they are not
+ *    the claimant (`confirmNotClaimant`), and the confirmation and any reason are kept (e21).
+ */
+export type FourEyesVerdict = { kind: 'pass'; reason: string | null; self: boolean } | { kind: 'refuse'; result: Result };
+
+export function fourEyes(ctx: WorkspaceContext, claim: ClaimRow, employee: EmployeeRow, input: { confirm?: boolean; confirmNotClaimant?: boolean; confirmSelfApproval?: boolean; reason?: string }): FourEyesVerdict {
+  const reason = typeof input.reason === 'string' && input.reason.trim() !== '' ? input.reason.trim() : null;
+  if (isGovernedSeat(ctx.store, ctx.actor)) {
+    return { kind: 'refuse', result: err('agent_cannot_approve', { claimId: claim.id, hint: 'the agent drafts and submits claims; a person approves them' }) };
+  }
+  // Critic 25.11 P2: the claimant's login is the one STAMPED at submit as well as the roster's live link,
+  // because hr.manage may move the link (an unlinked or relinked claimant must not approve their own claim).
+  const stamped = claim.claimant_actor ?? null;
+  const self =
     claim.created_by === ctx.actor ||
+    (stamped !== null && stamped === ctx.actor) ||
     (employee.actor_ref !== null && employee.actor_ref === ctx.actor) ||
-    (employee.contact_id !== null && employee.contact_id === ctx.actor)
-  );
+    (employee.contact_id !== null && employee.contact_id === ctx.actor);
+  if (self) {
+    const mode = getSetting<string>(ctx, 'spesen.self_approval');
+    if (mode !== 'allow_with_reason' || input.confirmSelfApproval !== true) {
+      return { kind: 'refuse', result: err('self_approval', { claimId: claim.id, ...(mode === 'allow_with_reason' ? { hint: 'confirm with confirmSelfApproval when nobody else can approve' } : {}) }) };
+    }
+    if (ruleFiringFor(ctx)) return { kind: 'refuse', result: err('self_approval', { claimId: claim.id, reason: 'rule_firing' }) };
+    if (anotherApprover(ctx)) return { kind: 'refuse', result: err('self_approval', { claimId: claim.id, reason: 'another_approver_exists' }) };
+    // Critic 25.11 P1: the override is audited with the person's OWN reason, never a stand-in text (the
+    // settleToOwnerAccount rule). The preview is shown without one; the confirm needs it.
+    if (input.confirm === true && reason === null) {
+      return { kind: 'refuse', result: err('needs_reason', { field: 'reason', claimId: claim.id, hint: 'say why you approve your own claim' }) };
+    }
+    return { kind: 'pass', reason, self: true };
+  }
+  // Unlinked: neither the roster nor the submit stamp names the claimant, so the approver states they are not.
+  const unlinked = employee.actor_ref === null && stamped === null;
+  if (unlinked && input.confirmNotClaimant !== true) {
+    return {
+      kind: 'refuse',
+      result: err('claimant_unlinked', {
+        claimId: claim.id,
+        employeeId: employee.id,
+        hint: 'the employee has no linked login, so TILL cannot tell whether you are the claimant: link the login, or confirm with confirmNotClaimant that you are not',
+      }),
+    };
+  }
+  return { kind: 'pass', reason: unlinked ? (reason ?? 'nicht die Person der Abrechnung') : reason, self: false };
+}
+
+/** Critic 25.11 P6: does approving this claim need the one-claim `confirmNotClaimant` statement? */
+export function claimNeedsNotClaimantConfirm(ctx: WorkspaceContext, claimId: string): boolean {
+  const claim = readClaimRow(ctx, claimId);
+  if (claim === undefined) return false;
+  const employee = employeeRow(ctx, claim.employee_id);
+  return employee !== undefined && employee.actor_ref === null && (claim.claimant_actor ?? null) === null;
+}
+
+/** Is an automation rule firing as this actor right now? A self-approval never rides a rule (sp-rep-sole). */
+function ruleFiringFor(ctx: WorkspaceContext): boolean {
+  const row = ctx.store.db
+    .prepare("SELECT 1 AS one FROM automation_run WHERE workspace_id = ? AND actor = ? AND status = 'running' LIMIT 1")
+    .get(ctx.workspaceId, ctx.actor) as { one: number } | undefined;
+  return row !== undefined;
+}
+
+/** Does another accepted PERSON of this workspace hold `spesen.approve`? (sp-rep-sole) */
+function anotherApprover(ctx: WorkspaceContext): boolean {
+  const rows = ctx.store.db
+    .prepare(
+      `SELECT u.actor_id AS actor FROM workspace_member m JOIN user u ON u.id = m.user_id
+        WHERE m.workspace_id = ? AND m.accepted_at IS NOT NULL AND u.actor_id IS NOT NULL AND u.actor_id <> ?`,
+    )
+    .all(ctx.workspaceId, ctx.actor) as { actor: string }[];
+  return rows.some((r) => !isGovernedSeat(ctx.store, r.actor) && capabilityFor(ctx.store, ctx.workspaceId, r.actor, 'spesen.approve'));
 }
 
 export function approveClaim(ctx: WorkspaceContext, input: ClaimApproveInput): Result {
@@ -506,8 +906,9 @@ export function approveClaim(ctx: WorkspaceContext, input: ClaimApproveInput): R
   if (employee === undefined) return err('not_found', { employeeId: claim.employee_id });
 
   // Four-eyes: refused BEFORE any write, and it binds an automation firing exactly as a human call,
-  // because the firing runs as its rule author (`ctx.actor`).
-  if (isSelfApproval(ctx, claim, employee)) return err('self_approval', { claimId: claim.id });
+  // because the firing runs as its rule author (`ctx.actor`), and the agent path (D240).
+  const eyes = fourEyes(ctx, claim, employee, input);
+  if (eyes.kind === 'refuse') return eyes.result;
 
   // The employee must have a vendor/both contact, because the reimbursement clears the employee-payable
   // account against that counterparty (A14). Refused here so a claim is never approved that cannot be paid.
@@ -518,8 +919,15 @@ export function approveClaim(ctx: WorkspaceContext, input: ClaimApproveInput): R
   if (lines.length === 0) return err('empty_claim', { claimId: claim.id });
   const plan = buildPostingPlan(ctx, lines);
   if ('ok' in plan) return plan;
+  if (plan.lines.length === 0) return err('nothing_to_post', { claimId: claim.id, hint: 'every line belongs to the payroll (salary class)' });
+  const forPayroll = lines.filter((l) => l.lohnausweis_class === 'salary').map((l) => ({ lineId: l.id, amountBaseMinor: l.amount_base_minor }));
 
-  const date = ctx.clock.now().slice(0, 10);
+  // sp-rep-posting-date (D240): `approval_day` (default, e3) or `last_expense_day` (a December claim
+  // approved in January books in December). The period lock below judges the date actually posted.
+  const today = ctx.clock.now().slice(0, 10);
+  const date = getSetting<string>(ctx, 'spesen.posting_date') === 'last_expense_day'
+    ? lines.reduce((d, l) => (l.expense_date > d ? l.expense_date : d), lines[0]?.expense_date ?? today)
+    : today;
 
   // §H-PERIOD: pre-checked BEFORE the tx, so a locked period is a structured refusal with the claim
   // untouched, never a raw DB throw and never a partial post.
@@ -530,7 +938,12 @@ export function approveClaim(ctx: WorkspaceContext, input: ClaimApproveInput): R
     claimId: claim.id,
     date,
     totalBaseMinor: plan.totalBaseMinor,
-    lines: plan.lines,
+    // The legs name their account number too, so a preview reads without a chart lookup (Studio, agent card).
+    lines: plan.lines.map((leg) => ({ ...leg, accountNumber: readAccountById(ctx, String(leg.account))?.number ?? null })),
+    payableAccountNumber: payableNumber(ctx),
+    payeeContactId: employee.contact_id,
+    warnings: claimWarnings(ctx, claim, lines),
+    forPayroll,
   };
   // P8 draft-gate: without an explicit confirm the preview is returned and NOTHING is written.
   if (input.confirm !== true) return ok({ preview, confirmed: false });
@@ -551,13 +964,14 @@ export function approveClaim(ctx: WorkspaceContext, input: ClaimApproveInput): R
       if (mismatch !== null) throw new ClaimAbort(err('posting_verification_failed', { claimId: claim.id, entryId, mismatch }));
 
       const now = ctx.clock.now();
+      // sp-use-snap-payee (D240, a Fix row): the payee is FIXED here; reimburse pays this contact.
       ctx.store.db
-        .prepare("UPDATE expense_claim SET status = 'approved', posted_entry_id = ?, approved_at = ? WHERE workspace_id = ? AND id = ? AND status = 'submitted'")
-        .run(entryId, now, ctx.workspaceId, claim.id);
+        .prepare("UPDATE expense_claim SET status = 'approved', posted_entry_id = ?, approved_at = ?, approved_by = ?, approval_reason = ?, payee_contact_id = ? WHERE workspace_id = ? AND id = ? AND status = 'submitted'")
+        .run(entryId, now, ctx.actor, eyes.reason, employee.contact_id, ctx.workspaceId, claim.id);
       // N02 US-N02.4 (D63): the claim is posted evidence from this write on, so every Beleg already
       // linked to it gets its OR 958f floor in this same transaction (`src/core/files/postedFloor.ts`).
       deriveStatutoryOnPost(ctx, 'expense_claim', claim.id);
-      ctx.audit.record({ entityKind: 'expense_claim', entityId: claim.id, action: 'approve', actor: ctx.actor, at: now });
+      ctx.audit.record({ entityKind: 'expense_claim', entityId: claim.id, action: eyes.self ? 'approve_own' : 'approve', actor: ctx.actor, at: now });
       return ok({ claimId: claim.id, postedEntryId: entryId, confirmed: true, claim: claimEcho(ctx, readClaimRow(ctx, claim.id) as ClaimRow) });
     }),
   );
@@ -607,12 +1021,88 @@ export function rejectClaim(ctx: WorkspaceContext, input: ClaimRejectInput): Res
   // reversing entry plus a fresh claim, never by a destructive status flip: refused here.
   if (claim.status !== 'submitted') return err('invalid_transition', { claimId: claim.id, status: claim.status });
 
-  return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'expense_claim_reject', () => {
+  return runGuarded(() => ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'expense_claim_reject', () => {
     const now = ctx.clock.now();
     ctx.store.db
-      .prepare("UPDATE expense_claim SET status = 'rejected', reject_reason = ? WHERE workspace_id = ? AND id = ? AND status = 'submitted'")
-      .run(rejectReason, ctx.workspaceId, claim.id);
+      .prepare("UPDATE expense_claim SET status = 'rejected', reject_reason = ?, rejected_at = ? WHERE workspace_id = ? AND id = ? AND status = 'submitted'")
+      .run(rejectReason, now, ctx.workspaceId, claim.id);
     ctx.audit.record({ entityKind: 'expense_claim', entityId: claim.id, action: 'reject', actor: ctx.actor, at: now });
+    // sp-rep-reject-copy (D240, `spesen.reject_copy` off): the lines go into a new draft for the person.
+    let copyClaimId: string | null = null;
+    if (getSetting<string>(ctx, 'spesen.reject_copy') === 'on') {
+      const copy = duplicateClaim(ctx, { claimId: claim.id, idempotencyKey: `reject-copy-${ctx.ids.next('erc')}` });
+      if (!copy.ok) throw new ClaimAbort(copy);
+      copyClaimId = (copy as unknown as { claimId: string }).claimId;
+    }
+    return ok({ claimId: claim.id, ...(copyClaimId !== null ? { copyClaimId } : {}), claim: claimEcho(ctx, readClaimRow(ctx, claim.id) as ClaimRow) });
+  }));
+}
+
+// --- cancel a draft, return a submitted claim (D240 sp-rep-cancel, sp-rep-return) -------------------
+
+export interface ClaimCancelInput {
+  claimId: string;
+  reason?: string;
+  idempotencyKey: string;
+}
+
+/**
+ * sp-rep-cancel (D240, a Fix row): a draft nobody needs is cancelled, a status flip that keeps the record
+ * (§H-AUDIT, nothing is deleted). Only a draft: a submitted claim is rejected or returned, a posted one
+ * reversed. The submitter cancels their own; `hr.manage` or `spesen.approve` any.
+ */
+export function cancelClaim(ctx: WorkspaceContext, input: ClaimCancelInput): Result {
+  const capable = ctx.capabilities.assert('spesen.submit');
+  if (!capable.ok) return capable;
+  const guard = requireString(input.claimId, 'claimId') ?? requireString(input.idempotencyKey, 'idempotencyKey');
+  if (guard) return guard;
+  const scopedKey = JSON.stringify(['expense_claim_cancel', input.claimId, input.idempotencyKey]);
+  const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, scopedKey, 'expense_claim_cancel');
+  if (replayed !== undefined) return replayed;
+  const claim = readClaimRow(ctx, input.claimId);
+  if (claim === undefined || !mayWriteFor(ctx, claim.employee_id)) return err('not_found', { claimId: input.claimId });
+  if (claim.status === 'cancelled') return ok({ claimId: claim.id, claim: claimEcho(ctx, claim) });
+  if (claim.status !== 'draft' || !canTransition('draft', 'cancelled')) return err('invalid_transition', { claimId: claim.id, status: claim.status });
+  const reason = typeof input.reason === 'string' && input.reason.trim() !== '' ? input.reason.trim() : null;
+  return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'expense_claim_cancel', () => {
+    const now = ctx.clock.now();
+    ctx.store.db
+      .prepare("UPDATE expense_claim SET status = 'cancelled', cancelled_at = ?, reject_reason = COALESCE(?, reject_reason) WHERE workspace_id = ? AND id = ? AND status = 'draft'")
+      .run(now, reason, ctx.workspaceId, claim.id);
+    ctx.audit.record({ entityKind: 'expense_claim', entityId: claim.id, action: 'cancel', actor: ctx.actor, at: now });
+    return ok({ claimId: claim.id, claim: claimEcho(ctx, readClaimRow(ctx, claim.id) as ClaimRow) });
+  });
+}
+
+export interface ClaimReturnInput {
+  claimId: string;
+  reason?: string;
+  idempotencyKey: string;
+}
+
+/**
+ * sp-rep-return (D240 e10): a submitted claim with a mistake goes back to draft with a reason, so the
+ * claimant fixes and resubmits it; reject stays final. Nothing posted exists yet, so nothing is reversed.
+ */
+export function returnClaim(ctx: WorkspaceContext, input: ClaimReturnInput): Result {
+  const capable = ctx.capabilities.assert('spesen.approve');
+  if (!capable.ok) return capable;
+  const guard = requireString(input.claimId, 'claimId') ?? requireString(input.idempotencyKey, 'idempotencyKey');
+  if (guard) return guard;
+  const scopedKey = JSON.stringify(['expense_claim_return', input.claimId, input.idempotencyKey]);
+  const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, scopedKey, 'expense_claim_return');
+  if (replayed !== undefined) return replayed;
+  const claim = readClaimRow(ctx, input.claimId);
+  if (claim === undefined) return err('not_found', { claimId: input.claimId });
+  if (claim.status !== 'submitted' || !canTransition('submitted', 'draft')) return err('invalid_transition', { claimId: claim.id, status: claim.status });
+  const reason = typeof input.reason === 'string' && input.reason.trim() !== '' ? input.reason.trim() : null;
+  return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'expense_claim_return', () => {
+    const now = ctx.clock.now();
+    ctx.store.db
+      .prepare("UPDATE expense_claim SET status = 'draft', total_base_minor = NULL, submitted_at = NULL, return_reason = ?, returned_at = ? WHERE workspace_id = ? AND id = ? AND status = 'submitted'")
+      .run(reason, now, ctx.workspaceId, claim.id);
+    ctx.audit.record({ entityKind: 'expense_claim', entityId: claim.id, action: 'return', actor: ctx.actor, at: now });
+    notify(ctx, claim, 'claimant', `Spesen korrigieren: ${claim.title}`);
     return ok({ claimId: claim.id, claim: claimEcho(ctx, readClaimRow(ctx, claim.id) as ClaimRow) });
   });
 }
@@ -657,6 +1147,21 @@ export interface ClaimReimburseInput {
   claimId: string;
   bankAccountId?: string;
   confirm?: boolean;
+  /** e12 (D240): the employee's contact changed after approval; a person confirms paying the new one. */
+  confirmPayeeChange?: boolean;
+  /**
+   * sp-pay-owner-account (D240 e19): `bank` pays the person out; `owner_account` credits the owner's
+   * current account (`spesen.owner_account`) instead, a person only, with a reason. Absent: the setting
+   * `spesen.payout_mode` decides (default `bank`).
+   */
+  payoutMode?: 'bank' | 'owner_account';
+  reason?: string;
+  /**
+   * The Payroll critic (25.11): the day the reimbursement is booked (ISO `YYYY-MM-DD`), e.g. the salary run's
+   * pay day. The payment (or the owner-account credit) is dated on it and the period check judges it. Absent:
+   * today (unchanged). A bank line's own booking date (`fromBank.date`) still wins.
+   */
+  paymentDate?: string;
   idempotencyKey: string;
 }
 
@@ -674,7 +1179,7 @@ export interface ClaimReimburseFromBank {
 export function reimburseClaim(ctx: WorkspaceContext, input: ClaimReimburseInput, fromBank?: ClaimReimburseFromBank): Result {
   const capable = ctx.capabilities.assert('spesen.approve');
   if (!capable.ok) return capable;
-  const guard = requireString(input.claimId, 'claimId') ?? requireString(input.idempotencyKey, 'idempotencyKey');
+  const guard = requireString(input.claimId, 'claimId') ?? requireString(input.idempotencyKey, 'idempotencyKey') ?? optionalDate(input.paymentDate, 'paymentDate');
   if (guard) return guard;
 
   const scopedKey = JSON.stringify(['expense_claim_reimburse', input.claimId, input.idempotencyKey]);
@@ -685,7 +1190,7 @@ export function reimburseClaim(ctx: WorkspaceContext, input: ClaimReimburseInput
   if (claim === undefined) return err('not_found', { claimId: input.claimId });
   // Idempotent on the claim: a reimbursed claim replays its stored payment, never pays twice.
   if (claim.status === 'reimbursed') {
-    return ok({ claimId: claim.id, paymentId: claim.payment_id, transmitted: false, reason: 'cloud_tier', alreadyReimbursed: true });
+    return ok({ claimId: claim.id, paymentId: claim.payment_id, settlementEntryId: claim.settlement_entry_id ?? null, transmitted: false, reason: 'cloud_tier', alreadyReimbursed: true });
   }
   if (claim.status !== 'approved' || !canTransition('approved', 'reimbursed')) {
     return err('invalid_transition', { claimId: claim.id, status: claim.status });
@@ -704,8 +1209,21 @@ export function reimburseClaim(ctx: WorkspaceContext, input: ClaimReimburseInput
   }
   const employee = employeeRow(ctx, claim.employee_id);
   if (employee === undefined) return err('not_found', { employeeId: claim.employee_id });
+  const mode = input.payoutMode ?? getSetting<string>(ctx, 'spesen.payout_mode');
+  if (mode !== 'bank' && mode !== 'owner_account') return err('invalid_input', { field: 'payoutMode', value: mode });
+  if (mode === 'owner_account') return settleToOwnerAccount(ctx, claim, input, scopedKey);
   const contactErr = requireEmployeeContact(ctx, employee);
   if (contactErr) return contactErr;
+  // sp-use-snap-payee (D240, a Fix row, e12): the payee is the contact fixed at approval. A claim approved
+  // before the snapshot existed reads its current contact (the only fact it has). A changed contact is paid
+  // only when a PERSON confirms it; a rule or the agent never moves a payee.
+  const payee = claim.payee_contact_id ?? employee.contact_id;
+  if (payee !== employee.contact_id) {
+    if (input.confirmPayeeChange !== true || isGovernedSeat(ctx.store, ctx.actor)) {
+      return err('payee_changed', { claimId: claim.id, approvedPayeeContactId: payee, currentContactId: employee.contact_id, hint: 'the person\'s contact changed after approval: a person confirms paying the new contact (confirmPayeeChange)' });
+    }
+  }
+  const payeeContactId = employee.contact_id as string;
 
   if (typeof input.bankAccountId !== 'string' || input.bankAccountId.length === 0) {
     return err('needs_bank_account', { field: 'bankAccountId' });
@@ -719,16 +1237,18 @@ export function reimburseClaim(ctx: WorkspaceContext, input: ClaimReimburseInput
   // 2000 Kreditoren (D95). Resolved BEFORE the tx so a missing/archived account is a structured
   // refusal with nothing written, and passed to A14 as its payable-account override so approve and
   // reimburse settle the SAME account and the employee obligation nets to zero on 2260, never on 2000.
-  const employeePayable = readAccountByNumber(ctx, EMPLOYEE_PAYABLE_ACCOUNT);
+  const payableNo = payableNumber(ctx);
+  const employeePayable = readAccountByNumber(ctx, payableNo);
   if (employeePayable === undefined || employeePayable.archived === 1) {
-    return err('needs_account', { role: 'employee_payable', number: EMPLOYEE_PAYABLE_ACCOUNT, reason: employeePayable === undefined ? 'missing' : 'archived' });
+    return err('needs_account', { role: 'employee_payable', number: payableNo, reason: employeePayable === undefined ? 'missing' : 'archived' });
   }
 
   const totalBase = claim.total_base_minor ?? 0;
-  if (!isPositiveMinor(totalBase)) return err('invalid_input', { field: 'total_base_minor', reason: 'nothing to reimburse' });
+  // sp-card-guard: a claim the company card paid in full owes the person nothing, so it is never paid out.
+  if (!isPositiveMinor(totalBase)) return err('nothing_to_reimburse', { claimId: claim.id, totalBaseMinor: totalBase, hint: 'every line was paid by the company or belongs to the payroll' });
 
   // D178 E3: a bank line pays on its own booking date; the public verb pays today.
-  const date = fromBank?.date ?? ctx.clock.now().slice(0, 10);
+  const date = fromBank?.date ?? input.paymentDate ?? ctx.clock.now().slice(0, 10);
   const periodOpen = ctx.periods.assertOpen(date);
   if (!periodOpen.ok) return periodOpen;
 
@@ -738,26 +1258,45 @@ export function reimburseClaim(ctx: WorkspaceContext, input: ClaimReimburseInput
     kind: 'pain001_reimbursement',
     claimId: claim.id,
     employeeId: employee.id,
-    creditorContactId: employee.contact_id,
+    creditorContactId: payeeContactId,
     amountMinor: totalBase,
-    currency: claim.currency,
+    // sp-pay-currency (D240, a Fix row): the amount is a BASE amount, so it is labelled with the base.
+    currency: baseCurrencyOf(ctx),
   };
+
+  // sp-pay-advance (D240, off): an open advance is offset first; the person is paid only the rest.
+  const offsetPlan = plannedOffset(ctx, employee.id, totalBase);
+  const payMinor = totalBase - offsetPlan;
+  artifact.amountMinor = payMinor;
 
   // P8 draft-gate: without confirm, return the payment plan + artifact plan and STOP.
   if (input.confirm !== true) {
-    return ok({ preview: { claimId: claim.id, date, amountMinor: totalBase, bankAccountId: input.bankAccountId }, artifact, transmitted: false, reason: 'cloud_tier', confirmed: false });
+    return ok({ preview: { claimId: claim.id, date, amountMinor: payMinor, totalBaseMinor: totalBase, advanceOffsetMinor: offsetPlan, bankAccountId: input.bankAccountId }, artifact, transmitted: false, reason: 'cloud_tier', confirmed: false });
   }
 
   return runGuarded(() =>
     ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'expense_claim_reimburse', () => {
+      const offset = offsetAdvances(ctx, claim.id, employee.id, totalBase);
+      const amountMinor = totalBase - offset;
+      if (offset !== offsetPlan) throw new ClaimAbort(err('invalid_transition', { claimId: claim.id, reason: 'advance_moved' }));
+      if (amountMinor === 0) {
+        // The advance covered the whole claim: nothing leaves the bank, the claim closes on the offset.
+        const at = ctx.clock.now();
+        const closed = ctx.store.db
+          .prepare("UPDATE expense_claim SET status = 'reimbursed', advance_offset_minor = ?, payout_mode = 'bank', reimbursed_at = ? WHERE workspace_id = ? AND id = ? AND status = 'approved'")
+          .run(offset, at, ctx.workspaceId, claim.id);
+        if (closed.changes !== 1) throw new ClaimAbort(err('invalid_transition', { claimId: claim.id, reason: 'claim_moved' }));
+        ctx.audit.record({ entityKind: 'expense_claim', entityId: claim.id, action: 'reimburse_by_advance', actor: ctx.actor, at });
+        return ok({ claimId: claim.id, paymentId: null, advanceOffsetMinor: offset, artifact: null, transmitted: false, reason: 'cloud_tier', confirmed: true, claim: claimEcho(ctx, readClaimRow(ctx, claim.id) as ClaimRow) });
+      }
       const paymentKey = `expense-claim-reimburse-${claim.id}-${ctx.ids.next('erk')}`;
       const paid = recordPayment(ctx, {
         direction: 'outgoing',
         date,
-        amountMinor: totalBase,
+        amountMinor,
         bankAccountId: input.bankAccountId as string,
         counterpartyKind: 'supplier',
-        counterpartyId: employee.contact_id as string,
+        counterpartyId: payeeContactId,
         payableAccountId: employeePayable.id,
         ...(fromBank !== undefined ? { source: fromBank.source } : {}),
         intent: PAYMENT_INTENTS.record,
@@ -767,10 +1306,61 @@ export function reimburseClaim(ctx: WorkspaceContext, input: ClaimReimburseInput
       const paymentId = (paid as unknown as { paymentId?: string }).paymentId ?? null;
       const now = ctx.clock.now();
       ctx.store.db
-        .prepare("UPDATE expense_claim SET status = 'reimbursed', payment_id = ?, reimbursed_at = ? WHERE workspace_id = ? AND id = ? AND status = 'approved'")
-        .run(paymentId, now, ctx.workspaceId, claim.id);
-      ctx.audit.record({ entityKind: 'expense_claim', entityId: claim.id, action: 'reimburse', actor: ctx.actor, at: now });
-      return ok({ claimId: claim.id, paymentId, artifact, transmitted: false, reason: 'cloud_tier', confirmed: true, claim: claimEcho(ctx, readClaimRow(ctx, claim.id) as ClaimRow) });
+        .prepare("UPDATE expense_claim SET status = 'reimbursed', payment_id = ?, advance_offset_minor = ?, reimbursed_at = ? WHERE workspace_id = ? AND id = ? AND status = 'approved'")
+        .run(paymentId, offset > 0 ? offset : null, now, ctx.workspaceId, claim.id);
+      ctx.audit.record({ entityKind: 'expense_claim', entityId: claim.id, action: payee !== payeeContactId ? 'reimburse_new_payee' : 'reimburse', actor: ctx.actor, at: now });
+      return ok({ claimId: claim.id, paymentId, ...(offset > 0 ? { advanceOffsetMinor: offset } : {}), artifact, transmitted: false, reason: 'cloud_tier', confirmed: true, claim: claimEcho(ctx, readClaimRow(ctx, claim.id) as ClaimRow) });
+    }),
+  );
+}
+
+/**
+ * sp-pay-owner-account (D240 e19, n20): the owner's own claim is not paid out but CREDITED to their current
+ * account: one A02 posting Dr 2260 (the payable approve credited) / Cr `spesen.owner_account`, source
+ * `expense_claim`, named on the claim as `settlement_entry_id` (so the raw `reverse_entry` refuses it and
+ * `expense_claim_reverse` takes both postings back). A PERSON only, never the agent or a rule firing, and
+ * always with a reason, kept on the claim and in the audit row. No bank account, no pain.001, no payee.
+ */
+function settleToOwnerAccount(ctx: WorkspaceContext, claim: ClaimRow, input: ClaimReimburseInput, scopedKey: string): Result {
+  if (isGovernedSeat(ctx.store, ctx.actor) || ruleFiringFor(ctx)) {
+    return err('owner_account_person_only', { claimId: claim.id, hint: 'a person credits the owner current account; the agent and rules pay out by bank' });
+  }
+  const reason = typeof input.reason === 'string' && input.reason.trim() !== '' ? input.reason.trim() : null;
+  if (reason === null) return err('needs_reason', { field: 'reason', claimId: claim.id, hint: 'say why this claim is credited to the owner current account' });
+  const ownerNo = getSetting<string>(ctx, 'spesen.owner_account').trim();
+  if (ownerNo === '') return err('needs_setting', { key: 'spesen.owner_account', hint: 'name the owner current account first' });
+  const owner = readAccountByNumber(ctx, ownerNo);
+  if (owner === undefined || owner.archived === 1) return err('needs_account', { role: 'owner_account', number: ownerNo, reason: owner === undefined ? 'missing' : 'archived' });
+  const payableNo = payableNumber(ctx);
+  const payable = readAccountByNumber(ctx, payableNo);
+  if (payable === undefined || payable.archived === 1) return err('needs_account', { role: 'employee_payable', number: payableNo, reason: payable === undefined ? 'missing' : 'archived' });
+  if (owner.id === payable.id) return err('invalid_input', { field: 'spesen.owner_account', reason: 'same_as_payable' });
+  const totalBase = claim.total_base_minor ?? 0;
+  if (!isPositiveMinor(totalBase)) return err('nothing_to_reimburse', { claimId: claim.id, totalBaseMinor: totalBase });
+  const date = input.paymentDate ?? ctx.clock.now().slice(0, 10);
+  const periodOpen = ctx.periods.assertOpen(date);
+  if (!periodOpen.ok) return periodOpen;
+  const legs: LineInput[] = [{ account: payable.id, debit: totalBase }, { account: owner.id, credit: totalBase }];
+  if (input.confirm !== true) {
+    return ok({ preview: { claimId: claim.id, date, amountMinor: totalBase, payoutMode: 'owner_account', ownerAccountNumber: ownerNo, lines: legs }, transmitted: false, confirmed: false });
+  }
+  return runGuarded(() =>
+    ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'expense_claim_reimburse', () => {
+      const posted = postEntry(ctx, {
+        date,
+        source: EXPENSE_CLAIM_SOURCE,
+        description: `Spesen ${claim.title}: Kontokorrent`,
+        idempotencyKey: `expense-claim-owner-${claim.id}-${ctx.ids.next('eos')}`,
+        lines: legs,
+      });
+      if (!posted.ok) throw new ClaimAbort(posted);
+      const now = ctx.clock.now();
+      const moved = ctx.store.db
+        .prepare("UPDATE expense_claim SET status = 'reimbursed', settlement_entry_id = ?, payout_mode = 'owner_account', payout_reason = ?, reimbursed_at = ? WHERE workspace_id = ? AND id = ? AND status = 'approved'")
+        .run(posted.entryId, reason, now, ctx.workspaceId, claim.id);
+      if (moved.changes !== 1) throw new ClaimAbort(err('invalid_transition', { claimId: claim.id, reason: 'claim_moved' }));
+      ctx.audit.record({ entityKind: 'expense_claim', entityId: claim.id, action: 'reimburse_owner_account', actor: ctx.actor, at: now });
+      return ok({ claimId: claim.id, settlementEntryId: posted.entryId, payoutMode: 'owner_account', transmitted: false, confirmed: true, claim: claimEcho(ctx, readClaimRow(ctx, claim.id) as ClaimRow) });
     }),
   );
 }
@@ -826,14 +1416,18 @@ export function reverseClaim(ctx: WorkspaceContext, input: ClaimReverseInput): R
   if (claim.status === 'reversed') {
     return err('already_reversed', { claimId: claim.id, reversalEntryId: claim.reversal_entry_id });
   }
-  if (claim.status === 'reimbursed') {
+  const settled = claim.status === 'reimbursed' && (claim.settlement_entry_id ?? null) !== null ? (claim.settlement_entry_id as string) : null;
+  // sp-pay-advance: a claim an advance covered in full left no payment to reverse; it walks back like the
+  // owner-account one, and its offsets are released so the advance is open again.
+  const byAdvance = claim.status === 'reimbursed' && claim.payment_id === null && settled === null && claimHasLiveOffsets(ctx, claim.id);
+  if (claim.status === 'reimbursed' && settled === null && !byAdvance) {
     return err('claim_reimbursed', {
       claimId: claim.id,
       paymentId: claim.payment_id,
       hint: 'the employee was already paid: reverse the reimbursement payment first (reverse_payment), then reverse the claim',
     });
   }
-  if (claim.status !== 'approved' || claim.posted_entry_id === null || !canTransition('approved', 'reversed')) {
+  if ((claim.status !== 'approved' && settled === null && !byAdvance) || claim.posted_entry_id === null || !canTransition('approved', 'reversed')) {
     return err('invalid_transition', { claimId: claim.id, status: claim.status });
   }
   const postedEntryId = claim.posted_entry_id;
@@ -845,6 +1439,26 @@ export function reverseClaim(ctx: WorkspaceContext, input: ClaimReverseInput): R
 
   return runGuarded(() =>
     ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'expense_claim_reverse', () => {
+      // sp-pay-owner-account (D240): a claim credited to the owner current account takes its settlement back
+      // first (Dr owner account / Cr 2260), then the approve posting, so 2260 and the current account both
+      // return to where they stood. One mirror per posting, keyed on the claim.
+      let settlementReversalId: string | null = null;
+      if (byAdvance) {
+        releaseAdvanceOffsets(ctx, claim.id);
+        ctx.store.db.prepare("UPDATE expense_claim SET status = 'approved' WHERE workspace_id = ? AND id = ? AND status = 'reimbursed'").run(ctx.workspaceId, claim.id);
+      }
+      if (settled !== null) {
+        const back = reverseOwnedEntry(
+          ctx,
+          { entryId: settled, date, description: `Storno Spesen ${claim.title}: Kontokorrent`, idempotencyKey: JSON.stringify(['expense_claim_settlement_reversal', claim.id]) },
+          EXPENSE_CLAIM_REVERSAL_OWNER,
+        );
+        if (!back.ok) throw new ClaimAbort(back);
+        settlementReversalId = back.reversalId;
+        // The one walk-back the terminal trigger permits (reimbursed -> approved, as reverse_payment does),
+        // then the approve posting is mirrored below and the claim closes as reversed in this same tx.
+        ctx.store.db.prepare("UPDATE expense_claim SET status = 'approved' WHERE workspace_id = ? AND id = ? AND status = 'reimbursed'").run(ctx.workspaceId, claim.id);
+      }
       const chain = postingChain(ctx, postedEntryId);
       const adopted = chain.links % 2 === 1;
       const reversed = adopted ? ok({ reversalId: chain.last }) : reverseOwnedEntry(
@@ -869,6 +1483,7 @@ export function reverseClaim(ctx: WorkspaceContext, input: ClaimReverseInput): R
         claimId: claim.id,
         reversalEntryId: reversed.reversalId,
         postedEntryId,
+        ...(settlementReversalId !== null ? { settlementReversalEntryId: settlementReversalId } : {}),
         adopted,
         reason,
         claim: claimEcho(ctx, readClaimRow(ctx, claim.id) as ClaimRow),
@@ -882,6 +1497,11 @@ export function reverseClaim(ctx: WorkspaceContext, input: ClaimReverseInput): R
 export interface ClaimListInput {
   status?: string;
   employeeId?: string;
+  /** sp-list-filters (D240): the month (YYYY-MM), a project on any line, and a total range in base minor. */
+  period?: string;
+  projectId?: string;
+  minTotalMinor?: number;
+  maxTotalMinor?: number;
   savedViewId?: string;
 }
 
@@ -897,18 +1517,9 @@ export function listClaims(ctx: WorkspaceContext, input: ClaimListInput): Result
   if (!viewed.ok) return viewed;
   const merged = viewed.filter as { status?: string; employeeId?: string };
 
-  const full = holds(ctx, 'hr.manage');
-  const approver = holds(ctx, 'spesen.approve');
-  let scopedEmployee: string | null | undefined;
-  const wide = full || approver;
-  if (wide) {
-    scopedEmployee = merged.employeeId ?? undefined;
-  } else {
-    const own = ownEmployeeId(ctx);
-    if (own === null) return ok({ claims: [], selfScoped: true });
-    if (merged.employeeId !== undefined && merged.employeeId !== own) return ok({ claims: [], selfScoped: true });
-    scopedEmployee = own;
-  }
+  const scope = claimScope(ctx, merged.employeeId);
+  if (scope === null) return ok({ claims: [], selfScoped: true });
+  const { wide, scopedEmployee } = scope;
 
   const clauses: string[] = ['workspace_id = ?'];
   const params: unknown[] = [ctx.workspaceId];
@@ -920,10 +1531,60 @@ export function listClaims(ctx: WorkspaceContext, input: ClaimListInput): Result
     clauses.push('status = ?');
     params.push(merged.status);
   }
+  if (typeof input.period === 'string' && input.period !== '') {
+    clauses.push("(period = ? OR (period IS NULL AND EXISTS (SELECT 1 FROM expense_line l WHERE l.workspace_id = expense_claim.workspace_id AND l.claim_id = expense_claim.id AND substr(l.expense_date, 1, 7) = ?)))");
+    params.push(input.period, input.period);
+  }
+  if (typeof input.projectId === 'string' && input.projectId !== '') {
+    clauses.push('EXISTS (SELECT 1 FROM expense_line l WHERE l.workspace_id = expense_claim.workspace_id AND l.claim_id = expense_claim.id AND l.project_id = ?)');
+    params.push(input.projectId);
+  }
+  const totalSql = 'COALESCE(total_base_minor, (SELECT COALESCE(SUM(l.amount_base_minor), 0) FROM expense_line l WHERE l.workspace_id = expense_claim.workspace_id AND l.claim_id = expense_claim.id))';
+  if (Number.isSafeInteger(input.minTotalMinor)) {
+    clauses.push(`${totalSql} >= ?`);
+    params.push(input.minTotalMinor);
+  }
+  if (Number.isSafeInteger(input.maxTotalMinor)) {
+    clauses.push(`${totalSql} <= ?`);
+    params.push(input.maxTotalMinor);
+  }
   const rows = ctx.store.db
     .prepare(`SELECT * FROM expense_claim WHERE ${clauses.join(' AND ')} ORDER BY created_at DESC, id`)
     .all(...params) as ClaimRow[];
   return ok({ claims: rows.map((r) => claimEcho(ctx, r)), selfScoped: !wide });
+}
+
+/**
+ * The self-scope `listClaims` and `countClaims` share (spec §3): `hr.manage` or `spesen.approve` reads
+ * every employee's claims (narrowed to `employeeId` when named), anyone else only their own. Null means
+ * the caller may see no claim at all (no own employee row, or a colleague named).
+ */
+function claimScope(ctx: WorkspaceContext, employeeId: string | undefined): { wide: boolean; scopedEmployee: string | undefined } | null {
+  const wide = holds(ctx, 'hr.manage') || holds(ctx, 'spesen.approve');
+  if (wide) return { wide, scopedEmployee: employeeId ?? undefined };
+  const own = ownEmployeeId(ctx);
+  if (own === null) return null;
+  if (employeeId !== undefined && employeeId !== own) return null;
+  return { wide, scopedEmployee: own };
+}
+
+/**
+ * D211: how many claims `listClaims({ status })` lists for THIS caller, summed over `statuses`, as one
+ * COUNT under the same self-scope and tenant fence (the area figure "open" is `submitted` + `approved`:
+ * waiting for a decision or for the money). A caller who may see no claim counts zero, as the list.
+ */
+export function countClaims(ctx: WorkspaceContext, statuses: readonly string[]): number {
+  if (statuses.length === 0) return 0;
+  const scope = claimScope(ctx, undefined);
+  if (scope === null) return 0;
+  const clauses = ['workspace_id = ?', `status IN (${statuses.map(() => '?').join(', ')})`];
+  const params: unknown[] = [ctx.workspaceId, ...statuses];
+  if (scope.scopedEmployee !== undefined) {
+    clauses.push('employee_id = ?');
+    params.push(scope.scopedEmployee);
+  }
+  const row = ctx.store.db.prepare(`SELECT COUNT(*) AS n FROM expense_claim WHERE ${clauses.join(' AND ')}`).get(...params) as { n: number };
+  return row.n;
 }
 
 export interface ClaimGetInput {
@@ -941,5 +1602,187 @@ export function getClaim(ctx: WorkspaceContext, input: ClaimGetInput): Result {
     const own = ownEmployeeId(ctx);
     if (own === null || claim.employee_id !== own) return err('not_found', { claimId: input.claimId });
   }
-  return ok({ claim: claimEcho(ctx, claim) });
+  return ok({ claim: claimEcho(ctx, claim), history: claimHistory(ctx, claim), warnings: claimWarnings(ctx, claim, readLineRows(ctx, claim.id)) });
+}
+
+/** The reason a step carried, from the claim's own columns (the audit row keeps who and when). */
+function stepReason(claim: ClaimRow, action: string): string | null {
+  if (action === 'reject') return claim.reject_reason;
+  if (action === 'return') return claim.return_reason ?? null;
+  if (action === 'approve' || action === 'approve_own') return claim.approval_reason ?? null;
+  if (action === 'reimburse_owner_account') return claim.payout_reason ?? null;
+  return null;
+}
+
+/**
+ * sp-rep-history (D240): who created, submitted, approved, rejected, returned, paid or reversed the claim, and
+ * when, read from the hash-chained audit log (§H-AUDIT). A step repeated (a return and a second submit) shows
+ * each time; a reason shows on the latest step of its kind, the one the claim's column holds.
+ */
+export function claimHistory(ctx: WorkspaceContext, claim: ClaimRow): { action: string; actor: string | null; at: string; reason: string | null }[] {
+  const rows = ctx.store.db
+    .prepare("SELECT action, actor, at FROM audit_log WHERE workspace_id = ? AND entity_kind = 'expense_claim' AND entity_id = ? ORDER BY at, rowid")
+    .all(ctx.workspaceId, claim.id) as { action: string; actor: string | null; at: string }[];
+  const lastIndex = new Map<string, number>();
+  rows.forEach((r, i) => lastIndex.set(r.action, i));
+  return rows.map((r, i) => ({ action: r.action, actor: r.actor, at: r.at, reason: lastIndex.get(r.action) === i ? stepReason(claim, r.action) : null }));
+}
+
+// --- warnings (D240 sp-rule-warn: every rule warns on the claim and at approval, none refuses by itself) -
+
+/** The warnings a claim's lines carry, read again at approval so the approver sees them. */
+export function claimWarnings(ctx: WorkspaceContext, claim: ClaimRow, lines: LineRow[]): { lineId: string; code: string }[] {
+  const out: { lineId: string; code: string }[] = [];
+  for (const l of lines) for (const code of parseWarnings(l.warnings_json ?? null)) out.push({ lineId: l.id, code });
+  void claim;
+  void ctx;
+  return out;
+}
+
+// --- line delete, split, claim duplicate (D240 sp-exp-line-delete, sp-exp-split, sp-exp-duplicate) -----
+
+export interface LineDeleteInput {
+  claimId: string;
+  lineId: string;
+  idempotencyKey: string;
+}
+
+/** sp-exp-line-delete: a line of a DRAFT is removed (the storage trigger refuses it once the claim left draft). */
+export function deleteLine(ctx: WorkspaceContext, input: LineDeleteInput): Result {
+  const capable = ctx.capabilities.assert('spesen.submit');
+  if (!capable.ok) return capable;
+  const guard = requireString(input.claimId, 'claimId') ?? requireString(input.lineId, 'lineId') ?? requireString(input.idempotencyKey, 'idempotencyKey');
+  if (guard) return guard;
+  const scopedKey = JSON.stringify(['expense_line_delete', input.claimId, input.lineId, input.idempotencyKey]);
+  const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, scopedKey, 'expense_line_delete');
+  if (replayed !== undefined) return replayed;
+  const claim = readClaimRow(ctx, input.claimId);
+  if (claim === undefined || !mayWriteFor(ctx, claim.employee_id)) return err('not_found', { claimId: input.claimId });
+  if (claim.status !== 'draft') return err('invalid_transition', { claimId: claim.id, status: claim.status, reason: 'lines are editable only in draft' });
+  const line = ctx.store.db.prepare('SELECT id, receipt_document_id FROM expense_line WHERE workspace_id = ? AND id = ? AND claim_id = ?').get(ctx.workspaceId, input.lineId, claim.id) as { id: string; receipt_document_id: string | null } | undefined;
+  if (line === undefined) return err('not_found', { lineId: input.lineId });
+  return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'expense_line_delete', () => {
+    const now = ctx.clock.now();
+    ctx.store.db.prepare('DELETE FROM expense_line WHERE workspace_id = ? AND id = ?').run(ctx.workspaceId, line.id);
+    ctx.audit.record({ entityKind: 'expense_claim', entityId: claim.id, action: 'line_delete', actor: ctx.actor, at: now });
+    return ok({ claimId: claim.id, lineId: line.id, claim: claimEcho(ctx, readClaimRow(ctx, claim.id) as ClaimRow) });
+  });
+}
+
+export interface LineSplitInput {
+  claimId: string;
+  lineId: string;
+  /** The part that moves to the new line, in the line's own currency units (minor). */
+  splitAmountMinor: number;
+  category?: string;
+  taxCode?: string | null;
+  idempotencyKey: string;
+}
+
+/**
+ * sp-exp-split: a line becomes two (a hotel bill with breakfast, a private share). The first keeps the rest,
+ * the second takes `splitAmountMinor` and its own category or code; each is re-resolved through
+ * `upsertLine`, so the VAT and the FX trio are computed once per line again. Draft only.
+ */
+export function splitLine(ctx: WorkspaceContext, input: LineSplitInput): Result {
+  const capable = ctx.capabilities.assert('spesen.submit');
+  if (!capable.ok) return capable;
+  const guard = requireString(input.claimId, 'claimId') ?? requireString(input.lineId, 'lineId') ?? requireString(input.idempotencyKey, 'idempotencyKey');
+  if (guard) return guard;
+  const claim = readClaimRow(ctx, input.claimId);
+  if (claim === undefined || !mayWriteFor(ctx, claim.employee_id)) return err('not_found', { claimId: input.claimId });
+  if (claim.status !== 'draft') return err('invalid_transition', { claimId: claim.id, status: claim.status });
+  const l = (ctx.store.db.prepare('SELECT * FROM expense_line WHERE workspace_id = ? AND id = ? AND claim_id = ?').get(ctx.workspaceId, input.lineId, claim.id)) as LineRow | undefined;
+  if (l === undefined) return err('not_found', { lineId: input.lineId });
+  if (l.quantity_milli !== null && l.quantity_milli !== undefined) return err('invalid_input', { field: 'lineId', reason: 'a km or meal line is changed by its quantity, not split' });
+  if (!isPositiveMinor(input.splitAmountMinor) || input.splitAmountMinor >= l.amount_minor) return err('invalid_input', { field: 'splitAmountMinor', maxMinor: l.amount_minor - 1 });
+  const scopedKey = JSON.stringify(['expense_line_split', input.claimId, input.lineId, input.idempotencyKey]);
+  const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, scopedKey, 'expense_line_split');
+  if (replayed !== undefined) return replayed;
+  const base: ClaimLineInput = {
+    expenseDate: l.expense_date,
+    category: l.category,
+    amountMinor: l.amount_minor,
+    currency: l.currency,
+    ...(l.fx_rate !== null ? { fxRate: l.fx_rate } : {}),
+    ...(l.description !== null ? { description: l.description } : {}),
+    ...(l.cost_center_id !== null ? { costCenterId: l.cost_center_id } : {}),
+    ...(l.project_id !== null ? { projectId: l.project_id } : {}),
+    ...(l.merchant ? { merchant: l.merchant } : {}),
+    ...(l.own_note ? { ownNote: l.own_note } : {}),
+  };
+  return runGuarded(() =>
+    ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'expense_line_split', () => {
+      const keep = upsertLine(ctx, {
+        claimId: claim.id,
+        line: { ...base, lineId: l.id, amountMinor: l.amount_minor - input.splitAmountMinor, taxCode: l.tax_code, ...(l.receipt_document_id !== null ? { receiptDocumentId: l.receipt_document_id } : {}) },
+        idempotencyKey: `split-keep-${ctx.ids.next('esk')}`,
+      });
+      if (!keep.ok) throw new ClaimAbort(keep);
+      const moved = upsertLine(ctx, {
+        claimId: claim.id,
+        line: { ...base, amountMinor: input.splitAmountMinor, category: input.category ?? l.category, taxCode: input.taxCode !== undefined ? input.taxCode : l.tax_code, ...(l.receipt_document_id !== null ? { receiptDocumentId: l.receipt_document_id } : {}) },
+        idempotencyKey: `split-new-${ctx.ids.next('esn')}`,
+      });
+      if (!moved.ok) throw new ClaimAbort(moved);
+      return ok({ claimId: claim.id, lineIds: [l.id, (moved as unknown as { lineId: string }).lineId], claim: claimEcho(ctx, readClaimRow(ctx, claim.id) as ClaimRow) });
+    }),
+  );
+}
+
+export interface ClaimDuplicateInput {
+  claimId: string;
+  /** Only these lines (default: all). */
+  lineIds?: string[];
+  title?: string;
+  idempotencyKey: string;
+}
+
+/**
+ * sp-exp-duplicate and sp-rep-reject-copy: a claim (any status) or some of its lines copied into a NEW draft
+ * for the same person. Receipts do not travel (a Beleg books once, N02); every line is re-resolved.
+ */
+export function duplicateClaim(ctx: WorkspaceContext, input: ClaimDuplicateInput): Result {
+  const capable = ctx.capabilities.assert('spesen.submit');
+  if (!capable.ok) return capable;
+  const guard = requireString(input.claimId, 'claimId') ?? requireString(input.idempotencyKey, 'idempotencyKey');
+  if (guard) return guard;
+  const claim = readClaimRow(ctx, input.claimId);
+  if (claim === undefined || !mayWriteFor(ctx, claim.employee_id)) return err('not_found', { claimId: input.claimId });
+  const scopedKey = JSON.stringify(['expense_claim_duplicate', input.claimId, input.idempotencyKey]);
+  const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, scopedKey, 'expense_claim_duplicate');
+  if (replayed !== undefined) return replayed;
+  const lines = readLineRows(ctx, claim.id).filter((l) => input.lineIds === undefined || input.lineIds.includes(l.id));
+  return runGuarded(() =>
+    ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'expense_claim_duplicate', () => {
+      const created = createClaim(ctx, { employeeId: claim.employee_id, title: input.title ?? claim.title, ...(claim.period ? { period: claim.period } : {}), idempotencyKey: `dup-claim-${ctx.ids.next('edc')}` });
+      if (!created.ok) throw new ClaimAbort(created);
+      const newId = (created as unknown as { claimId: string }).claimId;
+      lines.forEach((l) => {
+        const r = upsertLine(ctx, {
+          claimId: newId,
+          line: {
+            expenseDate: l.expense_date,
+            category: l.category,
+            amountMinor: l.amount_minor,
+            currency: l.currency,
+            taxCode: l.tax_code,
+            ...(l.fx_rate !== null && l.currency !== baseCurrencyOf(ctx) ? { fxRate: l.fx_rate } : {}),
+            ...(l.description !== null ? { description: l.description } : {}),
+            ...(l.cost_center_id !== null ? { costCenterId: l.cost_center_id } : {}),
+            ...(l.project_id !== null ? { projectId: l.project_id } : {}),
+            ...(l.merchant ? { merchant: l.merchant } : {}),
+            // Critic 25.11 P5: a price the person overrode is copied with its reason; any other unit line takes
+            // today's category rate, so a duplicate never carries an old rate without a reason.
+            ...(l.quantity_milli !== null && l.quantity_milli !== undefined
+              ? { quantity: l.quantity_milli / 1000, ...(l.unit_price_reason ? { unitPriceMinor: l.unit_price_minor as number, unitPriceReason: l.unit_price_reason } : {}) }
+              : {}),
+          },
+          idempotencyKey: `dup-line-${ctx.ids.next('edl')}`,
+        });
+        if (!r.ok) throw new ClaimAbort(r);
+      });
+      return ok({ claimId: newId, fromClaimId: claim.id, claim: claimEcho(ctx, readClaimRow(ctx, newId) as ClaimRow) });
+    }),
+  );
 }

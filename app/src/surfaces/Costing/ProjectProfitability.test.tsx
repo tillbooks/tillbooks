@@ -177,9 +177,11 @@ describe('ProjectProfitability: honesty and interaction', () => {
     renderPanel({ ...happyCanned(), costing_drilldown: drill });
 
     await waitFor(() => expect(screen.getByText('01.07.2026')).toBeInTheDocument());
-    expect(screen.getByText('90 Min.')).toBeInTheDocument();
+    expect(screen.getByText('1:30')).toBeInTheDocument();
 
-    await user.click(screen.getByRole('radio', { name: 'Ertrag' }));
+    // N2: the source is the shared Select now, five segments never fit the Projekterfolg track.
+    await user.click(screen.getByRole('combobox', { name: 'Komponente' }));
+    await user.click(screen.getByRole('option', { name: 'Ertrag' }));
     await waitFor(() => expect(screen.getByText('RE-2026-0001')).toBeInTheDocument());
     expect(drill.mock.calls.some(([input]) => input.component === 'revenue')).toBe(true);
   });

@@ -118,3 +118,27 @@
   line-height: var(--t-lh-md);
   font-weight: 400;
 }
+
+/* D235 W5 (C03 US-C03.9, fc-board): the forecast as month columns of deal cards. */
+.forecast-board {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(10rem, 1fr);
+  gap: var(--t-space-3);
+  overflow-x: auto;
+}
+.forecast-board-col ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--t-space-2);
+}
+.forecast-board-card {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--t-space-2);
+  padding: var(--t-space-2);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-sm);
+}

@@ -412,7 +412,7 @@ test('B5.2 on the inbox: a credit short of invoice plus Mahngebühr names exactl
 function run(t, seed, amounts) {
   const bills = amounts.map((a, i) => postedBill(t, { grossMinor: a, seed: `${seed}-${i}`, vendorName: `Lieferant ${seed} ${i}` }));
   for (const [i, b] of bills.entries()) must(setCreditorBankProfile(t.ctx, { vendorId: b.vendorId, iban: SAVINGS_IBAN, idempotencyKey: `${seed}-cbp-${i}` }));
-  const batch = must(createPaymentBatch(t.ctx, { bankAccountId: t.bankAccountId, itemIds: bills.map((b) => b.vendorBillId), executionDate: '2026-07-22', idempotencyKey: `${seed}-batch` }));
+  const batch = must(createPaymentBatch(t.ctx, { bankAccountId: t.bankAccountId, itemIds: bills.map((b) => b.vendorBillId), executionDate: '2027-01-11', idempotencyKey: `${seed}-batch` }));
   must(generatePain001(t.ctx, { batchId: batch.batchId, idempotencyKey: `${seed}-gen` }));
   return { batchId: batch.batchId, bills };
 }
@@ -821,7 +821,10 @@ test('C12: a pseudonymized copy masks the counterparty a line names and redacts 
     assert.notEqual(d.counterparty_name, 'Gartenbau Seewis GmbH');
     assert.notEqual(d.counterparty_iban, TELCO_IBAN);
     assert.match(d.remittance_text, /^\[redigiert /);
-    assert.equal(d.end_to_end_id, 'E2E-SAN-1', 'an identifier, TILL\'s own match key, stays');
+    // D253 rebuild (D259): an end-to-end id is the payer's text unless it is an engine id, so it is replaced, one
+    // token per value (value keying), and a payment run's item still matches its line on the copy.
+    assert.notEqual(d.end_to_end_id, 'E2E-SAN-1', 'the payer-written end-to-end id is replaced');
+    assert.match(d.end_to_end_id, /^ext_[0-9a-f-]{36}$/, 'by an id-shaped token');
     const reason = copy.prepare('SELECT supersede_reason FROM bank_line_decision WHERE bank_txn_id = ? AND superseded_at IS NOT NULL').get(lines.X).supersede_reason;
     assert.match(reason, /^\[redigiert /);
   } finally {

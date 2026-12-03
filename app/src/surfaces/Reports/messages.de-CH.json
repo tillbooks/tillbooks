@@ -90,10 +90,12 @@
       "asset_acquisition": "Anlagenzugang",
       "asset_depreciation": "Abschreibung",
       "asset_disposal": "Anlagenabgang",
+      "asset_private_share": "Privatanteil",
       "inventory_valuation": "Bestandesbewertung",
       "accrual": "Abgrenzung",
       "provision": "Rückstellung",
-      "vat_settlement": "MWST-Saldierung"
+      "vat_settlement": "MWST-Saldierung",
+      "pos": "Verkauf am Tresen"
     },
     "export": {
       "pdf": "Als PDF exportieren",

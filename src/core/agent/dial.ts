@@ -47,6 +47,10 @@ export const DIAL_CAPABILITIES: readonly string[] = [
   // that fit no other family: `post` is the family of the verbs that mint an entry, which none of these
   // do. An ordinary ask.
   'stock',
+  // catalog (D00 S6, D228): the item master's money columns and the price scope, written by a fixed verb list
+  // (create_item, update_item, items_upsert, items_import_commit, items_bulk_update, price_lists_set_price,
+  // item_set_tracking_mode, and price_lists_upsert when it re-scopes a list). An ordinary ask.
+  'catalog',
 ];
 const DIAL_CAPABILITY_SET = new Set(DIAL_CAPABILITIES);
 

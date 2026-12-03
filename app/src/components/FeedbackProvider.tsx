@@ -24,7 +24,7 @@ import {
 
 import type { DiagnosticEntry } from '../../../src/core/support/redact.js';
 import type { FeedbackKind } from '../../../src/core/support/report.js';
-import { FeedbackDialog, type OpenMailto } from './FeedbackDialog';
+import { FeedbackDialog, type OpenExternal, type OpenMailto } from './FeedbackDialog';
 
 export type { FeedbackKind };
 
@@ -72,12 +72,15 @@ export function FeedbackProvider({
   children,
   previewDebounceMs,
   openMailto,
+  openExternal,
 }: {
   children: ReactNode;
   /** Debounce before the `preview_feedback` round trip. Tests pass 0. */
   previewDebounceMs?: number;
   /** Seam for handing the `mailto:` URI to the OS. Tests pass a spy. */
   openMailto?: OpenMailto;
+  /** Seam for opening the prefilled GitHub issue in a new tab (D217). Tests pass a spy. */
+  openExternal?: OpenExternal;
 }) {
   const [request, setRequest] = useState<FeedbackRequest | null>(null);
   const opener = useRef<HTMLElement | null>(null);
@@ -104,6 +107,7 @@ export function FeedbackProvider({
           opener={opener.current}
           previewDebounceMs={previewDebounceMs}
           openMailto={openMailto}
+          openExternal={openExternal}
         />
       )}
     </FeedbackContext.Provider>

@@ -43,6 +43,10 @@ export const DIAL_CAPABILITY_FOR_ACTION: Readonly<Record<string, string>> = {
   vat_mark_filed: 'vat-file',
   // customize: the structural write an agent most commonly wants.
   define_field: 'customize',
+  // G23 (D230): a form layout is workspace configuration, governed like a field definition. config_apply is
+  // human-only (the engine refuses every governed seat), so it is not dial-governed.
+  forms_set: 'customize',
+  forms_reset: 'customize',
   // plugin-install: third-party code into the workspace. Strong-default ask (D103).
   install_plugin: 'plugin-install',
   // D160.5: the two other writes that START third-party code. `enable_plugin` re-registers a disabled
@@ -61,16 +65,26 @@ export const DIAL_CAPABILITY_FOR_ACTION: Readonly<Record<string, string>> = {
   // to an open item. Each one settles or transmits, and none can be recalled once it has run.
   mark_batch_paid: 'pay',
   payment_batch_transmit: 'pay',
+  // Q02 (D242): the net-pay run and the salary advance hand out a payment file and book the payment; the
+  // payout profile decides where a person's pay goes. The agent drafts, a person approves.
+  payroll_net_pay: 'pay',
+  payroll_advance_post: 'pay',
+  payroll_payout_profile_set: 'pay',
   apply_qr_match: 'pay',
   override_qr_match: 'pay',
   confirm_match: 'pay',
   expense_claim_reimburse: 'pay',
+  // D240: an advance moves money out to a person, the reimbursement's sibling.
+  expense_advance_pay: 'pay',
   // post: the rest of the ledger surface, every verb that mints a journal entry (an original posting
   // or a reversing one). A reversal is a posting: it mints an entry and cannot itself be un-posted.
   create_entry_for_txn: 'post',
   wage_journal_post: 'post',
   // D171: the wage journal's undo mints the mirror, a posting like every sibling reverse.
   wage_journal_reverse: 'post',
+  // Q01 (D242): a payroll settlement mints one entry, like the wage journal.
+  payroll_settlement_post: 'post',
+  payroll_accrual_post: 'post',
   post_vendor_bill: 'post',
   post_fx_revaluation: 'post',
   // A38: the five entry-minting writes (an accrual posts a pair, a Storno posts the mirror pair, a
@@ -86,6 +100,8 @@ export const DIAL_CAPABILITY_FOR_ACTION: Readonly<Record<string, string>> = {
   vat_settlement_post: 'post',
   vat_settlement_reverse: 'post',
   expense_claim_approve: 'post',
+  // D240: the bulk approve posts once per claim through the single approve.
+  expense_claim_approve_many: 'post',
   // D168: the approve's undo mints the mirror, a posting like every sibling reverse above.
   expense_claim_reverse: 'post',
   asset_acquire: 'post',
@@ -167,9 +183,18 @@ export const DIAL_CAPABILITY_FOR_ACTION: Readonly<Record<string, string>> = {
   set_settlement_table_mapping: 'post',
   // D198: the pull posts exactly as the import does.
   pull_settlement: 'post',
+  // D216 W3: a 0.00 payout's members booked with their payout post exactly as the import does.
+  book_settlement_payout: 'post',
+  // D243 R03 / R05: the Tagesumsatz and a voucher sale each post one entry (ka-mcp-photo-z: the agent's Z report
+  // takings arrive as a Vorschlag a person approves).
+  post_cash_takings: 'post',
+  sell_voucher: 'post',
   // A42: an answer decides what the import and the pull post, so it is dialled like them (an agent's call
   // drafts a Vorschlag; a person decides it).
   set_settlement_event_ignored: 'post',
+  // D213 R9: the test-track and handled-outside answer is a person's act that an agent may now PROPOSE: its call
+  // drafts under `post` (default ask) and a person's approval runs it (the verb refuses a governed seat that runs it).
+  resolve_settlement_event: 'post',
 
   // The governance check of 28.09.2026 (one appended block). A static reference graph over `src/`
   // (`test/agent/dial-covers-entry-minting.test.mjs`) found these write verbs reaching `postEntry`
@@ -178,11 +203,46 @@ export const DIAL_CAPABILITY_FOR_ACTION: Readonly<Record<string, string>> = {
   // post: A17's other two entry-minting verbs. `void_vendor_bill` reverses a posted bill's purchase
   // entry (a reversal is a posting); `record_expense` is the one-step twin of `post_vendor_bill`.
   void_vendor_bill: 'post',
+  // D237: a migrated write-off books an entry (post); a reference decides what a run sends and the hold
+  // whether it pays (pay).
+  write_off_migrated_vendor_bill: 'post',
+  // D237: the two corrections of a posted bill each book an entry.
+  reclassify_vendor_bill: 'post',
+  correct_vendor_bill_vat: 'post',
+  approve_vendor_bill: 'post',
+  // D237 (kr-rec-series): the generator may post (bills.recurring_mode = post), so it is governed like a post.
+  run_due_bill_series: 'post',
+  resolve_bill_series_missed: 'post',
+  // A49: posting, refunding and voiding a credit each book an entry; a set-off decides what is paid.
+  post_vendor_credit: 'post',
+  refund_vendor_credit: 'post',
+  void_vendor_credit: 'post',
+  apply_vendor_credit: 'pay',
+  release_payment_batch: 'pay',
+  import_pain002: 'pay',
+  // D237 (kr-ven-iban-approve): an agent may PROPOSE the confirmation; the person who approves runs it as their own.
+  confirm_creditor_iban: 'pay',
+  create_supplier_prepayment: 'post',
+  apply_supplier_prepayment: 'pay',
+  release_bill_retention: 'post',
+  refund_supplier_prepayment: 'post',
+  void_supplier_prepayment: 'post',
+  update_vendor_bill_reference: 'pay',
+  set_vendor_bill_hold: 'pay',
   record_expense: 'post',
   // post: the opening seeds that book into the live journal (owner decision, 28.09.2026: govern them).
   // `set_opening_balances` joined them under D158 (below).
   set_bank_opening_balance: 'post',
   asset_opening_balance: 'post',
+  // D241 an-io-import: one opening per imported asset, the asset_opening_balance family.
+  asset_import: 'post',
+  // D241: the posting corrections ride `post`, like asset_acquire.
+  asset_capitalise_from_bill: 'post',
+  asset_extra_depreciation: 'post',
+  asset_split: 'post',
+  asset_private_share_post: 'post',
+  asset_private_share_reverse: 'post',
+  asset_method_change: 'post',
   inventory_valuation_opening: 'post',
   import_opening_balances: 'post',
   // go-live: the migration steps commit migrated data into the live books and reverse it again, the
@@ -221,12 +281,16 @@ export const DIAL_CAPABILITY_FOR_ACTION: Readonly<Record<string, string>> = {
   delete_cost_center: 'erase', // hard delete of an unreferenced cost centre
   delete_draft: 'erase', // hard delete of an unposted journal draft
   delete_item: 'erase', // hard delete of an unreferenced item
+  deals_delete: 'erase', // D235 W5 (US-C01.11): hard delete of a deal nothing points to, under deals.allow_delete
+  deals_merge: 'erase', // D235 W5 (US-C01.19): moves activities, tasks and the quote link and archives the second deal; no unmerge
   item_categories_delete: 'erase', // hard delete of an empty category
   price_lists_delete: 'erase', // the list and every dated price row it holds
   price_lists_unset_price: 'erase', // one dated price row, or all of them for the item
   sign_requests_delete_draft: 'erase', // hard delete of an unsent signature request
   time_delete: 'erase', // hard delete of an open or submitted ArG working-time row
   project_delete: 'erase', // hard delete of a draft project and its phases
+  project_phase_delete: 'erase', // D239: hard delete of a phase nothing points at
+  po_delete: 'erase', // D236 ek-list-delete: hard delete of an unreferenced draft order and its lines (purchasing.allow_delete_draft)
   discard_testmandant: 'erase', // hard delete of the trial workspace and every row under it
   discard_orphan_testmandant: 'erase', // the same, for a trial workspace no plan links any more
   discard_demo_workspace: 'erase', // hard delete of a demo workspace and every row under it
@@ -280,6 +344,12 @@ export const DIAL_CAPABILITY_FOR_ACTION: Readonly<Record<string, string>> = {
   // close-period: locks the period's approved time as the ArG working-time record. No verb unlocks it,
   // and locked time is never billable (B02 and B04 bill only `approved` time).
   time_lock: 'close-period',
+  // close-period (D239 pj-appr-reopen): lifting an approval or a lock of the ArG working-time record is the
+  // close family's act in reverse, the time twin of reopening a period; a stored rule never runs it either.
+  time_reopen: 'close-period',
+  // close-period (D239 pj-perm-reopen): reopening a closed project is the project twin of reopening a period,
+  // with a reason and its own right; a stored rule never runs it.
+  project_reopen: 'close-period',
   // close-period: the two stocktake commits seal the count at its freeze date and mint every difference
   // as a stock movement. D01's committed session is the OR 958c Bestandesnachweis; J04's is only when it
   // is a FULL stocktake (a cycle count returns `bestandesnachweis: null`). A sealed session never reopens;
@@ -289,9 +359,20 @@ export const DIAL_CAPABILITY_FOR_ACTION: Readonly<Record<string, string>> = {
   // is the close family's act, the same tier as `time_lock`.
   stock_stocktake_commit: 'close-period',
   inventory_stocktake_commit: 'close-period',
-  // issue: the delivery note leaves stock and the order counts the goods as delivered. `issued` is
-  // terminal, no verb lowers `delivered_qty`, and an order with an issued note can no longer be cancelled.
+  // issue: the delivery note leaves stock and the order counts the goods as delivered. An order with an issued
+  // note can no longer be cancelled; only `delivery_note_reverse` (D235 W1) lowers `delivered_qty` again.
   delivery_note_issue: 'issue',
+  // issue (D235 W1, US-D03.27): the reversal puts the goods back in stock and lowers the delivered quantity; the
+  // note stays as a reversed Beleg, and there is no way back (a new note ships again).
+  delivery_note_reverse: 'issue',
+  // send (D235 W2, US-D03.30): the Auftragsbestätigung leaves the building by mail, the invoice send's posture.
+  sales_order_send: 'send',
+  // issue (D235 W4, US-D03.35): a hold stops the order's delivery and invoicing until released, so it can stop an
+  // invoice (a money key's verb); the release lets it bill again. Both post nothing and carry an audited reason.
+  sales_order_hold: 'issue',
+  sales_order_release: 'issue',
+  // send (D235 W4, US-D03.29): the delivery notice leaves by mail with the filed Lieferschein, the invoice send's posture.
+  delivery_note_notify: 'send',
   // close-period: surfaced by the widened sweep. Abandoning a checklist run retires that period's
   // checklist for good: the run is unique per template and period, so `checklist_start` hands back the
   // abandoned run and never a fresh one, and the period's close or MWST checklist stops asking.
@@ -356,6 +437,9 @@ export const DIAL_CAPABILITY_FOR_ACTION: Readonly<Record<string, string>> = {
   create_payment_batch: 'pay',
   generate_pain001: 'pay',
   discard_payment_batch: 'pay',
+  // D237: a supplier's payment options and taking a bill out of a run are payment preparation.
+  set_creditor_payment_options: 'pay',
+  remove_payment_batch_item: 'pay',
   liquidity_plan_draft_batches: 'pay',
   match_three_way_create: 'pay',
   match_three_way_override: 'pay',
@@ -379,9 +463,16 @@ export const DIAL_CAPABILITY_FOR_ACTION: Readonly<Record<string, string>> = {
   portal_quote_accept: 'issue',
   resume_recurring_schedule: 'issue',
   end_recurring_schedule: 'issue',
+  // D234 W2 (US-A12.19): a skipped period is never billed, so the agent drafts it for the owner.
+  skip_recurring_period: 'issue',
+  // D234 W3 (US-A12.16): a copy mints a generator, a delete removes a never-run one; the agent drafts both.
+  duplicate_recurring_schedule: 'issue',
+  delete_recurring_schedule: 'issue',
   // send: the purchase-order documents a supplier receives, and the notices a person receives.
   po_send: 'send',
   po_amendment_apply: 'send',
+  // D236 ek-send-mail: the filed order, amendment or Storno mailed to the supplier, the invoice send's posture.
+  po_mail: 'send',
   requisition_convert_to_po: 'send',
   notifications_deliver: 'send',
   notifications_run_digest: 'send',
@@ -419,6 +510,10 @@ export const DIAL_CAPABILITY_FOR_ACTION: Readonly<Record<string, string>> = {
   inventory_adjust: 'stock',
   inventory_adjust_batch: 'stock',
   inventory_adjust_reverse: 'stock',
+  // D236 Einkauf (A55 supplier returns): sending goods back and reversing that move stock and the order quantity,
+  // minting no journal entry, the goods-receipt pair one family over.
+  supplier_return_send: 'stock',
+  supplier_return_reverse: 'stock',
   // customize (N00): the house notes every agent reads in `workspace_brief`. The settings writes' floor
   // family: an agent's note waits for the owner as a Vorschlag at the default level.
   hausbuch_note_set: 'customize',
@@ -427,6 +522,43 @@ export const DIAL_CAPABILITY_FOR_ACTION: Readonly<Record<string, string>> = {
   // under `post` like the booking itself (and mode `post` is a person's act: refused human_only before any
   // draft). The grant is human-only and the stops (revoke, clear) and "Gesehen" are exempt by their tags.
   set_vorlage_schedule: 'post',
+  // catalog (D00 S6 narrowed): the item master and the list prices an invoice line is filled from. By name, every
+  // call (a rename too): master data is cheap to approve. items_bulk_update and price_lists_upsert are input-keyed
+  // below (a dry run writes nothing; a list rename re-scopes nothing).
+  create_item: 'catalog',
+  update_item: 'catalog',
+  items_upsert: 'catalog',
+  items_import_commit: 'catalog',
+  price_lists_set_price: 'catalog',
+  item_set_tracking_mode: 'catalog',
+  // D243 R01: a cash entry is a posting (one A02 entry on the Kasse), governed like post_entry; the import posts
+  // one per row. The Gründe are workspace configuration, governed like the house notes.
+  book_cash_entry: 'post',
+  import_cash_book: 'post',
+  set_cash_reason: 'customize',
+  archive_cash_reason: 'customize',
+  // D243 R02 (ka-mcp-count-human, k14, n33): counting and closing the Kasse are a person's act. Governed under
+  // `post` (a count books its difference, a close seals a day against posting), so an agent's call becomes a
+  // Vorschlag: the draft count a person approves. Run by the governed seat itself it is refused `human_only` by the
+  // engine unless the owner set `cash.agent_counts` = granted (a human-only setting).
+  record_cash_count: 'post',
+  confirm_cash_count: 'post',
+  reverse_cash_count: 'post',
+  close_cash_day: 'post',
+  reopen_cash_day: 'post',
+  // D243 R04: the counter sale. The sale, the return and the void book money under `post` (an agent's sale is a
+  // Vorschlag at the default level, the dial a person sets); the receipt e-mail goes to a customer under `send`.
+  pos_sale_post: 'post',
+  pos_refund_post: 'post',
+  pos_sale_void: 'post',
+  pos_receipt_email: 'send',
+  // D243 R06: the Kassen are money accounts and a transfer mints an entry, so an agent's call waits for a
+  // person with the posting right at the post tier.
+  create_cash_register: 'post',
+  update_cash_register: 'post',
+  archive_cash_register: 'post',
+  unarchive_cash_register: 'post',
+  transfer_cash: 'post',
 };
 
 /**
@@ -443,6 +575,16 @@ export const INSTANCE_WIDE_DIAL_ACTIONS: ReadonlySet<string> = new Set(['env_res
  * deletes, discards, purges, resets, merges or revokes, to be listed here, and drops a stale entry.
  */
 export const NOT_DIAL_GOVERNED: Readonly<Record<string, string>> = {
+  project_import_commit:
+    'D239 pj-io-import-projects: creates DRAFT projects and service items through the same project_create and create_item an agent may call ungoverned; it seals nothing despite its name, posts nothing, and every draft it made is taken back by project_delete',
+  time_import_commit:
+    'D239 pj-io-import-time: writes OPEN time entries through the same guarded insert as time_log (which no dial governs either); it seals nothing despite its name, posts nothing, and every entry it made is taken back by time_delete while open',
+  expense_line_delete:
+    'D240 (sp-exp-line-delete): removes a line from a DRAFT claim only (a submitted or posted claim keeps its lines, a trigger enforces it); nothing was posted, paid or sent, and expense_line_upsert writes the line again',
+  sales_order_close_remainder:
+    'D235 W1 (US-D03.20): strikes the open remainder of an order with a required, recorded reason; it posts nothing, moves no stock and mints no document, and sales_order_update raises the quantity again under edit_after_confirm = remainder (D03 §11 names it for the owner\'s A24 dial, an open question for the W1 critic)',
+  config_apply:
+    'human-only (G23, D230): the engine refuses every governed seat and the system actor (human_only, reason person_only), so no agent ever runs or drafts it; an agent sets a package up through the per-item calls config_diff lists, each governed as by hand',
   grant_rule_autobook:
     'human-only (N04, D183): the engine refuses every governed seat with human_only under every dial, as a call and as a proposal, so no agent ever runs or drafts it; the only drafted form is the system offer a person approves. It is undone by revoke_rule_autobook',
   revoke_rule_autobook:
@@ -497,6 +639,9 @@ export const NOT_DIAL_GOVERNED: Readonly<Record<string, string>> = {
     'waives the open remainder of a sent or received purchase order: nothing is booked or sent to the supplier, the order keeps its rows, and a waived quantity is ordered again on a new purchase order. It also ends three-way matching for the order: match_bill needs a sent or received order, so a received line still unbilled can no longer be matched (its bill is still posted and paid through the governed verbs)',
   requisition_close:
     'settles an internal purchase request once it was converted: nothing is booked or sent, and the purchase orders it produced are untouched; new demand is a new requisition',
+  // D236 Einkauf (A55 supplier returns): the close of a sent return.
+  supplier_return_close:
+    'marks a sent or credited supplier return as done: nothing is booked, moved or sent, the goods and the linked credits stay as they are, and supplier_return_reopen takes the close back',
   // D158 critic round 1: the leg (b) writes the widened population surfaced that stay ungoverned.
   accrual_create:
     'saves an unposted DRAFT and books nothing; the booking is accrual_post, governed under post, and a draft is retired with accrual_discard',
@@ -526,6 +671,14 @@ export const NOT_DIAL_GOVERNED: Readonly<Record<string, string>> = {
     'dispatch: every item is one post_entry run through the transport seam under the caller\'s seat, governed by the dial per item (under ask each item is its own Vorschlag), never as a batch',
   call_tool:
     'dispatch: the named verb runs through the transport seam under the caller\'s seat, governed by the dial exactly as a direct call of that verb; call_tool refuses the verbs that keep their own door',
+  shop_connect_shopify:
+    'human-only (P00, D229): the engine refuses every governed seat and the system actor (human_only, reason person_only) before anything runs, so no agent ever runs or drafts it; the credentials are pasted by a person on a one-time page',
+  shop_push:
+    'human-only (P00, D229): the engine refuses every governed seat and the system actor (human_only, reason person_only) before anything runs; an agent runs shop_push_preview and a person pushes with its digest and a reason',
+  shop_collection_delete:
+    "a module record (P00): deleting a rule collection removes TILL's definition only; the collection in the shop stays as it is, nothing in the books moves, and shop_collection_upsert makes it again",
+  shop_disconnect:
+    'the stop direction (P00, D229): it deletes the shop credential and stops every call to the store; nothing in the books moves, and the way back is a new shop_connect_shopify, which is human-only',
 };
 
 /**
@@ -556,6 +709,9 @@ export const APPROVAL_CONFIRMS_FIELD: Readonly<Record<string, string>> = {
   // executed while nothing posted; `migration_rollback_step` and `confirm_statement_gap` failed
   // `needs_confirmation` after the human had approved.
   send_invoice: 'confirmed',
+  sales_order_send: 'confirmed',
+  delivery_note_notify: 'confirmed',
+  po_mail: 'confirmed',
   issue_dunning_run: 'confirmed',
   send_dunning_run: 'confirmed',
   apply_qr_match: 'confirmed',
@@ -565,9 +721,19 @@ export const APPROVAL_CONFIRMS_FIELD: Readonly<Record<string, string>> = {
   confirm_statement_gap: 'confirmed',
   revoke_statement_gap_confirmation: 'confirmed',
   wage_journal_post: 'confirm',
+  payroll_settlement_post: 'confirm',
+  payroll_accrual_post: 'confirm',
+  // Q02 (D242): an agent drafts the preview; the person's approval is the confirm.
+  payroll_net_pay: 'confirm',
+  payroll_advance_post: 'confirm',
   expense_claim_approve: 'confirm',
   expense_claim_reimburse: 'confirm',
+  expense_claim_approve_many: 'confirm',
+  expense_advance_pay: 'confirm',
   migration_rollback_step: 'confirmed',
+  // D234 W4 (US-A12.24): an end before the minimum term answers needs_confirmation and is never refused
+  // (OR Art. 404); the person approving the drafted end is that confirmation.
+  end_recurring_schedule: 'confirm',
   // D156 critic F2. bank_channel_connect's OTHER flag, `confirmBankKeys` (with the hashes compared
   // against the bank's paper letter), is not set: it replays exactly as drafted, on the card.
   portal_grant_send: 'confirmed',
@@ -580,6 +746,20 @@ export const APPROVAL_CONFIRMS_FIELD: Readonly<Record<string, string>> = {
   // refuses `confirmation_required`.
   bank_channel_disconnect: 'confirm',
   discard_payment_batch: 'confirmation',
+  // D237 (kr-pay-item-remove): taking a bill out of a GENERATED run voids its file; the approval is that yes,
+  // exactly as for the discard it performs.
+  remove_payment_batch_item: 'confirmation',
+};
+
+/**
+ * D213 P4a: the dial-governed verbs a governed seat never RUNS on its own call, at any dial: the verb refuses it
+ * (the code named here) unless the call is the replay of a decision the owner took on that very Vorschlag, by the
+ * standing grant or in their own words (`decisionReplayCovers` in `decisionGrant.ts`). `explain_permission` reads
+ * this list, so its answer for the dial at `auto` is the engine's.
+ */
+export const OWN_CALL_REFUSED: Readonly<Record<string, string>> = {
+  set_settlement_event_ignored: 'person_decides',
+  resolve_settlement_event: 'human_only',
 };
 
 /**
@@ -588,6 +768,16 @@ export const APPROVAL_CONFIRMS_FIELD: Readonly<Record<string, string>> = {
  * exactly one of the two maps.
  */
 export const APPROVAL_CONFIRM_NOT_SET: Readonly<Record<string, string>> = {
+  // D237 (kr-pay-debit-ccy): approving never ADDS the bank-conversion confirmation the agent did not propose.
+  create_payment_batch:
+    'confirmConversion is never set by the approval: a run in another currency than its debit account refuses debit_currency_mismatch at draft time unless the agent drafted the confirmation, which the card then shows; the approving person replays the payload as drafted',
+  // D237 (kr-ven-iban-approve): `confirm` is the decision itself (true confirms, false turns the IBAN down), never a
+  // safety acknowledgement, and `iban` names the IBAN decided; both ride the drafted payload the card shows.
+  confirm_creditor_iban:
+    'confirm is the decision (confirm or turn down the waiting IBAN) and is never set by the approval: it rides the drafted payload with the iban it names, the card shows both, and the approving person runs it as their own (a governed seat executing it is refused person_only)',
+  // D237 (kr-dup-bill): approving never ADDS the duplicate confirmation the agent did not propose.
+  record_expense:
+    'confirmDuplicate is never set by the approval: under bills.duplicate_check = refuse a bill whose number the supplier already used refuses at draft time, so the card shows the earlier bill and the flag only when the agent drafted it; the approving person replays the payload as drafted',
   // A43 §2 (re-critic round 2, L1): approving never ADDS an id-change confirmation the agent did not propose.
   set_settlement_table_mapping:
     'confirmIdChange is never set by the approval: a save that changes the id derivation while events are booked refuses event_id_derivation_changed at draft time unless the agent drafts confirmIdChange itself, so the card shows the flag in the payload and the consequence names the double-booking risk; the approving person runs it (a governed seat executing it is refused person_decides)',
@@ -639,6 +829,15 @@ export const RECURRING_GOVERNED_PATCH_KEYS: readonly string[] = [
   'anchorDate',
   'endDate',
   'maxOccurrences',
+  // D234 W2: the billing timing and the series shape decide which period an invoice bills and when; the index
+  // clause decides a later price (review finding 2).
+  'billingTiming',
+  'intervalCount',
+  'monthlyRule',
+  'indexation',
+  'indexDate',
+  'indexPercentBp',
+  'indexBothWays',
 ];
 
 export const INPUT_KEYED_DIAL_RULES: ReadonlyArray<InputKeyedDialRule> = [
@@ -716,6 +915,18 @@ export const INPUT_KEYED_DIAL_RULES: ReadonlyArray<InputKeyedDialRule> = [
     why: 'Stating how a refund of a prepayment treats its declared VAT can change a filed MWST figure; an agent drafts it at the vat-file tier.',
   },
 
+  // D213 R9 (owner, 20.11.2026): an agent's `set_settlement_source` that names the token by REFERENCE
+  // (`feedTokenRef`, the R2 engine half) is drafted under `post`, so a person approves where money facts come
+  // from; the approval replays as that person, who meets the R2 reference rules (a foreign reference is the
+  // owner's). Every other call of the verb stays ungoverned on purpose: a literal token is refused
+  // `secret_as_argument` before anything is stored, and a call without a token answers the one-time paste link.
+  {
+    action: 'set_settlement_source',
+    capability: 'post',
+    when: (input) => typeof input.feedTokenRef === 'string' && input.feedTokenRef.length > 0,
+    why: 'Saving a settlement source with a token reference decides where money facts come from and which vault entry TILL reads at every pull; an agent drafts it for a person, who saves it.',
+  },
+
   // --- The governance check of 28.09.2026, one appended block --------------------------------------
   // `transition_document` is A10's engine verb: `issue_invoice` and `issue_credit_note` are wrappers
   // over its `to: 'issued'` edge, so governing the wrappers by name while the engine verb stayed open
@@ -770,9 +981,36 @@ export const INPUT_KEYED_DIAL_RULES: ReadonlyArray<InputKeyedDialRule> = [
       // join (non-author critic F3, owner decision 28.09.2026): retiming a human's auto-issuing
       // schedule to `customDays: 1` from today issued a not-yet-due invoice at once and one a day
       // after. Payment terms (`dueDays`), the name and the notes decide no invoice and stay free.
+      // D234 W2: an introductory price, one-off lines and a confirmed index change what the tick bills.
+      // A withdrawn or a dated change moves a price too (review finding 2).
+      if (
+        input.introductory !== undefined ||
+        input.nextOnly !== undefined ||
+        input.confirmIndex !== undefined ||
+        input.cancelPendingChange === true ||
+        input.effectiveFrom !== undefined
+      ) {
+        return true;
+      }
       return p.autoIssue === true || RECURRING_GOVERNED_PATCH_KEYS.some((k) => k in p);
     },
     why: 'Turning auto-issue on, or changing what a schedule issues, to whom, or when, decides invoices the tick will issue unattended; an agent drafts it for the owner.',
+  },
+  // D234 W2 (review finding 1): a pause is a free stop button, but a pause with `resumeOn` schedules a resume,
+  // which bills the missed periods, so it drafts under the dial `resume_recurring_schedule` has (`issue`).
+  {
+    action: 'pause_recurring_schedule',
+    capability: 'issue',
+    when: (input) => input.resumeOn !== undefined && input.resumeOn !== null,
+    why: 'A pause with a resume day starts the schedule again by itself on that day, billing the periods that fell due; that is a resume, so an agent drafts it for the owner.',
+  },
+  // Critic 0424 (finding 7): a Mandat edit is free, but `applyToPending: true` re-prices a closed period that waits
+  // to be billed (US-B04.11's audited override), so it drafts under the dial invoices are issued under (`issue`).
+  {
+    action: 'retainer_update',
+    capability: 'issue',
+    when: (input) => input.applyToPending === true,
+    why: 'Applying a Mandat change to a closed period that waits to be billed re-prices what that period bills; an agent drafts it for the owner.',
   },
   // D141 follow-up 4 (critic F1): `contacts_merge` re-points the source's recurring schedules onto the
   // target, which is the same retarget `update_recurring_schedule {contactId}` drafts under `issue`. The
@@ -791,6 +1029,43 @@ export const INPUT_KEYED_DIAL_RULES: ReadonlyArray<InputKeyedDialRule> = [
         .get(ctx.workspaceId, input.sourceId) !== undefined,
     why: 'The merge moves an auto-issuing schedule onto the target contact, so the next tick issues invoices to a different party unattended; an agent drafts it for the owner, as it drafts a schedule contact change.',
   },
+  // US-C00.8 (K1 critic finding 5): a merge MOVES the source's creditor bank profile onto the target when
+  // the target has none (`CONTACT_REF_CLASSES`, the bank-profile clash in sales/contactMerge.ts). That
+  // decides the IBAN every later payment run pays the target AT, which `set_creditor_bank_profile` drafts
+  // under `pay` (D65). The merge's own tier is `erase`, which the owner may set to `auto` on its own, so
+  // such a merge drafts under `pay` too. Read against the book: only a source profile with no target
+  // profile moves an IBAN; with two, the survivor's stays and the merge decides no payment destination.
+  {
+    action: 'contacts_merge',
+    capability: 'pay',
+    when: () => false,
+    whenBook: (ctx, input) =>
+      typeof input.sourceId === 'string' &&
+      typeof input.targetId === 'string' &&
+      ctx.store.db
+        .prepare('SELECT 1 AS p FROM creditor_bank_profile WHERE workspace_id = ? AND contact_id = ? LIMIT 1')
+        .get(ctx.workspaceId, input.sourceId) !== undefined &&
+      ctx.store.db
+        .prepare('SELECT 1 AS p FROM creditor_bank_profile WHERE workspace_id = ? AND contact_id = ? LIMIT 1')
+        .get(ctx.workspaceId, input.targetId) === undefined,
+    why: 'The merge moves the duplicate\'s IBAN onto the survivor, so every later payment run pays the survivor at it; an agent drafts it for the owner, as it drafts set_creditor_bank_profile.',
+  },
+  // D00 S6, integration critic MINOR: a migration step of the `items` data class creates items and, on a
+  // take-imported conflict, changes their price through `update_item` (`migration/crudCommit.ts`), the same
+  // catalog money the `catalog` dial governs on every other writer. Its own tier is `go-live`, which does not
+  // lift `catalog`, so such a step drafts under `catalog` too. Read against the book: only the step row knows
+  // its data class.
+  {
+    action: 'migration_commit_step',
+    capability: 'catalog',
+    when: () => false,
+    whenBook: (ctx, input) =>
+      typeof input.stepId === 'string' &&
+      ctx.store.db
+        .prepare("SELECT 1 AS p FROM migration_step WHERE workspace_id = ? AND id = ? AND data_class = 'items'")
+        .get(ctx.workspaceId, input.stepId) !== undefined,
+    why: 'A migration step of the items class creates items and changes their prices and VAT codes, the catalog money every other catalog writer drafts under catalog; go-live alone does not lift it.',
+  },
 ];
 
 // --- The creditor IBAN (critic phase0-installable r1, P0.4e-5b), one appended rule -----------------
@@ -805,6 +1080,32 @@ export const INPUT_KEYED_DIAL_RULES: ReadonlyArray<InputKeyedDialRule> = [
   capability: 'pay',
   when: (input) => input.iban !== undefined || input.qrIban !== undefined,
   why: 'The creditor IBAN is where every future QR-bill of the workspace is paid; an agent drafts a change to it for the owner, never makes it alone.',
+});
+
+// --- The catalog family's two input-keyed verbs (D00 S6 narrowed, round 3) -------------------------------
+// price_lists_upsert re-scopes a list (contactId or segment, which price resolution reads); a rename stays free.
+(INPUT_KEYED_DIAL_RULES as InputKeyedDialRule[]).push({
+  action: 'price_lists_upsert',
+  capability: 'catalog',
+  when: (input) => input.contactId !== undefined || input.segment !== undefined,
+  why: 'A price list\'s contact or segment decides which customers its prices reach; an agent drafts a re-scope for the owner. A rename stays free.',
+});
+// items_bulk_update: every commit (a set, an archive, a revert) is drafted; a dry run writes nothing and stays free.
+// Its `confirmPartial` is never set by an approval: a governed seat passing it is refused human_only by the engine,
+// and an approval replays the payload as drafted (a partial revert is a person's yes in the Studio).
+(INPUT_KEYED_DIAL_RULES as InputKeyedDialRule[]).push({
+  action: 'items_bulk_update',
+  capability: 'catalog',
+  when: (input) => input.dryRun !== true,
+  why: 'A bulk act changes the VAT code, revenue account or category of many items at once; an agent drafts it for the owner. Its dry run writes nothing and stays free.',
+});
+// item_components_set (D00 S4a): a set's component list decides the VAT code the set carries on every later quote and
+// invoice (the Art. 19 70 % test), so a commit is catalog master data like update_item; its dry run writes nothing.
+(INPUT_KEYED_DIAL_RULES as InputKeyedDialRule[]).push({
+  action: 'item_components_set',
+  capability: 'catalog',
+  when: (input) => input.dryRun !== true,
+  why: 'A set\'s components decide the VAT code it carries on later invoices; an agent drafts the change for the owner. Its dry run writes nothing and stays free.',
 });
 
 // --- A Bankkonto's payment details (D156 point 3, the denylist's leg (f)), one appended rule -------
@@ -1002,6 +1303,9 @@ export const DIAL_SEVERITY: readonly string[] = [
   // D161: stock moves value without an entry, below the posting it never makes.
   'stock',
   'plugin-install',
+  // D00 S6: the item master, below erase and post, next to customize (its writes are reversible configuration of
+  // what a line is filled with, never a booking).
+  'catalog',
   'customize',
 ];
 

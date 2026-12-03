@@ -21,6 +21,7 @@ import { err, ok } from '../result.js';
 import { getFileContent, uploadFile } from '../files/files.js';
 import { dataClassDef, DATA_CLASS_IDS, isDataClass } from './dataClasses.js';
 import { sourceAdapterDef, detectAdapterFromHeaders, SOURCE_ADAPTERS, SOURCE_ADAPTER_IDS } from './adapters/registry.js';
+import { detectClassFromHeaders } from './classSignatures.js';
 import { parseSource, isParseFailure, isSourceEncoding, SOURCE_ENCODINGS, DELIMITER_NAMES } from './adapters/parse.js';
 import type { SourceEncoding } from './adapters/parse.js';
 import { unzip, type ZipMember } from './adapters/zip.js';
@@ -292,12 +293,19 @@ function classifyBytes(
   const detected = infer ? detectAdapterFromHeaders(parsed.headers) : null;
   const inferredAdapter = adapterId === 'csv' && detected !== null ? detected.adapter : adapterId;
   const adapter = sourceAdapterDef(inferredAdapter);
+  // Owner 02.12.2026: a GENERIC file shaped like a stock list, an asset register or a personnel list is
+  // narrowed to that one class (`classSignatures.ts`); those classes are not on the broad list, so no
+  // other generic file ever feeds their steps. Any other header line keeps the broad list byte for byte.
+  const generic = inferredAdapter === 'csv' || inferredAdapter === 'xlsx';
+  const classShape = generic && detected === null ? detectClassFromHeaders(parsed.headers) : null;
   const narrowedClasses =
-    detected !== null && detected.adapter === inferredAdapter && adapter?.dataClasses.includes(detected.dataClass)
-      ? [detected.dataClass]
-      : adapter
-        ? [...adapter.dataClasses]
-        : [];
+    classShape !== null
+      ? [classShape]
+      : detected !== null && detected.adapter === inferredAdapter && adapter?.dataClasses.includes(detected.dataClass)
+        ? [detected.dataClass]
+        : adapter
+          ? [...adapter.dataClasses]
+          : [];
   const cls: Classification = {
     adapter: inferredAdapter,
     dataClasses: narrowedClasses,
@@ -358,6 +366,12 @@ function linkFileToPlan(
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(ctx.ids.next('migsrc'), ctx.workspaceId, plan.id, fileId, adapterId, sha256, asAt, JSON.stringify([...dataClasses]), ctx.clock.now());
+  // Critic S2: mark a personnel master where E00's read gate finds it on the row (`fileContentRefusal`).
+  if ([...dataClasses].includes('payroll_master')) {
+    ctx.store.db
+      .prepare("INSERT OR IGNORE INTO migration_personnel_source (workspace_id, file_id, marked_by, created_at) VALUES (?, ?, 'discovery', ?)")
+      .run(ctx.workspaceId, fileId, ctx.clock.now());
+  }
 }
 
 /**

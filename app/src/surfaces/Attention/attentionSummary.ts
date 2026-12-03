@@ -55,6 +55,8 @@ export interface AttentionSummaryData {
   total: number | null;
   visibleQueues: number;
   top: AttentionTopItem[];
+  /** D222: what waits per owning page, summed by the engine (`attention_summary.routes[]`); empty from an older engine. */
+  routes: { route: string; count: number }[];
 }
 
 export type AttentionSummaryState =
@@ -95,7 +97,13 @@ export function parseAttentionSummary(body: unknown): AttentionSummaryData | nul
   // nor the queue count is not a summary.
   if (typeof b.visibleQueues !== 'number' && total === null && b.total !== null) return null;
   const top = Array.isArray(b.top) ? b.top.map(parseTopItem).filter((i): i is AttentionTopItem => i !== null) : [];
-  return { total, visibleQueues: typeof b.visibleQueues === 'number' ? b.visibleQueues : 0, top };
+  const routes = Array.isArray(b.routes)
+    ? b.routes.flatMap((r) => {
+        const o = r as { route?: unknown; count?: unknown } | null;
+        return o !== null && typeof o === 'object' && typeof o.route === 'string' && typeof o.count === 'number' && o.count > 0 ? [{ route: o.route, count: o.count }] : [];
+      })
+    : [];
+  return { total, visibleQueues: typeof b.visibleQueues === 'number' ? b.visibleQueues : 0, top, routes };
 }
 
 interface Entry {

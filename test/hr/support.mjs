@@ -41,7 +41,9 @@ export function addEmployee(ctx, overrides = {}, key = 'emp') {
       employmentPct: overrides.employmentPct ?? 80,
       startsOn: overrides.startsOn ?? '2026-01-01',
       ...(contactId !== null ? { contactId } : {}),
-      ...(overrides.actorRef !== undefined ? { actorRef: overrides.actorRef } : {}),
+      // D240 (sp-rep-four-eyes): a claimant is a linked login by default (the `claimant` actor submittedClaim
+      // drafts as), so four-eyes can tell the approver apart; `actorRef: null` makes an unlinked person.
+      ...(overrides.actorRef === null ? {} : { actorRef: overrides.actorRef ?? 'claimant' }),
       ...(overrides.ahvNr !== undefined ? { ahvNr: overrides.ahvNr } : {}),
     },
     idempotencyKey: overrides.idempotencyKey ?? `${key}-up`,
@@ -68,6 +70,8 @@ export function submittedClaim(ctx, employeeId, opts = {}, key = 'clm') {
       category: opts.category ?? 'travel',
       amountMinor: opts.amountMinor ?? 4000,
       ...(opts.taxCode !== undefined ? { taxCode: opts.taxCode } : {}),
+      // D240 sp-rule-vat-no-receipt: a VAT code stands only on a receipt or an own note.
+      ...(opts.taxCode !== undefined && opts.receiptDocumentId === undefined ? { ownNote: opts.ownNote ?? 'Quittung im Ordner' } : {}),
       ...(opts.receiptDocumentId !== undefined ? { receiptDocumentId: opts.receiptDocumentId } : {}),
     },
     idempotencyKey: `${key}-line`,

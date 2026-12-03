@@ -1,0 +1,47 @@
+{
+  "nav": {
+    "forms": "Forms"
+  },
+  "forms": {
+    "title": "Forms",
+    "kind": "Form",
+    "loading": "Loading the form…",
+    "denied": "You do not have the right to see the forms.",
+    "groups": "Field groups",
+    "more": "More for {group}",
+    "moveUp": "Move up",
+    "moveDown": "Move down",
+    "required": "Required",
+    "noPrefill": "No prefill",
+    "prefillFor": "Prefill for {field}",
+    "lockedContext": "Always shown: it holds a field the form always asks for",
+    "requiredInsideContext": "Holds a required field",
+    "save": "Save",
+    "saved": "Form saved.",
+    "resetContext": "Form back to the standard",
+    "historyContext": "Who changed the form and when",
+    "historyTitle": "Changes: {form}",
+    "historyEmpty": "No change yet.",
+    "historySet": "{date}: changed by {who}",
+    "historyReset": "{date}: back to the standard by {who}",
+    "close": "Close",
+    "refusal": {
+      "form_group_locked": "This group holds a field the form always asks for.",
+      "required_field_hidden": "A hidden group holds a required field.",
+      "invalid_form_layout": "This form cannot be saved like this.",
+      "unknown_form_member": "The form no longer knows this field. Reload the page."
+    },
+    "editor": {
+      "required": "Required in this form",
+      "gear": "Adjust the form"
+    }
+  },
+  "help": {
+    "Forms": {
+      "title": "Forms",
+      "body": "Here you set how a form looks in your workspace: which field groups it shows and in which order, which fields are required and what a new record starts with. Agents fill records by the same form. Anyone who wants to hide more just for themself uses the gear on the form itself. A form never changes what is booked.",
+      "concepts": [],
+      "docsPath": "introduction"
+    }
+  }
+}

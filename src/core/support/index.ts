@@ -15,10 +15,14 @@ export {
 export type { DiagnosticEntry, DiagnosticEntryKind, RawDiagnostic } from './redact.js';
 
 export {
+  buildIssueUrl,
   buildMailto,
   renderReport,
   FEEDBACK_KINDS,
   FEEDBACK_RECIPIENT,
+  FEEDBACK_REPO,
+  ISSUE_TEMPLATE,
+  ISSUE_URL_MAX,
   FEEDBACK_STATES,
   MAILTO_MAX,
   MESSAGE_MAX,

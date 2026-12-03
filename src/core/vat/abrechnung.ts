@@ -156,10 +156,10 @@ const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
  *     fold the column into the row, which is what a single-column read model needs.
  *
  * THESE MAPS ARE THE FORM, NOT THE ENGINE'S OUTPUT, and the two are deliberately different sizes.
- * `computeVatReturn` can currently produce 200 / 220 / 230 / 289 / 299, the per-rate output pairs,
+ * `computeVatReturn` can currently produce 200 / 220 / 221 / 230 / 289 / 299, the per-rate output pairs,
  * the Bezugsteuer and Saldo pairs, 400 and 405. The rest are on the paper form and unreachable from
- * a journal line today: 205 and 221 need an Art. 22 option / place-of-supply flag no tax code
- * carries, 225 needs the Meldeverfahren, 235 needs discounts (unimplemented, see
+ * a journal line today: 205 needs an Art. 22 option flag no tax code carries (221 is reachable since
+ * D232 S3a through `AUSLAND0`, a `zero` code on form line 221), 225 needs the Meldeverfahren, 235 needs discounts (unimplemented, see
  * `src/core/sales/document.ts`), 280 needs Margenbesteuerung, 410/415/420 are PERIOD-LEVEL Vorsteuer
  * corrections that no per-line P6 result can express (A05's own header says so), 470/471 are
  * Steueranrechnungen claimed on separate ESTV forms, and 900/910 are non-consideration cash flows
@@ -662,6 +662,7 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
   let worldwideTurnover = 0; // Ziffer 200
   let exemptTurnover = 0; //    Ziffer 230
   let zeroTurnover = 0; //      Ziffer 220
+  let foreignTurnover = 0; //   Ziffer 221 (D232 S3a: a `zero` line whose form line is 221, AUSLAND0)
   const turnoverEntries = new Set<string>();
 
   for (const r of resolvedRows) {
@@ -673,7 +674,8 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
     if (kind === 'output' || kind === 'zero' || kind === 'exempt') {
       worldwideTurnover += r.baseTurnover + (saldo ? r.francTax : 0);
       turnoverEntries.add(r.row.entry_id);
-      if (kind === 'zero') zeroTurnover += r.baseTurnover;
+      if (kind === 'zero' && formLine === '221') foreignTurnover += r.baseTurnover;
+      else if (kind === 'zero') zeroTurnover += r.baseTurnover;
       if (kind === 'exempt') exemptTurnover += r.baseTurnover;
     }
 
@@ -886,7 +888,8 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
     // The taxable turnover is the worldwide turnover less the exempt and zero-rated supplies. Under
     // Saldo the flat rate applies to the consideration INCLUDING tax (MWSTG Art. 37 Abs. 2), which is
     // why `worldwideTurnover` already carries the franc tax on this branch.
-    const taxableGross = worldwideTurnover - exemptTurnover - zeroTurnover;
+    // D232 S3a: a supply abroad (Ziffer 221) is no taxable turnover either, so it leaves the Saldo base too.
+    const taxableGross = worldwideTurnover - exemptTurnover - zeroTurnover - foreignTurnover;
 
     if (basis === 'highest_rate') {
       // "Die steuerpflichtige Person kann den gesamten Umsatz aus steuerbaren Leistungen freiwillig
@@ -1188,9 +1191,10 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
       entryIds: [...turnoverEntries].sort(),
     });
   };
-  const deductions = zeroTurnover + exemptTurnover;
+  const deductions = zeroTurnover + foreignTurnover + exemptTurnover;
   pushTurnover('200', worldwideTurnover);
   if (zeroTurnover !== 0) pushTurnover('220', zeroTurnover);
+  if (foreignTurnover !== 0) pushTurnover('221', foreignTurnover);
   if (exemptTurnover !== 0) pushTurnover('230', exemptTurnover);
   if (deductions !== 0) pushTurnover('289', deductions);
   pushTurnover('299', worldwideTurnover - deductions);
@@ -1451,6 +1455,25 @@ export function describeBoundaries(boundaries: readonly MethodBoundary[]): strin
 export function stubsTouching(stubs: readonly SwitchYearStub[], label: string): SwitchYearStub[] {
   const span = labelSpan(label);
   return stubs.filter((st) => st.periodStart <= span.end && st.periodEnd >= span.start);
+}
+
+/**
+ * D216 W3: the label of the MWST filing period a day falls in (`YYYY-Qn` / `YYYY-Hn`, the periods
+ * `filingPeriodsOfYear` derives from the method eras), or its calendar quarter when the year files no period
+ * TILL can name (no method set, or a stub a mid-year switch cuts). Two days in one label are reported in one
+ * return, which is what a booking that must land in the right return asks.
+ */
+export function filingPeriodLabelOf(ctx: WorkspaceContext, day: string): string {
+  const year = day.slice(0, 4);
+  const derived = filingPeriodsOfYear(ctx, year);
+  if (!('needsConfig' in derived)) {
+    for (const p of derived.periods) {
+      const span = labelSpan(p.label);
+      if (span.start <= day && day <= span.end) return p.label;
+    }
+  }
+  const month = Number(day.slice(5, 7));
+  return `${year}-Q${Math.floor((month - 1) / 3) + 1}`;
 }
 
 /** The year's filing periods as one readable phrase: `2026-H1 (saldo), 2026-Q3 (effektiv), ...`. */

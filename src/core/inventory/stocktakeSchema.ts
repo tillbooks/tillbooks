@@ -74,7 +74,7 @@ CREATE INDEX IF NOT EXISTS cycle_count_session_lookup
   ON cycle_count_session (workspace_id, status, freeze_at);
 
 -- J04: one frozen line per (item, location [, lot, serial]) of a session. book_qty is the immutable
--- J02 balance-as-of snapshot (integer thousandths, the movement-ledger convention). counted_qty is
+-- J02 balance-as-of snapshot (integer whole units, the movement-ledger convention). counted_qty is
 -- what was physically counted (NULL until counted; may be 0). variance is COMPUTED, never stored as a
 -- source of truth (P5). status walks pending -> counted | review_required -> approved. movement_id is
 -- the OP13 adjustment this line minted on commit (NULL for a zero-variance line and before commit).

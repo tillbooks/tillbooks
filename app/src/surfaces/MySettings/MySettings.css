@@ -28,3 +28,35 @@
   width: 6rem;
   text-align: right;
 }
+
+/* D216 E2: a number with its unit inside the field ("320 px"); the wrapper is the field, the input bare in it. */
+.my-settings-typed--unit {
+  gap: var(--t-space-0-5);
+  width: 96px;
+  height: 32px;
+  padding: 0 var(--t-space-1) 0 var(--t-space-0-5);
+  border: 1px solid var(--t-border-strong);
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg-elev);
+}
+
+.my-settings-typed--unit:focus-within {
+  border-color: var(--t-focus-border);
+  box-shadow: var(--t-focus-ring);
+}
+
+.my-settings-typed--unit > input.field {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  height: 30px;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+
+.my-settings-unit {
+  font-size: var(--t-font-md);
+  color: var(--t-text-dim);
+}

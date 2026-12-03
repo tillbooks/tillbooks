@@ -16,6 +16,7 @@ import { I18nProvider } from '../../i18n';
 import { WorkspaceProvider } from '../../app/workspace';
 import { AssetReports } from './AssetReports';
 import de from './messages.de-CH.json';
+import listAccountsFixture from '../Accounts/list-accounts.fixture.json';
 
 type CannedHandler = (input: Record<string, unknown>) => RestResponse;
 type Canned = Record<string, RestResponse | CannedHandler>;
@@ -136,5 +137,107 @@ describe('AssetReports', () => {
     // One settled read for the typed term, not one per keystroke.
     await waitFor(() => expect(queries.at(-1)).toEqual({ q: 'CNC' }));
     expect(queries.filter((q) => JSON.stringify(q) === JSON.stringify({ q: 'C' }))).toHaveLength(0);
+  });
+});
+
+// --- D241, area 11 Anlagen: the Swiss tabs, the export icons and the import ---------------------------
+
+const line = {
+  openingCostRappen: 1_200_000,
+  additionsRappen: 600_000,
+  disposalsCostRappen: 0,
+  otherCostRappen: 0,
+  closingCostRappen: 1_800_000,
+  openingAccumRappen: 200_000,
+  depreciationRappen: 100_000,
+  closingAccumRappen: 300_000,
+  openingNbvRappen: 1_000_000,
+  closingNbvRappen: 1_500_000,
+};
+const scheduleReport = ok({
+  fromDate: '2026-01-01',
+  toDate: '2026-12-31',
+  categories: [{ categoryId: 'c1', categoryCode: 'MASCH', categoryName: 'Maschinen', ...line, reconciles: true }],
+  total: { ...line, reconciles: true },
+  reconciles: true,
+});
+
+const settingOn = (keys: string[]) => (input: Record<string, unknown>) =>
+  ok({ setting: { key: input.key, value: keys.includes(String(input.key)) } });
+
+describe('AssetReports, D241', () => {
+  it('the Anlagespiegel tab shows the class row and the total book value', async () => {
+    renderSurface({ asset_register_report: registerReport, asset_schedule_report: scheduleReport });
+    await screen.findByText(/FA-0001/);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('tab', { name: de.assets.reports.tab.schedule }));
+    expect(await screen.findByText('Maschinen')).toBeInTheDocument();
+    // The closing book value in the row and again in the total.
+    expect(screen.getAllByText("CHF 15'000.00").length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('an optional tab exists only while its setting is on', async () => {
+    renderSurface({ asset_register_report: registerReport, settings_get: settingOn(['assets.insurance_list']) });
+    await screen.findByText(/FA-0001/);
+    expect(await screen.findByRole('tab', { name: de.assets.reports.tab.insurance })).toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: de.assets.reports.tab.taxSchedule })).not.toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: de.assets.reports.tab.anhang })).not.toBeInTheDocument();
+  });
+
+  it('the download icons ask the engine for the file of the report on screen', async () => {
+    const asked: Record<string, unknown>[] = [];
+    renderSurface({
+      asset_register_report: registerReport,
+      asset_schedule_report: scheduleReport,
+      asset_report_export: (input) => {
+        asked.push(input);
+        return ok({ artifact: { filename: 'anlagespiegel.csv', mediaType: 'text/csv', base64: 'YQ==' } });
+      },
+    });
+    await screen.findByText(/FA-0001/);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('tab', { name: de.assets.reports.tab.schedule }));
+    await screen.findByText('Maschinen');
+    await user.click(screen.getByRole('button', { name: de.assets.reports.export.label }));
+    await user.click(screen.getByRole('menuitem', { name: de.assets.reports.export.pdf }));
+    await waitFor(() => expect(asked).toHaveLength(1));
+    expect(asked[0]).toMatchObject({ report: 'schedule', format: 'pdf', params: { year: String(new Date().getUTCFullYear()) } });
+  });
+
+  it('the import checks the file first and takes it over with one key', async () => {
+    const calls: Record<string, unknown>[] = [];
+    const plan = (committed: boolean) =>
+      ok({
+        committed,
+        rows: [{ index: 0, number: 'ALT-1', name: 'Drehbank', status: 'create', errors: [], costRappen: 4_800_000, accumulatedDeprRappen: 2_400_000 }],
+        totals: { rows: 1, create: 1, exists: 0, error: 0 },
+      });
+    renderSurface({
+      asset_register_report: registerReport,
+      // The pinned A01 recording: the import offers the equity accounts of the chart (2979 among them).
+      list_accounts: ok({ accounts: listAccountsFixture.accounts }),
+      asset_import_check: (input) => {
+        calls.push({ verb: 'check', ...input });
+        return plan(false);
+      },
+      asset_import: (input) => {
+        calls.push({ verb: 'import', ...input });
+        return plan(input.commit === true);
+      },
+    });
+    await screen.findByText(/FA-0001/);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('tab', { name: de.assets.reports.tab.import }));
+    const input = screen.getByLabelText(de.assets.import.file) as HTMLInputElement;
+    await user.upload(input, new File(['Nummer;Bezeichnung\nALT-1;Drehbank'], 'alt.csv', { type: 'text/csv' }));
+    expect(await screen.findByText('Drehbank')).toBeInTheDocument();
+    // The check is the read twin: no commit flag, no key.
+    expect(calls[0]).toMatchObject({ verb: 'check' });
+    expect(calls[0]).not.toHaveProperty('idempotencyKey');
+    await user.click(screen.getByRole('button', { name: de.assets.import.commit }));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[1]).toMatchObject({ verb: 'import', commit: true, csv: calls[0]?.csv });
+    expect(typeof calls[1]?.idempotencyKey).toBe('string');
+    expect(await screen.findByText(de.assets.import.done.replace('{count}', '1'))).toBeInTheDocument();
   });
 });

@@ -13,7 +13,7 @@
  */
 import { formatMoney } from '../../i18n';
 import type { BankInboxLine, DraftLeg, DraftTarget, RecipeLeg } from './model';
-import { absAmount, askMinor, bookCapability, isComputedAsIs, isCredit, minorToField, parseMoneyInput } from './model';
+import { absAmount, askMinor, bookCapability, isComputedAsIs, isCredit, isPayoutTarget, minorToField, parseMoneyInput } from './model';
 import type { Lookups } from './lookups';
 import { vatShort } from './rules';
 
@@ -46,6 +46,10 @@ export function nextSplitKey(): number {
 export function startSplit(line: BankInboxLine, target: DraftTarget | null): SplitDraft {
   // A leg that runs against the line (a fee netted out) keeps its minus.
   const field = minorToField;
+  // D216 W3 (critic M1): a payout booked with all its parts is never split from its own legs. A split of them would
+  // book the sales without the settlement marker, and the open-events Pendenz would then offer them again (a
+  // double booking). A split here starts from one empty position, like a line with no booking yet.
+  if (isPayoutTarget(target)) return { legs: [{ key: nextSplitKey(), accountId: '', taxCode: '', amount: field(absAmount(line)) }], viaAccountId: null, viaShown: false };
   if (target?.kind === 'accounts' && target.legs.length > 0) {
     return {
       legs: target.legs.map((l) => ({ key: nextSplitKey(), accountId: l.accountId, taxCode: l.taxCode, amount: field(l.amountMinor) })),

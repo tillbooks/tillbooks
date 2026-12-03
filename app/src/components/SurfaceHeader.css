@@ -116,27 +116,33 @@
   flex: 0 0 auto;
 }
 
-/* Phone width. The actions slot never shrinks (flex: 0 0 auto), so on a narrow viewport it took the
-   row and crushed the shrinkable title under its own controls: on Bankkonten at 400px the
-   "Archivierte anzeigen" label painted over "Bankkonten" and the primary ran past the gutter. At
-   480px and below the header wraps instead: the title row first, the actions on their own
-   full-width row beneath, wrapping again if they still do not fit, primary kept at the right edge.
-   The ResizeObserver in SurfaceHeader.tsx picks up the taller header, so the sticky thead follows. */
-@media (max-width: 480px) {
-  .surface-header {
-    flex-wrap: wrap;
-  }
+/* D257 item 7 (owner, 30.11.2026): BRASS ONLY WHERE SOMETHING POSTS OR ISSUES. A header action never posts
+   (DESIGN.md: the accent is "never a header action and never an export"): it creates a record, opens a form or
+   writes a file. So the one primary of a header (Neuer Kontakt, Neuer Artikel, Neue Bestellung, Als PDF
+   exportieren, eCH-0217 exportieren) is OUTLINED: the page ground, an ink edge and ink text, never the accent
+   fill. One rule for every surface, held by `test/style/brass-posts-only.test.mjs`. A disabled primary keeps the
+   base disabled look. The person preference `appearance.header_primary = filled` (stamped on the root as
+   `data-header-primary`) brings the fill back (D172). */
+:root:not([data-header-primary='filled']) .surface-header-actions .btn--primary:not(:disabled) {
+  background: var(--t-bg-elev);
+  color: var(--t-text);
+  border-color: var(--t-text);
+  box-shadow: none;
+}
 
-  .surface-header-titles {
-    flex: 1 1 100%;
-  }
+:root:not([data-header-primary='filled']) .surface-header-actions .btn--primary:hover:not(:disabled) {
+  background: var(--t-bg-soft);
+  color: var(--t-text);
+  border-color: var(--t-text);
+}
 
-  .surface-header-actions {
-    flex: 1 1 100%;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    min-width: 0;
-  }
+:root:not([data-header-primary='filled']) .surface-header-actions .btn--primary:active:not(:disabled) {
+  color: var(--t-text);
+}
+
+:root:not([data-header-primary='filled']) .surface-header-actions .btn--primary:focus-visible {
+  color: var(--t-text);
+  box-shadow: var(--t-focus-ring);
 }
 
 /* D187: the count beside a list's title, quiet and tabular. */
@@ -165,4 +171,134 @@
 .surface-header-toolbar > .filter-bar {
   margin-bottom: 0;
   flex: 1 1 auto;
+}
+
+/* D216 X1: the notice slot. Empty, it takes no room; holding the installed-update chip, it sits at the right of the
+   header row left of the actions (both pushed right together, the actions at the edge), and at phone width it is its own line under the title
+   row, inside the sticky header, so it pushes the page down and covers nothing. */
+.surface-header-notice {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  min-width: 0;
+  align-self: center;
+}
+
+.surface-header-notice:empty {
+  display: none;
+}
+
+/* The chip sits left of the actions (pinned at the right edge), so dismissing it never moves them. */
+.surface-header-titles + .surface-header-notice {
+  margin-left: auto;
+}
+
+.surface-header-notice:not(:empty) + .surface-header-actions {
+  margin-left: var(--t-space-1);
+}
+
+/* --- D216 round 4 (the judge's fix list, item 1): ONE phone header for every page -------------------------------
+   Below the collapse width (the hamburger shows, 767px) every page header reads the same, as the owner-confirmed
+   preview: ROW 1 the title (its count and help beside it) with the page's icon actions at the right edge; ROW 2 one
+   strip on the page's 16px edge holding the page's status chip (Bank's balance check, the notices chip) and the
+   installed-update chip side by side; then the subtitle and the toolbar. The title and its line are unwrapped
+   (`display: contents`) so their parts and the slots are items of ONE wrapping flex box, placed by `order`; a
+   zero-height break (`::before`) starts row 2, so a chip never sits under the title's indent and the actions never
+   float on a row of their own while they fit beside the title. Per-surface header layouts at this width are gone:
+   the title's left edge is the same on every page (the shell's hamburger indent, global.css). */
+@media (max-width: 767px) {
+  .surface-header {
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: var(--t-space-1);
+    row-gap: 0;
+    /* The page's own gap is the space under the header, the same on every page (Bank had 12px, Pendenzen 32px). */
+    padding-bottom: 0;
+  }
+
+  .surface-header > .surface-header-titles,
+  .surface-header > .surface-header-titles > .surface-header-titleline {
+    display: contents;
+  }
+
+  .surface-header-back {
+    order: 0;
+    flex: 0 0 100%;
+    width: max-content;
+    max-width: 100%;
+  }
+
+  .surface-header-title {
+    order: 1;
+    flex: 0 1 auto;
+    min-width: 0;
+    min-height: 40px;
+    overflow-wrap: anywhere;
+  }
+
+  .surface-header-count,
+  .surface-header-help {
+    order: 1;
+    flex: 0 0 auto;
+  }
+
+  /* The page's actions close row 1 at the right edge; only when they cannot fit beside the title do they wrap,
+     still at the right edge. */
+  .surface-header > .surface-header-actions {
+    order: 2;
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    min-width: 0;
+    margin-left: auto;
+  }
+
+  .surface-header-subtitle {
+    order: 3;
+    flex: 0 0 100%;
+    margin-top: 0;
+  }
+
+  /* The break before the chip strip: zero tall, so a header without chips gains nothing. */
+  .surface-header::before {
+    content: '';
+    order: 4;
+    flex: 0 0 100%;
+    height: 0;
+  }
+
+  /* Row 2, the chip strip: the status chip(s) first, the update chip after them, each as wide as its words. */
+  .surface-header-aside,
+  .surface-header .hints-chip-root,
+  .surface-header > .surface-header-notice:not(:empty) {
+    order: 5;
+    flex: 0 0 auto;
+    max-width: 100%;
+    margin-top: var(--t-space-1);
+  }
+
+  .surface-header > .surface-header-notice:not(:empty) {
+    margin-left: 0;
+  }
+
+  .surface-header > .surface-header-notice:not(:empty) + .surface-header-actions {
+    margin-left: auto;
+  }
+
+  .surface-header > .surface-header-toolbar {
+    order: 6;
+    margin-top: var(--t-space-1);
+  }
+}
+
+/* D216 U1 (judge round 4): the chip yields when the row is full (SurfaceHeader.tsx measures): its words leave the
+   view (a screen reader still reads them; the open icon's hover names the version), the glyph and the two icons
+   stay, so the row keeps one line and nothing under it moves. */
+.surface-header[data-notice-compact] .surface-header-notice .whatsnew-toast-title {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }

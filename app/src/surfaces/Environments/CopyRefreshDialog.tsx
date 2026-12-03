@@ -14,6 +14,11 @@
  * A call without `confirmed` is expected to return a plan (P8) and change nothing. Because the verb
  * is not on this branch yet, the dialog handles whatever the engine answers (including
  * `phase_b_not_implemented` / `unknown_action`) through the shared error mapper.
+ *
+ * D258 (owner, 30.11.2026): while the workspace setting `environments.masked_copies` is off (the beta
+ * default) the two masked levels are not offered at all, because they still leak real data until the
+ * D253 rebuild and the engine refuses them. The level is then raw, shown as a fixed value, and its
+ * existing warning and name confirmation are open from the start.
  */
 import { useId, useMemo, useState } from 'react';
 
@@ -34,6 +39,7 @@ export function CopyRefreshDialog({
   target,
   environments,
   canRetainSecrets,
+  maskedCopies,
   onClose,
   onDone,
 }: {
@@ -41,6 +47,8 @@ export function CopyRefreshDialog({
   environments: readonly EnvironmentRow[];
   /** Owner-only: the D-ENV-5 secret-retaining override is offered only when the actor may manage. */
   canRetainSecrets: boolean;
+  /** D258: the workspace offers the masked levels (`environments.masked_copies` is on). */
+  maskedCopies: boolean;
   onClose: () => void;
   onDone: (source: string, target: string) => void;
 }) {
@@ -61,8 +69,11 @@ export function CopyRefreshDialog({
   const [source, setSource] = useState(sources[0]?.name ?? '');
   const [scope, setScope] = useState<Scope>('instance');
   const [mandate, setMandate] = useState('');
-  const [sanitize, setSanitize] = useState<Sanitization>('pseudonymize');
-  const [showOverride, setShowOverride] = useState(false);
+  // D258: never a hidden level. With the masked levels off the only level is raw, whatever was picked.
+  const [picked, setSanitize] = useState<Sanitization>(maskedCopies ? 'pseudonymize' : 'raw');
+  const sanitize: Sanitization = maskedCopies ? picked : 'raw';
+  // A raw default opens the disclosure that holds the raw warning and the name confirmation.
+  const [showOverride, setShowOverride] = useState(!maskedCopies);
   const [retainSecrets, setRetainSecrets] = useState(false);
   const [confirmName, setConfirmName] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -203,21 +214,28 @@ export function CopyRefreshDialog({
             )}
           </fieldset>
 
-          <fieldset className="env-field">
-            <legend className="env-field-label">{t('env.copy_dialog.sanitize.label')}</legend>
-            <label className="env-radio">
-              <input type="radio" name="sanitize" checked={sanitize === 'pseudonymize'} onChange={() => setSanitize('pseudonymize')} />
-              {t('env.copy_dialog.sanitize.pseudonymize')}
-            </label>
-            <label className="env-radio">
-              <input type="radio" name="sanitize" checked={sanitize === 'structure_synthetic'} onChange={() => setSanitize('structure_synthetic')} />
-              {t('env.copy_dialog.sanitize.structure_synthetic')}
-            </label>
-            <label className="env-radio">
-              <input type="radio" name="sanitize" checked={sanitize === 'raw'} onChange={() => setSanitize('raw')} />
-              {t('env.copy_dialog.sanitize.raw')}
-            </label>
-          </fieldset>
+          {maskedCopies ? (
+            <fieldset className="env-field">
+              <legend className="env-field-label">{t('env.copy_dialog.sanitize.label')}</legend>
+              <label className="env-radio">
+                <input type="radio" name="sanitize" checked={sanitize === 'pseudonymize'} onChange={() => setSanitize('pseudonymize')} />
+                {t('env.copy_dialog.sanitize.pseudonymize')}
+              </label>
+              <label className="env-radio">
+                <input type="radio" name="sanitize" checked={sanitize === 'structure_synthetic'} onChange={() => setSanitize('structure_synthetic')} />
+                {t('env.copy_dialog.sanitize.structure_synthetic')}
+              </label>
+              <label className="env-radio">
+                <input type="radio" name="sanitize" checked={sanitize === 'raw'} onChange={() => setSanitize('raw')} />
+                {t('env.copy_dialog.sanitize.raw')}
+              </label>
+            </fieldset>
+          ) : (
+            <div className="env-field">
+              <span className="env-field-label">{t('env.copy_dialog.sanitize.label')}</span>
+              <p className="env-target-fixed">{t('env.copy_dialog.sanitize.raw')}</p>
+            </div>
+          )}
 
           {(rawNeedsName || canRetainSecrets) && (
             <details className="env-disclosure" open={showOverride} onToggle={(e) => setShowOverride((e.target as HTMLDetailsElement).open)}>

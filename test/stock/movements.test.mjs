@@ -8,6 +8,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { recordStockMove, stockOnHand, lowStockList, upsertStockLocation } from '../../dist/core/stock/index.js';
+import { inventorySetConfig } from '../../dist/core/inventory/movement.js';
 import { setup } from './support.mjs';
 
 function move(t, patch) {
@@ -36,6 +37,9 @@ test('an issue that would drive on-hand negative is refused with insufficient_st
 
 test('allowNegative lets on-hand go negative (the allow_negative_stock posture)', () => {
   const t = setup();
+  // lg-use-two-engines (24.11.2026): the caller's flag narrows J02's workspace posture, never widens
+  // it, so the posture is switched on first (test/stock/d01-j02-guards.test.mjs has the refusal).
+  assert.equal(inventorySetConfig(t.ctx, { allowNegativeStock: true, idempotencyKey: 'cfg-neg' }).ok, true);
   move(t, { qty: 3, idempotencyKey: 'a' });
   const r = move(t, { qty: 5, reason: 'issue', allowNegative: true, idempotencyKey: 'b' });
   assert.equal(r.ok, true);

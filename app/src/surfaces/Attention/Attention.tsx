@@ -39,7 +39,7 @@
  * new answer arrives and discards a late one.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
 import { useBookAgain } from '../../components/BookAgain';
@@ -52,8 +52,10 @@ import { useFeedback } from '../../components/FeedbackProvider';
 import { useI18n, formatDate, formatMoney } from '../../i18n';
 import { consequenceSentence } from '../../lib/approval-tiers';
 import { IconButton } from '../../components/IconButton';
+import { BzGrid } from '../../components/Buchungszeile/Buchungszeile';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
+import { RecordCredit } from './RecordCredit';
 import { FilterBar, type FilterFacet } from '../../components/FilterBar';
 import { FilterChips } from '../../components/FilterChips';
 import { TooltipPortalContext } from '../../components/Tooltip';
@@ -66,6 +68,8 @@ import { recordRouteOf, rowFacts, type RowFacts } from '../Agent/vorschlagView';
 import { useAccountNames } from '../Agent/useAccountNames';
 import { accountsPhrase, readbackRows } from '../Agent/vorschlagDetails';
 import { PendenzLine, type LineCommit, type OpenLineSpec } from './PendenzLine';
+import { ViewMenu } from './ViewMenu';
+import { rowLineOf, useKeepRowInPlace } from './keepRowInPlace';
 import { booksLike, draftLegs, editableLeg, missingBeleg, prefillText, ruleWords, shownSlotOf, slotRuleOf, sourceOf, textRuleOf, useLineContext, type RuleInfo, type ShownSlot } from './lineContext';
 import { commitOpenLine, lineKeysFor, type LineKeys } from './openLineCommit';
 import { useAttentionSettings } from './useAttentionSettings';
@@ -75,6 +79,8 @@ import { AttentionRow } from './AttentionRow';
 import { BatchConfirm, SelectionDock, batchTotalsOf, parseBatchAnswer } from './Batch';
 import { IssueDunningConfirm } from './IssueDunningConfirm';
 import { AutobookDigestLines, parseWaiting, type WaitingLine } from './AutobookDigestLines';
+import { PayoutPlanLines, itemPlanSha, payoutPlansOf, planForItem, type PayoutPlanView } from './payoutPlan';
+import { leftOpenWords, payoutEventsLeftOpenWords } from '../Bank/payoutWarning';
 import { Amount } from './Amount';
 import { verbLabel, type DecisionOption } from './RowDecision';
 import { itemSubtitle, itemTitle, queueName } from './itemText';
@@ -229,7 +235,19 @@ export function Attention() {
   // Repeated unassigned payments of one Bankkonto read as one row; opened on request.
   const [openGroups, setOpenGroups] = useState<ReadonlySet<string>>(new Set());
   // D207: the Vorschläge whose details are open (a click on the row), and the ones showing their rule confirm.
-  const [openRows, setOpenRows] = useState<ReadonlySet<string>>(new Set());
+  // D219 (`overview.open_in_card = pendenzen`): a Vorschlag opened from the Übersicht arrives open, in view.
+  const arrivedWith = (useLocation().state as { openRow?: unknown } | null)?.openRow;
+  const openFromOverview = typeof arrivedWith === 'string' ? arrivedWith : null;
+  const [openRows, setOpenRows] = useState<ReadonlySet<string>>(() => (openFromOverview === null ? new Set() : new Set([openFromOverview])));
+  const broughtIntoView = useRef(false);
+  useEffect(() => {
+    if (openFromOverview === null || broughtIntoView.current) return;
+    const row = document.querySelector<HTMLElement>(`.pl[data-action-id="${CSS.escape(openFromOverview)}"]`);
+    if (row === null) return;
+    broughtIntoView.current = true;
+    row.scrollIntoView({ block: 'center' });
+  });
+  const keepRowInPlace = useKeepRowInPlace(openRows);
   // The rule each asking row confirms, with its slot as read before anything was booked (critic D207 F3).
   const [ruleAsk, setRuleAsk] = useState<ReadonlyMap<string, RulePlan>>(new Map());
   // Critic D208 (MEDIUM-1): an open line whose star met a rule it was not shown: asked by name, then committed again.
@@ -374,7 +392,13 @@ export function Attention() {
       if (activeWs.current !== ws) return;
       setBusyKey(null);
       const landed = async () => {
-        setActFeedback({ tone: 'success', message: t(`attention.act.done.${option.id}`), id: ++feedbackSeq.current });
+        // D216 W3/F4: an approved booking that took a payout line another way says the events it left open.
+        const leftOpen = isErr(res.body) ? null : payoutEventsLeftOpenWords(t, res.body);
+        setActFeedback({
+          tone: leftOpen === null ? 'success' : 'warn',
+          message: leftOpen === null ? t(`attention.act.done.${option.id}`) : `${t(`attention.act.done.${option.id}`)} ${leftOpen}`,
+          id: ++feedbackSeq.current,
+        });
         setUndoRule(null);
         setUndoLine(null);
         announceAttentionChanged();
@@ -406,6 +430,12 @@ export function Attention() {
             return null;
           });
         if (asked) return;
+        // D216 W3: a payout's plan moved since the row showed it. Nothing was written; the list is read again.
+        if (code === 'payout_breakdown_changed') {
+          setActFeedback({ tone: 'warn', message: t('attention.payoutPlan.changed'), id: ++feedbackSeq.current });
+          void load();
+          return;
+        }
         setActFeedback({ tone: 'error', message: refusalText(t, res.body, ACT_WORDING) });
         if (['not_found', 'already_applied', 'already_executed', 'gap_not_found', 'vorschlag_stale', 'holders_changed', 'offer_stale'].includes(code)) void load();
         return;
@@ -437,9 +467,47 @@ export function Attention() {
       live = false;
     };
   }, [agentIds, anyStale, client, workspaceId]);
-  const accountNames = useAccountNames(agentIds !== '');
+  // D216 W3: the Pendenzen of payouts with no bank line show what their Buchen posts (`settlement_open_payouts`).
+  const payoutItems = allItems.some((i) => i.queueId === 'settlement_payout_open');
+  // Critic LOW 1: a plan shows only while its digest is the one the item's Buchen sends; the items' digests are part
+  // of the read's key, and a plan that differs is read again once (it may be the plan of a moment ago).
+  const payoutWants = allItems
+    .filter((i) => i.queueId === 'settlement_payout_open')
+    .map((i) => `${i.entityId}=${itemPlanSha(i.decisionOptions) ?? ''}`)
+    .join('|');
+  const [payoutPlans, setPayoutPlans] = useState<ReadonlyMap<string, PayoutPlanView>>(new Map());
+  const [planReread, setPlanReread] = useState('');
+  const planMismatch = allItems
+    .filter((i) => i.queueId === 'settlement_payout_open' && payoutPlans.has(i.entityId) && planForItem(payoutPlans, i.entityId, itemPlanSha(i.decisionOptions)) === null)
+    .map((i) => i.entityId)
+    .join('|');
+  useEffect(() => {
+    if (planMismatch !== '' && planMismatch !== planReread) setPlanReread(planMismatch);
+  }, [planMismatch, planReread]);
+  useEffect(() => {
+    if (!payoutItems || workspaceId === null) {
+      setPayoutPlans(new Map());
+      return;
+    }
+    const ws = workspaceId;
+    let live = true;
+    void (async () => {
+      const res = await client.call('settlement_open_payouts', { workspaceId: ws });
+      if (!live || activeWs.current !== ws) return;
+      setPayoutPlans(isErr(res.body) ? new Map() : payoutPlansOf(res.body));
+    })();
+    return () => {
+      live = false;
+    };
+  }, [payoutItems, client, workspaceId, data?.computedAt, payoutWants, planReread]);
+  const accountNames = useAccountNames(agentIds !== '' || payoutItems);
   // D208: the open bank lines, the rules, the chart and the codes the calm rows read, once for the list.
-  const lineCtx = useLineContext(agentIds !== '', workspaceId, `${agentIds}|${data?.computedAt ?? ''}`);
+  // D215 point 8: the full Buchungszeile (the default) reads the Bankkonten and the open items too.
+  const [openLinePref] = usePref<string>('attention.open_line');
+  const [ruleSavePref, , ruleSaveMeta] = usePref<string>('lines.rule_save');
+  // D216 P1: where a missing statement is imported (`attention.gap_import`, its own row by default).
+  const [gapImportPref] = usePref<string>('attention.gap_import');
+  const lineCtx = useLineContext(agentIds !== '' || payoutItems, workspaceId, `${agentIds}|${payoutItems ? 'p' : ''}|${data?.computedAt ?? ''}`, openLinePref !== 'compact');
   const rowSettings = useAttentionSettings(workspaceId);
   const attachReceipt = useAttachReceipt(workspaceId);
   // ONE key per click of the open line's commit, kept for that click's retry (DESIGN.md D153).
@@ -782,7 +850,8 @@ export function Attention() {
     })),
   });
 
-  const itemClass = (item: Item, extra = '') => ['att-item', extra, leaving.has(keyOf(item)) ? 'att-item--leaving' : ''].filter(Boolean).join(' ');
+  // D216 P1: every row is a subgrid of the page's one grid (`bz-sub`), so sections, bank lines and to-dos share edges.
+  const itemClass = (item: Item, extra = '') => ['att-item', 'bz-sub', extra, leaving.has(keyOf(item)) ? 'att-item--leaving' : ''].filter(Boolean).join(' ');
 
   /**
    * D207: what saving the rule came to, said once. Saved: "Gebucht. Regel gespeichert." with Rückgängig. The
@@ -838,7 +907,7 @@ export function Attention() {
     if (ruleBusy || busyKey !== null || batchRunning) return;
     const ws = workspaceId;
     setRuleBusy(true);
-    const slot = await readRuleSlot(client, ws, plan.bankTxnId, t);
+    const slot = await readRuleSlot(client, ws, plan.bankTxnId, t, plan.payout);
     if (activeWs.current !== ws) return;
     setRuleBusy(false);
     if (!slot.ok) {
@@ -939,7 +1008,7 @@ export function Attention() {
     const approve = (item.decisionOptions ?? []).find((o) => o.id === 'approve' && o.verb !== null);
     const bankTxnId = typeof action.payload.bankTxnId === 'string' ? action.payload.bankTxnId : null;
     const books = action.actionTool === 'book_bank_line' && bankTxnId !== null;
-    if (!v.changed && !v.star) {
+    if (!v.changed && !v.star && v.target === undefined) {
       if (approve !== undefined)
         void act(item, approve, undefined, undefined, async () => {
           if (books) setUndoLine(bankTxnId);
@@ -968,7 +1037,7 @@ export function Attention() {
     const r = out.rule;
     const message =
       r === null
-        ? t(v.changed ? 'attention.line.done.booked' : 'attention.act.done.approve')
+        ? t(v.target?.kind === 'ignore' ? 'attention.line.done.ignored' : v.target?.kind === 'existing_entry' ? 'attention.line.done.matched' : v.changed ? 'attention.line.done.booked' : 'attention.act.done.approve')
         : r.kind === 'failed'
           ? t('attention.autoRule.failed', { reason: ruleRefusalText(t, r.refusal) })
           : r.kind === 'saved'
@@ -976,7 +1045,9 @@ export function Attention() {
             : r.kind === 'noted'
               ? t('attention.line.done.noted')
               : t(`attention.autoRule.${r.kind}`);
-    setActFeedback({ tone: r?.kind === 'failed' ? 'warn' : 'success', message, id: ++feedbackSeq.current });
+    // D216 W3/F4: a payout line booked another way than its breakdown leaves the payout's events open: said here.
+    const leftOpen = out.leftOpen === null ? null : leftOpenWords(t, out.leftOpen);
+    setActFeedback({ tone: r?.kind === 'failed' || leftOpen !== null ? 'warn' : 'success', message: leftOpen === null ? message : `${message} ${leftOpen}`, id: ++feedbackSeq.current });
     // The rule this click saved goes with Rückgängig (D207); otherwise the booking is reopened.
     setUndoRule(r?.kind === 'saved' ? r.standardId : null);
     setUndoLine(r?.kind === 'saved' || !out.booked ? null : out.bankTxnId);
@@ -1034,7 +1105,9 @@ export function Attention() {
     const hint = rowSettings.rowHints === 'missing' && missingBeleg(action, lineCtx);
     const leg = bookingDraft ? editableLeg(action) : null;
     // A text rule that proposed the line is the one the star adapts (critic D208, 6): a rule without text would stay shadowed.
-    const rule = source?.kind === 'rule' ? source.rule : bookingDraft ? textRuleOf(action, lineCtx) : null;
+    // Critic D215 M1: a changed draft is credited to no rule (the star adapts none, the line names none).
+    const stale = action.changedSinceProposal === true;
+    const rule = stale ? null : source?.kind === 'rule' ? source.rule : bookingDraft ? textRuleOf(action, lineCtx) : null;
     const slotRule = bookingDraft && rule === null ? slotRuleOf(action, lineCtx) : null;
     const shown = shownSlotOf(action, lineCtx);
     const draft = draftLegs(action);
@@ -1050,7 +1123,8 @@ export function Attention() {
             incoming: (action.lineFacts?.amountMinor ?? item.amountMinor ?? 0) > 0,
             rule,
             ruleNote: rule?.note ?? keptSlot?.note ?? null,
-            replaces: slotRule === null ? null : ruleWords(t, slotRule),
+            // Critic D215 F3: a rule-sourced line's new rule supersedes THAT rule: it is named, never replaced silently.
+            replaces: (rule ?? slotRule) === null ? null : ruleWords(t, (rule ?? slotRule) as RuleInfo),
             starOffered: leg !== null && approve !== undefined,
             lineHref: `/bank?line=${encodeURIComponent(bankTxnId)}`,
             ruleHref: `/bank?${new URLSearchParams({ line: bankTxnId, rule: 'save' }).toString()}`,
@@ -1063,13 +1137,15 @@ export function Attention() {
                   : `/bank?line=${encodeURIComponent(bankTxnId)}`
                 : null,
             bankTxnId,
+            context: lineCtx,
             onEdit: () => dropLineAsk(item.entityId),
             onCommit: (v) => {
               // D210 (critic r1 MEDIUM-2): the star is one click on the open row, so `attention.auto_rule_confirm`
               // asks first here too, failing closed as D207's one click does (anything but `never` asks).
               if (v.star && autoRuleConfirm !== 'never') {
                 // Critic r2 LOW-2: the confirm names the rule the star changes: the adapted one, else the slot's.
-                const named = rule ?? slotRule;
+                // D221: a payout's slot is its source's payout rule, named by the commit when one stands (reconfirm).
+                const named = plan?.payout != null ? null : (rule ?? slotRule);
                 setLineAsk((current) => new Map(current).set(item.entityId, { v, slot: null, replaces: named === null ? null : ruleWords(t, named) }));
                 return;
               }
@@ -1131,6 +1207,7 @@ export function Attention() {
     return (
       <li key={rowKey} data-arrive-key={rowKey} data-row-section={section} className={itemClass(item, 'att-item--vorschlag')} data-row-count={item.count} aria-busy={busyKey === rowKey ? 'true' : undefined}>
         <PendenzLine
+          pilot
           action={action}
           facts={facts}
           source={source}
@@ -1149,13 +1226,27 @@ export function Attention() {
                 onStar: () => {
                   if (approve !== undefined && plan !== null) void startAutomate(item, approve, plan);
                 },
-                starReplaces: slotRule === null ? null : ruleWords(t, slotRule),
+                // D221: a payout's slot is its source's payout rule, read and named on the click (never a Buchungsregel).
+                starReplaces: slotRule === null || plan?.payout != null ? null : ruleWords(t, slotRule),
               }
             : {})}
           {...(item.ruleProposal !== undefined ? { approveLabel: t('attention.ruleProposed.create'), rejectLabel: t('attention.ruleProposed.dismiss') } : {})}
           {...(item.autobookOffer !== undefined ? { approveLabel: t('attention.autobookOffer.grant'), rejectLabel: t('attention.autobookOffer.dismiss') } : {})}
           open={openRows.has(item.entityId)}
           onOpenChange={(on) => {
+            if (on && section === 'bank') {
+              // UI pilot (round 3): one bank line open at a time, and the clicked row stays under the cursor when the
+              // one that closes stood above it.
+              keepRowInPlace(rowLineOf(action.actionId));
+              const bankIds = new Set(bankRows.map((i) => i.entityId));
+              const closing = [...openRows].filter((k) => bankIds.has(k) && k !== item.entityId);
+              setOpenRows((current) => new Set([...current].filter((k) => !bankIds.has(k) || k === item.entityId)).add(item.entityId));
+              for (const k of closing) {
+                askRule(k, null);
+                dropLineAsk(k);
+              }
+              return;
+            }
             setOpenRows((current) => toggleIn(current, item.entityId, on));
             if (!on) askRule(item.entityId, null);
             if (!on) dropLineAsk(item.entityId);
@@ -1166,8 +1257,13 @@ export function Attention() {
                 detailSlot: (
                   <RuleConfirm
                     counterparty={counterparty}
-                    accounts={[lineAsking.v.accountId === null ? '' : (accountNames.get(lineAsking.v.accountId) ?? ''), lineAsking.v.taxCode ?? ''].filter((x) => x !== '').join(' ')}
+                    accounts={
+                      plan?.payout != null
+                        ? planAccountsWords(t, plan, accountNames)
+                        : [lineAsking.v.accountId === null ? '' : (accountNames.get(lineAsking.v.accountId) ?? ''), lineAsking.v.taxCode ?? ''].filter((x) => x !== '').join(' ')
+                    }
                     replaces={lineAsking.replaces}
+                    payout={plan?.payout?.processor ?? null}
                     busy={locked}
                     onConfirm={() => {
                       dropLineAsk(item.entityId);
@@ -1183,7 +1279,8 @@ export function Attention() {
                 detailSlot: (
                   <RuleConfirm
                     counterparty={counterparty}
-                    accounts={accountsPhrase(t, action, accountNames, false) ?? ''}
+                    accounts={asking.payout !== null ? planAccountsWords(t, asking, accountNames) : (accountsPhrase(t, action, accountNames, false) ?? '')}
+                    payout={asking.payout?.processor ?? null}
                     replaces={asking.replaces}
                     busy={locked}
                     onConfirm={() => {
@@ -1221,7 +1318,7 @@ export function Attention() {
 
   /** D207: a rule that did not save after its booking landed, in the Bankbuchungen section, with its retry. */
   const renderPendingRule = (rule: PendingRule) => (
-    <li key={`rule:${rule.bankTxnId}`} data-arrive-key={`rule:${rule.bankTxnId}`} className="att-item att-item--rule" data-rule-retry={rule.bankTxnId}>
+    <li key={`rule:${rule.bankTxnId}`} data-arrive-key={`rule:${rule.bankTxnId}`} className="att-item att-item--rule bz-sub" data-rule-retry={rule.bankTxnId}>
       <div className="att-row-line">
         <span className="att-lead" aria-hidden="true">
           <span className="att-lead-box" />
@@ -1245,6 +1342,7 @@ export function Attention() {
           <RuleConfirm
             counterparty={rule.counterparty}
             accounts={planAccountsWords(t, rule.reconfirm, accountNames)}
+            payout={rule.reconfirm.payout?.processor ?? null}
             replaces={rule.reconfirm.replaces}
             busy={ruleBusy}
             onConfirm={() => void confirmRepinned(rule.reconfirm as RulePlan)}
@@ -1265,7 +1363,7 @@ export function Attention() {
           item={item}
           lead={plainLead(item)}
           // D208 point 7: a missing statement is imported from the section heading's one Importieren glyph.
-          hideLink={item.queueId === 'bank_statement_gap'}
+          hideLink={item.queueId === 'bank_statement_gap' && gapImportPref === 'heading'}
           busy={busyKey === rowKey}
           locked={busyKey !== null || batchRunning}
           onOpen={openLink}
@@ -1279,6 +1377,9 @@ export function Attention() {
           focusCurrent={focus.current}
           onFocusIn={focus.onFocus}
         />
+        {item.queueId === 'settlement_payout_open' && planForItem(payoutPlans, item.entityId, itemPlanSha(item.decisionOptions)) !== null && (
+          <PayoutPlanLines entries={planForItem(payoutPlans, item.entityId, itemPlanSha(item.decisionOptions)) ?? []} currency={item.currency ?? 'CHF'} accountNames={accountNames} taxCodes={lineCtx.taxCodes} />
+        )}
         {item.autobookDigest !== undefined ? (
           <AutobookDigestLines
             digest={item.autobookDigest}
@@ -1303,7 +1404,7 @@ export function Attention() {
     const listId = `att-group-${key.replace(/\W+/g, '-')}`;
     const title = t('attention.group.payments', { count });
     return (
-      <li key={key} data-arrive-key={key} className="att-item att-item--group" data-row-count={count}>
+      <li key={key} data-arrive-key={key} className="att-item att-item--group bz-sub" data-row-count={count}>
         <div className="att-row" data-queue="qr_match">
           <div className="att-row-line">
             <span className="att-lead" aria-hidden="true">
@@ -1321,35 +1422,43 @@ export function Attention() {
                 <span className="att-row-sub">{bank}</span>
               </span>
             </div>
-            <div className="att-row-action">
-              <button
-                type="button"
-                ref={focus.ref}
-                tabIndex={focus.tabIndex}
-                aria-current={focus.current ? 'true' : undefined}
-                onFocus={focus.onFocus}
-                className="btn btn--secondary btn--sm"
-                aria-expanded={open}
-                aria-controls={listId}
-                onClick={() =>
-                  setOpenGroups((current) => {
-                    const next = new Set(current);
-                    if (next.has(key)) next.delete(key);
-                    else next.add(key);
-                    return next;
-                  })
-                }
-              >
-                {t(open ? 'attention.group.hide' : 'attention.group.assign')}
-              </button>
-            </div>
-            <span className="att-disclose-cell">
-              <IconButton icon="info" small context={t('attention.group.info')} />
+            {/* D216 P2: the act and the (i) on the row's right edge like every to-do (on a phone across both lines),
+                never auto-placed beside the title; on a phone the act says the short word. */}
+            <span className="att-row-end">
+              <div className="att-row-action">
+                <button
+                  type="button"
+                  ref={focus.ref}
+                  tabIndex={focus.tabIndex}
+                  aria-current={focus.current ? 'true' : undefined}
+                  onFocus={focus.onFocus}
+                  className="btn btn--secondary btn--sm"
+                  aria-expanded={open}
+                  aria-controls={listId}
+                  aria-label={t(open ? 'attention.group.hide' : 'attention.group.assign')}
+                  onClick={() =>
+                    setOpenGroups((current) => {
+                      const next = new Set(current);
+                      if (next.has(key)) next.delete(key);
+                      else next.add(key);
+                      return next;
+                    })
+                  }
+                >
+                  <span className="att-label-long">{t(open ? 'attention.group.hide' : 'attention.group.assign')}</span>
+                  <span className="att-label-short" aria-hidden="true">
+                    {t(open ? 'attention.group.hide' : 'attention.act.assign')}
+                  </span>
+                </button>
+              </div>
+              <span className="att-disclose-cell">
+                <IconButton icon="info" small context={t('attention.group.info')} />
+              </span>
             </span>
           </div>
         </div>
         {open && (
-          <ul id={listId} className="att-list att-group-list">
+          <ul id={listId} className="att-list att-group-list bz-sub">
             {members.map((m) => renderRow(m, true))}
           </ul>
         )}
@@ -1422,6 +1531,10 @@ export function Attention() {
       {header(
         <>
           {data.incomplete && <span className="att-incomplete">{t('attention.incomplete')}</span>}
+          {/* UI pilot: "Ansicht anpassen", the bank lines' view choices in a menu below the gear. */}
+          <ViewMenu />
+          {/* US-A21.6: a hand-typed incoming credit lands as a row of the qr_match queue. */}
+          <RecordCredit onRecorded={() => void load()} />
           {/* The "Stand" time is the refresh control's tooltip: no line of its own. */}
           <IconButton icon="refresh" context={stand ?? t('attention.refresh')} name={t('attention.refresh')} className="att-refresh" small data-stand={stand ?? undefined} onClick={() => void load()} />
         </>,
@@ -1475,6 +1588,8 @@ export function Attention() {
         <>
           <div className="att-filters">
             <FilterBar
+              // D216 P1: the filter as an icon after the segment, one height with the search and the segment.
+              facetsAsIcon
               searchValue={search}
               onSearchChange={setSearch}
               searchLabel={t('attention.filter.search')}
@@ -1506,8 +1621,9 @@ export function Attention() {
           {visible.length === 0 && pendingRules.length === 0 ? (
             <EmptyState title={t('attention.filter.empty')} filtered={{ onClear: clearFilters, clearLabel: t('attention.filter.clear') }} />
           ) : (
-            // eslint-disable-next-line jsx-a11y/no-static-element-interactions
-            <div className="att-sections" onKeyDown={onListKeyDown}>
+            // D216 P1/P2: ONE grid for the page (`BzGrid`): every section, bank line and to-do on the same tracks, one
+            // left edge and one right edge; on a phone the same two lines as Bank.
+            <BzGrid box role={null} className="att-sections" spareDefault="text" actsWidth={ruleSavePref === 'star' || ruleSaveMeta.isDefault ? 124 : 92} selecting={ticked.size > 0} gridProps={{ onKeyDown: onListKeyDown }}>
               {(['bank', 'other', 'todo'] as const).map((key) => {
                 const rows = key === 'bank' ? bankRows : key === 'other' ? otherRows : todoRows;
                 const extra = key === 'bank' ? pendingRules : [];
@@ -1521,10 +1637,10 @@ export function Attention() {
                 const someTicked = !allTicked && pickable.some((i) => ticked.has(i.entityId));
                 // D208 point 7: ONE Importieren in the Zu erledigen heading, in place of a button per gap.
                 const gaps = key === 'todo' ? rows.filter((i) => i.queueId === 'bank_statement_gap') : [];
-                const importLink = gaps.find((i) => i.deepLink.route !== '')?.deepLink;
+                const importLink = gapImportPref === 'heading' ? gaps.find((i) => i.deepLink.route !== '')?.deepLink : undefined;
                 return (
-                  <section key={key} className="att-section" data-section={key} aria-labelledby={headId}>
-                    <div className="att-section-head">
+                  <section key={key} className="att-section bz-sub" data-section={key} aria-labelledby={headId}>
+                    <div className="att-section-head bz-sub">
                       <span className="att-lead-box">
                         {pickable.length > 0 && (
                           <input
@@ -1567,7 +1683,7 @@ export function Attention() {
                         </span>
                       )}
                     </div>
-                    <ul ref={ref} className="att-list" aria-labelledby={headId}>
+                    <ul ref={ref} className="att-list bz-sub" aria-labelledby={headId}>
                       {extra.map(renderPendingRule)}
                       {renderRows(rows, key)}
                     </ul>
@@ -1579,7 +1695,7 @@ export function Attention() {
                   {t('attention.section.more', { count: remaining })}
                 </button>
               )}
-            </div>
+            </BzGrid>
           )}
         </>
       )}

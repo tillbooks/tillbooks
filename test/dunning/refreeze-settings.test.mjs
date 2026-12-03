@@ -257,7 +257,7 @@ test('D174 settings on REST: settings_set and settings_get carry the dunning key
   assert.equal(got.setting.value, 'today');
   // The Studio's dialog reads the settings in force off the config read.
   const cfg = handleRest('get_dunning_config', { workspaceId: w.workspaceId }, deps).body;
-  assert.deepEqual(cfg.settings, { refreeze: 're-issue', letterDate: 'today' });
+  assert.deepEqual(cfg.settings, { refreeze: 're-issue', letterDate: 'today', interestFrom: 'first_reminder_deadline', interestFirstReminder: 'issued' });
 });
 
 test('D174 replay: the setting is read after the replay, so a replay answers the stored result and writes nothing', () => {

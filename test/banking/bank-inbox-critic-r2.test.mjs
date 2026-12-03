@@ -75,7 +75,7 @@ test('A39R2-6 q4 (c) (L3): a leg a live decision holds is refused typed, never p
   const t = world();
   const bills = [60000, 40000].map((a, i) => postedBill(t, { grossMinor: a, seed: `c-${i}`, vendorName: `Lieferant ${i}` }));
   for (const [i, b] of bills.entries()) must(setCreditorBankProfile(t.ctx, { vendorId: b.vendorId, iban: SAVINGS_IBAN, idempotencyKey: `cbp-${i}` }));
-  const batch = must(createPaymentBatch(t.ctx, { bankAccountId: t.bankAccountId, itemIds: bills.map((b) => b.vendorBillId), executionDate: '2026-07-22', idempotencyKey: 'batch' }));
+  const batch = must(createPaymentBatch(t.ctx, { bankAccountId: t.bankAccountId, itemIds: bills.map((b) => b.vendorBillId), executionDate: '2027-01-11', idempotencyKey: 'batch' }));
   must(generatePain001(t.ctx, { batchId: batch.batchId, idempotencyKey: 'gen' }));
   must(markBatchPaid(t.ctx, { batchId: batch.batchId, confirmation: true, valueDate: '2026-07-22', idempotencyKey: 'hand' }));
   const pays = t.store.db.prepare('SELECT p.id, p.journal_entry_id AS e FROM payment_batch_item i JOIN payment p ON p.id = i.posted_payment_id WHERE i.batch_id = ? ORDER BY i.rowid').all(batch.batchId);
@@ -138,7 +138,7 @@ test('A39R2-4 q4 (b): a run is funded only by a debit of ITS Bankkonto for ITS t
   const sav = must(createBankAccount(t.ctx, { name: 'Sparkonto', iban: SAVINGS_IBAN, currency: 'CHF', ledgerAccountId: t.acc('1000'), idempotencyKey: 'sav' })).bankAccountId;
   const bills = [60000, 40000].map((a, i) => postedBill(t, { grossMinor: a, seed: `b-${i}`, vendorName: `Lieferant ${i}` }));
   for (const [i, b] of bills.entries()) must(setCreditorBankProfile(t.ctx, { vendorId: b.vendorId, iban: 'CH7200235123456789012', idempotencyKey: `cbp-${i}` }));
-  const batch = must(createPaymentBatch(t.ctx, { bankAccountId: t.bankAccountId, itemIds: bills.map((b) => b.vendorBillId), executionDate: '2026-07-22', idempotencyKey: 'batch' }));
+  const batch = must(createPaymentBatch(t.ctx, { bankAccountId: t.bankAccountId, itemIds: bills.map((b) => b.vendorBillId), executionDate: '2027-01-11', idempotencyKey: 'batch' }));
   must(generatePain001(t.ctx, { batchId: batch.batchId, idempotencyKey: 'gen' }));
   const other = importLines(t, { statementId: 'QB', iban: SAVINGS_IBAN, entries: [{ ref: 'X', amountMinor: 100000, cd: 'DBIT', date: '2026-07-22' }] }, { bankAccountId: sav });
   const main = importLines(t, { statementId: 'QM', entries: [{ ref: 'SHORT', amountMinor: 99999, cd: 'DBIT', date: '2026-07-22' }, { ref: 'RUN', amountMinor: 100000, cd: 'DBIT', date: '2026-07-22' }] });

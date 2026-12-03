@@ -48,6 +48,65 @@ export function MoonGlyph(props: GlyphProps) {
   );
 }
 
+/**
+ * A screen on its stand: "Wie das System", the colour scheme that follows the device (D214 point 8). Inside a
+ * Segmented that names it, never alone on a button.
+ */
+export function ScreenGlyph(props: GlyphProps) {
+  return (
+    <svg {...base(props)}>
+      <rect x="3" y="4" width="18" height="12" rx="2" />
+      <path d="M8 20h8M12 16v4" />
+    </svg>
+  );
+}
+
+/**
+ * D216 E2 (owner, 20.11.2026): a card corner, round, medium or square, for Kartenecken. The corner itself is the
+ * meaning, so the choice needs no "(14 px)"; inside a Segmented that names it on hover, never alone on a button.
+ */
+export function CornerRoundGlyph(props: GlyphProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M6 19v-5a9 9 0 0 1 9-9h3" />
+    </svg>
+  );
+}
+
+export function CornerMediumGlyph(props: GlyphProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M6 19v-9a5 5 0 0 1 5-5h7" />
+    </svg>
+  );
+}
+
+export function CornerSquareGlyph(props: GlyphProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M6 19V5h12" />
+    </svg>
+  );
+}
+
+/** Three well-spaced rows: the Komfortabel density (D214 point 8), inside a Segmented that names it. */
+export function ComfortableRowsGlyph(props: GlyphProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M4 6h16M4 12h16M4 18h16" />
+    </svg>
+  );
+}
+
+/** Four tight rows: the Kompakt density (D214 point 8), inside a Segmented that names it. */
+export function CompactRowsGlyph(props: GlyphProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M4 7h16M4 10.5h16M4 14h16M4 17.5h16" />
+    </svg>
+  );
+}
+
 /** A question mark in a circle: the help affordance trigger. */
 export function HelpGlyph(props: GlyphProps) {
   return (
@@ -158,6 +217,19 @@ export function StatusNeutralGlyph(props: GlyphProps) {
   );
 }
 
+/**
+ * D216 Z7: a point in a ring: the rule behind a suggestion changed since it was drafted. Its own glyph (never the
+ * refresh or reset arrow), before the date, the words on hover.
+ */
+export function StatusChangedGlyph(props: GlyphProps) {
+  return (
+    <svg {...base(props)}>
+      <circle cx="12" cy="12" r="8" />
+      <circle cx="12" cy="12" r="2.5" fill="currentColor" />
+    </svg>
+  );
+}
+
 /** A clock face: in progress or scheduled (sent, running, planned). */
 export function StatusPendingGlyph(props: GlyphProps) {
   return (
@@ -188,12 +260,20 @@ export function UploadGlyph(props: GlyphProps) {
   );
 }
 
-/** A diamond with a centre point: a row the agent wrote (Provenance). Named in words beside it. */
+/**
+ * THE agent mark, one shape everywhere (hub judge r2, 02.12.2026): a small robot head with an antenna. A row the
+ * agent wrote (Provenance), a Vorschlag (Übersicht, Pendenzen), an agent question or proposed answer (Einrichten).
+ * Named in words beside it or on hover, never colour alone. It replaced the diamond with a centre point.
+ */
 export function AgentMarkGlyph(props: GlyphProps) {
   return (
     <svg {...base(props)}>
-      <path d="M12 4l8 8-8 8-8-8z" />
-      <circle cx="12" cy="12" r="1.5" fill="currentColor" />
+      <path d="M12 4.5V7" />
+      <circle cx="12" cy="3.6" r="0.9" fill="currentColor" stroke="none" />
+      <rect x="5" y="7" width="14" height="11" rx="2.5" />
+      <circle cx="9.3" cy="12" r="1" fill="currentColor" stroke="none" />
+      <circle cx="14.7" cy="12" r="1" fill="currentColor" stroke="none" />
+      <path d="M9.5 15.2h5M3 11.5v3M21 11.5v3" />
     </svg>
   );
 }
@@ -344,6 +424,214 @@ export function SaveViewGlyph(props: GlyphProps) {
   return (
     <svg {...base(props)}>
       <path d="M7.5 4h9a1.5 1.5 0 0 1 1.5 1.5V20l-6-4-6 4V5.5A1.5 1.5 0 0 1 7.5 4z" />
+    </svg>
+  );
+}
+
+/** D216 W5: where a line's details open. In the row: a line with its details opened under it. */
+export function DockInlineGlyph(props: GlyphProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M4 6h16" />
+      <rect x="4" y="9" width="16" height="7" rx="1.5" />
+      <path d="M4 19h16" />
+    </svg>
+  );
+}
+
+/** D216 W5: the details beside the list, on the right. */
+export function DockRightGlyph(props: GlyphProps) {
+  return (
+    <svg {...base(props)}>
+      <rect x="3.5" y="5" width="17" height="14" rx="2" />
+      <path d="M14 5v14" />
+    </svg>
+  );
+}
+
+/** D216 W5: the details under the list, at the bottom. */
+export function DockBottomGlyph(props: GlyphProps) {
+  return (
+    <svg {...base(props)}>
+      <rect x="3.5" y="5" width="17" height="14" rx="2" />
+      <path d="M3.5 13.5h17" />
+    </svg>
+  );
+}
+
+/** D216 W5: the details placed by TILL (right or bottom by the number of lines). */
+export function DockAutoGlyph(props: GlyphProps) {
+  return (
+    <svg {...base(props)}>
+      <rect x="3.5" y="5" width="17" height="14" rx="2" />
+      <path d="M14 5v8.5h6.5" />
+    </svg>
+  );
+}
+
+/** D216 P1: a warning triangle: an overdue to-do (the preview's glyph), the words beside it in the meta. */
+export function WarnTriangleGlyph(props: GlyphProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M12 4.5l8.5 15h-17z" />
+      <path d="M12 10v4" />
+      <path d="M12 16.75h.01" />
+    </svg>
+  );
+}
+
+/** D243 R01: Einnahme, money into the Kasse: an arrow down into a tray. The word is the accessible name. */
+export function CashInGlyph(props: GlyphProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M12 3v10" />
+      <path d="M8 9l4 4 4-4" />
+      <path d="M4 15v4h16v-4" />
+    </svg>
+  );
+}
+
+/** D243 R01: Ausgabe, money out of the Kasse: an arrow up out of a tray. The word is the accessible name. */
+export function CashOutGlyph(props: GlyphProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M12 13V3" />
+      <path d="M8 7l4-4 4 4" />
+      <path d="M4 15v4h16v-4" />
+    </svg>
+  );
+}
+
+/** D216 B2: a page with a slash: no statement yet (never a dotted ring, which reads as loading). */
+export function NoStatementGlyph(props: GlyphProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M7 3.5h7l4 4v13H7z" />
+      <path d="M14 3.5v4h4" />
+      <path d="M4 4l16 16" />
+    </svg>
+  );
+}
+
+/**
+ * UI pilot (owner, 21.11.2026): "an", the arrow between Soll and Haben in an open booking (`BzBooking`): Soll an
+ * Haben. Its word is the tooltip and the accessible name of the cell it sits in, never the glyph's.
+ */
+export function ArrowAnGlyph(props: GlyphProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M5 12h13" />
+      <path d="M13.5 7.5L18 12l-4.5 4.5" />
+    </svg>
+  );
+}
+
+/** UI pilot: the %-mark beside a part's VAT figure ("MWST <amount> auf <account>" on hover, the words beside it). */
+export function PercentGlyph(props: GlyphProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M18 6L6 18" />
+      <circle cx="7.5" cy="7.5" r="2.25" />
+      <circle cx="16.5" cy="16.5" r="2.25" />
+    </svg>
+  );
+}
+
+/**
+ * UI pilot, side-by-side round 1 (22.11.2026): one glyph per source of a Pendenzen Vorschlag (the pick: payout, agent
+ * spark, rule star, invoice). The payout: the processor's statement, its lines, then the arrow out to the bank.
+ */
+export function PayoutGlyph(props: GlyphProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M4 6h16M4 12h10M4 18h6" />
+      <path d="M17 15l3 3-3 3" />
+    </svg>
+  );
+}
+
+/** UI pilot: the agent's proposal, a four-point spark. */
+export function SparkGlyph(props: GlyphProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M12 3.5l1.9 5.6 5.6 1.9-5.6 1.9L12 18.5l-1.9-5.6L4.5 11l5.6-1.9z" />
+    </svg>
+  );
+}
+
+/** UI pilot: an open invoice the line settles. */
+export function InvoiceGlyph(props: GlyphProps) {
+  return (
+    <svg {...base(props)}>
+      <rect x="5" y="3.5" width="14" height="17" rx="2" />
+      <path d="M9 8h6M9 12h6M9 16h3" />
+    </svg>
+  );
+}
+
+/** UI pilot: a rule changed since the proposal (a clock: it is older than the rule). */
+export function ClockGlyph(props: GlyphProps) {
+  return (
+    <svg {...base(props)}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 7v5l3 2" />
+    </svg>
+  );
+}
+
+// --- The Einrichten hub (02.12.2026): its step states and the areas the rail has no shape for -----------
+
+/** Einrichten: a short level line, a step TILL cannot do yet, or one that is not relevant. */
+export function DashGlyph(props: GlyphProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M7 12h10" />
+    </svg>
+  );
+}
+
+/** Einrichten: a plain check, done or TILL's default in force. One glyph for both; the value says which. */
+export function DoneCheckGlyph(props: GlyphProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M5.5 12.5l4 4 9-9" />
+    </svg>
+  );
+}
+
+/** Einrichten: an open ring, still open. */
+export function OpenRingGlyph(props: GlyphProps) {
+  return (
+    <svg {...base(props)}>
+      <circle cx="12" cy="12" r="6" />
+    </svg>
+  );
+}
+
+/** Einrichten: a building, the company area. */
+export function CompanyGlyph(props: GlyphProps) {
+  return (
+    <svg {...base(props)}>
+      <rect x="5" y="3.5" width="14" height="17" rx="1.5" />
+      <path d="M9 8h1.5M13.5 8H15M9 12h1.5M13.5 12H15M10.5 20.5v-4h3v4" />
+    </svg>
+  );
+}
+
+/** Einrichten: a shield, the security and data area. */
+export function ShieldGlyph(props: GlyphProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M12 3.5l7 2.8v5.2c0 4.3-3 7.6-7 9-4-1.4-7-4.7-7-9V6.3z" />
+    </svg>
+  );
+}
+
+/** Einrichten: a flag, the go-live area. */
+export function GoLiveFlagGlyph(props: GlyphProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M6 21V4M6 4.5h11l-2.5 4 2.5 4H6" />
     </svg>
   );
 }

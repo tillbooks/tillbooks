@@ -6,6 +6,7 @@
  */
 import './Requisitions.css';
 import { Requisitions } from './Requisitions';
+import { withEinkaufNav } from '../../components/EinkaufNav';
 
-export default Requisitions;
+export default withEinkaufNav(Requisitions);
 export { Requisitions };

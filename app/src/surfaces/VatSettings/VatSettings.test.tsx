@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
 import { describe, it, expect, vi } from 'vitest';
 import { act, render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -1351,5 +1354,25 @@ describe('K-17: the shared IST limitation key is true at every render site', () 
     const sentence = await screen.findByText(/nur nach vereinbarten Entgelten \(Soll\)/);
     expect(sentence.closest('.vat-ist-line')).not.toBeNull();
     expect(sentence.closest('.vat-ist-line--stored')).toBeNull();
+  });
+});
+
+describe('MWST-Einstellungen, the full width of a settings page (D214 rules)', () => {
+  // Comments out, so a rule's selector and body are only themselves.
+  const css = readFileSync(resolve(process.cwd(), 'src/surfaces/VatSettings/VatSettings.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const body = (selector: string) => new RegExp(`(^|\\})\\s*${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{([^}]*)\\}`).exec(css)?.[2] ?? '';
+
+  it('the surface carries no reading-width cap', () => {
+    expect(body('.vat-surface')).not.toBe('');
+    expect(body('.vat-surface')).not.toMatch(/max-width/);
+  });
+
+  it('a paragraph keeps a readable measure, at a specificity its own rules (60ch) still win over', () => {
+    expect(body(':where(.vat-surface) p')).toMatch(/max-width:\s*72ch/);
+    expect(body('.vat-explainer-body')).toMatch(/max-width:\s*60ch/);
+  });
+
+  it('a plain field keeps a field width instead of stretching across the page', () => {
+    expect(body(".vat-surface .form-row:not([class*='form-row--'])")).toMatch(/max-width:\s*22rem/);
   });
 });

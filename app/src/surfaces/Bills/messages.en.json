@@ -44,6 +44,18 @@
     "addCostCenter": "Cost centre",
     "addProject": "Project",
     "addReceipt": "Receipt",
+    "currency": "Currency",
+    "fxRate": "Rate ({base} for 1 {currency})",
+    "fxRateInfo": "Where the rate comes from",
+    "fxRateFromFile": "The rate on file from {date}. Overwrite it when the bill names another.",
+    "voidConfirm": {
+      "voidQuestion": "Void this bill? TILL books the reversing entry; the bill stays in the journal.",
+      "discardQuestion": "Discard this draft? Nothing is booked.",
+      "reason": "Reason (optional)",
+      "cancel": "Cancel",
+      "voidAction": "Void",
+      "discardAction": "Discard"
+    },
     "receipt": "Receipt (reference)",
     "post": "Post",
     "saveDraft": "Save as draft",
@@ -59,13 +71,18 @@
     "noDueDate": "No date",
     "unknownVendor": "Unknown vendor",
     "rowOpen": "Open bill {row}",
+    "rowName": "Bill {row}",
     "rowActionsFor": "Actions for {row}",
     "column": {
       "reference": "Number",
       "billDate": "Date",
       "gross": "Gross",
       "open": "Open",
-      "status": "Status"
+      "status": "Status",
+      "number": "No.",
+      "account": "Account",
+      "signs": "Signs",
+      "vendorReference": "Reference"
     },
     "status": {
       "draft": "Draft",
@@ -76,14 +93,15 @@
     },
     "frozen": {
       "draft": "Draft: Post books exactly these details.",
-      "posted": "Posted: only the receipt can still be added.",
+      "posted": "Posted",
       "void": "Void, its reversing entry is in the journal.",
       "info": "Why the bill is locked",
-      "postedWhy": "Posted entries are never overwritten: correct the bill with a reversing entry."
+      "postedWhy": "A posted bill is never overwritten. Correct its reference, account and VAT under More, with a correction entry; take the whole bill back with Void."
     },
     "preview": {
       "saldo": "Under the Saldosteuersatz method the input VAT is already inside the rate (MWSTG Art. 37), so the whole amount is booked as cost and nothing is reclaimed separately.",
-      "saldoInfo": "Why there is no input VAT"
+      "saldoInfo": "Why there is no input VAT",
+      "inBase": "Equivalent"
     },
     "needsVendor": {
       "body": "You have not recorded a vendor yet.",
@@ -91,7 +109,44 @@
     },
     "search": "Search bills",
     "filter": {
-      "vendorById": "Vendor {id}"
+      "vendorById": "Vendor {id}",
+      "minAmount": "Amount from",
+      "minAmountOption": "from {amount}"
+    },
+    "truncated": "Only the first {n} bills. Search more narrowly.",
+    "tabs": {
+      "label": "Bills by state",
+      "all": "All",
+      "draft": "Drafts",
+      "to_pay": "Open",
+      "overdue": "Overdue",
+      "paid": "Paid",
+      "withCount": "{label} {n}",
+      "credits": "Credit notes",
+      "prepayments": "Prepayments",
+      "reports": "Reports",
+      "held": "On hold"
+    },
+    "aging": {
+      "label": "Open by age",
+      "range": "{from} to {to} days",
+      "over": "Over {days} days",
+      "upTo": "Up to {days} days",
+      "notDue": "Not yet due",
+      "count": "{n} bills",
+      "countOne": "1 bill"
+    },
+    "views": {
+      "label": "View",
+      "default": "All bills",
+      "personal": "My views",
+      "shared": "Shared views",
+      "save": "Save view",
+      "saveContext": "Filters, search and sort",
+      "name": "View name",
+      "saveAction": "Save",
+      "cancel": "Cancel",
+      "delete": "Delete view"
     },
     "reconciliation": {
       "short": "Differs from account 2000: {difference}",
@@ -106,11 +161,13 @@
         "title": "No bill matches this filter.",
         "hint": "The filter hides every bill. Reset it to see them all.",
         "action": "Reset the filter"
-      }
+      },
+      "noHits": "No matches."
     },
     "editor": {
       "newTitle": "Capture a vendor bill",
-      "title": "Bill {ref}"
+      "title": "Bill {ref}",
+      "titleNumbered": "Bill {ref} · voucher {number}"
     },
     "error": {
       "transport": "TILL could not save that just now. Try again.",
@@ -123,21 +180,330 @@
       "alreadySettled": "A payment is already booked against this bill. Reverse the payment first.",
       "alreadyPosted": "This bill is already posted.",
       "alreadyVoid": "This bill is already void.",
-      "needsFxRate": "There is no exchange rate for this bill date. Record one first.",
+      "needsFxRate": "There is no exchange rate for {currency} on {date}. Enter the rate in the Rate field.",
+      "invalidFxRate": "The rate is not a valid number. Enter it as a decimal, for example 0.9412.",
+      "invalidCurrency": "TILL does not know this currency. Pick CHF, EUR or USD.",
+      "invalidAmount": "Enter an amount above 0.",
+      "invalidAmountIs": "Choose whether the amount is gross or net.",
+      "invalidTaxCode": "This VAT code is not valid. Pick one from the list.",
+      "archivedTaxCode": "This VAT code is archived. Pick another.",
+      "vatBuildFailed": "TILL could not compute the VAT for this code. Check the VAT code.",
+      "postingCheckFailed": "The posting did not balance in the check, so TILL booked nothing.",
+      "vendorMerged": "This vendor was merged into another. Pick the vendor that remained.",
+      "vendorArchived": "This vendor is archived. Restore it or pick another.",
+      "vendorUnknown": "This vendor no longer exists. Pick another.",
+      "accountArchived": "This account is archived. Pick another expense or asset account.",
+      "payableAccountMissing": "Account 2000 Kreditoren is missing or archived. Restore it in the chart of accounts.",
+      "vatAccountMissing": "The input VAT account {number} is missing from the chart. Restore it.",
+      "costCenterUnknown": "This cost centre does not exist. Pick another or none.",
+      "projectUnknown": "This project does not exist. Pick another or none.",
+      "notFound": "This bill no longer exists. Close the view and reload the list.",
+      "receiptAlreadyBooked": "This receipt already belongs to another booking.",
       "permissionDenied": {
         "write": "You do not hold the Post capability.",
         "read": "You do not hold the capability to read the books."
       },
-      "alreadyCaptured": "This bill is already captured."
+      "alreadyCaptured": "This bill is already captured.",
+      "needsTaxCode": "Choose a VAT code or «No VAT».",
+      "possibleDuplicate": "This vendor already sent a bill with this number. Check the number.",
+      "migratedNeedsWriteoff": "A carried-forward bill is written off, not voided. Choose the offset account.",
+      "nothingOpen": "Nothing is open on this bill any more.",
+      "notMigrated": "This bill was booked in TILL. Void it instead.",
+      "inPaymentRun": "The bill is in a payment run. Take it out there or discard the run.",
+      "needsReason": "Give a reason.",
+      "notADraft": "The bill is no longer a draft. Correct it with a reversal.",
+      "needsBillDate": "Enter the bill date.",
+      "invalidPaymentReference": "The payment reference is invalid. Check the QR or RF reference.",
+      "unmapped": "TILL refused ({code}).",
+      "needsApproval": "This bill is above the approval amount: a second person approves and posts it. Save it as a draft.",
+      "approvalByDrafter": "You recorded this bill: another person approves it.",
+      "personOnly": "A person approves a bill, not an agent.",
+      "changesPayable": "This code would change what the supplier is owed (reverse charge or import). Void the bill and record it again.",
+      "nothingToMove": "Nothing is left on the current account to move.",
+      "nothingToChange": "That is the coding today: choose another account, cost centre or code."
     },
     "conflict": {
       "open": "Open"
+    },
+    "needsPostRight": "Needs the right to post",
+    "openRun": "Open the payment run",
+    "inRun": "in a run",
+    "held": "on hold",
+    "chooseVat": "Choose a VAT code",
+    "needsPayRight": "Needs the right to pay",
+    "writeOff": {
+      "question": "Write off this carried-forward bill? TILL books its open amount from 2000 Payables to the offset account.",
+      "offset": "Offset account",
+      "reason": "Reason",
+      "action": "Write off"
+    },
+    "hold": {
+      "open": "Hold payment",
+      "question": "Hold payment? No payment run takes this bill until you release it.",
+      "reason": "Reason for the hold",
+      "action": "Hold",
+      "held": "Payment on hold: {reason}",
+      "release": "Release"
+    },
+    "history": {
+      "title": "History",
+      "kind": {
+        "create": "captured",
+        "post": "posted",
+        "reverse": "voided",
+        "write_off": "written off",
+        "update_draft": "draft changed",
+        "update_reference": "reference corrected",
+        "hold": "held",
+        "release": "released",
+        "reclassify": "reclassified",
+        "correct_vat": "VAT corrected",
+        "attach_receipt": "receipt attached",
+        "in_run": "in a payment run",
+        "paid": "paid",
+        "payment_reversed": "payment reversed"
+      }
+    },
+    "draft": {
+      "save": "Save"
+    },
+    "approval": {
+      "approve": "Approve and post",
+      "reject": "Send back",
+      "rejectAction": "Send back",
+      "rejectQuestion": "Send the draft back? It stays a draft and shows your reason.",
+      "rejectReason": "Reason",
+      "rejected": "Sent back: {reason}"
+    },
+    "coding": {
+      "proposal": "Proposal from the last bill: {account}, {code}",
+      "accept": "Accept"
+    },
+    "fix": {
+      "menu": "More on this bill",
+      "reference": "Correct reference",
+      "reclass": "Reclassify",
+      "vat": "Correct VAT",
+      "reason": "Reason (optional)",
+      "corrected": "corrected",
+      "refKind": "Payment reference",
+      "refKinds": {
+        "none": "No reference",
+        "qrr": "QR reference",
+        "scor": "Creditor Reference (RF)"
+      },
+      "payRef": "Reference number",
+      "payMessage": "Message",
+      "newVat": "New VAT code",
+      "question": {
+        "reference": "Correct the invoice number and the payment reference. Nothing is posted.",
+        "reclass": "Move to another account or cost centre. TILL posts a reclassification today; payables and input VAT stay the same.",
+        "vat": "Correct the VAT code. TILL posts a correction today on the same gross amount.",
+        "retention": "Release the retention as an open item?"
+      },
+      "submit": {
+        "reference": "Save",
+        "reclass": "Reclassify",
+        "vat": "Correct",
+        "retention": "Release"
+      },
+      "done": {
+        "reference": "Reference saved.",
+        "reclass": "Reclassified.",
+        "vat": "VAT corrected.",
+        "retention": "Retention released."
+      },
+      "vatDone": "VAT corrected, input VAT {delta}.",
+      "retention": "Release retention {amount}",
+      "retentionDue": "Due on"
+    },
+    "credit": {
+      "fromBill": "Record credit note",
+      "new": "Record credit note",
+      "caption": "List of supplier credit notes",
+      "number": "Credit note number",
+      "date": "Credit note date",
+      "amount": "Gross amount",
+      "text": "Text",
+      "open": "Open credit note {ref}",
+      "empty": "No credit notes yet",
+      "more": "More on this credit note",
+      "forBillLoading": "Reading the bill",
+      "forBill": "Corrects {ref} from {vendor} for {gross}. The supplier, account and VAT come from the bill.",
+      "status": {
+        "draft": "Draft",
+        "open": "Open",
+        "settled": "Set off",
+        "void": "Voided"
+      },
+      "applications": "Set-offs",
+      "appliedTo": "Set off against {ref}",
+      "refunded": "Refunded",
+      "apply": "Set off",
+      "applyAmount": "Amount for {ref}",
+      "applyAction": "Set off",
+      "noOpenBills": "This supplier has no open bill in this currency.",
+      "refund": "Refund",
+      "refundAmount": "Amount",
+      "refundDate": "Date",
+      "bank": "Bank account",
+      "refundAction": "Post refund",
+      "discardQuestion": "Discard the credit note draft? Nothing is posted.",
+      "voidQuestion": "Void the credit note? TILL posts the reversing entry and its set-offs are released."
+    },
+    "prepay": {
+      "new": "Record prepayment",
+      "book": "Post prepayment",
+      "caption": "List of prepayments to suppliers",
+      "text": "Text",
+      "amount": "Amount",
+      "date": "Date",
+      "total": "Open on 1190 {total}",
+      "open": "Open the prepayment to {vendor} of {date}",
+      "empty": "No prepayments yet",
+      "more": "More on this prepayment",
+      "status": {
+        "open": "Open",
+        "settled": "Set off",
+        "void": "Voided"
+      },
+      "applications": "Set-offs",
+      "apply": "Set off",
+      "bill": "Bill",
+      "chooseBill": "Choose a bill",
+      "applyAmount": "Amount",
+      "voidQuestion": "Void the prepayment? TILL posts the reversing entry."
+    },
+    "io": {
+      "import": "Import",
+      "importContext": "Supplier bills from a CSV file",
+      "importTitle": "Import {file}",
+      "importable": "{n} rows will be imported as drafts.",
+      "created": "{n} drafts imported.",
+      "apply": "Import {n}",
+      "skippedCaption": "Rows that are not imported",
+      "refusedCaption": "Rows TILL refused",
+      "line": "Row",
+      "lineN": "Row {n}",
+      "reasonHead": "Reason",
+      "export": "Download",
+      "exportContext": "Payables as a CSV file",
+      "exportBills": "Bills as CSV",
+      "exportPayments": "Payments as CSV",
+      "exported": "{file} downloaded",
+      "reason": {
+        "billDate": "Bill date missing or not YYYY-MM-DD",
+        "dueDate": "Due date is not YYYY-MM-DD",
+        "amount": "The amount is not a positive number",
+        "noSupplier": "No supplier",
+        "noTaxCode": "No VAT code (or none for no VAT)",
+        "unknownSupplier": "Supplier unknown or not unique",
+        "duplicate": "Already recorded: same supplier, same invoice number",
+        "account": "No active account {number}"
+      }
+    },
+    "reports": {
+      "label": "Report",
+      "aging": "Aging",
+      "spend": "Spend",
+      "statement": "Open items",
+      "vorsteuer": "Input VAT",
+      "from": "From",
+      "to": "To",
+      "asOf": "As of",
+      "total": "Total",
+      "nothingOpen": "Nothing open",
+      "nothingInPeriod": "Nothing in this period",
+      "chooseVendor": "Choose a supplier",
+      "kind": "Kind",
+      "kinds": {
+        "bill": "Bill",
+        "credit": "Credit note"
+      },
+      "balance": "Balance",
+      "balanceIn": "Balance {currency} on {date}",
+      "base": "Base",
+      "tax": "Input VAT",
+      "bucket": "Age band"
+    },
+    "kerr": {
+      "needsAnzahlungAccount": "Account {number} is missing from the chart of accounts: add it, then the prepayment can be posted.",
+      "needsBankAccount": "Choose a bank account from the chart of accounts.",
+      "needsInputTaxCode": "A supplier credit note corrects an input VAT code: choose an input code or no VAT.",
+      "needsTaxCode": "Choose the credit note's VAT code, or no VAT.",
+      "needsVendor": "This contact is not a supplier.",
+      "needs4900": "Account 4900 is missing from the chart of accounts: add it, or choose the bill's account in the settings.",
+      "needs2000": "Account 2000 payables is missing from the chart of accounts.",
+      "reservedAccount": "TILL posts to this account itself: choose an expense or asset account.",
+      "needsAccount": "Choose the account the credit note reduces.",
+      "foreignCredit": "TILL cannot post a credit note in a foreign currency yet.",
+      "unsupportedCode": "TILL cannot post a credit note on reverse charge or import VAT yet.",
+      "notADraft": "This is no longer a draft.",
+      "alreadyVoid": "Already voided.",
+      "alreadyRefunded": "The supplier has already refunded this credit note: void the refund first.",
+      "alreadySettled": "Already set off or refunded: reverse that entry first.",
+      "inPaymentRun": "This bill is in a payment run: take it out of the run first.",
+      "periodLocked": "The period is closed: choose a date in an open period.",
+      "duplicateBill": "Row {line} is already recorded (same supplier, same invoice number). Remove it, or skip such rows in the settings.",
+      "notFound": "Not found.",
+      "alreadyImported": "This status report has already been read in.",
+      "creditAboveBill": "The credit note is higher than the bill it corrects.",
+      "billNotPosted": "This bill is not posted.",
+      "needsOrder": "A prepayment names its purchase order here (setting: prepayment needs an order).",
+      "dateBefore": "The date is before the credit note.",
+      "toBeforeFrom": "The to date is before the from date.",
+      "asOfFuture": "The as-of date is in the future.",
+      "csv": "The file has no header row with supplier, invoice_number, bill_date, amount, tax_code and account, or no bill.",
+      "aboveBillOpen": "More than is open on the bill ({open}).",
+      "aboveOpen": "More than is open ({open}).",
+      "otherSupplier": "This bill is from another supplier.",
+      "otherCurrency": "This bill is in another currency.",
+      "sameBillTwice": "The same bill appears twice.",
+      "amount": "Enter a positive amount."
+    },
+    "retention": "Retention",
+    "more": {
+      "toggle": "More details",
+      "context": "Supply date, title and note",
+      "supplyDate": "Supply date",
+      "title": "Title",
+      "note": "Note"
+    },
+    "panel": {
+      "booking": "Booking",
+      "bookingPlanned": "Booking when posted",
+      "account": "Account",
+      "debit": "Debit",
+      "credit": "Credit",
+      "inputVat": "Input VAT {code}",
+      "payables": "Payables",
+      "retention": "Retention",
+      "total": "Total",
+      "amount": "Amount",
+      "amountFx": "{amount} at {rate} = {base}",
+      "number": "Voucher no.",
+      "paymentReference": "Payment reference",
+      "title": "Title",
+      "held": "On hold: {reason}",
+      "rejected": "Sent back: {reason}",
+      "voided": "Voided: {reason}",
+      "holdReason": "Reason for the hold",
+      "hold": "Hold",
+      "release": "Release hold",
+      "toRun": "Into the payment run",
+      "original": "Original",
+      "originalHide": "Hide original",
+      "edit": "Edit"
+    },
+    "side": {
+      "pane": "Bill {row}",
+      "more": "Show {n} more"
     }
   },
   "help": {
     "Bills": {
       "title": "Vendor bills",
-      "body": "The payables list: every supplier bill with its open amount, due date and status. Input VAT arises on these bills.\n\nHere you capture a new bill. Paying runs through the same payment allocation used everywhere in the product, so there is only one settlement path.\n\nThe list reconciles back to the creditors account in the ledger. Any difference is stated rather than hidden.",
+      "body": "The payables list: every supplier bill with its open amount, due date and state. Input VAT arises on these bills.\n\nA bill opens below its row, with its booking in debit and credit. There you post a draft, put a bill on hold with a reason or send it to the payment run. The gear shows the page as a list or side by side with the original.\n\nThe list reconciles back to the creditors account in the ledger. Any difference is stated rather than hidden.",
       "concepts": [
         "vorsteuer"
       ]

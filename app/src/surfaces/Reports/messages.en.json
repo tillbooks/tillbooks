@@ -90,10 +90,12 @@
       "asset_acquisition": "Asset acquisition",
       "asset_depreciation": "Depreciation",
       "asset_disposal": "Asset disposal",
+      "asset_private_share": "Private share",
       "inventory_valuation": "Inventory valuation",
       "accrual": "Accrual",
       "provision": "Provision",
-      "vat_settlement": "VAT settlement"
+      "vat_settlement": "VAT settlement",
+      "pos": "Counter sale"
     },
     "export": {
       "pdf": "Export as PDF",

@@ -69,9 +69,14 @@ function receive(s, key, poId, lineId, qty) {
   must(call(s.deps, 'receipt_record', { workspaceId: s.workspaceId, poId, locationId: s.location, lines: [{ poLineId: lineId, qty }], idempotencyKey: `${key}-r-${receiveSeq}` }), 'receipt_record');
 }
 
-/** A CHF bill (net == base, no VAT). */
+/**
+ * A POSTED CHF bill (net == base, no VAT). D236 ek-match-draft (decision e16): a match on a draft bill only
+ * previews and consumes nothing until the bill posts, so a bill that must move billed quantities is posted.
+ */
 function chfBill(s, key, netRappen) {
-  return must(call(s.deps, 'create_vendor_bill', { workspaceId: s.workspaceId, vendorId: s.vendor, billDate: '2026-03-05', amountMinor: netRappen, amountIsGross: false, expenseAccountId: s.accId('6500'), idempotencyKey: `${key}-bill` }), 'create_vendor_bill').vendorBillId;
+  const id = must(call(s.deps, 'create_vendor_bill', { taxCode: 'none', workspaceId: s.workspaceId, vendorId: s.vendor, billDate: '2026-03-05', amountMinor: netRappen, amountIsGross: false, expenseAccountId: s.accId('6500'), idempotencyKey: `${key}-bill` }), 'create_vendor_bill').vendorBillId;
+  must(call(s.deps, 'post_vendor_bill', { workspaceId: s.workspaceId, vendorBillId: id, idempotencyKey: `${key}-bill-post` }), 'post_vendor_bill');
+  return id;
 }
 
 /** Evaluate and CREATE an in-tolerance three-way match (increments billed_qty by the open received qty). */

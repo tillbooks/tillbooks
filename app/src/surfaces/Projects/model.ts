@@ -33,6 +33,31 @@ export interface Project {
   startsOn: string | null;
   endsOn: string | null;
   parentId: string | null;
+  // D239 (B00): the record fields. Optional so a reply from an older engine still renders.
+  budgetMinutes?: number;
+  billingMethod?: BillingMethod;
+  fixedFeeMinor?: number | null;
+  kind?: 'client' | 'internal';
+  managerUserId?: string | null;
+  description?: string | null;
+  customerReference?: string | null;
+  isTemplate?: boolean;
+}
+
+/** D239 pj-proj-billing-method: how a project is billed. */
+export const BILLING_METHODS = ['hourly', 'fixed', 'none'] as const;
+export type BillingMethod = (typeof BILLING_METHODS)[number];
+
+/** D239 pj-bud-hours: "7,5", "7.5" or "7:30" as decimal hours, or null when it is not a duration. */
+export function parseHours(input: string): number | null {
+  const v = input.trim();
+  if (v === '') return 0;
+  const colon = /^(\d+):([0-5]\d)$/.exec(v);
+  if (colon !== null) return Number(colon[1]) + Number(colon[2]) / 60;
+  if (!/^\d+(?:[.,]\d{1,2})?$/.test(v)) return null;
+  const dec = Number(v.replace(',', '.'));
+  // The engine keeps the budget to the minute, so 7,5 (450) passes and 0,01 (0.6 minutes) does not.
+  return Math.abs(dec * 60 - Math.round(dec * 60)) < 1e-6 ? dec : null;
 }
 
 export interface Phase {
@@ -44,6 +69,8 @@ export interface Phase {
   budgetHours: number;
   milestoneOn: string | null;
   doneAt: string | null;
+  feeMinor?: number | null;
+  budgetMinutes?: number;
 }
 
 export interface PhaseStanding {

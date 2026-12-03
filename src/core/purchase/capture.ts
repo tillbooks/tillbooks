@@ -21,14 +21,19 @@
  * typed value per key. This module writes no `capture_fields` row itself.
  */
 
+import { setSkontoTerm } from '../liquidity/terms.js';
 import { createHash } from 'node:crypto';
 
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { uploadFile, getFileContent, linkFile, fileLinkedTo } from '../files/index.js';
-import { createVendorBill, attachReceipt } from './vendorBill.js';
+import { createVendorBill, attachReceipt, validatePaymentReference } from './vendorBill.js';
+import { getSetting } from '../settings/settings.js';
+import { vatRegisteredOn } from '../vat/needsTaxCode.js';
+import { proposeCreditorIbanFromCapture } from '../banking/pain001.js';
 import { createClaim, upsertLine } from '../hr/index.js';
+import { ownEmployeeId } from '../hr/reads.js';
 import {
   isCaptureAcceptedMime,
   isCaptureFieldKey,
@@ -567,6 +572,39 @@ export function captureExtract(ctx: WorkspaceContext, input: CaptureExtractInput
  * question for the reviewer. A value that is not an ISO 4217 code shape is refused too, before the
  * target could store it.
  */
+/** D237: does the paper show VAT? A rate above 0 (single or in the breakdown) or a VAT amount above 0. */
+function captureShowsVat(rate: unknown, breakdown: unknown, vatAmount: unknown): boolean {
+  if (typeof rate === 'string' && Number(rate) > 0) return true;
+  if (parseVatBreakdown(breakdown).some((b) => b.rate > 0)) return true;
+  const minor = (vatAmount as { minor?: unknown } | undefined)?.minor;
+  return typeof minor === 'number' && minor > 0;
+}
+
+/**
+ * D237: Swico `/32/` as `rate:net;rate:net` (or one bare rate), the net in francs as printed. Returns one
+ * entry per rate with the net in Rappen when stated; a bare single rate yields one entry with no net.
+ */
+/** D237 (kr-use-capture-multirate): the seed input code a Swiss rate reads as, a proposal only. */
+function suggestedInputCode(rate: number): string {
+  if (rate === 0) return 'none';
+  if (rate === 2.6 || rate === 2.5) return 'VST-M26';
+  if (rate === 3.8 || rate === 3.7) return 'VST-M38';
+  return 'VST-M';
+}
+
+function parseVatBreakdown(value: unknown): { rate: number; netMinor: number | null }[] {
+  if (typeof value !== 'string' || value.trim().length === 0) return [];
+  const out: { rate: number; netMinor: number | null }[] = [];
+  for (const part of value.split(';')) {
+    const [r, n] = part.split(':');
+    const rate = Number(r);
+    if (!Number.isFinite(rate)) continue;
+    const net = n !== undefined && /^\d+(\.\d{1,2})?$/.test(n.trim()) ? Math.round(Number(n.trim()) * 100) : null;
+    out.push({ rate, netMinor: net });
+  }
+  return out;
+}
+
 function commitCurrency(ctx: WorkspaceContext, captureId: string, amount: { currency?: unknown }, stated: unknown): string {
   const fromAmount = typeof amount.currency === 'string' ? amount.currency : undefined;
   const fromField = typeof stated === 'string' ? stated : undefined;
@@ -592,6 +630,8 @@ export interface CaptureCommitInput {
     taxCode?: string | null;
     costCenterId?: string;
     projectId?: string;
+    /** D237 (kr-use-swico-31): the Leistungsdatum; absent, the capture's `supply_date` (Swico /31/). */
+    supplyDate?: string;
     // expense_line path
     claimId?: string;
     employeeId?: string;
@@ -709,24 +749,117 @@ export function captureCommit(ctx: WorkspaceContext, input: CaptureCommitInput):
         throw new CaptureAbort(err('needs_amount', { captureId: capture.id }));
       }
       const currency = commitCurrency(ctx, capture.id, amount, field('currency'));
-      const billDate = target.billDate ?? (typeof field('invoice_date') === 'string' ? (field('invoice_date') as string) : ctx.clock.now().slice(0, 10));
+      // D237 (kr-use-capture-date, Fehler): a capture without an invoice date used to book TODAY as the bill
+      // date, which moved the FX rate, the VAT period and the due date. It asks now (`bills.capture_missing_date`).
+      const statedDate = target.billDate ?? (typeof field('invoice_date') === 'string' ? (field('invoice_date') as string) : undefined);
+      if (statedDate === undefined && getSetting<string>(ctx, 'bills.capture_missing_date') !== 'today') {
+        throw new CaptureAbort(err('needs_bill_date', {
+          captureId: capture.id,
+          field: 'billDate',
+          hint: 'the document shows no invoice date: name it (target.billDate or a correction of invoice_date)',
+        }));
+      }
+      const billDate = statedDate ?? ctx.clock.now().slice(0, 10);
+      const supplyDate = target.supplyDate ?? (typeof field('supply_date') === 'string' ? (field('supply_date') as string) : undefined);
+      const taxCode = target.taxCode !== undefined ? target.taxCode : typeof field('tax_code') === 'string' ? (field('tax_code') as string) : undefined;
+      // D237 (kr-use-capture-vat, Fehler): the paper shows VAT (a rate above 0 or a VAT amount) and the commit
+      // names no input code, or "keine MWST": in a registered workspace that would lose the Vorsteuer without
+      // a word, so it is refused with what the paper shows.
+      const shownVat = captureShowsVat(field('vat_rate'), field('vat_breakdown'), field('vat_amount'));
+      if (shownVat && (taxCode === undefined || taxCode === null || taxCode === 'none') && vatRegisteredOn(ctx, supplyDate ?? billDate)) {
+        throw new CaptureAbort(err('needs_input_tax_code', {
+          captureId: capture.id,
+          field: 'taxCode',
+          reason: 'capture_shows_vat',
+          vatRate: field('vat_rate') ?? null,
+          vatBreakdown: field('vat_breakdown') ?? null,
+          hint: 'the document shows MWST: choose the input code (VST-M, VST-I), or correct the VAT fields if the paper bears none',
+        }));
+      }
+      // D237 (kr-use-capture-multirate): a QR-bill with two VAT rates is one paper and two bills (A45 brings
+      // lines). It is refused with the split proposed, one bill per rate, until the commit names the split.
+      const breakdown = parseVatBreakdown(field('vat_breakdown'));
+      // Rates that differ only by era (7.7 and 8.1 on a straddle) are still two rates here: the paper lists
+      // them apart, and one code per rate prices each at its own supply date. The same rate twice is one.
+      const rates = [...new Set(breakdown.map((b) => b.rate))];
+      if (rates.length > 1) {
+        const proposal = rates.map((rate) => {
+          const nets = breakdown.filter((b) => b.rate === rate).map((b) => b.netMinor);
+          const netMinor = nets.every((n) => n !== null) ? (nets as number[]).reduce((a, b) => a + b, 0) : null;
+          const taxMinor = netMinor === null ? null : Math.round((netMinor * rate) / 100);
+          return { rate, netMinor, taxMinor, grossMinor: netMinor === null || taxMinor === null ? null : netMinor + taxMinor, suggestedTaxCode: suggestedInputCode(rate) };
+        });
+        if (proposal.every((p) => p.grossMinor !== null)) {
+          const summed = proposal.reduce((n, p) => n + (p.grossMinor as number), 0);
+          // One Rappen of rounding per rate is the paper's own; more means the breakdown is not this bill's.
+          if (Math.abs(summed - amount.minor) > proposal.length) {
+            throw new CaptureAbort(err('invalid_input', {
+              captureId: capture.id,
+              field: 'vat_breakdown',
+              reason: 'the VAT breakdown does not add up to the amount',
+              breakdownGrossMinor: summed,
+              amountMinor: amount.minor,
+            }));
+          }
+        }
+        throw new CaptureAbort(err('needs_split', {
+          captureId: capture.id,
+          proposedSplit: proposal,
+          hint: 'this bill carries more than one VAT rate: record one bill per rate (create_vendor_bill with each net, amountIsGross:false, and its code), or wait for bill lines (A45)',
+        }));
+      }
+      // D237 (kr-use-capture-ref, Fehler): the invoice number, the QR reference and the message reach the
+      // bill, so a captured QR-IBAN bill can be paid. A reference whose check digit failed stays behind
+      // (the capture flagged it low) and the person corrects it on the bill.
+      const refType = field('reference_type');
+      const refValue = field('reference');
+      const refKind = refType === 'QRR' ? 'qrr' : refType === 'SCOR' ? 'scor' : refType === 'NON' ? 'none' : undefined;
+      const refCheck = refKind === 'qrr' || refKind === 'scor' ? validatePaymentReference(refKind, refValue, undefined) : null;
+      const refUsable = refKind === 'none' || (refCheck !== null && !('ok' in refCheck));
+      const message = typeof field('payment_message') === 'string' ? (field('payment_message') as string).slice(0, 140) : undefined;
+      const invoiceNo = typeof field('invoice_no') === 'string' ? (field('invoice_no') as string) : undefined;
       const amountMinor = amount.minor;
       const expenseAccountId = target.expenseAccountId;
       const created = ctx.store.innerWrite('capture_commit', () => createVendorBill(ctx, {
         vendorId,
         billDate,
         ...(target.dueDate ?? field('due_date') ? { dueDate: (target.dueDate ?? (field('due_date') as string)) } : {}),
+        ...(supplyDate !== undefined ? { supplyDate } : {}),
+        ...(invoiceNo !== undefined ? { vendorReference: invoiceNo } : {}),
+        ...(refUsable && refKind !== undefined ? { paymentReferenceKind: refKind, ...(refKind !== 'none' ? { paymentReference: refValue as string } : {}) } : {}),
+        ...(message !== undefined ? { paymentMessage: message } : {}),
         amountMinor,
         currency,
         amountIsGross: true,
-        ...(target.taxCode !== undefined ? { taxCode: target.taxCode } : typeof field('tax_code') === 'string' ? { taxCode: field('tax_code') as string } : {}),
+        ...(taxCode !== undefined ? { taxCode } : {}),
         expenseAccountId,
         ...(target.costCenterId ? { costCenterId: target.costCenterId } : {}),
         ...(target.projectId ? { projectId: target.projectId } : {}),
         idempotencyKey: `${delegatedKey}:vb`,
       }));
       if (!created.ok) throw new CaptureAbort(created);
+      // D237 (kr-use-capture-iban): the QR-bill's IBAN reaches the supplier, never silently: a supplier
+      // with none gets it (confirmed, or waiting under vendors.new_iban_confirm), a different one waits as
+      // a proposal for a person (decision 4). From an agent seat it is always a proposal.
+      const qrIban = field('iban');
+      if (typeof qrIban === 'string' && qrIban.length > 0 && getSetting<string>(ctx, 'vendors.capture_iban') === 'propose') {
+        const proposed = proposeCreditorIbanFromCapture(ctx, vendorId, qrIban);
+        if (!proposed.ok && proposed.code !== 'invalid_iban') throw new CaptureAbort(proposed);
+      }
       targetId = (created as unknown as { vendorBillId: string }).vendorBillId;
+      // D237 (kr-ch-s1-skonto, off by default): the Swico S1 /40/ conditions (`2:10;0:30`, percent:days) become the
+      // bill's own Skonto term, the first one with a discount; A48 then takes it within its window.
+      const conditions = field('payment_conditions');
+      if (getSetting<string>(ctx, 'bills.capture_skonto') === 'on' && typeof conditions === 'string') {
+        const first = conditions.split(';').map((c) => c.split(':').map((x) => Number(x.trim()))).find(([pct, days]) => Number.isFinite(pct) && Number.isFinite(days) && (pct as number) > 0 && (pct as number) < 100 && Number.isInteger(days) && (days as number) >= 0);
+        if (first !== undefined) {
+          const billDate = (ctx.store.db.prepare('SELECT bill_date FROM vendor_bill WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, targetId) as { bill_date: string }).bill_date;
+          const until = new Date(`${billDate}T00:00:00Z`);
+          until.setUTCDate(until.getUTCDate() + (first[1] as number));
+          const term = setSkontoTerm(ctx, { vendorBillId: targetId, rateBp: Math.round((first[0] as number) * 100), untilDate: until.toISOString().slice(0, 10), idempotencyKey: `capture-skonto-${ctx.ids.next('csk')}` });
+          if (!term.ok) throw new CaptureAbort(term);
+        }
+      }
       const bill = ctx.store.db
         .prepare('SELECT contact_id, status, idempotency_key FROM vendor_bill WHERE workspace_id = ? AND id = ?')
         .get(ctx.workspaceId, targetId) as { contact_id: string; status: string; idempotency_key: string } | undefined;
@@ -751,11 +884,24 @@ export function captureCommit(ctx: WorkspaceContext, input: CaptureCommitInput):
     } else {
       // expense_line: onto a supplied draft claim, or a fresh one for the target employee.
       let claimId = target.claimId;
+      let ownForNew: string | null = null;
+      // sp-exp-capture-studio (D240, a Fix row): with neither a claim nor an employee named, the receipt goes
+      // onto the CALLER's own newest open draft, and a fresh draft is made for them when none is open. A
+      // caller who is no employee of this book is told so (`needs_employee_link`), never handed a colleague's.
+      if ((typeof claimId !== 'string' || claimId.length === 0) && (typeof target.employeeId !== 'string' || target.employeeId.length === 0)) {
+        const own = ownEmployeeId(ctx);
+        if (own === null) throw new CaptureAbort(err('needs_employee_link', { captureId: capture.id, hint: 'link your login to your employee row (hr_employee_upsert actorRef), or name the claim' }));
+        const open = ctx.store.db
+          .prepare("SELECT id FROM expense_claim WHERE workspace_id = ? AND employee_id = ? AND status = 'draft' ORDER BY created_at DESC, id DESC LIMIT 1")
+          .get(ctx.workspaceId, own) as { id: string } | undefined;
+        if (open !== undefined) claimId = open.id;
+        else ownForNew = own;
+      }
       if (typeof claimId !== 'string' || claimId.length === 0) {
-        if (typeof target.employeeId !== 'string' || target.employeeId.length === 0) {
+        const employeeId = ownForNew ?? target.employeeId;
+        if (typeof employeeId !== 'string' || employeeId.length === 0) {
           throw new CaptureAbort(err('needs_open_claim', { captureId: capture.id }));
         }
-        const employeeId = target.employeeId;
         const claim = ctx.store.innerWrite('capture_commit', () => createClaim(ctx, { employeeId, title: 'Belegerfassung', idempotencyKey: `${delegatedKey}:clm` }));
         if (!claim.ok) throw new CaptureAbort(claim);
         claimId = (claim as unknown as { claimId: string }).claimId;
@@ -954,6 +1100,18 @@ export function listCaptures(ctx: WorkspaceContext, input: ListCapturesInput): R
     return { ...projected, fields };
   });
   return ok({ captures, total: captures.length });
+}
+
+/**
+ * D211: how many captures `listCaptures({ status })` lists, as one COUNT over the same table and tenant
+ * fence (the list's status clause, no date window). Unlike the list it has no 500-row page, so it is the
+ * true size of the Belegeingang queue.
+ */
+export function countCaptures(ctx: WorkspaceContext, status: string): number {
+  const row = ctx.store.db
+    .prepare('SELECT COUNT(*) AS n FROM captures WHERE workspace_id = ? AND status = ?')
+    .get(ctx.workspaceId, status) as { n: number };
+  return row.n;
 }
 
 export interface GetCaptureInput {

@@ -170,6 +170,8 @@ export function explainRefusal(t: T, e: Err, ctx: RefusalContext): Refusal {
       return make('directionMismatch', { line: money(f.lineAmountMinor), entry: money(f.entryAmountMinor) });
     case 'write_off_above_threshold':
       return make('writeOffAboveThreshold', { rest: money(f.writeOffMinor), threshold: money(f.thresholdMinor) }, { kind: 'leave-open' });
+    case 'fee_above_threshold':
+      return make('feeAboveThreshold', { fee: money(f.feeMinor), threshold: money(f.thresholdMinor) }, { kind: 'leave-open' });
     case 'batch_already_linked': {
       const other = s(f.bankTxnId);
       return make('batchAlreadyLinked', {}, other !== null ? { kind: 'show-line', bankTxnId: other } : null);
@@ -378,6 +380,7 @@ export function explainRefusal(t: T, e: Err, ctx: RefusalContext): Refusal {
     case 'not_found':
       return make('notFound', {}, { kind: 'reload' });
     case 'invalid_input':
+      if (s(f.reason) === 'statement_charges_not_deducted') return make('chargesNotDeducted', {}, { kind: 'leave-open' });
       if (s(f.field) === 'target.differenceReason') return make('differenceReasonMissing', {}, { kind: 'accept-difference' });
       return make('invalidInput', { field: s(f.field) ?? '' });
     case 'transport_error':

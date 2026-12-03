@@ -70,4 +70,85 @@ ON deal (workspace_id, pipeline_id, status);
 -- The per-contact drawer list, and the C00 merge re-point scan.
 CREATE INDEX IF NOT EXISTS deal_contact
 ON deal (workspace_id, contact_id);
+
+-- D235 W1 (C01 US-C01.7, row prod-line): what a deal sells, the quote line whitelist (item, text, quantity in
+-- thousandths, unit price in Rappen, VAT code). When a deal has lines its value is their net sum, and its quote
+-- is seeded from them. Operational, never posted (D92).
+CREATE TABLE IF NOT EXISTS deal_line (
+  id              TEXT PRIMARY KEY,
+  workspace_id    TEXT NOT NULL REFERENCES workspace(id),
+  deal_id         TEXT NOT NULL REFERENCES deal(id),
+  position        INTEGER NOT NULL,
+  item_id         TEXT REFERENCES item(id),
+  description     TEXT,
+  quantity_milli  INTEGER NOT NULL,
+  unit_price_minor INTEGER NOT NULL,
+  tax_code        TEXT,
+  created_at      TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS deal_line_by_deal
+ON deal_line (workspace_id, deal_id, position);
+
+-- D235 W3 (C01 US-C01.12, row deal-history): who changed what on a deal and when, APPEND-ONLY (no verb
+-- updates or deletes a row). One row per changed field: stage, value, probability, expected close, contact,
+-- title, status, archive. The timeline (contact_activity) stays the narrative; this is the field trail.
+CREATE TABLE IF NOT EXISTS deal_history (
+  id            TEXT PRIMARY KEY,
+  workspace_id  TEXT NOT NULL REFERENCES workspace(id),
+  deal_id       TEXT NOT NULL REFERENCES deal(id),
+  verb          TEXT NOT NULL,
+  field         TEXT NOT NULL,
+  from_value    TEXT,
+  to_value      TEXT,
+  actor         TEXT NOT NULL,
+  at            TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS deal_history_by_deal
+ON deal_history (workspace_id, deal_id, at);
+
+CREATE TRIGGER IF NOT EXISTS deal_history_no_update
+BEFORE UPDATE ON deal_history
+BEGIN
+  SELECT RAISE(ABORT, 'deal_history is append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS deal_history_no_delete
+BEFORE DELETE ON deal_history
+BEGIN
+  SELECT RAISE(ABORT, 'deal_history is append-only');
+END;
 `;
+
+/**
+ * D235 W3 (C01 US-C01.9 deal-closed-at, US-C01.11 deal-archive): additive columns on `deal`, spread into the
+ * store's `ADDITIVE_COLUMNS`. `closed_at` is the won or lost day `deals_mark` writes (a reopen clears it);
+ * generation 24 fills it once for a deal closed before it. `archived_at` hides a deal from the board and the
+ * open forecast; NULL is not archived, so no backfill.
+ */
+export const DEALS_ADDITIVE_COLUMNS: readonly { table: string; column: string; ddl: string }[] = [
+  { table: 'deal', column: 'closed_at', ddl: 'closed_at TEXT' },
+  { table: 'deal', column: 'archived_at', ddl: 'archived_at TEXT' },
+  // US-C01.10 (deal-labels): the deal's labels, a JSON array of trimmed texts; NULL is none.
+  { table: 'deal', column: 'labels', ddl: 'labels TEXT' },
+  // US-C01.15 (pipe-archive): an archived pipeline leaves the picker, an archived stage the board. NULL: active.
+  { table: 'pipeline', column: 'archived_at', ddl: 'archived_at TEXT' },
+  { table: 'pipeline_stage', column: 'archived_at', ddl: 'archived_at TEXT' },
+  // D235 W5, the Add now off rows (each NULL keeps today's behaviour, D172):
+  // US-C01.10 (deal-owner, deal-participants, deal-source): the workspace member who owns the deal, the persons
+  // of the deal's company (a JSON array of contact ids) and the source from `deals.sources`.
+  { table: 'deal', column: 'owner_id', ddl: 'owner_id TEXT' },
+  { table: 'deal', column: 'participant_ids', ddl: 'participant_ids TEXT' },
+  { table: 'deal', column: 'source', ddl: 'source TEXT' },
+  // US-C01.19 (deal-merge): the survivor a merged deal points to; NULL when never merged.
+  { table: 'deal', column: 'merged_into', ddl: 'merged_into TEXT' },
+  // US-C01.15 (pipe-weighted): 0 shows the pipeline unweighted on the board and in C03; NULL or 1 is weighted.
+  { table: 'pipeline', column: 'weighted', ddl: 'weighted INTEGER' },
+  // US-C01.16 (lead-inbox): 1 marks the one pipeline that is the lead inbox (a list, not a board); NULL is not.
+  { table: 'pipeline', column: 'is_lead_inbox', ddl: 'is_lead_inbox INTEGER' },
+  // US-C01.15 (pipe-rot): a card idle longer than this many days in the stage is marked; NULL is off.
+  { table: 'pipeline_stage', column: 'rot_days', ddl: 'rot_days INTEGER' },
+  // US-C01.20 (act-types): the label of an own activity type beside the stored base kind; NULL is the kind's own.
+  { table: 'contact_activity', column: 'type_label', ddl: 'type_label TEXT' },
+];

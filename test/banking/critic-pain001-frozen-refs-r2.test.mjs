@@ -9,6 +9,7 @@
 // invented. uuid ids (systemIdGen) throughout, so no fixture coincidence of sequence ids can hide an
 // ordering or a derivation.
 
+import { settingsSet } from '../../dist/core/settings/settings.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -62,6 +63,9 @@ function world({ location, store: shared, name = 'Erfundene Druckerei GmbH' } = 
   const ctx = makeContext(store, { workspaceId, actor: 'user_1', clock, ids });
   const acc = (number) => store.db.prepare('SELECT id FROM account WHERE workspace_id = ? AND number = ?').get(workspaceId, number)?.id;
   const bank = must(createBankAccount(ctx, { name: 'Zahlkonto', iban: DEBTOR_IBAN, ledgerAccountId: acc('1020'), idempotencyKey: 'bank' }), 'bank').bankAccountId;
+  // D237 (kr-ven-iban-approve): these probes predate the IBAN confirmation and change IBANs at will; a new
+  // book waits for a person, so the probes run with today's behaviour as a stored setting.
+  must(settingsSet(ctx, { key: 'vendors.iban_change_confirm', value: 'direct', idempotencyKey: 'iban-direct' }), 'iban direct');
   return { store, clock, ids, workspaceId, ctx, acc, bank };
 }
 
@@ -70,7 +74,7 @@ function vendorWithBill(w, tag) {
   const k = ++n;
   const vendorId = must(createContact(w.ctx, { partyRole: 'vendor', name: `Erfunden ${tag} AG`, idempotencyKey: `v-${tag}-${k}` }), 'contact').contact.id;
   const bill = must(
-    createVendorBill(w.ctx, { vendorId, billDate: '2026-09-01', vendorReference: `SYN-${tag}`, amountMinor: 10_000 + k * 101, expenseAccountId: w.acc('6500'), idempotencyKey: `bill-${tag}-${k}` }),
+    createVendorBill(w.ctx, { taxCode: 'none', vendorId, billDate: '2026-09-01', vendorReference: `SYN-${tag}`, amountMinor: 10_000 + k * 101, expenseAccountId: w.acc('6500'), idempotencyKey: `bill-${tag}-${k}` }),
     'bill',
   );
   must(postVendorBill(w.ctx, { vendorBillId: bill.vendorBillId, idempotencyKey: `post-${tag}-${k}` }), 'post');
@@ -83,7 +87,7 @@ function seed(w, tag, { count = 8, generate = true } = {}) {
   const bills = Array.from({ length: count }, (_, i) => vendorWithBill(w, `${tag}${i}`).billId);
   const order = [...bills].reverse();
   [order[0], order[Math.floor(count / 2)]] = [order[Math.floor(count / 2)], order[0]];
-  const batchId = must(createPaymentBatch(w.ctx, { bankAccountId: w.bank, itemIds: order, executionDate: '2026-10-05', idempotencyKey: `batch-${tag}` }), 'batch').batchId;
+  const batchId = must(createPaymentBatch(w.ctx, { bankAccountId: w.bank, itemIds: order, executionDate: '2027-01-11', idempotencyKey: `batch-${tag}` }), 'batch').batchId;
   if (!generate) return { batchId, xml: null };
   return { batchId, xml: regen(w.ctx, batchId, `gen-${tag}`) };
 }
@@ -174,7 +178,7 @@ test('R2-D4: a merged-away vendor is paid under its SURVIVOR name, snapshotted a
   must(merged, 'merge');
   // The merge re-points the bill; the survivor needs its own creditor profile to be batched.
   must(setCreditorBankProfile(w.ctx, { vendorId: survivor, iban: vendorIban(9999), idempotencyKey: 'd4-cbp' }), 'survivor cbp');
-  const res = createPaymentBatch(w.ctx, { bankAccountId: w.bank, itemIds: [a.billId], executionDate: '2026-10-05', idempotencyKey: 'd4-batch' });
+  const res = createPaymentBatch(w.ctx, { bankAccountId: w.bank, itemIds: [a.billId], executionDate: '2027-01-11', idempotencyKey: 'd4-batch' });
   must(res, 'create_payment_batch after merge');
   const name = w.store.db.prepare('SELECT creditor_name FROM payment_batch_item WHERE workspace_id = ? AND batch_id = ?').get(w.workspaceId, res.batchId).creditor_name;
   assert.equal(name, 'Überlebende Holding AG');

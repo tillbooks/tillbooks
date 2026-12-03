@@ -15,7 +15,9 @@
  * fails open, and the engine is the real gate. Write controls disable behind `manage_master_data`; a
  * click that slips through still surfaces the engine's own `permission_denied`.
  */
+import { VOCABULARY } from '../../components/icons';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
@@ -36,6 +38,9 @@ import { Modal } from '../../components/Modal';
 import { MaintenanceLogDrawer, type MaintenanceDraft, EMPTY_MAINTENANCE_DRAFT } from './MaintenanceLogDrawer';
 import { optionalReason, useAskReason } from '../../lib/useAskReason';
 import './FixedAssets.css';
+import { ASSET_SETTINGS_HREF } from './assetSettings';
+
+const AddGlyph = VOCABULARY.add.glyph;
 
 /** A fresh key per write, so a retry after a transport failure is a retry and not a second write. */
 const newKey = () => crypto.randomUUID();
@@ -93,7 +98,7 @@ function parseAssets(body: unknown): AssetOption[] | null {
   return out;
 }
 
-function parseLogs(body: unknown): { items: MaintenanceLog[]; totalCostRappen: number } | null {
+export function parseLogs(body: unknown): { items: MaintenanceLog[]; totalCostRappen: number } | null {
   const b = body as { items?: unknown; totalCostRappen?: unknown };
   if (!Array.isArray(b?.items)) return null;
   const out: MaintenanceLog[] = [];
@@ -147,13 +152,15 @@ function draftFrom(l: MaintenanceLog): MaintenanceDraft {
 
 export function AssetMaintenance() {
   const t = useT();
+  const navigate = useNavigate();
   const cal = useCalendarFormat();
   const client = useClient();
   const workspaceId = useWorkspaceId();
   const { can } = useCapabilities();
 
   const [assets, setAssets] = useState<AssetOption[]>([]);
-  const [assetId, setAssetId] = useState<string>('');
+  // The opened asset of the register links here with `?asset=<id>` (its step Wartung), so the log opens on it.
+  const [assetId, setAssetId] = useState<string>(() => (typeof window === 'undefined' ? '' : new URLSearchParams(window.location.search).get('asset') ?? ''));
   const [logs, setLogs] = useState<MaintenanceLog[]>([]);
   const [search, setSearch] = useState('');
   const shownLogs = useMemo(() => {
@@ -390,16 +397,19 @@ export function AssetMaintenance() {
     <div className="fa">
       <SurfaceHeader
         title={t('assets.maintenance.title')}
+        settingsHref={ASSET_SETTINGS_HREF}
+        settingsContext={t('assets.settings.context')}
         help={<SurfaceHelp surface="FixedAssets" />}
         count={assetId === '' ? undefined : shownLogs.length}
         actions={
           <button
             type="button"
-            className="btn btn--primary"
+            className="btn btn--secondary"
             onClick={openCreate}
             disabled={!canWrite || assetId === ''}
           >
-            {t('assets.maintenance.new')}
+            <AddGlyph size={16} aria-hidden="true" />
+              {t('assets.maintenance.new')}
           </button>
         }
       />
@@ -409,7 +419,7 @@ export function AssetMaintenance() {
       {assetsLoading ? (
         <Skeleton rows={4} />
       ) : assets.length === 0 ? (
-        <EmptyState title={t('assets.maintenance.noAssets.title')} hint={t('assets.maintenance.noAssets.hint')} />
+        <EmptyState title={t('assets.maintenance.noAssets.title')} hint={t('assets.maintenance.noAssets.hint')} action={{ label: t('assets.register.new'), onClick: () => navigate('/assets') }} />
       ) : (
         <>
           <FilterBar

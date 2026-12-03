@@ -40,18 +40,19 @@
  * restores its period. Sharing is pre-disabled without `manage_saved_views`, the standing Studio rule:
  * a convenience, not the enforcement, G00's in-engine gate decides.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
 import { isErr } from '../../lib/client';
 import { CAP, useCapabilities } from '../../lib/capabilities';
 import { useWorkspaceId } from '../../app/workspace';
 import { useT, formatMoney, formatDate } from '../../i18n';
-import { EmptyState, ErrorBanner, NoWorkspaceState, Skeleton, useSkeletonHold } from '../../components/states';
+import { EmptyState, ErrorBanner, NoWorkspaceState, SKELETON_DELAY_MS, Skeleton, useSkeletonHold } from '../../components/states';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { Segmented } from '../../components/Segmented';
+import { DateField } from '../../components/DateField';
 import { Select } from '../../components/Select';
 import { IconButton } from '../../components/IconButton';
 import { OverflowMenu } from '../../components/OverflowMenu';
@@ -64,12 +65,13 @@ import { AttentionStrip } from './AttentionStrip';
 import { SuggestionsCard, useSuggestions } from './SuggestionsCard';
 import { CardSheet, type CardSheetRow } from './CardSheet';
 import { MandatesStrip } from './MandatesStrip';
-import { SetupCard, workspaceHasData } from './SetupCard';
+import { workspaceHasData } from './workspaceHasData';
+import { EinrichtenRow } from '../Einrichten/EinrichtenRow';
 import { HomeDoors } from './HomeDoors';
 import { BankBand } from './BankBand';
-import { BankTile, bankFigures } from './BankTile';
+import { BankTile, bankFigures, type BankButtonPlace } from './BankTile';
 import { EditItem, FaceSnapshot, Ghost, VisibilityToggle } from './EditControls';
-import { ResetGlyph, SaveViewGlyph, VOCABULARY } from '../../components/icons';
+import { CalendarGlyph, ChevronDownGlyph, ChevronRightGlyph, ResetGlyph, SaveViewGlyph, VOCABULARY } from '../../components/icons';
 import { OverviewWidget, SERIES_WIDGETS, useSeries, type SeriesView } from './widgets';
 import {
   arrangement,
@@ -87,6 +89,7 @@ import {
   tileArrangement,
   toggleSlot,
   toggleTileTrend,
+  trendShown,
   toggleTileWidth,
   toggleWidth,
   viewLayout,
@@ -98,11 +101,14 @@ import {
   type TileSlot,
   type WidgetSlot,
 } from './layout';
-import { BankBalanceFace, CompareLine, EstimateLine, KpiDetail, LIBRARY_GROUPS, estimateTip, valueOf, type KpiTile } from './Kpi';
+import { BankBalanceFace, CompareLine, EstimateLine, KpiDetail, LIBRARY_GROUPS, estimateTip, hasFigure, valueOf, type KpiTile } from './Kpi';
 import { Tooltip } from '../../components/Tooltip';
 import { usePref, type PrefValue } from '../../lib/prefs';
 import { useArriveLeave, useCountUp } from '../../lib/motion';
 import { Sparkline } from '../../components/charts/LineChart';
+import { Fill } from './Fill';
+import { ViewMenu } from './ViewMenu';
+import { shortDate, trueMinus } from './listDate';
 import './Uebersicht.css';
 
 /** A fresh key per write, so a retry after a transport failure is a retry and not a second write. */
@@ -183,6 +189,34 @@ const BANK = 'bank_inbox';
 /** D201 pick B: the agent's suggestions, an item of the tile zone like the bank item. */
 const SUGGESTIONS = 'suggestions';
 
+/** D214 point 1: `overview.layout`, one grid (the default), two zones, or the key figures first. D219: by question
+ * (`sections`, the switch "Nach Fragen ordnen" in the page gear) or the key figures as one strip (`strip`). */
+export type OverviewLayout = 'grid' | 'zones' | 'figures_first' | 'sections' | 'strip';
+
+/** D219: the three questions of the `sections` layout, in their order on the page. */
+export type OverviewSection = 'todo' | 'money' | 'business';
+export const OVERVIEW_SECTIONS: readonly OverviewSection[] = ['todo', 'money', 'business'];
+
+const TODO_ITEMS: ReadonlySet<string> = new Set(['suggestions', 'bank_inbox', 'ap_aging', 'ar_aging', 'auto_rate', 'receipt_rate', 'open_creditors', 'open_tasks']);
+const MONEY_ITEMS: ReadonlySet<string> = new Set(['bank_balance', 'cash', 'free_cash', 'runway', 'low_point', 'mwst_due', 'balance_history', 'cash_flow', 'money_in_out']);
+
+/** D219: which question a key figure or a card answers: what waits for me, where the money stands, how business goes. */
+export function sectionOf(id: string): OverviewSection {
+  if (TODO_ITEMS.has(id)) return 'todo';
+  if (MONEY_ITEMS.has(id)) return 'money';
+  return 'business';
+}
+
+/** D214 point 1: the three zones of the `zones` and `figures_first` layouts. */
+export type OverviewZone = 'lead' | 'side' | 'figures';
+
+/** The suggestions lead; the money on the bank and the Bankeingang stack beside them; the rest are figures. */
+export function zoneOf(id: string): OverviewZone {
+  if (id === SUGGESTIONS) return 'lead';
+  if (id === 'bank_balance' || id === BANK) return 'side';
+  return 'figures';
+}
+
 /** The state a drill hands the page it opens, so that page can lead back (D201 point 6). */
 export const DRILL_STATE = { from: '/overview' } as const;
 
@@ -238,13 +272,22 @@ export function presetRange(preset: RangePreset, today: string): { from: string;
  * A headline money figure that counts up under Lively (D178 point 14). While it moves, assistive tech
  * reads the final figure and the moving one is hidden from it; once landed it is plain text.
  */
-function HeadlineMoney({ minor, currency }: { minor: number; currency: string }) {
-  const shown = useCountUp(minor);
-  if (shown === minor) return <>{formatMoney(minor, currency)}</>;
+/**
+ * D216 U3: a key figure as the preview sets it, "18'240.00": the book currency is said by the page, so the big
+ * figure carries no code (a screen reader still hears it, from the hidden full text), and a minus is the true minus.
+ */
+function HeadlineMoney({ minor, currency, still = false }: { minor: number; currency: string; still?: boolean }) {
+  // A bank or cash figure (STILL_TILES) never counts up: it is something a person acts on.
+  const counted = useCountUp(minor);
+  const shown = still ? minor : counted;
+  const bare = (value: number): string => {
+    const text = formatMoney(value, currency);
+    return trueMinus(text.startsWith(`${currency} `) ? text.slice(currency.length + 1) : text);
+  };
   return (
     <>
       <span className="visually-hidden">{formatMoney(minor, currency)}</span>
-      <span aria-hidden="true">{formatMoney(shown, currency)}</span>
+      <span aria-hidden="true">{bare(shown)}</span>
     </>
   );
 }
@@ -259,12 +302,65 @@ export function balancedColumns(count: number): number {
   return fill(3) > fill(4) ? 3 : 4;
 }
 
+/**
+ * D214 U12: how many columns the grid shows at the window's width, so the loading skeleton has the page's own
+ * shape (one column on a phone, the wide home's four). The rail and the page gutters come off the width first.
+ */
+export function liveColumns(windowWidth: number): number {
+  if (windowWidth <= 640) return 1;
+  if (windowWidth >= 1280) return 4;
+  return Math.max(1, Math.min(4, Math.floor((windowWidth - 272 + 16) / (224 + 16))));
+}
+
+function useLiveColumns(): number {
+  const [width, setWidth] = useState(() => (typeof window === 'undefined' ? 1280 : window.innerWidth));
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onResize = () => setWidth(window.innerWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  return liveColumns(width);
+}
+
+/** D216 U7: true at phone width (40rem and below, the Übersicht's own phone breakpoint). False without `matchMedia`. */
+function useIsPhone(): boolean {
+  const [phone, setPhone] = useState(false);
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined;
+    const mq = window.matchMedia('(max-width: 40rem)');
+    const update = (): void => setPhone(mq.matches);
+    update();
+    mq.addEventListener?.('change', update);
+    return () => mq.removeEventListener?.('change', update);
+  }, []);
+  return phone;
+}
+
+/**
+ * D216 U1: the period as quiet words beside the controls, the year said once when both ends share it
+ * ("01.11.–30.11.2026"); a format without the year at its end (ISO) keeps both dates whole.
+ */
+export function rangeWords(from: string, to: string): string {
+  const a = formatDate(from);
+  const b = formatDate(to);
+  const year = from.slice(0, 4);
+  if (year === to.slice(0, 4) && a.endsWith(`.${year}`) && b.endsWith(`.${year}`)) return `${a.slice(0, -year.length)}–${b}`;
+  return `${a}–${b}`;
+}
+
 /** Tiles whose figure never counts up: a bank or cash figure is something a person acts on. */
 const STILL_TILES: ReadonlySet<string> = new Set(['cash', BANK, 'bank_balance', 'free_cash', 'low_point']);
 
 /** D186: the tiles that carry a comparison (the menu offers its modes) or a twelve-month line. */
 const COMPARABLE: ReadonlySet<string> = new Set(['revenue', 'expense', 'result', 'margin', 'revenue_ltm', 'dso', 'auto_rate', 'receipt_rate']);
 const TRENDABLE: ReadonlySet<string> = new Set(['revenue', 'expense', 'result', 'cash', 'bank_balance', 'free_cash']);
+/** D243 R01 ka-use-liquid-tile (k16): under `dashboard.cash_scope=bank_only` the cash tile says it is the bank only. */
+function tileLabelKey(tile: { tile: string; detail?: unknown }): string {
+  const scope = (tile.detail as { scope?: unknown } | undefined)?.scope;
+  return tile.tile === 'cash' && scope === 'bank_only' ? 'dashboard.tile.cash_bank_only' : `dashboard.tile.${tile.tile}`;
+}
+
 /** D186: the derived figures whose one sentence rides the tooltip (`dashboard.tileTip.*`). */
 const TIPPED: ReadonlySet<string> = new Set(['revenue', 'bank_balance', 'free_cash', 'runway', 'low_point', 'margin', 'revenue_ltm', 'dso', 'top_customer', 'auto_rate', 'receipt_rate']);
 
@@ -285,6 +381,61 @@ function trendValues(id: string, series: SeriesView | null): number[] | null {
 }
 
 /**
+ * D214 point 5 (U9): where the source of a figure is set up, for `overview.unset_tiles = setup`: Auslastung
+ * needs time tracking, Automatisch gebucht the Buchungsregeln (the sheet behind the Bank page's header link),
+ * Belege vollständig the receipt inbox. A figure without an entry here shows "–" and no link.
+ */
+export const SETUP_ROUTES: Readonly<Record<string, string>> = {
+  utilisation: '/time',
+  auto_rate: '/bank',
+  receipt_rate: '/capture-inbox',
+};
+
+/** D214 point 4 (U4): the tiles whose `asOf` is the end of the chosen period (`dashboards.ts`). */
+const PERIOD_END_TILES: ReadonlySet<string> = new Set(['ar_aging', 'project_margin', 'stock_value']);
+
+/**
+ * D215 point 11: does a tile's figure change with the chosen period? A figure of a period (it carries a range), a
+ * figure at the period's end, and the VAT due of the period the range ends in. The money on the bank, today's
+ * payables and the like stay as they are while a new period loads.
+ */
+export function followsPeriod(tile: Pick<DashboardTileView, 'tile' | 'range'>): boolean {
+  return tile.range !== undefined || PERIOD_END_TILES.has(tile.tile) || tile.tile === 'mwst_due';
+}
+
+/** D215 point 11: `overview.loading`, the figures as bars of their size (default), dimmed, or no loading state. */
+export type LoadingMode = 'skeleton' | 'keep_dim' | 'instant';
+
+export { shortDate };
+
+/**
+ * D214 point 4 (U4, owner pick B): the date under a key figure always carries its word. The engine's one `asOf`
+ * means three things (`src/core/dashboards/dashboards.ts`): today (Kreditoren offen, Frei verfügbar,
+ * Reichweite, Tiefpunkt), the end of the chosen period (Debitoren offen, Projektmarge, Lagerwert), and the end
+ * of the current VAT period (MWST fällig). `short` is the face ("Stand 20.11.", "Stichtag 30.11.", "Periode bis
+ * 31.12."), `long` the tooltip ("Stand heute, 20.11.2026"). Null for a figure of a period (it carries a range).
+ */
+export function tileDateWords(
+  t: (key: string, params?: Record<string, string | number>) => string,
+  tile: Pick<DashboardTileView, 'tile' | 'asOf' | 'range'>,
+  today: string,
+): { short: string; long: string } | null {
+  if (tile.asOf === undefined || tile.range !== undefined || !/^\d{4}-\d{2}-\d{2}/.test(tile.asOf)) return null;
+  const iso = tile.asOf.slice(0, 10);
+  const date = formatDate(iso);
+  const short = shortDate(date);
+  if (tile.tile === 'mwst_due') return { short: t('dashboard.asOf.vatShort', { date: short }), long: t('dashboard.asOf.vatLong', { date }) };
+  if (iso === today) return { short: t('dashboard.asOf.todayShort', { date: short }), long: t('dashboard.asOf.todayLong', { date }) };
+  return {
+    short: t('dashboard.asOf.cutoffShort', { date: short }),
+    long: t(PERIOD_END_TILES.has(tile.tile) ? 'dashboard.asOf.periodEndLong' : 'dashboard.asOf.cutoffLong', { date }),
+  };
+}
+
+/** D214 point 4: `overview.tile_date`, the word and date on the face (default), in the tooltip only, or none. */
+export type TileDateMode = 'shown' | 'hover' | 'hidden';
+
+/**
  * A key figure's face (D186, "reduce to max"): label, ONE value, at most one line under it (the
  * comparison, or the turnover's estimate). A widened tile, or one whose line the person switched on,
  * reveals more (`KpiDetail`). Explanations are the tile's tooltip, never the face.
@@ -296,6 +447,10 @@ function TileBody({
   showEstimate,
   trend,
   trendContent,
+  dateMode,
+  today,
+  fill = false,
+  trendDefault = false,
 }: {
   tile: DashboardTileView;
   slot: TileSlot;
@@ -303,26 +458,34 @@ function TileBody({
   showEstimate: boolean;
   trend: number[] | null;
   trendContent: boolean;
+  dateMode: TileDateMode;
+  today: string;
+  /** D215 point 9: fill a tile taller than its content with more of its own (`overview.item_height = row_filled`). */
+  fill?: boolean;
+  /** D216 U3: the person's default for a card's twelve-month line (`overview.figure_trend`). */
+  trendDefault?: boolean;
 }) {
   const t = useT();
   const kpi = tile as unknown as KpiTile;
   const value = valueOf(t, kpi);
   const double = isDouble(slot);
   // Under the Verlauf content the money tiles carry their line by default, as the cash tile always did.
-  const line = slot.trend === true || double || (trendContent && (tile.tile === 'cash' || tile.tile === 'bank_balance')) ? trend : null;
-  const caption = tile.asOf !== undefined && tile.range === undefined ? formatDate(tile.asOf) : '';
+  const line = trendShown(slot, trendDefault) || double || (trendContent && (tile.tile === 'cash' || tile.tile === 'bank_balance')) ? trend : null;
+  // D214 point 4: never a bare date; the word comes with it, or the date waits in the tooltip.
+  const caption = dateMode === 'shown' ? (tileDateWords(t, tile, today)?.short ?? '') : '';
   return (
     <>
       <span className="uebersicht-tile-head">
         <span aria-hidden="true" className="uebersicht-glyph">
           {tile.glyph ?? ''}
         </span>
-        <span className="uebersicht-label">{t(`dashboard.tile.${tile.tile}`)}</span>
+        <span className="uebersicht-label">{t(tileLabelKey(tile))}</span>
       </span>
       {/* A money figure is a money cell: tabular and never wrapped (K-18, the core's .t-money). */}
       <span className={value.money ? 'uebersicht-value t-money' : 'uebersicht-value'}>
-        {value.money && typeof tile.valueRappen === 'number' && !STILL_TILES.has(tile.tile) ? (
-          <HeadlineMoney minor={tile.valueRappen} currency={tile.currency ?? 'CHF'} />
+        {value.money && typeof tile.valueRappen === 'number' ? (
+          // D216 U3: every money figure as the preview sets it, without its code; a still figure does not count up.
+          <HeadlineMoney minor={tile.valueRappen} currency={tile.currency ?? 'CHF'} still={STILL_TILES.has(tile.tile)} />
         ) : (
           value.text
         )}
@@ -331,6 +494,13 @@ function TileBody({
       <CompareLine tile={kpi} mode={mode} />
       {double ? <KpiDetail tile={kpi} mode={mode} trend={line} /> : line !== null ? <Sparkline values={line} /> : null}
       {caption !== '' ? <span className="uebersicht-asof">{caption}</span> : null}
+      {/* D215 point 9: what a widened tile reveals (its detail, its twelve-month line) fills the spare room of a
+          tile its row made taller; a unit that does not fit whole stays out (`Fill`). */}
+      {fill && !double ? (
+        <Fill>
+          <KpiDetail tile={kpi} mode={mode} trend={line === null ? trend : null} />
+        </Fill>
+      ) : null}
     </>
   );
 }
@@ -345,7 +515,7 @@ interface Snapshot {
   viewId: string | null;
 }
 
-const BANK_PLACES: readonly BankActionPlace[] = ['tile', 'card', 'bar'];
+const BANK_PLACES: readonly BankActionPlace[] = ['tile', 'card', 'bar', 'footer'];
 
 export function Uebersicht() {
   const t = useT();
@@ -364,6 +534,8 @@ export function Uebersicht() {
   const range = preset === 'custom' ? custom : presetRange(preset, today);
 
   const [overview, setOverview] = useState<OverviewView | null>(null);
+  // D215 point 11: the figures without a value at the visit's first answered read (see `unsetFigure`).
+  const unsetAtVisit = useRef<{ ws: string; ids: ReadonlySet<string> } | null>(null);
   const [views, setViews] = useState<SavedViewDto[]>([]);
   // The saved view last applied, shown in the picker until the layout is changed again.
   const [viewId, setViewId] = useState<string | null>(null);
@@ -400,6 +572,51 @@ export function Uebersicht() {
   const [doorsPref] = usePref<string>('overview.doors');
   const [suggestionsEmptyPref] = usePref<string>('overview.suggestions_empty');
   const [waitingPref] = usePref<string>('overview.waiting_list');
+  // D214 (owner, 20.11.2026): the cards fit their content, the layout, and the suggestions card's frame.
+  const [layoutPref] = usePref<string>('overview.layout');
+  const [itemHeightPref] = usePref<string>('overview.item_height');
+  const [framePref] = usePref<string>('overview.suggestions_frame');
+  const [tileDatePref] = usePref<string>('overview.tile_date');
+  const [unsetPref] = usePref<string>('overview.unset_tiles');
+  // D215 point 10: the key figures fold away by one icon (`icon`, the default), a heading or a switch; the folded
+  // state is the person's own preference, so it is the same on the next visit and on every device.
+  const [figuresTogglePref] = usePref<string>('overview.figures_toggle');
+  const [foldedPref, setFoldedPref] = usePref<boolean>('overview.figures_folded');
+  const figuresToggle: 'icon' | 'heading' | 'segments' = figuresTogglePref === 'heading' || figuresTogglePref === 'segments' ? figuresTogglePref : 'icon';
+  const folded = foldedPref === true;
+  // D215 point 11: what a period change shows while the new figures load; no tile opens, folds or moves.
+  const [loadingPref] = usePref<string>('overview.loading');
+  const loadingMode: LoadingMode = loadingPref === 'keep_dim' || loadingPref === 'instant' ? loadingPref : 'skeleton';
+  // D215 point 12: the Bankzeilen button beside its count when the tile has room (`beside`), or always under it.
+  const [bankButtonPref] = usePref<string>('overview.bank_button');
+  // D216 U1: the title and the controls on one row (`overview.header = one_row`, the default); U7 (version B): on a
+  // phone the period is one segment and the comparison sits in Mehr (`overview.phone_period = segment`); X5: a card's
+  // tools only while the pointer is on its head (`overview.card_tools = head_hover`).
+  const [headerPref] = usePref<string>('overview.header');
+  const [phonePeriodPref] = usePref<string>('overview.phone_period');
+  const [cardToolsPref] = usePref<string>('overview.card_tools');
+  // D216 U3 (version A): the accounts on the bank as one table with a total (`overview.bank_tile = table`).
+  const [bankTilePref] = usePref<string>('overview.bank_tile');
+  const bankTable = bankTilePref !== 'tiles';
+  // D216 U3 (the owner confirmed the preview): every key figure with a trend shows its twelve-month line by default
+  // (`overview.figure_trend = shown`); a card may still switch its own off in its Mehr, `hidden` makes off the default.
+  const [figureTrendPref] = usePref<string>('overview.figure_trend');
+  const trendDefault = figureTrendPref !== 'hidden';
+  const oneRow = headerPref !== 'two_rows';
+  const phone = useIsPhone();
+  const phoneSegment = phone && phonePeriodPref !== 'selects';
+  const cardTools = cardToolsPref === 'always' ? 'always' : 'head_hover';
+  const bankButton: BankButtonPlace = bankButtonPref === 'below' ? 'below' : 'beside';
+  const unsetShown = unsetPref === 'setup';
+  const tileDate: TileDateMode = tileDatePref === 'hover' || tileDatePref === 'hidden' ? tileDatePref : 'shown';
+  const layout: OverviewLayout =
+    layoutPref === 'zones' || layoutPref === 'figures_first' || layoutPref === 'sections' || layoutPref === 'strip' ? layoutPref : 'grid';
+  // D215 point 9 (amends D214 point 1): `row_filled` (the default) makes the items of a row equally tall and fills
+  // a shorter one with more of its own content; `content` keeps D214's fitted items, `row` D178 B5's stretch.
+  const itemHeight: 'row_filled' | 'content' | 'row' = itemHeightPref === 'content' || itemHeightPref === 'row' ? itemHeightPref : 'row_filled';
+  const fitContent = itemHeight === 'content';
+  const filled = itemHeight === 'row_filled';
+  const suggestionsFrame = framePref === 'none' ? 'none' : 'card';
   const inline = customizePref !== 'edit_mode';
   const [suggestions, reloadSuggestions] = useSuggestions(workspaceId);
   const compareCut = cutPref === 'whole_period' ? 'whole_period' : 'same_day';
@@ -413,9 +630,10 @@ export function Uebersicht() {
   const window12 = seriesWindow(range.to);
   const tileSlotsStored = Array.isArray(tilesPref) ? (tilesPref as unknown as TileSlot[]) : [];
   // D186: a widened or lined trend tile draws from the same series read the cards make.
-  const tilesNeedSeries = tileSlotsStored.some((s) => s !== null && typeof s === 'object' && (s.trend === true || s.w === 'double') && TRENDABLE.has(s.id)) ||
+  const tilesNeedSeries = trendDefault || tileSlotsStored.some((s) => s !== null && typeof s === 'object' && (s.trend === true || s.w === 'double') && TRENDABLE.has(s.id)) ||
     !tileSlotsStored.some((s) => s?.id === 'bank_balance' && s.w === 'single');
-  const needsSeries = content === 'trends' || shownSlots.some((slot) => SERIES_WIDGETS.has(slot.id)) || tilesNeedSeries;
+  // D215 point 9: a filled tile and the filled bank card draw their line from the same series read.
+  const needsSeries = content === 'trends' || shownSlots.some((slot) => SERIES_WIDGETS.has(slot.id)) || tilesNeedSeries || filled;
   const [series, reloadSeries] = useSeries(workspaceId ?? '', window12, workspaceId !== null && needsSeries);
 
   const load = useCallback(async () => {
@@ -445,6 +663,9 @@ export function Uebersicht() {
       setLoading(false);
       return;
     }
+    if (unsetAtVisit.current?.ws !== workspaceId) {
+      unsetAtVisit.current = { ws: workspaceId, ids: new Set(parsed.tiles.filter((tile) => tile.ok && !hasFigure(tile as unknown as KpiTile)).map((tile) => tile.tile)) };
+    }
     setOverview(parsed);
     // The picker degrades honestly: a refused view read leaves the picker empty, the wall intact.
     if (!isErr(savedViews.body)) setViews(parseViews(savedViews.body));
@@ -471,6 +692,8 @@ export function Uebersicht() {
   // whose own error state reads again; an omitted one is only the omitted footnote.
   const bankInRead = overview?.tiles.some((tile) => tile.tile === BANK) === true;
   const byTile = new Map(shown.map((tile) => [tile.tile, tile]));
+  // D216 U4: the base currency, read off the money on the bank (whose figures are in it); a row in it carries no code.
+  const baseCurrency = (byTile.get('bank_balance') as { currency?: unknown } | undefined)?.currency;
   // The bank item leads the tile zone by default, where the bank tile always stood.
   // D186: the money on the bank leads, then the bank item, then the figures in the read's order.
   const shownIds = shown.map((tile) => tile.tile);
@@ -503,8 +726,9 @@ export function Uebersicht() {
     t('dashboard.edit.announce.moved', { name, position: list.findIndex((s) => s.id === id) + 1, count: list.length });
 
   // D186: a move steps over the SHOWN tiles (the hidden ones live in the library, not in the grid).
-  const moveTile = (id: string, delta: -1 | 1): void => {
-    const shownNow = tileSlots.filter((s) => s.on);
+  // D214: in the zones layouts a move steps within the item's own zone (`among`).
+  const moveTile = (id: string, delta: -1 | 1, among?: readonly string[]): void => {
+    const shownNow = tileSlots.filter((s) => s.on && (among === undefined || among.includes(s.id)));
     const at = shownNow.findIndex((s) => s.id === id);
     const neighbour = shownNow[at + delta];
     if (at < 0 || neighbour === undefined) return;
@@ -542,7 +766,7 @@ export function Uebersicht() {
         : t(isDouble(slot) ? 'dashboard.edit.single' : 'dashboard.edit.double', { name: tileName(slot.id) }),
     );
   const compareTile = (slot: TileSlot, mode: CompareMode | null): void => writeTiles(setTileCompare(tileSlots, slot.id, mode), tileName(slot.id));
-  const trendTile = (slot: TileSlot): void => writeTiles(toggleTileTrend(tileSlots, slot.id), tileName(slot.id));
+  const trendTile = (slot: TileSlot): void => writeTiles(toggleTileTrend(tileSlots, slot.id, trendDefault), tileName(slot.id));
   const placeBank = (place: BankActionPlace): void => {
     void setBankPref(place);
     changed(t(`dashboard.edit.announce.bank.${place}`));
@@ -660,17 +884,69 @@ export function Uebersicht() {
 
   // K-34: nothing before 200ms, and a skeleton that appeared stays at least 300ms.
   const showSkeleton = useSkeletonHold(loading);
+  // D215 point 11: a read asked again (Monat, Quartal, Jahr) keeps the page as it stands: the same tiles in the same
+  // places, only the figures that follow the period wait, in the shape `overview.loading` chooses, after K-34's
+  // 200ms (a quick answer shows no loading state at all). The cards whose charts read the series wait the same way.
+  const refreshing = loading && overview !== null;
+  const seriesRefreshing = series.state === 'ready' && series.refreshing === true;
+  const waiting = refreshing || seriesRefreshing;
+  const [waitShown, setWaitShown] = useState(false);
+  useEffect(() => {
+    if (!waiting) {
+      setWaitShown(false);
+      return undefined;
+    }
+    const timer = window.setTimeout(() => setWaitShown(true), SKELETON_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [waiting]);
+  const waitLook = waitShown && loadingMode !== 'instant' ? loadingMode : undefined;
+  const skeletonColumns = useLiveColumns();
 
   // Outside edit mode the zones hold what shows; inside, every slot (hidden ones as ghosts), and the bank
   // item sits in the tile zone whatever its place.
   // D186: while editing, the library lists every key figure with its checkbox, so the grid holds only the
   // shown ones (no ghost per hidden tile: twenty ghosts would bury the six that show).
   // D201: with nothing open and `overview.suggestions_empty = hide`, the suggestions card steps out.
+  // D214 point 6: under `footer` the Bankeingang is the bank card's last line, so it needs the bank card on the
+  // page; without it the Bankeingang keeps its own tile rather than vanish.
+  const balanceShown = byTile.has('bank_balance') && (tileSlots.find((slot) => slot.id === 'bank_balance')?.on ?? false);
+  const bankFooter = bankOn && bankPlace === 'footer' && balanceShown && bankTile !== null ? bankTile : null;
+  // D215 point 11 (found in the render check: a figure without a value this month but one for the quarter opened a
+  // new tile on Quartal): which figures wait off the page is decided by the visit's first answered read and held
+  // for every period change after it, so a period change never opens or closes a tile. A held figure that loses its
+  // value shows its "–"; one that gains a value later shows on the next visit. A workspace switch decides again.
+  const unsetFigure = (id: string): boolean => {
+    if (id === SUGGESTIONS || id === BANK || id === 'bank_balance') return false;
+    if (unsetAtVisit.current !== null && unsetAtVisit.current.ws === workspaceId) return unsetAtVisit.current.ids.has(id);
+    const tile = byTile.get(id);
+    return tile !== undefined && !hasFigure(tile as unknown as KpiTile);
+  };
   const suggestionsQuiet = suggestionsEmptyPref === 'hide' && suggestions.state === 'ready' && suggestions.items.length === 0;
-  const gridSlots = editing
+  const gridSlotsAll = editing
     ? tileSlots.filter((slot) => slot.on)
-    : tileSlots.filter((slot) => slot.on && (slot.id !== BANK || (bankPlace === 'tile' && bankTile !== null)) && !(slot.id === SUGGESTIONS && suggestionsQuiet));
-  const cardSlots = editing ? slots : shownSlots;
+    : tileSlots.filter(
+        (slot) =>
+          slot.on &&
+          (slot.id !== BANK || ((bankPlace === 'tile' || (bankPlace === 'footer' && !balanceShown)) && bankTile !== null)) &&
+          !(slot.id === SUGGESTIONS && suggestionsQuiet) &&
+          // D214 point 5 (U9): a figure whose source is not set up waits off the page until it has one (it stays
+          // in the card sheet); a real zero is a figure and stays.
+          !(!unsetShown && unsetFigure(slot.id)),
+      );
+  // D215 point 10: the key figures fold away (the suggestions and the bank stay, they are work, not figures), so
+  // the charts come up; under `segments` the open side shows the key figures without the charts. Arranging shows
+  // everything, folded or not.
+  const figureCount = gridSlotsAll.filter((slot) => zoneOf(slot.id) === 'figures').length;
+  const figuresFolded = !editing && folded;
+  const cardsFolded = !editing && figuresToggle === 'segments' && !folded;
+  const gridSlots = figuresFolded ? gridSlotsAll.filter((slot) => zoneOf(slot.id) !== 'figures') : gridSlotsAll;
+  const cardSlots = cardsFolded ? [] : editing ? slots : shownSlots;
+  // D215 (say each fact once): while the Vorschläge card is on the page, the Bankzeilen tile's fill skips the bank
+  // lines it already shows and lists the next ones.
+  const vorschlagLines =
+    gridSlots.some((slot) => slot.id === SUGGESTIONS) && suggestions.state === 'ready'
+      ? suggestions.items.flatMap((item) => (typeof item.payload.bankTxnId === 'string' ? [item.payload.bankTxnId] : []))
+      : [];
   // D204: a show, a hide, a move or a resize plays Arrive and leave in both zones.
   const gridRef = useRef<HTMLElement | null>(null);
   const cardsRef = useRef<HTMLElement | null>(null);
@@ -704,7 +980,16 @@ export function Uebersicht() {
     />
   );
 
-  const tileItem = (slot: TileSlot, index: number): ReactNode => {
+  /** D215 point 11: a tile whose figure the period change is reloading. */
+  const staleTile = (id: string): boolean => {
+    const tile = byTile.get(id);
+    return tile !== undefined && followsPeriod(tile);
+  };
+
+  const tileItem = (slot: TileSlot, index: number, zone?: readonly TileSlot[]): ReactNode => {
+    // D214: in the zones layouts an item moves within its zone; in the grid, over every shown tile.
+    const among = zone?.map((z) => z.id);
+    const zoneCount = zone?.length ?? gridSlots.length;
     const name = tileName(slot.id);
     const compare = compareOf(slot, pageCompare);
     const sizable = slot.id !== BANK;
@@ -744,7 +1029,7 @@ export function Uebersicht() {
           ]
         : []),
       ...(TRENDABLE.has(slot.id)
-        ? [{ key: 'trend', label: t(slot.trend === true ? 'dashboard.edit.trendOff' : 'dashboard.edit.trendOn'), onSelect: () => trendTile(slot) }]
+        ? [{ key: 'trend', label: t(trendShown(slot, trendDefault) ? 'dashboard.edit.trendOff' : 'dashboard.edit.trendOn'), onSelect: () => trendTile(slot) }]
         : []),
     ];
     let face: ReactNode;
@@ -758,6 +1043,8 @@ export function Uebersicht() {
           load={suggestions}
           reload={reloadSuggestions}
           workspaceId={workspaceId}
+          frame={suggestionsFrame}
+          fill={filled}
           {...(mode !== 'editing'
             ? {
                 tools: (
@@ -770,8 +1057,8 @@ export function Uebersicht() {
                       label={t('dashboard.edit.more', { name })}
                       tooltip={t('dashboard.edit.moreTip', { name })}
                       items={[
-                        { key: 'forward', label: t('dashboard.edit.forward'), onSelect: () => moveTile(slot.id, -1), disabled: index === 0 },
-                        { key: 'back', label: t('dashboard.edit.back'), onSelect: () => moveTile(slot.id, 1), disabled: index === gridSlots.length - 1 },
+                        { key: 'forward', label: t('dashboard.edit.forward'), onSelect: () => moveTile(slot.id, -1, among), disabled: index === 0 },
+                        { key: 'back', label: t('dashboard.edit.back'), onSelect: () => moveTile(slot.id, 1, among), disabled: index === zoneCount - 1 },
                         ...menuItems,
                       ]}
                       className="uebersicht-tools__more"
@@ -784,28 +1071,55 @@ export function Uebersicht() {
       );
     } else if (slot.id === BANK) {
       // A degraded bank (its figures did not read) is still arrangeable: a plain face with its name.
-      face = bankTile === null ? <Ghost name={name} state={t('dashboard.edit.unavailable')} /> : <BankTile figures={bankTile} variant="tile" />;
+      face = bankTile === null ? <Ghost name={name} state={t('dashboard.edit.unavailable')} /> : <BankTile figures={bankTile} variant="tile" fill={filled} button={bankButton} skip={vorschlagLines} base={typeof baseCurrency === 'string' ? baseCurrency : 'CHF'} />;
     } else if (slot.id === 'bank_balance') {
       const tile = byTile.get(slot.id);
       if (tile === undefined) return null;
       // D186: the money on the bank. Not a drill button: it holds its own door (Buchen) where lines wait.
-      face = <BankBalanceFace tile={tile as unknown as KpiTile} bookHere={!(bankOn && bankInRead)} />;
+      face = (
+        <BankBalanceFace
+          tile={tile as unknown as KpiTile}
+          bookHere={!(bankOn && bankInRead)}
+          footer={editing ? null : bankFooter}
+          // D215 point 9: the balance line fills a bank card its row made taller.
+          fill={filled ? (trendValues('bank_balance', seriesData) ?? []) : null}
+          table={bankTable}
+        />
+      );
     } else {
       const tile = byTile.get(slot.id);
       if (tile === undefined) return null;
       const drill = tile.drill;
       const body = (
-        <TileBody tile={tile} slot={slot} mode={compare} showEstimate={basis !== 'off'} trend={trendValues(slot.id, seriesData)} trendContent={content === 'trends'} />
+        <TileBody
+          tile={tile}
+          slot={slot}
+          mode={compare}
+          showEstimate={basis !== 'off'}
+          trend={trendValues(slot.id, seriesData)}
+          trendContent={content === 'trends'}
+          dateMode={tileDate}
+          today={today}
+          fill={filled}
+          trendDefault={trendDefault}
+        />
       );
-      // The one sentence a derived figure needs, and the estimate's, ride the tile's tooltip.
-      const tips = [TIPPED.has(slot.id) ? t(`dashboard.tileTip.${slot.id}`) : null, basis !== 'off' ? estimateTip(t, tile as unknown as KpiTile) : null].filter(
+      // The one sentence a derived figure needs, and the estimate's, ride the tile's tooltip; so does the date
+      // in its long words under `overview.tile_date = hover` (D214 point 4).
+      const tips = [
+        TIPPED.has(slot.id) ? t(`dashboard.tileTip.${slot.id}`) : null,
+        basis !== 'off' ? estimateTip(t, tile as unknown as KpiTile) : null,
+        tileDate === 'hover' ? (tileDateWords(t, tile, today)?.long ?? null) : null,
+      ].filter(
         (x): x is string => typeof x === 'string' && x !== '',
       );
+      // D214 point 5: `overview.unset_tiles = setup` shows a figure without a source with one link to set it up.
+      const setupRoute = unsetShown && !hasFigure(tile as unknown as KpiTile) ? (SETUP_ROUTES[slot.id] ?? null) : null;
       // A tile that drills is a real control: the Wave 1 `.panel--interactive` treatment gives it a
       // pointer, a resting control shadow and a hover-lift. A tile with no drill, and every tile while
       // editing, is inert, so arranging never navigates away.
       const button =
-        drill !== undefined ? (
+        drill !== undefined && setupRoute === null ? (
           <button
             type="button"
             className="uebersicht-tile panel--interactive"
@@ -828,6 +1142,17 @@ export function Uebersicht() {
           ) : (
             button
           )
+        ) : setupRoute !== null ? (
+          <div className="uebersicht-tile uebersicht-tile--inert uebersicht-tile--unset">
+            {body}
+            <Link to={setupRoute} className="uebersicht-tile__setup" state={DRILL_STATE}>
+              {t(`dashboard.setupSource.${slot.id}`)}
+            </Link>
+          </div>
+        ) : tips.length > 0 ? (
+          <Tooltip content={tips.join(' ')} suppressed={editing}>
+            <div className="uebersicht-tile uebersicht-tile--inert">{body}</div>
+          </Tooltip>
         ) : (
           <div className="uebersicht-tile uebersicht-tile--inert">{body}</div>
         );
@@ -840,10 +1165,14 @@ export function Uebersicht() {
         // D208: the suggestions card carries its tools in its own heading; the item's pill appears only while arranging.
         mode={slot.id === SUGGESTIONS && mode !== 'editing' ? 'rest' : mode}
         as="li"
-        className={full ? 'uebersicht-item--full' : isDouble(slot) ? 'uebersicht-item--double' : undefined}
+        className={
+          [full ? 'uebersicht-item--full' : isDouble(slot) ? 'uebersicht-item--double' : '', refreshing && staleTile(slot.id) ? 'is-stale' : '']
+            .filter(Boolean)
+            .join(' ') || undefined
+        }
         index={index}
-        count={gridSlots.length}
-        onMove={(delta) => moveTile(slot.id, delta)}
+        count={zoneCount}
+        onMove={(delta) => moveTile(slot.id, delta, among)}
         tools={tools}
         menuItems={menuItems}
         ghost={editing && !slot.on}
@@ -863,7 +1192,7 @@ export function Uebersicht() {
         name={name}
         mode={mode}
         as="div"
-        className={full ? 'uebersicht-card uebersicht-widget--full' : 'uebersicht-card'}
+        className={['uebersicht-card', full ? 'uebersicht-widget--full' : '', seriesRefreshing && SERIES_WIDGETS.has(slot.id) ? 'is-stale' : ''].filter(Boolean).join(' ')}
         index={index}
         count={cardSlots.length}
         onMove={(delta) => moveCard(index, delta)}
@@ -891,6 +1220,7 @@ export function Uebersicht() {
             reloadSeries={reloadSeries}
             compare={pageCompare}
             estimateMinor={basis === 'off' ? 0 : ((byTile.get('revenue') as unknown as KpiTile | undefined)?.estimate?.revenueMinor ?? 0)}
+            fill={filled}
           />
         )}
       </EditItem>
@@ -942,6 +1272,210 @@ export function Uebersicht() {
   const fresh = overview !== null && !workspaceHasData(overview.tiles);
   const doorsShown = doorsPref === 'shown';
 
+  // D214: an item is as tall as its content (`overview.item_height = content`, the default); `row` keeps
+  // D178 B5's equal heights per row.
+  // D215 point 9: `row_filled` stretches the items of a row and lets each fill its room (`Fill`).
+  const gridClass = fitContent ? 'uebersicht-grid uebersicht-grid--fit' : filled ? 'uebersicht-grid uebersicht-grid--filled' : 'uebersicht-grid';
+  // D204 rule 2: "+ Karte" opens the card sheet over the live page; it closes the key figures.
+  const addCell = (
+    <li className="uebersicht-add" data-arrive-key="__add">
+      <button type="button" className="uebersicht-add__button" aria-haspopup="dialog" aria-expanded={sheetOpen} onClick={openSheet}>
+        <AddGlyph size={16} />
+        <span>{t('dashboard.sheet.add')}</span>
+      </button>
+    </li>
+  );
+  // D214 point 1: which zone an item sits in under `zones` and `figures_first`.
+  const leadSlots = gridSlots.filter((slot) => zoneOf(slot.id) === 'lead');
+  const sideSlots = gridSlots.filter((slot) => zoneOf(slot.id) === 'side');
+  const figureSlots = gridSlots.filter((slot) => zoneOf(slot.id) === 'figures');
+  const zoneList = (zone: readonly TileSlot[], name: OverviewZone, extra: ReactNode = null): ReactNode => (
+    <SortableList
+      ids={zone.map((slot) => slot.id)}
+      onReorder={dropTile}
+      className={`${gridClass} uebersicht-zone uebersicht-zone--${name}`}
+      strategy="rect"
+      ariaLabel={editing || inline ? t('dashboard.edit.tilesLabel') : undefined}
+      renderOverlay={overlayOf}
+      overlayClassName="uebersicht-overlay"
+      touch="longPress"
+      {...(inline ? { mouse: 'handle' as const } : {})}
+    >
+      {zone.map((slot, i) => tileItem(slot, i, zone))}
+      {extra}
+    </SortableList>
+  );
+  const figuresList = figuresFolded ? null : zoneList(figureSlots, 'figures', addCell);
+  const fold = (next: boolean): void => {
+    void setFoldedPref(next);
+    setAnnouncement(t(next ? 'dashboard.fold.announceFolded' : 'dashboard.fold.announceOpen', { count: figureCount }));
+  };
+  // D215 point 10, `heading` and `segments`: the control over the key figures, in a row of its own that stays put.
+  const foldRow =
+    !ready || editing || figuresToggle === 'icon' ? null : figuresToggle === 'heading' ? (
+      <div className="uebersicht-fold-row">
+        <button type="button" className="uebersicht-fold" aria-expanded={!folded} onClick={() => fold(!folded)}>
+          {folded ? <ChevronRightGlyph size={16} /> : <ChevronDownGlyph size={16} />}
+          <span className="uebersicht-fold__title">{t('dashboard.fold.title')}</span>
+          {folded ? <span className="uebersicht-fold__count t-num">{t('dashboard.fold.hidden', { count: figureCount })}</span> : null}
+        </button>
+      </div>
+    ) : (
+      <div className="uebersicht-fold-row">
+        <Segmented
+          className="uebersicht-fold-switch"
+          label={t('dashboard.fold.label')}
+          options={[
+            { value: 'figures', label: t('dashboard.fold.figures') },
+            { value: 'charts', label: t('dashboard.fold.charts') },
+          ]}
+          value={folded ? 'charts' : 'figures'}
+          onChange={(next) => fold(next === 'charts')}
+        />
+      </div>
+    );
+
+  // D216 U1 and U7: the header's controls, once, placed in the title's row (`overview.header = one_row`) or on a row
+  // of their own under it (`two_rows`). On a phone with `overview.phone_period = segment` the period is one segment,
+  // the custom range its calendar glyph, and the comparison moves into the page's Mehr.
+  const compareModes = ['previous_year', 'previous_period', 'none'] as const;
+  const phoneRangeOptions = rangeOptions.map((o) => (o.value === 'custom' ? { ...o, icon: <CalendarGlyph size={16} /> } : o));
+  const feedbackLine =
+    feedback !== null ? (
+      <ActionFeedback tone="success" message={feedback.message} className="uebersicht-feedback">
+        <button type="button" className="btn btn--ghost btn--sm uebersicht-feedback__undo" onClick={() => restore(feedback.undo)}>
+          {t('dashboard.edit.undo')}
+        </button>
+      </ActionFeedback>
+    ) : null;
+  const controlParts = (
+    <>
+      {/* K-11/K-12 (D137): the range is the shared Segmented control, four sibling values of one view. Its chosen
+          segment is a neutral raise. */}
+      <Segmented
+        className={phoneSegment ? 'uebersicht-range uebersicht-range--phone' : 'uebersicht-range'}
+        label={t('dashboard.range.label')}
+        options={phoneSegment ? phoneRangeOptions : rangeOptions}
+        value={preset}
+        onChange={setPreset}
+      />
+      {/* B5 (D178): at phone width with `overview.phone_period = selects` the same choice is the shared Select; CSS
+          shows exactly one of the two. */}
+      {phoneSegment ? null : (
+        <Select
+          className="uebersicht-range-select"
+          ariaLabel={t('dashboard.range.label')}
+          options={rangeOptions}
+          value={preset}
+          onChange={(next) => setPreset(next as RangePreset)}
+        />
+      )}
+      {/* D186: what the key figures compare with, the person's setting (each tile may choose its own). */}
+      {phoneSegment ? null : (
+        <Select
+          className="uebersicht-compare-select"
+          ariaLabel={t('dashboard.compare.label')}
+          options={compareModes.map((m) => ({ value: m, label: t(`dashboard.compare.${m}`) }))}
+          value={pageCompare}
+          onChange={(next) => void setComparePref(next)}
+        />
+      )}
+      {preset === 'custom' ? (
+        // D215 point 12: the shared DateField, typed and shown in the person's date format (`appearance.date_format`,
+        // TT.MM.JJJJ by default), with the calendar glyph inside and the Studio's calendar on a click or Alt+ArrowDown,
+        // as tall as the period segments beside it (D216 U2: 32px, measured).
+        <div className="uebersicht-custom">
+          <DateField
+            className="uebersicht-date"
+            value={custom.from}
+            ariaLabel={t('dashboard.range.from')}
+            max={custom.to}
+            onChange={(iso) => {
+              if (iso !== null) setCustom((c) => ({ ...c, from: iso }));
+            }}
+          />
+          <DateField
+            className="uebersicht-date"
+            value={custom.to}
+            ariaLabel={t('dashboard.range.to')}
+            min={custom.from}
+            onChange={(iso) => {
+              if (iso !== null) setCustom((c) => ({ ...c, to: iso }));
+            }}
+          />
+        </div>
+      ) : oneRow && !phoneSegment ? (
+        // D216 U1: the period's dates as quiet words beside the controls, said once (the custom fields say them there).
+        <p className="uebersicht-caption uebersicht-caption--inline t-num">{rangeWords(range.from, range.to)}</p>
+      ) : null}
+      {/* The SHARED saved-view picker, shown only once a dashboard view exists: with none, a lone "Standardansicht"
+          option is noise. Choosing a view applies its layout and its period. */}
+      {views.length > 0 ? (
+        <ViewPicker
+          views={views}
+          selected={viewId}
+          customised={customised}
+          label={t('dashboard.view.label')}
+          defaultOptionLabel={t('dashboard.view.default')}
+          customisedLabel={t('dashboard.view.customised')}
+          personalGroupLabel={t('dashboard.view.personalGroup')}
+          sharedGroupLabel={t('dashboard.view.sharedGroup')}
+          onSelect={applyView}
+        />
+      ) : null}
+      {oneRow ? feedbackLine : null}
+    </>
+  );
+  const pageTools = ready ? (
+    <div className="uebersicht-controls__tools">
+      {/* D201: arranged in place, there is no mode to enter; D180's Anpassen only by its setting. */}
+      {inline ? null : (
+        <IconButton
+          icon={editing ? 'done' : 'customize'}
+          context={t(editing ? 'dashboard.edit.done' : 'dashboard.edit.customize')}
+          data-edit-toggle=""
+          onClick={editing ? stopEditing : startEditing}
+        />
+      )}
+      {/* D215 point 10 (pick C): one icon at the end of the row folds the key figures away; its words on hover. */}
+      {figuresToggle === 'icon' && !editing ? (
+        <IconButton
+          icon={folded ? 'show' : 'hide'}
+          name={t(folded ? 'dashboard.fold.show' : 'dashboard.fold.hide')}
+          // No helper sentence (CLAUDE.md): folded, the hover says how many wait; open, the name alone.
+          context={folded ? t('dashboard.fold.hidden', { count: figureCount }) : ''}
+          aria-expanded={!folded}
+          data-fold-toggle=""
+          onClick={() => fold(!folded)}
+        />
+      ) : null}
+      {/* D219: "Ansicht anpassen", the page's own view settings in a menu below the gear, led by "Nach Fragen ordnen". */}
+      <ViewMenu />
+      <OverflowMenu
+        icon="more"
+        quiet
+        portal
+        label={t('dashboard.edit.pageMore')}
+        tooltip={t('dashboard.edit.pageMoreTip')}
+        items={[
+          // D216 U7 (version B): on a phone the comparison moves here from the header.
+          ...(phoneSegment
+            ? compareModes.map((m) => ({
+                key: `compare-${m}`,
+                group: t('dashboard.compare.label'),
+                label: t(`dashboard.settings.modes.${m}`),
+                checked: pageCompare === m,
+                onSelect: () => void setComparePref(m),
+              }))
+            : []),
+          { key: 'kpis', label: t('dashboard.sheet.open'), onSelect: openSheet },
+          { key: 'save', label: t('dashboard.edit.saveView'), glyph: <SaveViewGlyph size={16} />, onSelect: () => setSaving(true) },
+          { key: 'reset', label: t('dashboard.edit.reset'), glyph: <ResetGlyph size={16} />, onSelect: resetLayout, disabled: isDefault },
+        ]}
+      />
+    </div>
+  ) : null;
+
   return (
     // Every tooltip on this surface opens in the overlay layer: flipped and held 8px inside the viewport,
     // so a corner icon's bubble never runs off the page or widens it.
@@ -949,6 +1483,10 @@ export function Uebersicht() {
     <section
       className={['uebersicht', editing ? 'is-editing' : '', sheetOpen ? 'has-sheet' : ''].filter(Boolean).join(' ')}
       aria-labelledby="uebersicht-title"
+      data-loading={waitLook}
+      data-header={oneRow ? 'one_row' : 'two_rows'}
+      data-card-tools={cardTools}
+      aria-busy={waiting ? true : undefined}
       ref={rootRef}
       onKeyDown={onRootKeyDown}
     >
@@ -960,12 +1498,22 @@ export function Uebersicht() {
         titleId="uebersicht-title"
         help={<SurfaceHelp surface="Uebersicht" />}
         // F-05, amended by D201 point 5: Neue Buchung and Sichern sit here only by `overview.doors`; the
-        // demo door of an empty workspace shows either way.
-        actions={doorsShown || fresh ? <HomeDoors fresh={fresh} doors={doorsShown} /> : undefined}
+        // demo door of an empty workspace shows either way. D216 U1: in the one-row header the page tools (the fold
+        // eye and Mehr) close the title's row.
+        actions={
+          (doorsShown || fresh) || (oneRow && pageTools !== null) ? (
+            <>
+              {doorsShown || fresh ? <HomeDoors fresh={fresh} doors={doorsShown} /> : null}
+              {oneRow ? pageTools : null}
+            </>
+          ) : undefined
+        }
+        toolbar={oneRow ? <div className="uebersicht-controls uebersicht-controls--head">{controlParts}</div> : undefined}
       />
-      {/* K-13: on a fresh, data-less workspace the setup steps are the point of the page, so they
-          lead, directly under the header and ABOVE the range controls. */}
-      {!loading && ready ? <SetupCard tiles={overview.tiles} /> : null}
+      {/* The one Einrichten row (02.12.2026, replacing the setup card): what is open and the step next, under the
+          header and above the range controls; `setup.overview_row` says when it shows. */}
+      {/* D215 point 11: kept while a new period loads, so nothing above the tiles moves. */}
+      {ready ? <EinrichtenRow workspaceId={workspaceId} /> : null}
       {/* D142: the Bankeingang band, or the bank card, above the range controls because it is current
           work, not a figure of the chosen period. While editing, the bank item sits in the tile zone. */}
       {/* Only where the read returned the bank: an omitted one is the footnote's, like any tile. */}
@@ -973,81 +1521,12 @@ export function Uebersicht() {
       {!editing && bankOn && bankPlace === 'card' && bankTile !== null ? <BankTile figures={bankTile} variant="card" /> : null}
       {/* A degraded bank in the card place shows the band, whose own error state reads again (as in the bar). */}
       {!editing && bankOn && bankPlace === 'card' && bankTile === null && bankInRead ? <BankBand /> : null}
-      <div className="uebersicht-controls">
-        {/* K-11/K-12 (D137): the range is the shared Segmented control, four sibling values of one
-            view. Its chosen segment is a neutral raise. */}
-        <Segmented className="uebersicht-range" label={t('dashboard.range.label')} options={rangeOptions} value={preset} onChange={setPreset} />
-        {/* B5 (D178): at phone width the four segments overflow the gutter, so the same choice is the
-            shared Select there; CSS shows exactly one of the two. */}
-        <Select
-          className="uebersicht-range-select"
-          ariaLabel={t('dashboard.range.label')}
-          options={rangeOptions}
-          value={preset}
-          onChange={(next) => setPreset(next as RangePreset)}
-        />
-        {/* D186: what the key figures compare with, the person's setting (each tile may choose its own). */}
-        <Select
-          className="uebersicht-compare-select"
-          ariaLabel={t('dashboard.compare.label')}
-          options={(['previous_year', 'previous_period', 'none'] as const).map((m) => ({ value: m, label: t(`dashboard.compare.${m}`) }))}
-          value={pageCompare}
-          onChange={(next) => void setComparePref(next)}
-        />
-        {preset === 'custom' ? (
-          <div className="uebersicht-custom">
-            <label>
-              {t('dashboard.range.from')}
-              <input type="date" className="field" value={custom.from} onChange={(e) => setCustom((c) => ({ ...c, from: e.target.value }))} />
-            </label>
-            <label>
-              {t('dashboard.range.to')}
-              <input type="date" className="field" value={custom.to} onChange={(e) => setCustom((c) => ({ ...c, to: e.target.value }))} />
-            </label>
-          </div>
-        ) : null}
-        {/* The SHARED saved-view picker, shown only once a dashboard view exists: with none, a lone
-            "Standardansicht" option is noise. Choosing a view applies its layout and its period. */}
-        {views.length > 0 ? (
-          <ViewPicker
-            views={views}
-            selected={viewId}
-            customised={customised}
-            label={t('dashboard.view.label')}
-            defaultOptionLabel={t('dashboard.view.default')}
-            customisedLabel={t('dashboard.view.customised')}
-            personalGroupLabel={t('dashboard.view.personalGroup')}
-            sharedGroupLabel={t('dashboard.view.sharedGroup')}
-            onSelect={applyView}
-          />
-        ) : null}
-        {ready ? (
-          <div className="uebersicht-controls__tools">
-            {/* D201: arranged in place, there is no mode to enter; D180's Anpassen only by its setting. */}
-            {inline ? null : (
-              <IconButton
-                icon={editing ? 'done' : 'customize'}
-                context={t(editing ? 'dashboard.edit.done' : 'dashboard.edit.customize')}
-                data-edit-toggle=""
-                onClick={editing ? stopEditing : startEditing}
-              />
-            )}
-            <OverflowMenu
-              icon="more"
-              quiet
-              portal
-              label={t('dashboard.edit.pageMore')}
-              tooltip={t('dashboard.edit.pageMoreTip')}
-              items={[
-                { key: 'kpis', label: t('dashboard.sheet.open'), onSelect: openSheet },
-                { key: 'save', label: t('dashboard.edit.saveView'), glyph: <SaveViewGlyph size={16} />, onSelect: () => setSaving(true) },
-                { key: 'reset', label: t('dashboard.edit.reset'), glyph: <ResetGlyph size={16} />, onSelect: resetLayout, disabled: isDefault },
-              ]}
-            />
-          </div>
-        ) : null}
-      </div>
-
+      {oneRow ? null : (
+        <div className="uebersicht-controls">
+          {controlParts}
+          {pageTools}
+        </div>
+      )}
       {saving ? (
         <form
           className="uebersicht-save-form"
@@ -1077,19 +1556,16 @@ export function Uebersicht() {
       ) : null}
 
       {/* The period caption and, beside it, the one quiet line a bulk act leaves (with its Rückgängig):
-          the line shares the caption's row, so nothing below it moves. */}
-      <div className="uebersicht-caption-row">
-        <p className="uebersicht-caption">
-          {formatDate(range.from)} – {formatDate(range.to)}
-        </p>
-        {feedback !== null ? (
-          <ActionFeedback tone="success" message={feedback.message} className="uebersicht-feedback">
-            <button type="button" className="btn btn--ghost btn--sm uebersicht-feedback__undo" onClick={() => restore(feedback.undo)}>
-              {t('dashboard.edit.undo')}
-            </button>
-          </ActionFeedback>
-        ) : null}
-      </div>
+          the line shares the caption's row, so nothing below it moves. D216 U1: in the one-row header both sit in the
+          title's row instead. */}
+      {oneRow ? null : (
+        <div className="uebersicht-caption-row">
+          <p className="uebersicht-caption">
+            {formatDate(range.from)} – {formatDate(range.to)}
+          </p>
+          {feedbackLine}
+        </div>
+      )}
 
       {rangeError ? (
         <p className="uebersicht-range-error" role="alert">
@@ -1097,10 +1573,14 @@ export function Uebersicht() {
         </p>
       ) : null}
 
-      {showSkeleton ? (
-        // K-34: eight tiles in the wall's own 4 x 2 shape, not four full-width bars that grow later.
+      {foldRow}
+
+      {showSkeleton && overview === null ? (
+        // D215 point 11: only the FIRST read waits on this skeleton; a period change keeps the page (above).
+        // K-34: eight tiles in the wall's own shape, not four full-width bars that grow later; D214 U12: the live
+        // column count, so a phone waits on one column of tiles, never four narrow ones.
         <div className="uebersicht-grid-skeleton">
-          <Skeleton rows={8} columns={4} height={112} />
+          <Skeleton rows={skeletonColumns === 1 ? 4 : 8} columns={skeletonColumns} height={112} />
         </div>
       ) : failed ? (
         // K-35: a failed READ says so (no "prüfe die Eingaben" on a page load) and can be reported.
@@ -1108,11 +1588,62 @@ export function Uebersicht() {
       ) : overview === null ? null : shown.length === 0 ? (
         // K-33: the first booking is what fills the wall, so the empty state offers it.
         <EmptyState title={t('dashboard.empty.title')} hint={t('dashboard.empty.hint')} action={{ label: t('command.post_entry.label'), to: '/journal?new=1' }} />
-      ) : (
+      ) : layout === 'sections' ? (
+        // D219: by question. Each section holds its key figures in its own grid (a drag moves within the section)
+        // and, under them, its cards; a section with nothing to show steps out.
+        <div className="uebersicht-sections" data-layout="sections" aria-label={t('dashboard.sections.label')} ref={gridRef as RefObject<HTMLDivElement>}>
+          {OVERVIEW_SECTIONS.map((section) => {
+            const tiles = gridSlots.filter((slot) => sectionOf(slot.id) === section);
+            const cards = ready ? cardSlots.filter((slot) => sectionOf(slot.id) === section) : [];
+            const last = section === 'business';
+            if (tiles.length === 0 && cards.length === 0 && !(last && !figuresFolded)) return null;
+            const span = tiles.reduce((n, slot) => n + (isFull(slot) ? 0 : isDouble(slot) ? 2 : 1), 0);
+            return (
+              <section key={section} className="uebersicht-section" data-section={section} aria-labelledby={`uebersicht-section-${section}`}>
+                <h2 className="uebersicht-section__title" id={`uebersicht-section-${section}`}>
+                  {t(`dashboard.sections.${section}`)}
+                </h2>
+                {tiles.length > 0 || last ? (
+                  <SortableList
+                    ids={tiles.map((slot) => slot.id)}
+                    onReorder={dropTile}
+                    className={gridClass}
+                    strategy="rect"
+                    style={{ ['--uebersicht-cols' as string]: balancedColumns(Math.max(1, span)) }}
+                    ariaLabel={editing || inline ? t('dashboard.edit.tilesLabel') : undefined}
+                    renderOverlay={overlayOf}
+                    overlayClassName="uebersicht-overlay"
+                    touch="longPress"
+                    {...(inline ? { mouse: 'handle' as const } : {})}
+                  >
+                    {tiles.map((slot, i) => tileItem(slot, i, tiles))}
+                    {last && !figuresFolded ? addCell : null}
+                  </SortableList>
+                ) : null}
+                {cards.length > 0 ? (
+                  <SortableList
+                    ids={cards.map((slot) => slot.id)}
+                    onReorder={dropCard}
+                    className="uebersicht-widgets"
+                    as="div"
+                    strategy="rect"
+                    renderOverlay={overlayOf}
+                    overlayClassName="uebersicht-overlay"
+                    touch="longPress"
+                    {...(inline ? { mouse: 'handle' as const } : {})}
+                  >
+                    {cards.map((slot, i) => cardItem(slot, i))}
+                  </SortableList>
+                ) : null}
+              </section>
+            );
+          })}
+        </div>
+      ) : layout === 'grid' ? (
         <SortableList
           ids={gridSlots.map((slot) => slot.id)}
           onReorder={dropTile}
-          className="uebersicht-grid"
+          className={gridClass}
           strategy="rect"
           style={{ ['--uebersicht-cols' as string]: balancedColumns(gridSpan) }}
           ariaLabel={editing || inline ? t('dashboard.edit.tilesLabel') : undefined}
@@ -1123,14 +1654,22 @@ export function Uebersicht() {
           listRef={gridRef}
         >
           {gridSlots.map((slot, i) => tileItem(slot, i))}
-          {/* D204 rule 2: "+ Karte" opens the card sheet over the live page. */}
-          <li className="uebersicht-add" data-arrive-key="__add">
-            <button type="button" className="uebersicht-add__button" aria-haspopup="dialog" aria-expanded={sheetOpen} onClick={openSheet}>
-              <AddGlyph size={16} />
-              <span>{t('dashboard.sheet.add')}</span>
-            </button>
-          </li>
+          {figuresFolded ? null : addCell}
         </SortableList>
+      ) : (
+        // D214 point 1: two zones on the golden ratio (the suggestions left, the bank stacked right) with the
+        // key figures in a dense row, below them or (`figures_first`) above. Each zone is its own sortable
+        // list, so a drag reorders within the zone and the order inside it is the person's arrangement.
+        <div className={`uebersicht-zones uebersicht-zones--${layout}${filled ? ' uebersicht-zones--filled' : ''}`} data-layout={layout} ref={gridRef as RefObject<HTMLDivElement>}>
+          {layout === 'figures_first' || layout === 'strip' ? figuresList : null}
+          {leadSlots.length > 0 || sideSlots.length > 0 ? (
+            <div className={leadSlots.length > 0 && sideSlots.length > 0 ? 'uebersicht-zones__work has-both' : 'uebersicht-zones__work'}>
+              {leadSlots.length > 0 ? zoneList(leadSlots, 'lead') : null}
+              {sideSlots.length > 0 ? zoneList(sideSlots, 'side') : null}
+            </div>
+          ) : null}
+          {layout === 'zones' ? figuresList : null}
+        </div>
       )}
 
 
@@ -1140,7 +1679,7 @@ export function Uebersicht() {
       {waitingPref === 'shown' ? <AttentionStrip /> : null}
 
       {/* D178 point 13, D180: the cards, in the person's order and width. */}
-      {ready && cardSlots.length > 0 ? (
+      {ready && cardSlots.length > 0 && layout !== 'sections' ? (
         <SortableList
           ids={cardSlots.map((slot) => slot.id)}
           onReorder={dropCard}
@@ -1157,7 +1696,7 @@ export function Uebersicht() {
         </SortableList>
       ) : null}
 
-      {!loading && (hiddenCount > 0 || (overview?.omitted.length ?? 0) > 0) ? (
+      {overview !== null && (hiddenCount > 0 || overview.omitted.length > 0) ? (
         <div className="uebersicht-note">
           <IconButton
             icon="info"

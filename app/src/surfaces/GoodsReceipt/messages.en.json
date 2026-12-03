@@ -9,7 +9,9 @@
     "detailLabel": "Receipt detail",
     "search": "Search receipt, order or supplier",
     "emptyFiltered": "No receipts match this filter.",
-    "filter": { "clear": "Clear filters" },
+    "filter": {
+      "clear": "Clear filters"
+    },
     "expandLabel": "Details for {number}",
     "new": "New receipt",
     "addLine": "Add line",
@@ -26,8 +28,11 @@
     "reversed": "reversed",
     "holdTitle": "Lines held for inspection",
     "trailTitle": "Trail",
+    "ownFields": "Own fields",
     "dateIsFixed": "The receipt date is fixed when it is opened: every stock movement carries it, and a locked period refuses the post.",
-    "error": { "transport": "Could not load the goods receipts. Please try again." },
+    "error": {
+      "transport": "Could not load the goods receipts. Please try again."
+    },
     "empty": {
       "title": "No goods receipts yet",
       "hint": "Send a purchase order first, then record what arrives against it here."
@@ -37,7 +42,12 @@
       "line": "{qty} more than the order had open"
     },
     "overReceiptHint": "An over-delivery is accepted and recorded here rather than refused: the goods are in the warehouse either way. Set a hard ceiling in the settings if you want it blocked instead.",
-    "field": { "receivedAt": "Received on" },
+    "field": {
+      "receivedAt": "Received on",
+      "deliveryNote": "Delivery note",
+      "carrier": "Carrier",
+      "tracking": "Tracking number"
+    },
     "col": {
       "receipt": "Goods receipt",
       "status": "Status",
@@ -46,7 +56,10 @@
       "unitCost": "Unit cost",
       "inspection": "Inspection",
       "movement": "Stock movement",
-      "note": "Note"
+      "note": "Note",
+      "location": "Location",
+      "actions": "Actions",
+      "pick": "Choice"
     },
     "status": {
       "draft": "Draft",
@@ -68,7 +81,9 @@
       "rejected": "Rejected",
       "reversed": "Reversed",
       "cancelled": "Cancelled",
-      "over_receipt": "Over-delivery accepted"
+      "over_receipt": "Over-delivery accepted",
+      "cost_override": "Unit cost overridden",
+      "rest_closed": "Rest closed"
     },
     "form": {
       "createTitle": "Open a goods receipt",
@@ -90,7 +105,15 @@
       "serialReturnHint": "Serials that are not at a location right now: ones already on the shelf are left out, because receiving a unit twice would count it twice.",
       "optional": "optional",
       "reverseReason": "Reason for the reversal",
-      "rejectReason": "Reason for the rejection"
+      "rejectReason": "Reason for the rejection",
+      "deliveryNote": "Delivery note number",
+      "location": "Location",
+      "defaultLocation": "Default location",
+      "carrier": "Carrier",
+      "tracking": "Tracking number",
+      "lineEditTitle": "Change line",
+      "postReason": "Note on the posting",
+      "morePos": "Further orders in this delivery"
     },
     "errors": {
       "nothing_open": "This order has nothing left to receive.",
@@ -106,8 +129,53 @@
       "serial_required": "This item is serial-tracked: pick a serial for the line, or enter the serial number from the delivery note.",
       "tracking_not_applicable": "That item is not lot- or serial-tracked, so it cannot carry one.",
       "lot_number_taken": "That lot number already exists for this item. Pick it from the list instead.",
-      "serial_number_taken": "That serial number already exists for this item."
-    }
+      "serial_number_taken": "That serial number already exists for this item.",
+      "cost_override_required": "The unit cost differs from the order. Use the order cost or override it explicitly.",
+      "rest_has_held_lines": "While lines are held for inspection the rest cannot be closed. Accept or reject them first.",
+      "needs_fx_rate": "There is no exchange rate for the receipt date. Record the rate of that day under Rates.",
+      "not_found": "This goods receipt or line does not exist (any more).",
+      "invalid_input": "Something is missing or does not fit. Check the fields.",
+      "invalid_reference": "A chosen entry (order line, location, lot or serial) does not belong to this workspace or does not exist.",
+      "lot_item_mismatch": "This lot belongs to another item.",
+      "serial_item_mismatch": "This serial number belongs to another item.",
+      "location_archived": "This location is archived and takes no goods in.",
+      "human_only": "Only a person changes this setting."
+    },
+    "billing": {
+      "unbilled": "Not billed",
+      "partial": "Partly billed",
+      "billed": "Billed"
+    },
+    "confirm": {
+      "postTitle": "Post {number}?",
+      "reverseTitle": "Reverse {number}?",
+      "post": "Yes, post",
+      "reverse": "Yes, reverse",
+      "restLabel": "Still open: {qty}",
+      "restKeep": "Keep the rest open",
+      "restClose": "Close the rest"
+    },
+    "editLine": "Change line",
+    "removeLine": "Remove line",
+    "pickLine": "Choose {line}",
+    "overReceiptSetting": "Setting",
+    "savedView": "View",
+    "savedViewDefault": "All goods receipts",
+    "savedViewPersonal": "My views",
+    "savedViewShared": "Shared views",
+    "list": {
+      "columns": "Details",
+      "lineCount": "{n} lines",
+      "column": {
+        "order": "Order",
+        "supplier": "Supplier",
+        "receivedAt": "Received on",
+        "deliveryNote": "Delivery note",
+        "value": "Value",
+        "lines": "Lines"
+      }
+    },
+    "toOrders": "Go to orders"
   },
   "help": {
     "GoodsReceipt": {

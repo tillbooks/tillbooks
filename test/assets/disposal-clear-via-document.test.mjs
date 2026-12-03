@@ -34,8 +34,8 @@ const ACCUM = 2_500_000;
 function world() {
   const base = setup({ realPeriods: true });
   const t = { ...base, ctx: base.ctx, at: (iso) => base.at(iso, { realPeriods: true }) };
+  // 1539 Wertberichtigung Fahrzeuge is in the KMU seed since D241 (an-ch-accounts).
   for (const [number, name, type] of [
-    ['1539', 'Wertberichtigung Fahrzeuge', 'asset'],
     ['8500', 'Ausserordentlicher Aufwand', 'expense'],
     ['8510', 'Ausserordentlicher Ertrag', 'income'],
   ]) {

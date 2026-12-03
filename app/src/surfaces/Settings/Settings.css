@@ -106,9 +106,35 @@ input.field.settings-search-field {
   min-width: 0;
 }
 
-/* Full width: the shared rows lose their reading-width cap here. */
-.settings-groups .setting-group {
-  max-width: none;
+/* A settings page link (D214 rules): the word itself, in ink, the whole row its target. No underline, no
+   glyph, no hover tint (a link row is self-explanatory); the focus ring marks it for the keyboard. */
+.settings-groups .setting-row[data-key^='page:'] {
+  position: relative;
+}
+
+.settings-page-link {
+  color: var(--t-text);
+  text-decoration: none;
+}
+
+.settings-page-link:hover {
+  color: var(--t-text);
+  text-decoration: none;
+}
+
+.settings-page-link::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+
+.settings-page-link:focus-visible {
+  outline: none;
+}
+
+.settings-page-link:focus-visible::after {
+  border-radius: var(--t-radius-sm);
+  box-shadow: var(--t-focus-ring);
 }
 
 .settings-none {
@@ -285,3 +311,309 @@ input.field.settings-search-field {
     right: var(--t-space-2);
   }
 }
+
+/* --- D216 E1 and E3: one shell for both settings pages (the owner-confirmed preview) ----------------------------
+   The rail of areas on the left, Meine Einstellungen first; the chosen entry's title, its help and the ONE search
+   on the right above the rows. The rail is 208px, 32px from the rows; the chosen entry wears the menu's selected
+   look (9% of the ink, the brass ink). A dot sits 6px after its word and means "geändert". */
+.settings-layout {
+  grid-template-columns: 208px minmax(0, 1fr);
+  gap: var(--t-space-4);
+}
+
+.settings-rail {
+  top: 0;
+  padding-top: var(--t-row-pad-y);
+}
+
+.settings-rail-item {
+  gap: 10px;
+  font-size: var(--t-font-body);
+  color: var(--t-text);
+}
+
+.settings-rail-item > svg {
+  width: 14px;
+  height: 14px;
+  color: var(--t-text-dim);
+}
+
+.settings-rail-item:hover {
+  background: color-mix(in srgb, var(--t-text) 4%, transparent);
+}
+
+.settings-rail-item[aria-current='page'] {
+  background: color-mix(in srgb, var(--t-text) 9%, transparent);
+  color: var(--t-accent);
+}
+
+.settings-rail-item[aria-current='page'] > svg {
+  color: var(--t-accent);
+}
+
+.settings-rail-dot {
+  margin-left: -4px;
+}
+
+.settings-rail-dot--changed {
+  background: var(--t-text-faint);
+}
+
+.settings-main > .surface-header {
+  align-items: center;
+}
+
+.settings-search {
+  width: min(280px, 100%);
+}
+
+/* E3: a number with its unit inside the field. The wrapper is the field (its edge, its ground, its focus cue);
+   the input inside it is bare. */
+.settings-typed--unit {
+  gap: var(--t-space-0-5);
+  width: 96px;
+  height: 32px;
+  padding: 0 var(--t-space-1) 0 var(--t-space-0-5);
+  border: 1px solid var(--t-border-strong);
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg-elev);
+}
+
+.settings-typed--unit:focus-within {
+  border-color: var(--t-focus-border);
+  box-shadow: var(--t-focus-ring);
+}
+
+.settings-typed--unit > input.field.settings-number {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  height: 30px;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+
+.settings-typed--unit > .settings-unit {
+  font-size: var(--t-font-md);
+}
+
+/* W1: nothing found is no dead end: the whole Studio's search and the agent, on the same words. */
+.settings-none-block {
+  display: grid;
+  gap: var(--t-space-1);
+  justify-items: start;
+}
+
+.settings-none-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-1);
+}
+
+@media (max-width: 767px) {
+  .settings-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* The phone opens on the rows under the app bar (the preview); the areas follow them. */
+  .settings-main {
+    order: 1;
+  }
+
+  .settings-rail {
+    order: 2;
+  }
+
+  .settings-search {
+    width: 100%;
+  }
+}
+
+/* --- D216 E1 (`settings.rail`): the areas as icons, their words on hover --------------------------------------
+   Between 768 and 1600px (`auto`), or always (`icons`), the rail is a 40px column of glyphs: the two columns of
+   settings get the room the words took. The name stays the link's accessible name (visually hidden); the dot sits
+   at the glyph's corner; the chosen entry keeps its tint and brass. */
+.settings-layout--icons {
+  grid-template-columns: 40px minmax(0, 1fr);
+  gap: var(--t-space-3);
+}
+
+.settings-rail--icons .settings-rail-item {
+  position: relative;
+  justify-content: center;
+  width: 40px;
+  height: 36px;
+  padding: 0;
+}
+
+.settings-rail--icons .settings-rail-name {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.settings-rail--icons .settings-rail-dot {
+  position: absolute;
+  top: 7px;
+  right: 8px;
+  margin: 0;
+}
+
+.settings-rail--icons .settings-rail-list {
+  display: grid;
+  gap: 2px;
+}
+
+/* --- D216 E3, the judge's round ------------------------------------------------------------------------------
+   A settings segment as wide as its words, the shared look (the track, the chosen segment raised), like every
+   other segment; a select as wide as its value. On the phone the search starts on the page's 16px edge. */
+.settings-segmented.segmented {
+  width: auto;
+  grid-auto-columns: auto;
+  background: var(--t-bg-soft);
+  box-shadow: none;
+}
+
+.settings-segmented .segmented-option {
+  display: inline-flex;
+  padding: 0 calc(var(--t-space-1) + var(--t-space-0-5));
+  line-height: var(--t-lh-md);
+}
+
+.settings-segmented .segmented-option[aria-checked='true'] {
+  background: var(--t-bg-elev);
+  border-color: var(--t-border);
+  box-shadow: var(--t-shadow-control);
+}
+
+.settings-select.select {
+  width: max-content;
+  min-width: 8rem;
+  max-width: 100%;
+}
+
+/* The phone: the search is the header's last row, under the chip strip, on the page's 16px edge (judge round 4,
+   round 2: the update chip stood under it on Buchhaltung, above it everywhere else). */
+@media (max-width: 767px) {
+  .settings-main > .surface-header > .surface-header-actions {
+    order: 6;
+    flex-basis: 100%;
+    margin-left: 0;
+    margin-top: var(--t-space-1);
+  }
+}
+
+/* --- D220 point 2 (owner's pick B, 22.11.2026): the column docked beside the menu ----------------------------------
+   On a desktop the areas leave the page: a 248px column stands flush against the menu, the full height of the
+   window, its own title, the search as wide as the column, Meine Einstellungen with its pages, then the ten areas.
+   One glyph size (16px), one ink for every name; the chosen entry is the soft fill with the name in ink, the
+   same as the menu's look for an open page minus the brass. The rows take the rest of the width. */
+@media (min-width: 768px) {
+  .settings-layout--docked {
+    grid-template-columns: calc(248px - var(--t-space-3)) minmax(0, 1fr);
+    gap: var(--t-space-4);
+  }
+
+  .settings-rail--docked {
+    position: sticky;
+    top: calc(-1 * var(--main-pad-top));
+    z-index: calc(var(--t-z-sticky) + 1);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    height: 100dvh;
+    margin: calc(-1 * var(--main-pad-top)) 0 calc(-1 * var(--t-space-3)) calc(-1 * var(--t-space-3));
+    padding: var(--main-pad-top) var(--t-space-2) var(--t-space-2);
+    overflow-y: auto;
+    border-right: 1px solid var(--t-border);
+    background: var(--t-bg);
+  }
+}
+
+.settings-dock-title {
+  margin: 0;
+  padding: 10px 0 var(--t-space-1);
+  font-size: var(--t-font-xl);
+  line-height: var(--t-lh-xl);
+  font-weight: 600;
+  color: var(--t-text);
+}
+
+.settings-rail--docked .settings-search {
+  width: 100%;
+  margin-bottom: var(--t-space-1);
+}
+
+.settings-rail--docked .settings-rail-dot {
+  margin-left: auto;
+}
+
+.settings-rail--docked .settings-rail-item > svg {
+  width: 16px;
+  height: 16px;
+}
+
+.settings-rail--docked .settings-rail-item[aria-current='page'],
+.settings-rail--docked .settings-rail-item[aria-current='true'] {
+  color: var(--t-text);
+  font-weight: 500;
+}
+
+.settings-rail--docked .settings-rail-item[aria-current='page'] > svg,
+.settings-rail--docked .settings-rail-item[aria-current='true'] > svg {
+  color: var(--t-text);
+}
+
+.settings-rail--docked .settings-rail-item[aria-current='true'] {
+  background: transparent;
+}
+
+/* Meine Einstellungen's pages, their words at the names' column under it (16px glyph + 10px gap + the padding). */
+.settings-rail-item--sub {
+  height: 28px;
+  padding-left: calc(var(--t-space-1) + 26px);
+  font-size: var(--t-font-md);
+  color: var(--t-text-dim);
+}
+
+.settings-rail-item--sub[aria-current='page'] {
+  color: var(--t-text);
+}
+
+/* D220 point 4: the person glyph before the group of the person's own settings in a search. */
+.settings-mine {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+.settings-mine-mark {
+  display: inline-flex;
+  color: var(--t-text-dim);
+}
+
+.settings-mine-mark:focus-visible {
+  outline: none;
+  box-shadow: var(--t-focus-ring);
+  border-radius: var(--t-radius-sm);
+}
+
+/* A10 US-A10.15: the reason a rule asked for (reason_required), on the row's status line: the field and its check. */
+.settings-reason {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  margin-top: var(--t-space-1);
+}
+
+.settings-reason > input.field.settings-text {
+  width: 240px;
+  max-width: 100%;
+}
+

@@ -32,7 +32,7 @@ import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { loadPlan } from './plan.js';
-import { createMigratedDocument } from '../sales/index.js';
+import { createMigratedDocument, refuseTakenNumbers } from '../sales/index.js';
 import { listOpenItems, receivablesBalanceAsOf } from '../debtors/index.js';
 import {
   createMigratedVendorBill,
@@ -502,25 +502,44 @@ export function importOpenItems(ctx: WorkspaceContext, input: ImportOpenItemsInp
       reason: 'no row was imported: fix the named rows and retry',
     });
   }
+  // A10 US-A10.15 (critic r1): a number this type already carries in the book, or named twice, refuses the whole import.
+  const numbersTaken =
+    prepared.side === 'ar' ? refuseTakenNumbers(ctx, prepared.ar.map((item) => ({ type: item.input.type, number: item.input.number }))) : null;
+  if (numbersTaken !== null) return numbersTaken;
 
-  return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'import_open_items', () => {
-    const imported: Array<Record<string, unknown>> = [];
-    if (prepared.side === 'ar') {
-      for (const item of prepared.ar) {
-        const written = createMigratedDocument(ctx, item.input);
-        if (!written.ok) return written;
-        imported.push({ documentId: written.documentId, number: item.input.number, openBaseMinor: item.openBaseMinor });
+  // ALL OR NOTHING (coordinator 02.12.2026, found by the A10 US-A10.15 critic round): a refusal a writer returns
+  // part-way through the loop THROWS an `OpenItemsAbort`, which rolls back the one transaction `rememberIdempotent`
+  // opened (a savepoint when the caller already holds one), so the rows ahead of it are never left committed. The
+  // refusal is unwrapped below: the caller gets the Result, and nothing is memoised under the key, so the corrected
+  // batch can be retried with it. Returning the refusal instead (as before) committed every earlier row.
+  try {
+    return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'import_open_items', () => {
+      const imported: Array<Record<string, unknown>> = [];
+      if (prepared.side === 'ar') {
+        for (const item of prepared.ar) {
+          const written = createMigratedDocument(ctx, item.input);
+          if (!written.ok) throw new OpenItemsAbort(written);
+          imported.push({ documentId: written.documentId, number: item.input.number, openBaseMinor: item.openBaseMinor });
+        }
+      } else {
+        for (const item of prepared.ap) {
+          const written = createMigratedVendorBill(ctx, item.input);
+          if (!written.ok) throw new OpenItemsAbort(written);
+          imported.push({ vendorBillId: written.vendorBillId, number: item.input.vendorReference, openBaseMinor: item.openBaseMinor });
+        }
       }
-    } else {
-      for (const item of prepared.ap) {
-        const written = createMigratedVendorBill(ctx, item.input);
-        if (!written.ok) return written;
-        imported.push({ vendorBillId: written.vendorBillId, number: item.input.vendorReference, openBaseMinor: item.openBaseMinor });
-      }
-    }
-    // The tie-out is read AFTER the write (no hypothetical): it is now A16/A17's own reconciliation,
-    // exactly the figure G11's ar_control/ap_control will read.
-    const control = controlFor(ctx, prepared.side, prepared.asOf, 0);
-    return ok({ side: prepared.side, asOf: prepared.asOf, importedCount: imported.length, imported, control });
-  });
+      // The tie-out is read AFTER the write (no hypothetical): it is now A16/A17's own reconciliation,
+      // exactly the figure G11's ar_control/ap_control will read.
+      const control = controlFor(ctx, prepared.side, prepared.asOf, 0);
+      return ok({ side: prepared.side, asOf: prepared.asOf, importedCount: imported.length, imported, control });
+    });
+  } catch (e) {
+    if (e instanceof OpenItemsAbort) return e.result;
+    throw e;
+  }
+}
+
+/** Carries a writer's refusal out of the import transaction, rolling it back (throwing is the only rollback). */
+class OpenItemsAbort {
+  constructor(public readonly result: Result) {}
 }

@@ -180,6 +180,11 @@ function renderProjects(canned: Canned | Transport, workspaceId: string | null =
   );
 }
 
+/** Pick A opens on the Aktiv tab; these suites read every status, so they switch to Alle first. */
+async function showAll() {
+  await userEvent.setup().click(await screen.findByRole('tab', { name: /^Alle/ }));
+}
+
 describe('Projects: the five states', () => {
   it('no workspace: names the surface and asks for a Mandant', () => {
     renderProjects(happyCanned(), null);
@@ -217,6 +222,7 @@ describe('Projects: the five states', () => {
 describe('Projects: the list', () => {
   it('renders code, name, contact, glyph+label status, and money through formatMoney', async () => {
     renderProjects(happyCanned());
+    await showAll();
     const list = await screen.findByRole('table', { name: 'Projektliste' });
     // The data rows are the DataTable body rows (the header row carries no data-table-row class).
     const rows = within(list).getAllByRole('row').filter((r) => r.classList.contains('data-table-row'));
@@ -226,7 +232,8 @@ describe('Projects: the list', () => {
     expect(within(draftRow).getByText('Website Relaunch')).toBeInTheDocument();
     expect(within(draftRow).getByText('Muster AG')).toBeInTheDocument();
     expect(within(draftRow).getByText('Entwurf')).toBeInTheDocument();
-    expect(within(draftRow).getByText("CHF 5'000.00")).toBeInTheDocument();
+    // Pick A: the Budget column is the use bar (costing_pl_list); the budget amount sits in the opened row.
+    expect(within(draftRow).getByText('Nach Aufwand')).toBeInTheDocument();
     // The child renders nested under its parent, marked as such by class.
     const childRow = within(list).getByRole('row', { name: /Etappe Erdgeschoss/ });
     expect(childRow.className).toContain('projects-row--child');
@@ -234,6 +241,7 @@ describe('Projects: the list', () => {
 
   it('has no basic accessibility violations', async () => {
     const { container } = renderProjects(happyCanned());
+    await showAll();
     await screen.findByRole('table', { name: 'Projektliste' });
     expect(await axe(container)).toHaveNoViolations();
   });
@@ -241,6 +249,7 @@ describe('Projects: the list', () => {
   it('offers Löschen only on a draft row', async () => {
     const user = userEvent.setup();
     renderProjects(happyCanned());
+    await showAll();
     const list = await screen.findByRole('table', { name: 'Projektliste' });
     const draftRow = within(list).getByRole('row', { name: /Website Relaunch/ });
     const activeRow = within(list).getByRole('row', { name: /Umbau Büro/ });
@@ -258,6 +267,7 @@ describe('Projects: the list', () => {
     const del = vi.fn<CannedHandler>(() => ok({ projectId: 'p1', deleted: true }));
     const user = userEvent.setup();
     renderProjects({ ...happyCanned(), project_delete: del });
+    await showAll();
     const list = await screen.findByRole('table', { name: 'Projektliste' });
     const draftRow = within(list).getByRole('row', { name: /Website Relaunch/ });
     await user.click(within(draftRow).getByRole('button', { name: /Aktionen für Website Relaunch/ }));
@@ -272,10 +282,11 @@ describe('Projects: the detail panel', () => {
   it('shows Budget vs. Ist and the phases with their milestone state', async () => {
     const user = userEvent.setup();
     renderProjects(happyCanned());
+    await showAll();
     const list = await screen.findByRole('table', { name: 'Projektliste' });
     await user.click(within(list).getByRole('row', { name: /^P-0002/ }));
 
-    expect(await screen.findByText('Budget vs. Ist')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Budget' })).toBeInTheDocument();
     // The figure appears on the row, as the budget AND as the untouched remaining (actuals are 0).
     expect(screen.getAllByText("CHF 12'000.00").length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText('Konzept')).toBeInTheDocument();
@@ -290,6 +301,7 @@ describe('Projects: the detail panel', () => {
     );
     const user = userEvent.setup();
     renderProjects({ ...happyCanned(), project_set_status: setStatus });
+    await showAll();
     const list = await screen.findByRole('table', { name: 'Projektliste' });
     await user.click(within(list).getByRole('row', { name: /^P-0002/ }));
 
@@ -306,11 +318,12 @@ describe('Projects: the detail panel', () => {
     );
     const user = userEvent.setup();
     renderProjects({ ...happyCanned(), project_phase_add: addPhase });
+    await showAll();
     const list = await screen.findByRole('table', { name: 'Projektliste' });
     await user.click(within(list).getByRole('row', { name: /^P-0002/ }));
 
     await user.click(await screen.findByRole('button', { name: 'Phase hinzufügen' }));
-    await user.type(screen.getByLabelText('Bezeichnung'), 'Nachtrag');
+    await user.type(screen.getByLabelText('Phase'), 'Nachtrag');
     await user.type(screen.getByLabelText('Budget'), '9000.00');
     await user.click(screen.getByRole('button', { name: 'Speichern' }));
 
@@ -320,31 +333,25 @@ describe('Projects: the detail panel', () => {
   });
 });
 
-describe('Projects: the list keeps the width, the project opens in a drawer (K-19, D137)', () => {
-  it('shows no second column on first paint, and opens the picked project in the wide drawer', async () => {
+describe('Projects: the project opens under its row (pick A, UI pass 25.11.2026)', () => {
+  it('shows nothing beside the list on first paint, and opens the picked project below its row', async () => {
     const user = userEvent.setup();
     renderProjects(happyCanned());
+    await showAll();
     const list = await screen.findByRole('table', { name: 'Projektliste' });
-    // Nothing is selected, and nothing stands beside the list waiting to be filled.
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-
     const row = within(list).getByRole('row', { name: /^P-0002/ });
     await user.click(row);
-    const drawer = await screen.findByRole('dialog', { name: 'Umbau Büro' });
-    expect(drawer).toHaveAttribute('data-width', 'wide');
-    // The open project is the current row, the selection pill rather than a surface class.
-    expect(row).toHaveAttribute('aria-current', 'true');
-
-    await user.keyboard('{Escape}');
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    expect(row).not.toHaveAttribute('aria-current');
+    // The detail is in the table, under the row, never a drawer over the list.
+    expect(await within(list).findByRole('heading', { name: 'Budget' })).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 });
-
 describe('Projects: the editor is a real modal (D46 UX pass)', () => {
   it('traps and returns focus: Escape closes and lands focus back on the opener', async () => {
     const user = userEvent.setup();
     renderProjects(happyCanned());
+    await showAll();
     await screen.findByRole('table', { name: 'Projektliste' });
 
     const opener = screen.getByRole('button', { name: 'Neues Projekt' });
@@ -362,6 +369,7 @@ describe('Projects: the editor is a real modal (D46 UX pass)', () => {
   it('deep-links out of the empty contact picker instead of stranding a disabled form', async () => {
     const user = userEvent.setup();
     renderProjects({ ...happyCanned(), list_contacts: ok({ contacts: [] }) });
+    await showAll();
     await screen.findByRole('table', { name: 'Projektliste' });
 
     await user.click(screen.getByRole('button', { name: 'Neues Projekt' }));
@@ -376,6 +384,7 @@ describe('Projects: the editor', () => {
     const create = vi.fn<CannedHandler>(() => ok({ project: { ...DRAFT, id: 'p9' } }));
     const user = userEvent.setup();
     renderProjects({ ...happyCanned(), project_create: create });
+    await showAll();
     await screen.findByRole('table', { name: 'Projektliste' });
 
     await user.click(screen.getByRole('button', { name: 'Neues Projekt' }));
@@ -399,6 +408,7 @@ describe('Projects: the editor', () => {
   it('maps code_taken to the inline sentence', async () => {
     const user = userEvent.setup();
     renderProjects({ ...happyCanned(), project_create: reject('code_taken') });
+    await showAll();
     await screen.findByRole('table', { name: 'Projektliste' });
     await user.click(screen.getByRole('button', { name: 'Neues Projekt' }));
     const dialog = await screen.findByRole('dialog');
@@ -419,6 +429,7 @@ describe('Projects: the editor', () => {
         },
       },
     });
+    await showAll();
     await screen.findByRole('table', { name: 'Projektliste' });
     await user.click(screen.getByRole('button', { name: 'Neues Projekt' }));
     const dialog = await screen.findByRole('dialog');
@@ -429,4 +440,60 @@ describe('Projects: the editor', () => {
     expect(alert).toHaveTextContent('Wiederhole die Aktion nicht, sonst entsteht sie doppelt.');
     expect(alert).not.toHaveTextContent(/nicht verändert|schema_newer_than_runtime/);
   });
+});
+
+/**
+ * D247 (B12 of the UI pass, 25.11.2026): one project shows ONE hour figure and ONE cost figure. The engine's budget
+ * standing counts open hours while `projects.budget_counts_open` is on; the fake answers every costing read by the
+ * `includeOpenTime` it is handed, so a Studio that forgets to hand the setting on shows two figures for one fact.
+ */
+describe('D247: one hour and one cost figure per project, by projects.budget_counts_open', () => {
+  // 6:45 and CHF 1'113.75 with open hours, 1:15 and CHF 206.25 on approved hours only.
+  const ALL = { minutes: 405, cost: 111375 };
+  const APPROVED = { minutes: 75, cost: 20625 };
+
+  function canned(setting: 'on' | 'off'): Canned {
+    const pick = (input: Record<string, unknown>) => (input.includeOpenTime === true ? ALL : APPROVED);
+    const budget = setting === 'on' ? ALL : APPROVED;
+    return {
+      ...happyCanned(),
+      settings_list: ok({ settings: [{ key: 'projects.budget_counts_open', value: setting }] }),
+      project_budget_actual: ok({ ...STANDING, actualCostMinor: budget.cost, actualHours: budget.minutes / 60 }),
+      costing_pl_list: (input) =>
+        ok({
+          currency: 'CHF',
+          projects: [{ projectId: 'p2', code: 'P-0002', name: 'Umbau Büro', status: 'active', marginMinor: -pick(input).cost, timeMinutes: pick(input).minutes }],
+        }),
+      costing_project_pl: (input) =>
+        ok({
+          currency: 'CHF',
+          basis: 'bill',
+          basisDegraded: false,
+          revenueMinor: 0,
+          costMinor: pick(input).cost,
+          costBreakdown: { timeMinor: pick(input).cost, expensesMinor: 0, purchasesMinor: 0, accruedPurchasesMinor: 0 },
+          committedMinor: 0,
+          marginMinor: -pick(input).cost,
+          marginBp: null,
+          timeMinutes: pick(input).minutes,
+          unattributableComponents: [],
+        }),
+    };
+  }
+
+  for (const [setting, want, other] of [
+    ['on', { hours: '6:45', cost: "CHF 1'113.75" }, '1:15'],
+    ['off', { hours: '1:15', cost: 'CHF 206.25' }, '6:45'],
+  ] as const) {
+    it(`setting ${setting}: the row, the Budget block and Projekterfolg read the same hours and cost`, async () => {
+      renderProjects(canned(setting));
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole('button', { name: /^Projekt Umbau Büro öffnen/ }));
+      // The Budget block's Ist-Kosten (project_budget_actual) equal Projekterfolg's Kosten (costing_project_pl) ...
+      await waitFor(() => expect(screen.getAllByText(want.cost).length).toBeGreaterThanOrEqual(2));
+      // ... and its hours equal the list row's Stunden (costing_pl_list), never the other slice.
+      await waitFor(() => expect(screen.getAllByText(want.hours).length).toBeGreaterThanOrEqual(2));
+      expect(screen.queryByText(other)).toBeNull();
+    });
+  }
 });

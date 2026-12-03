@@ -39,9 +39,11 @@ import type { Result } from '../result.js';
 import { requireString, optionalText } from './inputGuards.js';
 import { postEntryInternalChecked } from './innerPosting.js';
 import type { LineInput } from './postEntry.js';
-import { fiscalYearOf } from './periods.js';
+import { fiscalYearOf, assertPeriodOpen } from './periods.js';
 import { baseCurrencyOf } from '../fx/rates.js';
 import { isLiveNow } from './reversalChain.js';
+import { getSetting } from '../settings/settings.js';
+import { OPENING_DIFFERENCE_ACCOUNT_SETTING } from './openingSettings.js';
 
 /**
  * KMU 9100 Eröffnungsbilanz, the classic clearing account for an opening position.
@@ -246,10 +248,10 @@ function isLive(ctx: WorkspaceContext, entryId: string): boolean {
 function existingOpeningEntry(
   ctx: WorkspaceContext,
   year: string,
-): { id: string; date: string; ref: string | null } | undefined {
+): { id: string; date: string; ref: string | null; key: string } | undefined {
   const candidates = ctx.store.db
     .prepare(
-      `SELECT id, date, ref FROM journal_entry
+      `SELECT id, date, ref, idempotency_key AS key FROM journal_entry
         WHERE workspace_id = ? AND status = 'posted' AND source = 'import'
           AND idempotency_key LIKE ?
         ORDER BY date DESC, id DESC`,
@@ -258,8 +260,53 @@ function existingOpeningEntry(
     id: string;
     date: string;
     ref: string | null;
+    key: string;
   }[];
   return candidates.find((candidate) => isLive(ctx, candidate.id));
+}
+
+/**
+ * The key segment the G09 migration commit hands `setOpeningBalances` (`src/core/migration/steps.ts`,
+ * `migstep:<stepId>:<key>`). An opening entry posted under it belongs to a migration step, which records
+ * the entry and reverses it through its own rollback (`migration_rollback_step`); a raw storno from the
+ * opening-balance page would leave that step claiming an entry that no longer stands. So the read says
+ * where the entry came from (`origin`) and the Studio offers the storno only for a `direct` one.
+ *
+ * Like `OPENING_KEY_PREFIX` this is a convention and not a constraint: a caller with `set_opening_balances`
+ * could pass a key that starts `migstep:` by hand. The cost is a page that sends that caller to
+ * `/migration` for the correction; no amount changes.
+ */
+export const MIGRATION_OPENING_KEY_SEGMENT = 'migstep:';
+
+/** Where a standing opening entry came from: a migration step, or the A04 verbs called directly. */
+export type OpeningOrigin = 'migration' | 'direct';
+
+function originOf(year: string, key: string): OpeningOrigin {
+  return key.startsWith(`${OPENING_KEY_PREFIX}:${year}:${MIGRATION_OPENING_KEY_SEGMENT}`) ? 'migration' : 'direct';
+}
+
+/**
+ * The fiscal years that hold a STANDING opening entry, oldest first. §H-TENANT fenced, and liveness
+ * decides exactly as `existingOpeningEntry` decides it (a reversed position is not standing; a reversal
+ * reversed again stands again), so a reader asking "is the Eröffnungsbilanz done?" (the Einrichten hub,
+ * `get_opening_balances`'s `openingYears`) gets the answer the write guard acts on.
+ *
+ * The year is read off the key's `:<year>:` segment, the discriminator `OPENING_KEY_PREFIX` documents.
+ */
+export function liveOpeningYears(ctx: WorkspaceContext): string[] {
+  const rows = ctx.store.db
+    .prepare(
+      `SELECT id, idempotency_key AS key FROM journal_entry
+        WHERE workspace_id = ? AND status = 'posted' AND source = 'import'
+          AND idempotency_key LIKE ?`,
+    )
+    .all(ctx.workspaceId, `${OPENING_KEY_PREFIX}:%`) as { id: string; key: string }[];
+  const years = new Set<string>();
+  for (const row of rows) {
+    const year = /^[^:]+:(\d{4}):/.exec(row.key)?.[1];
+    if (year !== undefined && !years.has(year) && isLive(ctx, row.id)) years.add(year);
+  }
+  return [...years].sort();
 }
 
 /** Is fiscal year N sealed by A03's year-close? That is what makes N+1's position a carried one. */
@@ -546,9 +593,19 @@ class OpeningPostPlan {
   ) {}
 }
 
-function checkOpening(ctx: WorkspaceContext, input: SetOpeningBalancesInput): Result | OpeningPostPlan {
+/**
+ * `mode: 'preview'` is `previewOpeningBalances`: the same checks in the same order, less the two that
+ * belong to a key (the key is required, and a recorded key replays). A preview takes no key and can never
+ * replay, so it answers every refusal the post would answer for the same book and the same set, and the
+ * plan it shows is the plan the post hands `postEntry`.
+ */
+function checkOpening(
+  ctx: WorkspaceContext,
+  input: SetOpeningBalancesInput,
+  mode: 'post' | 'preview' = 'post',
+): Result | OpeningPostPlan {
   const guard =
-    requireString(input.idempotencyKey, 'idempotencyKey') ??
+    (mode === 'post' ? requireString(input.idempotencyKey, 'idempotencyKey') : undefined) ??
     optionalText(input.reference, 'reference') ??
     optionalText(input.description, 'description');
   if (guard) return guard;
@@ -574,9 +631,11 @@ function checkOpening(ctx: WorkspaceContext, input: SetOpeningBalancesInput): Re
   // version of this returned a short `{entryId, asOf, year, differenceMinor, replayed}` and the gate
   // caught the mismatch. `postEntry` keeps its own memo under the namespaced key below, so there are
   // two rows and each replays its own layer.
-  const entryKey = `${OPENING_KEY_PREFIX}:${year}:${input.idempotencyKey}`;
-  const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, input.idempotencyKey, 'set_opening_balances');
-  if (replayed !== undefined) return replayed;
+  const entryKey = `${OPENING_KEY_PREFIX}:${year}:${input.idempotencyKey ?? ''}`;
+  if (mode === 'post') {
+    const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, input.idempotencyKey, 'set_opening_balances');
+    if (replayed !== undefined) return replayed;
+  }
 
   // US-A04.4 boundary: A03 owns the close and the retained-earnings posting, A04 only surfaces what
   // it produced. Once the prior year is sealed, this year's position IS the carried one, and posting
@@ -623,7 +682,9 @@ function checkOpening(ctx: WorkspaceContext, input: SetOpeningBalancesInput): Re
         differenceMinor,
         debitMinor,
         creditMinor,
-        differenceAccountHint: OPENING_CONTRA_ACCOUNT_NUMBER,
+        // D172: the suggestion is `ledger.opening_difference_account` (9100 by default, this module's
+        // `OPENING_CONTRA_ACCOUNT_NUMBER`). A suggestion, never a booking.
+        differenceAccountHint: getSetting<string>(ctx, OPENING_DIFFERENCE_ACCOUNT_SETTING) || null,
         reason: 'name a clarification account to book the difference explicitly',
       });
     }
@@ -646,7 +707,53 @@ function checkOpening(ctx: WorkspaceContext, input: SetOpeningBalancesInput): Re
     });
   }
 
-  return new OpeningPostPlan(asOf, year, entryKey, input.idempotencyKey as string, lines, debitMinor, creditMinor, differenceMinor);
+  return new OpeningPostPlan(asOf, year, entryKey, (input.idempotencyKey ?? '') as string, lines, debitMinor, creditMinor, differenceMinor);
+}
+
+/** What `previewOpeningBalances` takes: `set_opening_balances`'s input without the key. */
+export type PreviewOpeningBalancesInput = Omit<SetOpeningBalancesInput, 'idempotencyKey' | 'description'> & {
+  description?: string;
+};
+
+/**
+ * Show what `set_opening_balances` WOULD post for this set, writing nothing: the same plan, the same
+ * refusals, in the same order (`checkOpening` in preview mode), so a person sees the one entry before the
+ * click that makes it immutable. Each line carries its account's number, name and type, and the
+ * clarification line (when `differenceAccount` books a difference) is marked `difference`, so the page
+ * renders the plan and computes nothing.
+ *
+ * A clean preview is not a promise the post succeeds: `postEntry` still asserts the period lock and the
+ * `post` capability (A24) at post time, and those ride out unchanged (P3). The preview says so by not
+ * claiming them. Paired with `set_opening_balances` by D213's preview digest, so a post called with this
+ * preview's `previewSha256` refuses `preview_stale` when the book or the set moved in between.
+ */
+export function previewOpeningBalances(ctx: WorkspaceContext, input: PreviewOpeningBalancesInput): Result {
+  const checked = checkOpening(ctx, input as SetOpeningBalancesInput, 'preview');
+  if (!(checked instanceof OpeningPostPlan)) return checked;
+  const accountRow = ctx.store.db.prepare('SELECT number, name, type FROM account WHERE workspace_id = ? AND id = ?');
+  const positionCount = checked.differenceMinor === 0 ? checked.lines.length : checked.lines.length - 1;
+  const lines = checked.lines.map((line, index) => {
+    const account = accountRow.get(ctx.workspaceId, line.account) as { number: string; name: string; type: string };
+    return {
+      accountId: line.account,
+      number: account.number,
+      name: account.name,
+      type: account.type,
+      debitMinor: line.debit ?? 0,
+      creditMinor: line.credit ?? 0,
+      role: index < positionCount ? 'position' : 'difference',
+    };
+  });
+  return ok({
+    asOf: checked.asOf,
+    year: checked.year,
+    lines,
+    lineCount: lines.length,
+    totalDebitMinor: lines.reduce((sum, l) => sum + l.debitMinor, 0),
+    totalCreditMinor: lines.reduce((sum, l) => sum + l.creditMinor, 0),
+    differenceMinor: checked.differenceMinor,
+    baseCurrency: baseCurrencyOf(ctx),
+  });
 }
 
 interface PositionRow {
@@ -719,6 +826,10 @@ export function getOpeningBalances(ctx: WorkspaceContext, input: { year?: string
   const asOf = `${year}-${fyStart}`;
   const baseCurrency = baseCurrencyOf(ctx);
 
+  // The years that hold a standing opening entry, so a reader asking about one year also learns where
+  // the position is when it is not this year (the page opens on it; the Einrichten hub reads it as done).
+  const openingYears = liveOpeningYears(ctx);
+
   const entry = existingOpeningEntry(ctx, year);
   if (entry !== undefined) {
     const rows = ctx.store.db
@@ -739,6 +850,8 @@ export function getOpeningBalances(ctx: WorkspaceContext, input: { year?: string
       asOf: entry.date,
       source: 'entry',
       entryId: entry.id,
+      origin: originOf(year, entry.key),
+      openingYears,
       // The Belegnachweis, READ BACK. OR 957a Abs. 2 Ziff. 2 puts "der Belegnachweis für die
       // einzelnen Buchungsvorgänge" on the books and OR 958c Abs. 2 requires the Bestand of each
       // Bilanz position to be evidenced "durch ein Inventar oder auf andere Art" (both verified
@@ -750,6 +863,11 @@ export function getOpeningBalances(ctx: WorkspaceContext, input: { year?: string
       // §H-AUDIT: a posted position has no edit path. The Studio reads this rather than deciding for
       // itself, so the GUI and a direct MCP call cannot disagree about whether the grid is open.
       editable: false,
+      // Whether the correction this page offers (a storno dated on the opening date) can post: a position
+      // this step entered (a migrated one is reversed by its migration's rollback) whose date no lock
+      // covers. After A03 closes the year the date is sealed, and a storno there is refused
+      // `period_locked`, so the Studio offers none rather than one that always fails (critic, 02.12.2026).
+      reversible: originOf(year, entry.key) === 'direct' && assertPeriodOpen(ctx, entry.date).ok,
       lines,
       totalDebitMinor: lines.reduce((s, l) => s + (l.debitMinor as number), 0),
       totalCreditMinor: lines.reduce((s, l) => s + (l.creditMinor as number), 0),
@@ -801,11 +919,14 @@ export function getOpeningBalances(ctx: WorkspaceContext, input: { year?: string
       asOf,
       source: 'carried_forward',
       entryId: null,
+      origin: null,
+      openingYears,
       // A carried position is derived from the close, so it points at no Inventar of its own.
       reference: null,
       carriedFromYear: priorYear,
       // US-A04.4: carried, not something to re-key. A03 owns the close and the result posting.
       editable: false,
+      reversible: false,
       lines,
       totalDebitMinor,
       totalCreditMinor,
@@ -818,9 +939,12 @@ export function getOpeningBalances(ctx: WorkspaceContext, input: { year?: string
     asOf,
     source: 'none',
     entryId: null,
+    origin: null,
+    openingYears,
     reference: null,
     carriedFromYear: null,
     editable: true,
+    reversible: false,
     lines: [],
     totalDebitMinor: 0,
     totalCreditMinor: 0,

@@ -154,6 +154,9 @@
     "inventory": {
       "setup": "Choose the inventory valuation method"
     },
+    "assets": {
+      "setup": "Change asset categories and depreciation methods"
+    },
     "manage_chart": "Manage the chart of accounts",
     "manage_master_data": "Manage master data",
     "contacts": {
@@ -170,6 +173,7 @@
     "time": {
       "read": "Read time entries and rates",
       "write": "Track and edit time",
+      "edit_others": "Edit and stop other people's time",
       "approve": "Approve and lock timesheets"
     },
     "deals": {
@@ -204,7 +208,8 @@
     "hr": {
       "read": "Read personnel, absences and expense claims",
       "manage": "Manage employees and absences",
-      "sensitive": "Read and write the AHV number"
+      "sensitive": "Read and write the AHV number",
+      "payroll": "Read and write individual pay, payouts and payslips"
     },
     "mail": {
       "read": "Read the local mail index and threads",
@@ -252,6 +257,16 @@
     },
     "egress": {
       "read": "Read the offline proof and the trust indicator"
+    },
+    "projects": {
+      "manage": "Manage projects",
+      "reopen": "Reopen closed projects"
+    },
+    "cash": {
+      "read": "See the cash book, the expected amount and the cash reports",
+      "enter": "Enter cash and move it between Kassen",
+      "count": "Count the Kasse",
+      "close": "Close and reopen the cash day"
     }
   },
   "help": {

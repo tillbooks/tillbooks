@@ -20,6 +20,7 @@ import { useT } from '../../i18n';
 import { EmptyState, ErrorBanner, Skeleton } from '../../components/states';
 import { Select } from '../../components/Select';
 import { Status, type StatusKind } from '../../components/Status';
+import { IconButton } from '../../components/IconButton';
 
 /** The metric vocabulary the engine admits (mirrors PERFORMANCE_METRICS), overall first for the badge. */
 const METRIC_ORDER = [
@@ -92,15 +93,19 @@ const WINDOWS = [30, 90, 365] as const;
 
 interface Props {
   contacts: Map<string, string>;
+  /** D236 ek-perf-contact: a contact page names its supplier; the picker and the peer lists are left out. */
+  fixedSupplierId?: string;
 }
 
-export function SupplierScorecard({ contacts }: Props) {
+export function SupplierScorecard({ contacts, fixedSupplierId }: Props) {
   const t = useT();
   const client = useClient();
   const workspaceId = useWorkspaceId();
 
   const [windowDays, setWindowDays] = useState<number>(90);
-  const [supplierId, setSupplierId] = useState('');
+  const [supplierId, setSupplierId] = useState(fixedSupplierId ?? '');
+  const [openMetric, setOpenMetric] = useState<string | null>(null);
+  const fixed = fixedSupplierId !== undefined;
   const [scorecard, setScorecard] = useState<Scorecard | null>(null);
   const [ranking, setRanking] = useState<RankRow[]>([]);
   const [alerts, setAlerts] = useState<Alert[]>([]);
@@ -110,7 +115,7 @@ export function SupplierScorecard({ contacts }: Props) {
   const suppliers = useMemo(() => [...contacts.entries()], [contacts]);
 
   const loadOverview = useCallback(async () => {
-    if (workspaceId === null) return;
+    if (workspaceId === null || fixed) return;
     setLoading(true);
     setFailed(false);
     const [ranked, alerted] = await Promise.all([
@@ -121,7 +126,7 @@ export function SupplierScorecard({ contacts }: Props) {
     else setRanking(asArray<RankRow>((ranked.body as { rows?: unknown }).rows));
     if (!isErr(alerted.body)) setAlerts(asArray<Alert>((alerted.body as { alerts?: unknown }).alerts));
     setLoading(false);
-  }, [client, workspaceId, windowDays]);
+  }, [client, workspaceId, windowDays, fixed]);
 
   useEffect(() => {
     void loadOverview();
@@ -156,6 +161,7 @@ export function SupplierScorecard({ contacts }: Props) {
   return (
     <section className="po-scorecard" aria-label={t('po.tab.scorecard')}>
       <div className="po-scorecard-controls">
+        {!fixed && (
         <div className="po-field">
           <span>{t('po.scorecard.supplier')}</span>
           <Select
@@ -168,6 +174,7 @@ export function SupplierScorecard({ contacts }: Props) {
             ariaLabel={t('po.scorecard.supplier')}
           />
         </div>
+        )}
         <div className="po-field">
           <span>{t('po.scorecard.window')}</span>
           <Select
@@ -198,7 +205,7 @@ export function SupplierScorecard({ contacts }: Props) {
           </header>
 
           {scorecard.empty ? (
-            <EmptyState title={t('po.scorecard.emptyWindow')} hint={t('po.scorecard.emptyWindowHint')} />
+            <EmptyState title={t('po.scorecard.emptyWindow')} hint={t('po.scorecard.emptyWindowHint')} action={windowDays < 365 ? { label: t('po.scorecard.windowDays', { n: 365 }), onClick: () => setWindowDays(365) } : { label: t('po.tab.orders'), to: '/purchasing' }} />
           ) : (
             <>
               <dl className="po-scorecard-metrics">
@@ -211,11 +218,30 @@ export function SupplierScorecard({ contacts }: Props) {
                       <dd>
                         <span className="po-scorecard-metric-value">{formatValue(m)}</span>
                         <Status kind={LIGHT_KIND[m.status] ?? 'neutral'} label={lightLabel(m.status)} />
+                        {/* D236 ek-perf-trend: the metric's trend and derivation, one icon away. */}
+                        <IconButton
+                          icon="trend"
+                          small
+                          name={`${t('sup.perf.trend')}: ${metricLabel(id)}`}
+                          context={t('sup.perf.explain')}
+                          aria-expanded={openMetric === id}
+                          onClick={() => setOpenMetric(openMetric === id ? null : id)}
+                        />
                       </dd>
                     </div>
                   );
                 })}
               </dl>
+
+              {openMetric !== null && (
+                <MetricDetail
+                  supplierId={scorecard.supplier.id}
+                  metric={openMetric}
+                  windowDays={windowDays}
+                  label={metricLabel(openMetric)}
+                  onClose={() => setOpenMetric(null)}
+                />
+              )}
 
               {scorecard.exceptions.length > 0 && (
                 <div className="po-scorecard-exceptions">
@@ -236,7 +262,7 @@ export function SupplierScorecard({ contacts }: Props) {
         </div>
       )}
 
-      {alerts.length > 0 && (
+      {!fixed && alerts.length > 0 && (
         <div className="po-scorecard-alerts" role="status">
           <h4>{t('po.scorecard.alertsTitle')}</h4>
           <ul>
@@ -249,12 +275,13 @@ export function SupplierScorecard({ contacts }: Props) {
         </div>
       )}
 
+      {!fixed && (
       <div className="po-scorecard-rank">
         <h4>{t('po.scorecard.leaderboard')}</h4>
         {loading ? (
           <Skeleton rows={3} height={36} />
         ) : ranking.length === 0 ? (
-          <EmptyState title={t('po.scorecard.emptyRank')} />
+          <EmptyState title={t('po.scorecard.emptyRank')} action={windowDays < 365 ? { label: t('po.scorecard.windowDays', { n: 365 }), onClick: () => setWindowDays(365) } : { label: t('po.tab.orders'), to: '/purchasing' }} />
         ) : (
           <table className="po-table">
             <thead>
@@ -288,7 +315,68 @@ export function SupplierScorecard({ contacts }: Props) {
           </table>
         )}
       </div>
+      )}
     </section>
+  );
+}
+
+interface TrendPoint {
+  from: string;
+  to: string;
+  value: number | null;
+}
+
+/**
+ * D236 ek-perf-trend: one metric's trend over the last six windows (`supplier_performance_trend`, oldest
+ * first, a gap stays a gap) and its derivation (`supplier_performance_explain`: the formula and the count
+ * of the documents it rests on). Reads only.
+ */
+function MetricDetail({ supplierId, metric, windowDays, label, onClose }: { supplierId: string; metric: string; windowDays: number; label: string; onClose: () => void }) {
+  const t = useT();
+  const client = useClient();
+  const workspaceId = useWorkspaceId();
+  const [points, setPoints] = useState<TrendPoint[] | null>(null);
+  const [explain, setExplain] = useState<{ formula: string; sources: unknown[] } | null>(null);
+  useEffect(() => {
+    if (workspaceId === null) return undefined;
+    let live = true;
+    void Promise.all([
+      client.call('supplier_performance_trend', { workspaceId, supplierId, metric, periods: 6, windowDays }),
+      client.call('supplier_performance_explain', { workspaceId, supplierId, metric, windowDays }),
+    ]).then(([trend, why]) => {
+      if (!live) return;
+      setPoints(isErr(trend.body) ? [] : asArray<TrendPoint>((trend.body as { points?: unknown }).points));
+      setExplain(isErr(why.body) ? null : { formula: String((why.body as { formula?: unknown }).formula ?? ''), sources: asArray<unknown>((why.body as { sources?: unknown }).sources) });
+    });
+    return () => {
+      live = false;
+    };
+  }, [client, workspaceId, supplierId, metric, windowDays]);
+  const max = Math.max(1, ...(points ?? []).map((p) => Math.abs(p.value ?? 0)));
+  return (
+    <div className="po-scorecard-detail" role="region" aria-label={`${label}: ${t('sup.perf.trend')}`}>
+      <header className="po-scorecard-detail-head">
+        <h4>{label}</h4>
+        <IconButton icon="close" small name={t('sup.perf.close')} context={label} onClick={onClose} />
+      </header>
+      {points === null ? (
+        <Skeleton rows={1} height={48} />
+      ) : (
+        <ol className="po-scorecard-trend" aria-label={t('sup.perf.trend')}>
+          {points.map((p) => (
+            <li key={p.from} title={`${p.from} - ${p.to}`}>
+              <span className="po-scorecard-trend-bar" style={{ blockSize: `${p.value === null ? 0 : Math.round((Math.abs(p.value) / max) * 40) + 2}px` }} />
+              <span className="po-scorecard-trend-value">{p.value === null ? t('po.scorecard.noData') : p.value}</span>
+            </li>
+          ))}
+        </ol>
+      )}
+      {explain !== null && (
+        <p className="po-scorecard-explain">
+          <span className="t-mono">{explain.formula}</span> · {t('sup.perf.sources', { n: explain.sources.length })}
+        </p>
+      )}
+    </div>
   );
 }
 

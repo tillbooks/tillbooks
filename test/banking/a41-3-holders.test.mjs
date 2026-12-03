@@ -95,7 +95,7 @@ const CHANNELS = {
 
 /** A draft vendor bill to file onto. */
 const draftBill = (w) =>
-  must(CHANNELS.person(w, 'create_vendor_bill', { vendorId: w.vendor, billDate: '2026-04-02', amountMinor: 1910, amountIsGross: true, expenseAccountId: w.t.acc('6570'), idempotencyKey: `${w.tag}-db` })).vendorBillId;
+  must(CHANNELS.person(w, 'create_vendor_bill', { taxCode: 'none', vendorId: w.vendor, billDate: '2026-04-02', amountMinor: 1910, amountIsGross: true, expenseAccountId: w.t.acc('6570'), idempotencyKey: `${w.tag}-db` })).vendorBillId;
 
 /** An employee's draft expense claim. */
 const draftClaim = (w) => {
@@ -136,19 +136,19 @@ const DOORS = {
   },
   'create_vendor_bill receiptRef': {
     prep: () => null,
-    act: (w, run) => run(w, 'create_vendor_bill', { vendorId: w.vendor, billDate: '2026-04-03', amountMinor: 1910, amountIsGross: true, expenseAccountId: w.t.acc('6570'), receiptRef: w.r.fileId, idempotencyKey: `${w.tag}-cvb` }),
+    act: (w, run) => run(w, 'create_vendor_bill', { taxCode: 'none', vendorId: w.vendor, billDate: '2026-04-03', amountMinor: 1910, amountIsGross: true, expenseAccountId: w.t.acc('6570'), receiptRef: w.r.fileId, idempotencyKey: `${w.tag}-cvb` }),
   },
   'create_vendor_bill attach': {
     prep: () => null,
-    act: (w, run) => run(w, 'create_vendor_bill', { vendorId: w.vendor, billDate: '2026-04-03', amountMinor: 1910, amountIsGross: true, expenseAccountId: w.t.acc('6570'), attach: [{ fileId: w.r.fileId }], idempotencyKey: `${w.tag}-cva` }),
+    act: (w, run) => run(w, 'create_vendor_bill', { taxCode: 'none', vendorId: w.vendor, billDate: '2026-04-03', amountMinor: 1910, amountIsGross: true, expenseAccountId: w.t.acc('6570'), attach: [{ fileId: w.r.fileId }], idempotencyKey: `${w.tag}-cva` }),
   },
   'record_expense receiptRef': {
     prep: () => null,
-    act: (w, run) => run(w, 'record_expense', { vendorId: w.vendor, billDate: '2026-04-03', amountMinor: 1910, amountIsGross: true, expenseAccountId: w.t.acc('6570'), receiptRef: w.r.fileId, idempotencyKey: `${w.tag}-rer` }),
+    act: (w, run) => run(w, 'record_expense', { taxCode: 'none', vendorId: w.vendor, billDate: '2026-04-03', amountMinor: 1910, amountIsGross: true, expenseAccountId: w.t.acc('6570'), receiptRef: w.r.fileId, idempotencyKey: `${w.tag}-rer` }),
   },
   'record_expense attach': {
     prep: () => null,
-    act: (w, run) => run(w, 'record_expense', { vendorId: w.vendor, billDate: '2026-04-03', amountMinor: 1910, amountIsGross: true, expenseAccountId: w.t.acc('6570'), attach: [{ fileId: w.r.fileId }], idempotencyKey: `${w.tag}-rea` }),
+    act: (w, run) => run(w, 'record_expense', { taxCode: 'none', vendorId: w.vendor, billDate: '2026-04-03', amountMinor: 1910, amountIsGross: true, expenseAccountId: w.t.acc('6570'), attach: [{ fileId: w.r.fileId }], idempotencyKey: `${w.tag}-rea` }),
   },
   'attach_receipt onto a draft bill': {
     prep: (w) => draftBill(w),
@@ -245,14 +245,14 @@ for (const door of COMPOSITE) {
 test('capture_commit: a person always releases (capture_committed, person row and engine row, under refuse); an agent of a person row is refused', () => {
   for (const source of ['person', 'engine']) {
     const w = world(source);
-    const res = CHANNELS.person(w, 'capture_commit', { captureId: w.r.captureId, target: { kind: 'vendor_bill', vendorId: w.vendor, billDate: '2026-04-01', expenseAccountId: w.t.acc('6570') }, idempotencyKey: `${w.tag}-cc` });
+    const res = CHANNELS.person(w, 'capture_commit', { captureId: w.r.captureId, target: { taxCode: 'none', kind: 'vendor_bill', vendorId: w.vendor, billDate: '2026-04-01', expenseAccountId: w.t.acc('6570') }, idempotencyKey: `${w.tag}-cc` });
     assert.equal(res.ok, true, `${source}: ${JSON.stringify(res).slice(0, 240)}`);
     assert.deepEqual(rows(w.t, w.held), [[source === 'person' ? 'person' : 'engine_unique', 'released', 'capture_committed']]);
     assert.equal(filedOnLine(w.t, w.held), 0);
   }
   const w = world('person');
   const before = snapshot(w);
-  const res = CHANNELS.agent(w, 'capture_commit', { captureId: w.r.captureId, target: { kind: 'vendor_bill', vendorId: w.vendor, billDate: '2026-04-01', expenseAccountId: w.t.acc('6570') }, idempotencyKey: `${w.tag}-cca` });
+  const res = CHANNELS.agent(w, 'capture_commit', { captureId: w.r.captureId, target: { taxCode: 'none', kind: 'vendor_bill', vendorId: w.vendor, billDate: '2026-04-01', expenseAccountId: w.t.acc('6570') }, idempotencyKey: `${w.tag}-cca` });
   assert.equal(res.error, 'receipt_assigned');
   assert.deepEqual(snapshot(w), before);
 });
@@ -406,7 +406,7 @@ test('FULL ROLLBACK (capture_commit): a person commit releases first, then the b
   const before = snapshot(w);
   const status = () => w.t.store.db.prepare('SELECT status FROM captures WHERE id = ?').get(w.r.captureId).status;
   const was = status();
-  const res = CHANNELS.person(w, 'capture_commit', { captureId: w.r.captureId, target: { kind: 'vendor_bill', vendorId: w.vendor, billDate: '2026-04-01', expenseAccountId: w.t.acc('6570') }, idempotencyKey: `${w.tag}-ccr` });
+  const res = CHANNELS.person(w, 'capture_commit', { captureId: w.r.captureId, target: { taxCode: 'none', kind: 'vendor_bill', vendorId: w.vendor, billDate: '2026-04-01', expenseAccountId: w.t.acc('6570') }, idempotencyKey: `${w.tag}-ccr` });
   assert.equal(res.ok, false, JSON.stringify(res).slice(0, 240));
   assert.equal(res.error, 'receipt_already_booked', JSON.stringify(res).slice(0, 240));
   assert.deepEqual(snapshot(w), before, 'the assignment active, the line filed, no bill, no release');
@@ -786,9 +786,11 @@ const LINK_WRITERS = {
   'core/files/files.ts#linkFile': 'enforced: holdPlan before the guard, applyHoldPlan first in run',
   'core/files/files.ts#newFileVersion': 'enforced: holdPlan (act version) for every target kind',
   'core/files/files.ts#repointFileLinks': 'exempt: a merged CONTACT only, asserted in the body (no caller today)',
+  'core/deals/dealsW5.ts#mergeDeals': "exempt: a merged DEAL's own files only, entity_kind = 'deal' fixed in the statement (asserted below), never a booking kind",
   'core/banking/belegAssignment.ts#unfileFromLine': 'exempt: inside a person release through closeAssignment (release_beleg / replace)',
   'core/banking/belegHold.ts#applyHoldPlan': 'exempt: the release unfiling of a plan, after closeAssignment',
   'core/files/files.ts#updateFile': 'exempt: a DYNAMIC SET list (r4) of title, tags, folder_id and pending_delete only, asserted below',
+  'core/files/files.ts#storeIssuedPdf': 'exempt: Verkauf S1a, the issue writer links the invoice\'s OWN freshly rendered PDF (unique bytes, its number) to that invoice in the issue transaction; never a receipt of another booking',
 };
 const ASSIGNMENT_WRITERS = {
   'core/banking/belegAssignmentStore.ts#insertAssignment': 'the two writers (I-B)',
@@ -804,11 +806,13 @@ const DYNAMIC_TABLE_WRITERS = {
   'core/data/portability.ts#insertRows': 'the book copy (export/import, D23): every table restored as it was, an identical book, no new link',
   'core/data/portability.ts#loadTable': 'the book copy into a workspace (D23): the same rows, ids remapped, no new link',
   'core/data/portability.ts#remapCopiedWorkspaceIds': 'env_copy: re-maps WORKSPACE ids of copied rows to their copied workspace; never a file link nor an assignment cell (remapNeverWrites, asserted below and probed)',
-  'core/sales/contactMerge.ts#mergeContacts': 'MERGE_REPOINT_FKS: contact foreign keys only (asserted below: no stored_file, no assignment table)',
+  'core/sales/contactMerge.ts#mergeContacts': 'CONTACT_REF_CLASSES: contact foreign keys only (asserted below: no stored_file, no assignment table)',
   'core/agent/trace.ts#purgeAgentTraceForStrings': 'agent_call / agent_turn / agent_action text columns only (a redaction)',
   'core/landscape/secrets.ts#neutralizeSecrets': 'clears secret columns in a landscape copy (no link column)',
   'core/landscape/sanitize.ts#scaleMoney': 'money columns of a sanitized copy (no link column)',
-  'core/landscape/sanitize.ts#applySanitization': 'PII and free-text columns of a sanitized copy (no link column)',
+  'core/landscape/sanitize.ts#applyNamePatterns': 'PII and free-text columns of a sanitized copy, name_patterns (no link column)',
+  'core/landscape/maskShape.ts#maskTables': 'every text column of a masked copy by value shape, D259 (no link column kept by name; ids re-keyed consistently)',
+  'core/landscape/maskShape.ts#dropStoredFileContents': 'a masked copy drops stored file contents, D253 copies.stored_files (no link column)',
 };
 
 test('SQL WRITER GUARD, the classifier itself sees every construct (r4 blind spots)', () => {
@@ -859,14 +863,18 @@ test('SQL WRITER GUARD: only the named statements write a file\'s link, and only
   assert.deepEqual([...assigns].sort(), Object.keys(ASSIGNMENT_WRITERS).sort(), 'an assignment writer the map does not name, or a named one gone');
   assert.deepEqual([...dynamic].sort(), Object.keys(DYNAMIC_TABLE_WRITERS).sort(), 'a write into a dynamic table the map does not name, or a named one gone');
   const mergeFks = readFileSync(`${ROOT}/core/sales/contactMerge.ts`, 'utf8');
-  const fkList = mergeFks.slice(mergeFks.indexOf('const MERGE_REPOINT_FKS'), mergeFks.indexOf('];', mergeFks.indexOf('const MERGE_REPOINT_FKS')));
-  for (const t of GUARDED) assert.equal(new RegExp(`table: '${t}'`).test(fkList), false, `MERGE_REPOINT_FKS never names ${t}`);
+  const fkList = mergeFks.slice(mergeFks.indexOf('export const CONTACT_REF_CLASSES'), mergeFks.indexOf('];', mergeFks.indexOf('export const CONTACT_REF_CLASSES')));
+  for (const t of GUARDED) assert.equal(new RegExp(`table: '${t}'`).test(fkList), false, `CONTACT_REF_CLASSES never names ${t}`);
   const files = readFileSync(`${ROOT}/core/files/files.ts`, 'utf8');
   const update = files.slice(files.indexOf('export function updateFile('), files.indexOf('\nexport function', files.indexOf('export function updateFile(') + 10));
   const pushed = [...update.matchAll(/sets\.push\(([^)]*)\)/g)].map((m) => m[1]);
   assert.deepEqual(pushed, ["'title = ?'", "'tags = ?'", "'folder_id = ?'", "'pending_delete = ?'"], 'updateFile sets only metadata, never entity_*');
   const repoint = files.slice(files.indexOf('export function repointFileLinks'), files.indexOf('UPDATE stored_file SET entity_id', files.indexOf('export function repointFileLinks')));
   assert.match(repoint, /if \(def\.kind !== 'contact'\) throw/, 'the contact assertion precedes the write');
+  // C01 W5: the deal merge re-points only files filed on the merged deal; the kind is a literal, never a booking kind.
+  const deals = readFileSync(`${ROOT}/core/deals/dealsW5.ts`, 'utf8');
+  const dealFileWrites = [...deals.matchAll(/UPDATE stored_file SET [^`]*/g)].map((m) => m[0]);
+  assert.deepEqual(dealFileWrites, ["UPDATE stored_file SET entity_id = ? WHERE workspace_id = ? AND entity_kind = 'deal' AND entity_id = ?"], 'mergeDeals moves only a deal\'s own files');
   // A41.3 follow-ups (code critic LOW a): the workspace-id re-map checks REMAP_NEVER_WRITES before its one write.
   const port = readFileSync(`${ROOT}/core/data/portability.ts`, 'utf8');
   const remapBody = port.slice(port.indexOf('export function remapCopiedWorkspaceIds('), port.indexOf('\nexport function', port.indexOf('export function remapCopiedWorkspaceIds(') + 10));

@@ -343,3 +343,52 @@
   clip: rect(0 0 0 0);
 }
 
+
+/* D235 W3 (C01 US-C01.12, .13): the next activity on a card, the drop target, the table view, the history. */
+.deals-card-next {
+  display: block;
+  font-size: var(--t-font-md);
+  color: var(--t-text-dim);
+}
+
+.deals-column--droppable {
+  outline: 1px dashed var(--t-border);
+  outline-offset: -2px;
+}
+
+.deals-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.deals-table th,
+.deals-table td {
+  text-align: left;
+  padding: var(--t-space-1) var(--t-space-2);
+  border-bottom: 1px solid var(--t-border);
+}
+
+.deals-history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: var(--t-font-md);
+}
+
+.deals-history-at {
+  font-variant-numeric: tabular-nums;
+  color: var(--t-text-dim);
+}
+
+.deals-card-labels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-0-5);
+}
+
+.deals-label {
+  font-size: var(--t-font-md);
+  padding: 0 var(--t-space-1);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-full);
+}

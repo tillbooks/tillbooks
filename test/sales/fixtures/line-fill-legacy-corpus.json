@@ -1,0 +1,1366 @@
+{
+  "recordedFrom": "eead40cf6 (pre-S1)",
+  "results": {
+    "create_document: item line with price and code": {
+      "document": {
+        "id": "doc_1",
+        "workspaceId": "ws_1",
+        "type": "invoice",
+        "number": null,
+        "status": "draft",
+        "origin": "native",
+        "contactId": "contact_2",
+        "currency": "CHF",
+        "sourceDocumentId": null,
+        "targetDocumentId": null,
+        "postedEntryId": null,
+        "subtotalMinor": 12000,
+        "taxMinor": 0,
+        "totalMinor": 12000,
+        "issueDate": null,
+        "supplyDate": null,
+        "dueDate": null,
+        "sentToEmail": null,
+        "creditedDocumentId": null,
+        "notes": null,
+        "createdAt": "2026-07-16T09:00:00.000Z"
+      },
+      "lines": [
+        {
+          "id": "docline_1",
+          "position": 1,
+          "itemId": "item_1",
+          "description": null,
+          "quantityMilli": 1000,
+          "unitPriceMinor": 12000,
+          "lineTotalMinor": 12000,
+          "taxCode": "UST81",
+          "supplyDate": null,
+          "creditedLinePosition": null
+        }
+      ],
+      "history": [
+        {
+          "fromStatus": null,
+          "toStatus": "draft",
+          "actor": "user_1",
+          "at": "2026-07-16T09:00:00.000Z"
+        }
+      ],
+      "ok": true
+    },
+    "create_document: item line without a code stays without VAT": {
+      "document": {
+        "id": "doc_1",
+        "workspaceId": "ws_1",
+        "type": "invoice",
+        "number": null,
+        "status": "draft",
+        "origin": "native",
+        "contactId": "contact_2",
+        "currency": "CHF",
+        "sourceDocumentId": null,
+        "targetDocumentId": null,
+        "postedEntryId": null,
+        "subtotalMinor": 12000,
+        "taxMinor": 0,
+        "totalMinor": 12000,
+        "issueDate": null,
+        "supplyDate": null,
+        "dueDate": null,
+        "sentToEmail": null,
+        "creditedDocumentId": null,
+        "notes": null,
+        "createdAt": "2026-07-16T09:00:00.000Z"
+      },
+      "lines": [
+        {
+          "id": "docline_1",
+          "position": 1,
+          "itemId": "item_1",
+          "description": "Planung",
+          "quantityMilli": 1000,
+          "unitPriceMinor": 12000,
+          "lineTotalMinor": 12000,
+          "taxCode": null,
+          "supplyDate": null,
+          "creditedLinePosition": null
+        }
+      ],
+      "history": [
+        {
+          "fromStatus": null,
+          "toStatus": "draft",
+          "actor": "user_1",
+          "at": "2026-07-16T09:00:00.000Z"
+        }
+      ],
+      "ok": true
+    },
+    "create_document: item line without a price is refused": {
+      "field": "unitPriceMinor",
+      "position": 1,
+      "ok": false,
+      "error": "invalid_input"
+    },
+    "create_document: unknown item refused": {
+      "field": "itemId",
+      "itemId": "item_nope",
+      "line": 1,
+      "ok": false,
+      "error": "invalid_reference"
+    },
+    "create_document: negative price refused": {
+      "field": "unitPriceMinor",
+      "position": 1,
+      "value": -500,
+      "reason": "a position cannot be negative: discounts are not implemented yet, so reduce the unit price or remove the position instead",
+      "ok": false,
+      "error": "invalid_line"
+    },
+    "create_document: quote type, contact with a list, no price list applied": {
+      "document": {
+        "id": "doc_1",
+        "workspaceId": "ws_1",
+        "type": "quote",
+        "number": null,
+        "status": "draft",
+        "origin": "native",
+        "contactId": "contact_1",
+        "currency": "CHF",
+        "sourceDocumentId": null,
+        "targetDocumentId": null,
+        "postedEntryId": null,
+        "subtotalMinor": 12000,
+        "taxMinor": 0,
+        "totalMinor": 12000,
+        "issueDate": null,
+        "supplyDate": null,
+        "dueDate": null,
+        "sentToEmail": null,
+        "creditedDocumentId": null,
+        "notes": null,
+        "createdAt": "2026-07-16T09:00:00.000Z"
+      },
+      "lines": [
+        {
+          "id": "docline_1",
+          "position": 1,
+          "itemId": "item_1",
+          "description": null,
+          "quantityMilli": 1000,
+          "unitPriceMinor": 12000,
+          "lineTotalMinor": 12000,
+          "taxCode": null,
+          "supplyDate": null,
+          "creditedLinePosition": null
+        }
+      ],
+      "history": [
+        {
+          "fromStatus": null,
+          "toStatus": "draft",
+          "actor": "user_1",
+          "at": "2026-07-16T09:00:00.000Z"
+        }
+      ],
+      "ok": true
+    },
+    "create_document: archived item with a price is written": {
+      "document": {
+        "id": "doc_1",
+        "workspaceId": "ws_1",
+        "type": "invoice",
+        "number": null,
+        "status": "draft",
+        "origin": "native",
+        "contactId": "contact_2",
+        "currency": "CHF",
+        "sourceDocumentId": null,
+        "targetDocumentId": null,
+        "postedEntryId": null,
+        "subtotalMinor": 12000,
+        "taxMinor": 0,
+        "totalMinor": 12000,
+        "issueDate": null,
+        "supplyDate": null,
+        "dueDate": null,
+        "sentToEmail": null,
+        "creditedDocumentId": null,
+        "notes": null,
+        "createdAt": "2026-07-16T09:00:00.000Z"
+      },
+      "lines": [
+        {
+          "id": "docline_1",
+          "position": 1,
+          "itemId": "item_1",
+          "description": null,
+          "quantityMilli": 1000,
+          "unitPriceMinor": 12000,
+          "lineTotalMinor": 12000,
+          "taxCode": "UST81",
+          "supplyDate": null,
+          "creditedLinePosition": null
+        }
+      ],
+      "history": [
+        {
+          "fromStatus": null,
+          "toStatus": "draft",
+          "actor": "user_1",
+          "at": "2026-07-16T09:00:00.000Z"
+        }
+      ],
+      "ok": true
+    },
+    "update_document: rewrite of every line keeps an omitted code null": {
+      "document": {
+        "id": "doc_1",
+        "workspaceId": "ws_1",
+        "type": "invoice",
+        "number": null,
+        "status": "draft",
+        "origin": "native",
+        "contactId": "contact_2",
+        "currency": "CHF",
+        "sourceDocumentId": null,
+        "targetDocumentId": null,
+        "postedEntryId": null,
+        "subtotalMinor": 22000,
+        "taxMinor": 0,
+        "totalMinor": 22000,
+        "issueDate": null,
+        "supplyDate": null,
+        "dueDate": null,
+        "sentToEmail": null,
+        "creditedDocumentId": null,
+        "notes": null,
+        "createdAt": "2026-07-16T09:00:00.000Z"
+      },
+      "lines": [
+        {
+          "id": "docline_2",
+          "position": 1,
+          "itemId": "item_1",
+          "description": null,
+          "quantityMilli": 1000,
+          "unitPriceMinor": 12000,
+          "lineTotalMinor": 12000,
+          "taxCode": null,
+          "supplyDate": null,
+          "creditedLinePosition": null
+        },
+        {
+          "id": "docline_3",
+          "position": 2,
+          "itemId": null,
+          "description": "frei",
+          "quantityMilli": 2500,
+          "unitPriceMinor": 4000,
+          "lineTotalMinor": 10000,
+          "taxCode": "UST26",
+          "supplyDate": null,
+          "creditedLinePosition": null
+        }
+      ],
+      "history": [
+        {
+          "fromStatus": null,
+          "toStatus": "draft",
+          "actor": "user_1",
+          "at": "2026-07-16T09:00:00.000Z"
+        }
+      ],
+      "ok": true
+    },
+    "update_document: unknown item refused": {
+      "field": "itemId",
+      "itemId": "item_nope",
+      "line": 1,
+      "ok": false,
+      "error": "invalid_reference"
+    },
+    "update_document: currency patch on a typed draft": {
+      "document": {
+        "id": "doc_1",
+        "workspaceId": "ws_1",
+        "type": "invoice",
+        "number": null,
+        "status": "draft",
+        "origin": "native",
+        "contactId": "contact_2",
+        "currency": "EUR",
+        "sourceDocumentId": null,
+        "targetDocumentId": null,
+        "postedEntryId": null,
+        "subtotalMinor": 12000,
+        "taxMinor": 0,
+        "totalMinor": 12000,
+        "issueDate": null,
+        "supplyDate": null,
+        "dueDate": null,
+        "sentToEmail": null,
+        "creditedDocumentId": null,
+        "notes": null,
+        "createdAt": "2026-07-16T09:00:00.000Z",
+        "totalBaseMinor": null,
+        "fxRate": null,
+        "baseCurrency": "CHF",
+        "baseTaxMinor": null
+      },
+      "lines": [
+        {
+          "id": "docline_1",
+          "position": 1,
+          "itemId": "item_1",
+          "description": null,
+          "quantityMilli": 1000,
+          "unitPriceMinor": 12000,
+          "lineTotalMinor": 12000,
+          "taxCode": "UST81",
+          "supplyDate": null,
+          "creditedLinePosition": null
+        }
+      ],
+      "history": [
+        {
+          "fromStatus": null,
+          "toStatus": "draft",
+          "actor": "user_1",
+          "at": "2026-07-16T09:00:00.000Z"
+        }
+      ],
+      "ok": true
+    },
+    "quotes_create: item line priced from the base and coded from the item": {
+      "document": {
+        "id": "doc_1",
+        "workspaceId": "ws_1",
+        "type": "quote",
+        "number": null,
+        "status": "draft",
+        "origin": "native",
+        "contactId": "contact_2",
+        "currency": "CHF",
+        "sourceDocumentId": null,
+        "targetDocumentId": null,
+        "postedEntryId": null,
+        "subtotalMinor": 24000,
+        "taxMinor": 0,
+        "totalMinor": 24000,
+        "issueDate": null,
+        "supplyDate": null,
+        "dueDate": null,
+        "sentToEmail": null,
+        "creditedDocumentId": null,
+        "notes": null,
+        "createdAt": "2026-07-16T09:00:00.000Z",
+        "validUntil": null,
+        "dealId": null,
+        "intro": null,
+        "outro": null,
+        "version": 1,
+        "supersedesId": null,
+        "acceptedBy": null,
+        "declineReason": null,
+        "hasAcceptToken": false,
+        "expired": false
+      },
+      "lines": [
+        {
+          "id": "docline_1",
+          "position": 1,
+          "itemId": "item_1",
+          "description": null,
+          "quantityMilli": 2000,
+          "unitPriceMinor": 12000,
+          "lineTotalMinor": 24000,
+          "taxCode": "UST81",
+          "supplyDate": null,
+          "creditedLinePosition": null
+        }
+      ],
+      "history": [
+        {
+          "fromStatus": null,
+          "toStatus": "draft",
+          "actor": "user_1",
+          "at": "2026-07-16T09:00:00.000Z"
+        }
+      ],
+      "ok": true
+    },
+    "quotes_create: contact price list wins": {
+      "document": {
+        "id": "doc_1",
+        "workspaceId": "ws_1",
+        "type": "quote",
+        "number": null,
+        "status": "draft",
+        "origin": "native",
+        "contactId": "contact_1",
+        "currency": "CHF",
+        "sourceDocumentId": null,
+        "targetDocumentId": null,
+        "postedEntryId": null,
+        "subtotalMinor": 9000,
+        "taxMinor": 0,
+        "totalMinor": 9000,
+        "issueDate": null,
+        "supplyDate": null,
+        "dueDate": null,
+        "sentToEmail": null,
+        "creditedDocumentId": null,
+        "notes": null,
+        "createdAt": "2026-07-16T09:00:00.000Z",
+        "validUntil": null,
+        "dealId": null,
+        "intro": null,
+        "outro": null,
+        "version": 1,
+        "supersedesId": null,
+        "acceptedBy": null,
+        "declineReason": null,
+        "hasAcceptToken": false,
+        "expired": false
+      },
+      "lines": [
+        {
+          "id": "docline_1",
+          "position": 1,
+          "itemId": "item_1",
+          "description": null,
+          "quantityMilli": 1000,
+          "unitPriceMinor": 9000,
+          "lineTotalMinor": 9000,
+          "taxCode": "UST81",
+          "supplyDate": null,
+          "creditedLinePosition": null
+        }
+      ],
+      "history": [
+        {
+          "fromStatus": null,
+          "toStatus": "draft",
+          "actor": "user_1",
+          "at": "2026-07-16T09:00:00.000Z"
+        }
+      ],
+      "ok": true
+    },
+    "quotes_create: explicit null code stays null": {
+      "document": {
+        "id": "doc_1",
+        "workspaceId": "ws_1",
+        "type": "quote",
+        "number": null,
+        "status": "draft",
+        "origin": "native",
+        "contactId": "contact_2",
+        "currency": "CHF",
+        "sourceDocumentId": null,
+        "targetDocumentId": null,
+        "postedEntryId": null,
+        "subtotalMinor": 12000,
+        "taxMinor": 0,
+        "totalMinor": 12000,
+        "issueDate": null,
+        "supplyDate": null,
+        "dueDate": null,
+        "sentToEmail": null,
+        "creditedDocumentId": null,
+        "notes": null,
+        "createdAt": "2026-07-16T09:00:00.000Z",
+        "validUntil": null,
+        "dealId": null,
+        "intro": null,
+        "outro": null,
+        "version": 1,
+        "supersedesId": null,
+        "acceptedBy": null,
+        "declineReason": null,
+        "hasAcceptToken": false,
+        "expired": false
+      },
+      "lines": [
+        {
+          "id": "docline_1",
+          "position": 1,
+          "itemId": "item_1",
+          "description": null,
+          "quantityMilli": 1000,
+          "unitPriceMinor": 12000,
+          "lineTotalMinor": 12000,
+          "taxCode": null,
+          "supplyDate": null,
+          "creditedLinePosition": null
+        }
+      ],
+      "history": [
+        {
+          "fromStatus": null,
+          "toStatus": "draft",
+          "actor": "user_1",
+          "at": "2026-07-16T09:00:00.000Z"
+        }
+      ],
+      "ok": true
+    },
+    "quotes_create: item without a code gets null": {
+      "document": {
+        "id": "doc_1",
+        "workspaceId": "ws_1",
+        "type": "quote",
+        "number": null,
+        "status": "draft",
+        "origin": "native",
+        "contactId": "contact_2",
+        "currency": "CHF",
+        "sourceDocumentId": null,
+        "targetDocumentId": null,
+        "postedEntryId": null,
+        "subtotalMinor": 5000,
+        "taxMinor": 0,
+        "totalMinor": 5000,
+        "issueDate": null,
+        "supplyDate": null,
+        "dueDate": null,
+        "sentToEmail": null,
+        "creditedDocumentId": null,
+        "notes": null,
+        "createdAt": "2026-07-16T09:00:00.000Z",
+        "validUntil": null,
+        "dealId": null,
+        "intro": null,
+        "outro": null,
+        "version": 1,
+        "supersedesId": null,
+        "acceptedBy": null,
+        "declineReason": null,
+        "hasAcceptToken": false,
+        "expired": false
+      },
+      "lines": [
+        {
+          "id": "docline_1",
+          "position": 1,
+          "itemId": "item_2",
+          "description": null,
+          "quantityMilli": 1000,
+          "unitPriceMinor": 5000,
+          "lineTotalMinor": 5000,
+          "taxCode": null,
+          "supplyDate": null,
+          "creditedLinePosition": null
+        }
+      ],
+      "history": [
+        {
+          "fromStatus": null,
+          "toStatus": "draft",
+          "actor": "user_1",
+          "at": "2026-07-16T09:00:00.000Z"
+        }
+      ],
+      "ok": true
+    },
+    "quotes_create: input code on an item line is kept (no direction check without the flag)": {
+      "document": {
+        "id": "doc_1",
+        "workspaceId": "ws_1",
+        "type": "quote",
+        "number": null,
+        "status": "draft",
+        "origin": "native",
+        "contactId": "contact_2",
+        "currency": "CHF",
+        "sourceDocumentId": null,
+        "targetDocumentId": null,
+        "postedEntryId": null,
+        "subtotalMinor": 12000,
+        "taxMinor": 0,
+        "totalMinor": 12000,
+        "issueDate": null,
+        "supplyDate": null,
+        "dueDate": null,
+        "sentToEmail": null,
+        "creditedDocumentId": null,
+        "notes": null,
+        "createdAt": "2026-07-16T09:00:00.000Z",
+        "validUntil": null,
+        "dealId": null,
+        "intro": null,
+        "outro": null,
+        "version": 1,
+        "supersedesId": null,
+        "acceptedBy": null,
+        "declineReason": null,
+        "hasAcceptToken": false,
+        "expired": false
+      },
+      "lines": [
+        {
+          "id": "docline_1",
+          "position": 1,
+          "itemId": "item_1",
+          "description": null,
+          "quantityMilli": 1000,
+          "unitPriceMinor": 12000,
+          "lineTotalMinor": 12000,
+          "taxCode": "VST-M",
+          "supplyDate": null,
+          "creditedLinePosition": null
+        }
+      ],
+      "history": [
+        {
+          "fromStatus": null,
+          "toStatus": "draft",
+          "actor": "user_1",
+          "at": "2026-07-16T09:00:00.000Z"
+        }
+      ],
+      "ok": true
+    },
+    "quotes_create: free-text line without a price refused": {
+      "position": 1,
+      "field": "unitPriceMinor",
+      "reason": "a free-text line needs a unit price; an item line is priced from D00",
+      "ok": false,
+      "error": "invalid_line"
+    },
+    "quotes_create: archived item without a price refused": {
+      "itemId": "item_1",
+      "ok": false,
+      "error": "item_archived"
+    },
+    "quotes_create: archived item with a price is written": {
+      "document": {
+        "id": "doc_1",
+        "workspaceId": "ws_1",
+        "type": "quote",
+        "number": null,
+        "status": "draft",
+        "origin": "native",
+        "contactId": "contact_2",
+        "currency": "CHF",
+        "sourceDocumentId": null,
+        "targetDocumentId": null,
+        "postedEntryId": null,
+        "subtotalMinor": 11000,
+        "taxMinor": 0,
+        "totalMinor": 11000,
+        "issueDate": null,
+        "supplyDate": null,
+        "dueDate": null,
+        "sentToEmail": null,
+        "creditedDocumentId": null,
+        "notes": null,
+        "createdAt": "2026-07-16T09:00:00.000Z",
+        "validUntil": null,
+        "dealId": null,
+        "intro": null,
+        "outro": null,
+        "version": 1,
+        "supersedesId": null,
+        "acceptedBy": null,
+        "declineReason": null,
+        "hasAcceptToken": false,
+        "expired": false
+      },
+      "lines": [
+        {
+          "id": "docline_1",
+          "position": 1,
+          "itemId": "item_1",
+          "description": null,
+          "quantityMilli": 1000,
+          "unitPriceMinor": 11000,
+          "lineTotalMinor": 11000,
+          "taxCode": "UST81",
+          "supplyDate": null,
+          "creditedLinePosition": null
+        }
+      ],
+      "history": [
+        {
+          "fromStatus": null,
+          "toStatus": "draft",
+          "actor": "user_1",
+          "at": "2026-07-16T09:00:00.000Z"
+        }
+      ],
+      "ok": true
+    },
+    "quotes_create: unknown item without a price refused": {
+      "itemId": "item_nope",
+      "ok": false,
+      "error": "not_found"
+    },
+    "quotes_create: EUR item price on a CHF quote (the recorded difference)": {
+      "document": {
+        "id": "doc_1",
+        "workspaceId": "ws_1",
+        "type": "quote",
+        "number": null,
+        "status": "draft",
+        "origin": "native",
+        "contactId": "contact_2",
+        "currency": "CHF",
+        "sourceDocumentId": null,
+        "targetDocumentId": null,
+        "postedEntryId": null,
+        "subtotalMinor": 10000,
+        "taxMinor": 0,
+        "totalMinor": 10000,
+        "issueDate": null,
+        "supplyDate": null,
+        "dueDate": null,
+        "sentToEmail": null,
+        "creditedDocumentId": null,
+        "notes": null,
+        "createdAt": "2026-07-16T09:00:00.000Z",
+        "validUntil": null,
+        "dealId": null,
+        "intro": null,
+        "outro": null,
+        "version": 1,
+        "supersedesId": null,
+        "acceptedBy": null,
+        "declineReason": null,
+        "hasAcceptToken": false,
+        "expired": false
+      },
+      "lines": [
+        {
+          "id": "docline_1",
+          "position": 1,
+          "itemId": "item_3",
+          "description": null,
+          "quantityMilli": 1000,
+          "unitPriceMinor": 10000,
+          "lineTotalMinor": 10000,
+          "taxCode": "UST81",
+          "supplyDate": null,
+          "creditedLinePosition": null
+        }
+      ],
+      "history": [
+        {
+          "fromStatus": null,
+          "toStatus": "draft",
+          "actor": "user_1",
+          "at": "2026-07-16T09:00:00.000Z"
+        }
+      ],
+      "ok": true
+    },
+    "quotes_create: EUR item price on a EUR quote": {
+      "document": {
+        "id": "doc_1",
+        "workspaceId": "ws_1",
+        "type": "quote",
+        "number": null,
+        "status": "draft",
+        "origin": "native",
+        "contactId": "contact_2",
+        "currency": "EUR",
+        "sourceDocumentId": null,
+        "targetDocumentId": null,
+        "postedEntryId": null,
+        "subtotalMinor": 10000,
+        "taxMinor": 0,
+        "totalMinor": 10000,
+        "issueDate": null,
+        "supplyDate": null,
+        "dueDate": null,
+        "sentToEmail": null,
+        "creditedDocumentId": null,
+        "notes": null,
+        "createdAt": "2026-07-16T09:00:00.000Z",
+        "totalBaseMinor": null,
+        "fxRate": null,
+        "baseCurrency": "CHF",
+        "baseTaxMinor": null,
+        "validUntil": null,
+        "dealId": null,
+        "intro": null,
+        "outro": null,
+        "version": 1,
+        "supersedesId": null,
+        "acceptedBy": null,
+        "declineReason": null,
+        "hasAcceptToken": false,
+        "expired": false
+      },
+      "lines": [
+        {
+          "id": "docline_1",
+          "position": 1,
+          "itemId": "item_3",
+          "description": null,
+          "quantityMilli": 1000,
+          "unitPriceMinor": 10000,
+          "lineTotalMinor": 10000,
+          "taxCode": "UST81",
+          "supplyDate": null,
+          "creditedLinePosition": null
+        }
+      ],
+      "history": [
+        {
+          "fromStatus": null,
+          "toStatus": "draft",
+          "actor": "user_1",
+          "at": "2026-07-16T09:00:00.000Z"
+        }
+      ],
+      "ok": true
+    },
+    "quotes_update: contact with a price list, contact not patched, prices at the base": {
+      "document": {
+        "id": "doc_1",
+        "workspaceId": "ws_1",
+        "type": "quote",
+        "number": null,
+        "status": "draft",
+        "origin": "native",
+        "contactId": "contact_1",
+        "currency": "CHF",
+        "sourceDocumentId": null,
+        "targetDocumentId": null,
+        "postedEntryId": null,
+        "subtotalMinor": 12000,
+        "taxMinor": 0,
+        "totalMinor": 12000,
+        "issueDate": null,
+        "supplyDate": null,
+        "dueDate": null,
+        "sentToEmail": null,
+        "creditedDocumentId": null,
+        "notes": null,
+        "createdAt": "2026-07-16T09:00:00.000Z",
+        "validUntil": null,
+        "dealId": null,
+        "intro": null,
+        "outro": null,
+        "version": 1,
+        "supersedesId": null,
+        "acceptedBy": null,
+        "declineReason": null,
+        "hasAcceptToken": false,
+        "expired": false
+      },
+      "lines": [
+        {
+          "id": "docline_2",
+          "position": 1,
+          "itemId": "item_1",
+          "description": null,
+          "quantityMilli": 1000,
+          "unitPriceMinor": 12000,
+          "lineTotalMinor": 12000,
+          "taxCode": "UST81",
+          "supplyDate": null,
+          "creditedLinePosition": null
+        }
+      ],
+      "history": [
+        {
+          "fromStatus": null,
+          "toStatus": "draft",
+          "actor": "user_1",
+          "at": "2026-07-16T09:00:00.000Z"
+        }
+      ],
+      "ok": true
+    },
+    "quotes_update: contact patched to one with a list, list price": {
+      "document": {
+        "id": "doc_1",
+        "workspaceId": "ws_1",
+        "type": "quote",
+        "number": null,
+        "status": "draft",
+        "origin": "native",
+        "contactId": "contact_1",
+        "currency": "CHF",
+        "sourceDocumentId": null,
+        "targetDocumentId": null,
+        "postedEntryId": null,
+        "subtotalMinor": 9000,
+        "taxMinor": 0,
+        "totalMinor": 9000,
+        "issueDate": null,
+        "supplyDate": null,
+        "dueDate": null,
+        "sentToEmail": null,
+        "creditedDocumentId": null,
+        "notes": null,
+        "createdAt": "2026-07-16T09:00:00.000Z",
+        "validUntil": null,
+        "dealId": null,
+        "intro": null,
+        "outro": null,
+        "version": 1,
+        "supersedesId": null,
+        "acceptedBy": null,
+        "declineReason": null,
+        "hasAcceptToken": false,
+        "expired": false
+      },
+      "lines": [
+        {
+          "id": "docline_1",
+          "position": 1,
+          "itemId": "item_1",
+          "description": null,
+          "quantityMilli": 1000,
+          "unitPriceMinor": 9000,
+          "lineTotalMinor": 9000,
+          "taxCode": "UST81",
+          "supplyDate": null,
+          "creditedLinePosition": null
+        }
+      ],
+      "history": [
+        {
+          "fromStatus": null,
+          "toStatus": "draft",
+          "actor": "user_1",
+          "at": "2026-07-16T09:00:00.000Z"
+        }
+      ],
+      "ok": true
+    },
+    "quotes_update: currency patched to EUR with a CHF base price (the recorded difference)": {
+      "document": {
+        "id": "doc_1",
+        "workspaceId": "ws_1",
+        "type": "quote",
+        "number": null,
+        "status": "draft",
+        "origin": "native",
+        "contactId": "contact_2",
+        "currency": "EUR",
+        "sourceDocumentId": null,
+        "targetDocumentId": null,
+        "postedEntryId": null,
+        "subtotalMinor": 12000,
+        "taxMinor": 0,
+        "totalMinor": 12000,
+        "issueDate": null,
+        "supplyDate": null,
+        "dueDate": null,
+        "sentToEmail": null,
+        "creditedDocumentId": null,
+        "notes": null,
+        "createdAt": "2026-07-16T09:00:00.000Z",
+        "totalBaseMinor": null,
+        "fxRate": null,
+        "baseCurrency": "CHF",
+        "baseTaxMinor": null,
+        "validUntil": null,
+        "dealId": null,
+        "intro": null,
+        "outro": null,
+        "version": 1,
+        "supersedesId": null,
+        "acceptedBy": null,
+        "declineReason": null,
+        "hasAcceptToken": false,
+        "expired": false
+      },
+      "lines": [
+        {
+          "id": "docline_1",
+          "position": 1,
+          "itemId": "item_1",
+          "description": null,
+          "quantityMilli": 1000,
+          "unitPriceMinor": 12000,
+          "lineTotalMinor": 12000,
+          "taxCode": "UST81",
+          "supplyDate": null,
+          "creditedLinePosition": null
+        }
+      ],
+      "history": [
+        {
+          "fromStatus": null,
+          "toStatus": "draft",
+          "actor": "user_1",
+          "at": "2026-07-16T09:00:00.000Z"
+        }
+      ],
+      "ok": true
+    },
+    "quotes_update: unknown item refused": {
+      "itemId": "item_nope",
+      "ok": false,
+      "error": "not_found"
+    },
+    "sales_order_create: item line priced and coded": {
+      "salesOrder": {
+        "id": "so_1",
+        "number": "AU-2026-0001",
+        "contactId": "contact_2",
+        "quoteId": null,
+        "status": "draft",
+        "currency": "CHF",
+        "fxRate": null,
+        "orderDate": "2026-07-16",
+        "expectedOn": null,
+        "notes": null
+      },
+      "lines": [
+        {
+          "id": "soline_1",
+          "itemId": "item_1",
+          "description": null,
+          "qty": 3000,
+          "unitPriceMinor": 12000,
+          "unitPriceBaseMinor": null,
+          "fxRate": null,
+          "taxCode": "UST81",
+          "deliveredQty": 0,
+          "backorderQty": 0,
+          "invoicedQty": 0,
+          "outstandingQty": 3000,
+          "sort": 1
+        }
+      ],
+      "deliveryNotes": [],
+      "invoiceIds": [],
+      "ok": true
+    },
+    "sales_order_create: contact price list wins": {
+      "salesOrder": {
+        "id": "so_1",
+        "number": "AU-2026-0001",
+        "contactId": "contact_1",
+        "quoteId": null,
+        "status": "draft",
+        "currency": "CHF",
+        "fxRate": null,
+        "orderDate": "2026-07-16",
+        "expectedOn": null,
+        "notes": null
+      },
+      "lines": [
+        {
+          "id": "soline_1",
+          "itemId": "item_1",
+          "description": null,
+          "qty": 1000,
+          "unitPriceMinor": 9000,
+          "unitPriceBaseMinor": null,
+          "fxRate": null,
+          "taxCode": "UST81",
+          "deliveredQty": 0,
+          "backorderQty": 0,
+          "invoicedQty": 0,
+          "outstandingQty": 1000,
+          "sort": 1
+        }
+      ],
+      "deliveryNotes": [],
+      "invoiceIds": [],
+      "ok": true
+    },
+    "sales_order_create: unknown item refused": {
+      "position": 1,
+      "itemId": "item_nope",
+      "ok": false,
+      "error": "unknown_item"
+    },
+    "sales_order_create: zero quantity refused": {
+      "position": 1,
+      "qty": 0,
+      "ok": false,
+      "error": "invalid_qty"
+    },
+    "sales_order_create: stock item in part units refused": {
+      "position": 1,
+      "qty": 2500,
+      "reason": "a stock-tracked line ships in whole units (a multiple of 1000)",
+      "ok": false,
+      "error": "invalid_qty"
+    },
+    "sales_order_create: free-text line without a price refused": {
+      "position": 1,
+      "field": "unitPriceMinor",
+      "reason": "a free-text line needs a non-negative integer unit price; an item line is priced from D00",
+      "ok": false,
+      "error": "invalid_line"
+    },
+    "sales_order_create: archived item without a price refused": {
+      "itemId": "item_1",
+      "ok": false,
+      "error": "item_archived"
+    },
+    "sales_order_create: EUR item price on a CHF order (the recorded difference)": {
+      "salesOrder": {
+        "id": "so_1",
+        "number": "AU-2026-0001",
+        "contactId": "contact_2",
+        "quoteId": null,
+        "status": "draft",
+        "currency": "CHF",
+        "fxRate": null,
+        "orderDate": "2026-07-16",
+        "expectedOn": null,
+        "notes": null
+      },
+      "lines": [
+        {
+          "id": "soline_1",
+          "itemId": "item_3",
+          "description": null,
+          "qty": 1000,
+          "unitPriceMinor": 10000,
+          "unitPriceBaseMinor": null,
+          "fxRate": null,
+          "taxCode": "UST81",
+          "deliveredQty": 0,
+          "backorderQty": 0,
+          "invoicedQty": 0,
+          "outstandingQty": 1000,
+          "sort": 1
+        }
+      ],
+      "deliveryNotes": [],
+      "invoiceIds": [],
+      "ok": true
+    },
+    "sales_order_from_quote: accepted quote whose item is archived before the conversion": {
+      "salesOrder": {
+        "id": "so_1",
+        "number": "AU-2026-0001",
+        "contactId": "contact_2",
+        "quoteId": "doc_1",
+        "status": "draft",
+        "currency": "CHF",
+        "fxRate": null,
+        "orderDate": "2026-07-16",
+        "expectedOn": null,
+        "notes": null
+      },
+      "lines": [
+        {
+          "id": "soline_1",
+          "itemId": "item_1",
+          "description": null,
+          "qty": 2000,
+          "unitPriceMinor": 12000,
+          "unitPriceBaseMinor": null,
+          "fxRate": null,
+          "taxCode": "UST81",
+          "deliveredQty": 0,
+          "backorderQty": 0,
+          "invoicedQty": 0,
+          "outstandingQty": 2000,
+          "sort": 1
+        }
+      ],
+      "deliveryNotes": [],
+      "invoiceIds": [],
+      "ok": true
+    },
+    "sales_order_invoice: order from that quote invoiced": {
+      "salesOrder": {
+        "id": "so_1",
+        "number": "AU-2026-0001",
+        "contactId": "contact_2",
+        "quoteId": "doc_1",
+        "status": "invoiced",
+        "currency": "CHF",
+        "fxRate": null,
+        "orderDate": "2026-07-16",
+        "expectedOn": null,
+        "notes": null
+      },
+      "lines": [
+        {
+          "id": "soline_1",
+          "itemId": "item_1",
+          "description": null,
+          "qty": 2000,
+          "unitPriceMinor": 12000,
+          "unitPriceBaseMinor": null,
+          "fxRate": null,
+          "taxCode": "UST81",
+          "deliveredQty": 2000,
+          "backorderQty": 0,
+          "invoicedQty": 2000,
+          "outstandingQty": 0,
+          "sort": 1
+        }
+      ],
+      "deliveryNotes": [],
+      "invoiceIds": [
+        "doc_2"
+      ],
+      "ok": true,
+      "invoiceId": "doc_2",
+      "invoicedOrderId": "so_1"
+    },
+    "convert_document: accepted quote whose item is archived, to an invoice": {
+      "document": {
+        "id": "doc_2",
+        "workspaceId": "ws_1",
+        "type": "invoice",
+        "number": null,
+        "status": "draft",
+        "origin": "native",
+        "contactId": "contact_1",
+        "currency": "CHF",
+        "sourceDocumentId": "doc_1",
+        "targetDocumentId": null,
+        "postedEntryId": null,
+        "subtotalMinor": 9000,
+        "taxMinor": 0,
+        "totalMinor": 9000,
+        "issueDate": null,
+        "supplyDate": null,
+        "dueDate": null,
+        "sentToEmail": null,
+        "creditedDocumentId": null,
+        "notes": null,
+        "createdAt": "2026-07-16T09:00:00.000Z"
+      },
+      "lines": [
+        {
+          "id": "docline_2",
+          "position": 1,
+          "itemId": "item_1",
+          "description": null,
+          "quantityMilli": 1000,
+          "unitPriceMinor": 9000,
+          "lineTotalMinor": 9000,
+          "taxCode": "UST81",
+          "supplyDate": null,
+          "creditedLinePosition": null
+        }
+      ],
+      "history": [
+        {
+          "fromStatus": null,
+          "toStatus": "draft",
+          "actor": "user_1",
+          "at": "2026-07-16T09:00:00.000Z"
+        }
+      ],
+      "sourceDocumentId": "doc_1",
+      "ok": true
+    },
+    "quotes_revise: sent quote revised after its price list moved": {
+      "document": {
+        "id": "doc_2",
+        "workspaceId": "ws_1",
+        "type": "quote",
+        "number": null,
+        "status": "draft",
+        "origin": "native",
+        "contactId": "contact_1",
+        "currency": "CHF",
+        "sourceDocumentId": null,
+        "targetDocumentId": null,
+        "postedEntryId": null,
+        "subtotalMinor": 9000,
+        "taxMinor": 0,
+        "totalMinor": 9000,
+        "issueDate": null,
+        "supplyDate": null,
+        "dueDate": null,
+        "sentToEmail": null,
+        "creditedDocumentId": null,
+        "notes": null,
+        "createdAt": "2026-07-16T09:00:00.000Z",
+        "validUntil": null,
+        "dealId": null,
+        "intro": null,
+        "outro": null,
+        "version": 2,
+        "supersedesId": "doc_1",
+        "acceptedBy": null,
+        "declineReason": null,
+        "hasAcceptToken": false,
+        "expired": false
+      },
+      "lines": [
+        {
+          "id": "docline_2",
+          "position": 1,
+          "itemId": "item_1",
+          "description": null,
+          "quantityMilli": 1000,
+          "unitPriceMinor": 9000,
+          "lineTotalMinor": 9000,
+          "taxCode": "UST81",
+          "supplyDate": null,
+          "creditedLinePosition": null
+        }
+      ],
+      "history": [
+        {
+          "fromStatus": null,
+          "toStatus": "draft",
+          "actor": "user_1",
+          "at": "2026-07-16T09:00:00.000Z"
+        }
+      ],
+      "ok": true,
+      "supersededId": "doc_1"
+    },
+    "create_credit_note: full credit of an item invoice after the item changed": {
+      "document": {
+        "id": "doc_2",
+        "workspaceId": "ws_1",
+        "type": "credit_note",
+        "number": null,
+        "status": "draft",
+        "origin": "native",
+        "contactId": "contact_2",
+        "currency": "CHF",
+        "sourceDocumentId": null,
+        "targetDocumentId": null,
+        "postedEntryId": null,
+        "subtotalMinor": 12000,
+        "taxMinor": 0,
+        "totalMinor": 12000,
+        "issueDate": null,
+        "supplyDate": null,
+        "dueDate": null,
+        "sentToEmail": null,
+        "creditedDocumentId": "doc_1",
+        "notes": null,
+        "createdAt": "2026-07-16T09:00:00.000Z"
+      },
+      "lines": [
+        {
+          "id": "docline_2",
+          "position": 1,
+          "itemId": "item_1",
+          "description": null,
+          "quantityMilli": 1000,
+          "unitPriceMinor": 12000,
+          "lineTotalMinor": 12000,
+          "taxCode": "UST81",
+          "supplyDate": "2026-07-16",
+          "creditedLinePosition": 1
+        }
+      ],
+      "history": [
+        {
+          "fromStatus": null,
+          "toStatus": "draft",
+          "actor": "user_1",
+          "at": "2026-07-16T09:00:00.000Z"
+        }
+      ],
+      "ok": true
+    }
+  }
+}

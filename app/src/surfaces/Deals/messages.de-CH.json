@@ -98,15 +98,94 @@
       "permissionDenied": {
         "read": "Dir fehlt die Berechtigung, die Pipeline zu sehen.",
         "write": "Dir fehlt die Berechtigung, Deals zu bearbeiten."
-      }
+      },
+      "stage_has_deals": "In dieser Phase liegen noch offene Deals. Verschiebe sie zuerst.",
+      "has_links": "Dieser Deal hat Verknüpfungen. Archiviere ihn stattdessen.",
+      "merge_disabled": "Zusammenführen ist in den Einstellungen ausgeschaltet.",
+      "already_merged": "Dieser Deal wurde schon zusammengeführt."
     },
     "unknownContact": "Unbekannter Kontakt",
-    "emptyHint": "Deals erscheinen hier, sobald du eine Verkaufschance erfasst."
+    "emptyHint": "Deals erscheinen hier, sobald du eine Verkaufschance erfasst.",
+    "w3": {
+      "edit": "Deal bearbeiten",
+      "duplicate": "Deal kopieren",
+      "archive": "Deal archivieren",
+      "unarchive": "Deal zurückholen",
+      "unpin": "Zurück auf Phase",
+      "pinned": "von Hand gesetzt",
+      "export": "CSV exportieren",
+      "closedWon": "Gewonnen am",
+      "closedLost": "Verloren am",
+      "nextTask": "Nächste Aktivität",
+      "nothingPlanned": "Nichts geplant",
+      "history": "Verlauf",
+      "timeline": "Aktivitäten",
+      "noActivity": "Noch keine Aktivität",
+      "chain": "Kette",
+      "orders": "Aufträge",
+      "invoices": "Rechnungen",
+      "showArchived": "Archivierte",
+      "emptyArchived": "Keine archivierten Deals",
+      "emptySearch": "Keine Deals gefunden",
+      "viewBoard": "Board",
+      "viewList": "Tabelle",
+      "viewLabel": "Zeigen als",
+      "reasonPick": "Grund",
+      "reasonOther": "Anderer Grund",
+      "reasonText": "Eigener Text",
+      "col": {
+        "contact": "Kontakt",
+        "stage": "Phase",
+        "value": "Wert",
+        "weighted": "Gewichtet",
+        "expectedClose": "Erwarteter Abschluss",
+        "closedAt": "Abgeschlossen am",
+        "nextTask": "Nächste Aktivität",
+        "title": "Titel"
+      },
+      "field": {
+        "stageId": "Phase",
+        "valueMinor": "Wert",
+        "currency": "Währung",
+        "probability": "Wahrscheinlichkeit",
+        "probabilityPinned": "Wahrscheinlichkeit von Hand",
+        "expectedCloseOn": "Erwarteter Abschluss",
+        "contactId": "Kontakt",
+        "title": "Titel",
+        "status": "Status",
+        "closedAt": "Abgeschlossen am",
+        "archived": "Archiviert",
+        "labels": "Labels"
+      },
+      "archiveStage": "Phase archivieren",
+      "archivePipeline": "Pipeline archivieren",
+      "addPipeline": "Pipeline hinzufügen",
+      "pipelineName": "Name der Pipeline",
+      "labels": "Labels"
+    },
+    "contact": {
+      "title": "Deals",
+      "prospect": "Interessent",
+      "customerSince": "Kunde seit {since}"
+    },
+    "w5": {
+      "idle": "Seit {days} Tagen in dieser Phase",
+      "source": "Quelle",
+      "merge": "Deals zusammenführen",
+      "mergeWith": "Zusammenführen mit",
+      "mergeReason": "Grund",
+      "delete": "Deal löschen",
+      "deleteConfirm": "«{title}» endgültig löschen?",
+      "toPipeline": "In Pipeline übernehmen",
+      "convert": "Übernehmen",
+      "rotDays": "Tage bis «ruht» in {stage}",
+      "weighted": "Gewichtet summieren"
+    }
   },
   "help": {
     "Deals": {
       "title": "Pipeline",
-      "body": "Die Pipeline zeigt deine offenen Verkaufschancen als Spalten je Phase, mit dem gewichteten Gesamtwert im Kopf. Eine Karte wechselt die Phase über ihre Phasenauswahl; gewonnen oder verloren läuft über den eigenen Abschlussschritt, bei Verlust mit Begründung. Gibt es keine offenen Chancen, zeigt der Gesamtwert einen Strich statt einer erfundenen Null.",
+      "body": "Die Pipeline zeigt deine offenen Verkaufschancen als Spalten je Phase (oder als Tabelle), mit dem gewichteten Gesamtwert im Kopf. Zieh eine Karte in eine andere Phase oder nutze ihre Phasenauswahl; gewonnen oder verloren läuft über den eigenen Abschlussschritt, bei Verlust mit einem Grund aus deiner Liste, wenn du eine führst. Einen Deal kannst du bearbeiten, kopieren und archivieren; sein Verlauf und seine nächste Aktivität stehen in seinem Detail. Gibt es keine offenen Chancen, zeigt der Gesamtwert einen Strich statt einer erfundenen Null.",
       "concepts": [],
       "docsPath": "introduction"
     }

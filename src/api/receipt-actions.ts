@@ -67,14 +67,18 @@ export function receiptActions(h: ReceiptActionHelpers): readonly ActionDef[] {
     ctxAction(
       'goods_receipt_create',
       'write:correctable:internal',
-      'AGENT-FIRST. Open a DRAFT Wareneingang against an open purchase order, the first-class document that records what physically arrived. receivedAt (ISO date) is THE date: every stock movement this receipt ever writes is stamped with it and the period lock is checked against it here and again at post, so there is no way to back-charge a sealed year by moving a posting date. defaultLocationId is optional (a single-location workspace resolves the default warehouse location automatically). Nothing physical happens yet: no stock movement, no purchase-order quantity change. Refused when the order is not sent or received (invalid_transition), when no line has open quantity (nothing_open), or when receivedAt falls in a locked period (period_locked). Idempotent under idempotencyKey.',
+      'AGENT-FIRST. Open a DRAFT Wareneingang against an open purchase order, the first-class document that records what physically arrived. receivedAt (ISO date) is THE date: every stock movement this receipt ever writes is stamped with it and the period lock is checked against it here and again at post, so there is no way to back-charge a sealed year by moving a posting date. defaultLocationId is optional (a single-location workspace resolves the default warehouse location automatically). Nothing physical happens yet: no stock movement, no purchase-order quantity change. poIds (D236, only while the setting goods_receipts.multi_po is on, refused multi_po_off otherwise): further sent orders of the SAME supplier this one delivery also carries (supplier_mismatch otherwise); every line keeps its own order, and goods_receipt_list with poId finds the receipt under each of them. Optional delivery facts (D236): supplierDeliveryNote (the supplier Lieferschein number, searchable in goods_receipt_list), carrier and tracking (each at most 200 characters). Refused when the order is not sent or received (invalid_transition), when no line has open quantity (nothing_open), or when receivedAt falls in a locked period (period_locked). Idempotent under idempotencyKey.',
       ctxSchema(
         {
           poId: STR,
+          poIds: STR_ARRAY,
           receivedAt: STR,
           expectedAt: STR,
           defaultLocationId: STR,
           note: STR,
+          supplierDeliveryNote: STR,
+          carrier: STR,
+          tracking: STR,
           idempotencyKey: STR,
         },
         ['poId', 'receivedAt', 'idempotencyKey'],
@@ -84,15 +88,15 @@ export function receiptActions(h: ReceiptActionHelpers): readonly ActionDef[] {
     ctxAction(
       'goods_receipt_upsert_lines',
       'write:reversible:internal',
-      'Add, change or remove lines on a DRAFT goods receipt. Each op is { op: add | change | remove, poLineId (add), lineId (change/remove), qty (> 0, whole units), locationId?, lotId?, serialId?, unitCostRappen? (defaults to the order line CHF base price), inspectionStatus? (none | pending), note? }. A line marked pending is HELD at post: no stock movement and no order quantity until goods_receipt_accept_lines releases it. accepted and rejected are decisions with an actor attached and are reachable only through the accept / reject verbs, never as a data field. Editing a posted receipt is refused (invalid_transition): the correction for a posted mistake is goods_receipt_reverse, never an edit.',
-      ctxSchema({ grId: STR, ops: ARR, idempotencyKey: STR }, ['grId', 'ops', 'idempotencyKey']),
+      'Add, change or remove lines on a DRAFT goods receipt. Each op is { op: add | change | remove, poLineId (add), lineId (change/remove), qty (> 0, whole units), locationId?, lotId?, serialId?, unitCostRappen? (defaults to the order line CHF cost: for a foreign order at the rate goods_receipts.fx_rate_at names, the receipt day by default; a missing rate for that day is needs_fx_rate), inspectionStatus? (none | pending), note? }. A unitCostRappen that differs from the order cost follows goods_receipts.cost_override: under override (default) it needs costOverride:true on the call (refused cost_override_required otherwise) and writes a cost_override event with the optional costReason; under refuse it is always cost_override_required; under free it passes. costOverride is never available to automation rules. A line marked pending is HELD at post: no stock movement and no order quantity until goods_receipt_accept_lines releases it. accepted and rejected are decisions with an actor attached and are reachable only through the accept / reject verbs, never as a data field. Editing a posted receipt is refused (invalid_transition): the correction for a posted mistake is goods_receipt_reverse, never an edit.',
+      ctxSchema({ grId: STR, ops: ARR, costOverride: BOOL, costReason: STR, idempotencyKey: STR }, ['grId', 'ops', 'idempotencyKey']),
       (ctx, input) => goodsReceiptUpsertLines(ctx, as(input)),
     ),
     ctxAction(
       'goods_receipt_post',
       'write:correctable:books',
-      'Post the goods receipt: in ONE transaction re-validate every line against the LIVE purchase order, write the J02 stock movements (movementType receipt, the order line CHF base cost as the snapshot, sourceDocumentType goods_receipt), append the shared received-quantity trail, raise po_line.received_qty, and freeze the document. There is deliberately NO date parameter: the movements carry the receipt own receivedAt and the period lock is asserted against that same date. An over-delivery is ACCEPTED at its full quantity by default and RECORDED as an exception (the excess lands on the line as overReceiptQty, the header carries hasOverReceipt, and an append-only over_receipt event names who took how many extra units); it is never silently clamped. A workspace that wants a hard ceiling gets one: with allowOverReceipt false anything above the open quantity is refused with qty_exceeds_open, and with an overReceiptPct set anything above the tolerance is refused with over_receipt, and above the ceiling the WHOLE receipt rolls back. A line whose item is not stock-tracked advances the ordered quantity and mints no movement. Any guard trip rolls the WHOLE receipt back: no movement, no trail row, no quantity change. A replay under the same idempotencyKey returns the posted document and writes nothing; a second post under a different key is invalid_transition.',
-      ctxSchema({ grId: STR, idempotencyKey: STR }, ['grId', 'idempotencyKey']),
+      'Post the goods receipt: in ONE transaction re-validate every line against the LIVE purchase order, write the J02 stock movements (movementType receipt, the order line CHF base cost as the snapshot, sourceDocumentType goods_receipt), append the shared received-quantity trail, raise po_line.received_qty, and freeze the document. There is deliberately NO date parameter: the movements carry the receipt own receivedAt and the period lock is asserted against that same date. An over-delivery is ACCEPTED at its full quantity by default and RECORDED as an exception (the excess lands on the line as overReceiptQty, the header carries hasOverReceipt, and an append-only over_receipt event names who took how many extra units); it is never silently clamped. A workspace that wants a hard ceiling gets one: with allowOverReceipt false anything above the open quantity is refused with qty_exceeds_open, and with an overReceiptPct set anything above the tolerance is refused with over_receipt, and above the ceiling the WHOLE receipt rolls back. A line whose item is not stock-tracked advances the ordered quantity and mints no movement. Any guard trip rolls the WHOLE receipt back: no movement, no trail row, no quantity change. Each recognised line freezes the order line VAT code (taxCode) and the order version (poVersionNo) in force at that moment, so a later amendment never re-codes it. rest (D236) decides a short delivery: keep (default) leaves the order rest open, close waives it in the same transaction (po_close_short, refused rest_has_held_lines while a line is held), with the optional reason on the receipt. The answer carries postedGrId, overReceiptGrId (only when quantity above the open order quantity was taken), receivedPoId (only when the order became fully received) and restClosedPoId. A replay under the same idempotencyKey returns the posted document and writes nothing; a second post under a different key is invalid_transition.',
+      ctxSchema({ grId: STR, rest: STR, reason: STR, idempotencyKey: STR }, ['grId', 'idempotencyKey']),
       (ctx, input) => goodsReceiptPost(ctx, as(input)),
     ),
     ctxAction(
@@ -126,7 +130,7 @@ export function receiptActions(h: ReceiptActionHelpers): readonly ActionDef[] {
     ctxAction(
       'goods_receipt_set_config',
       'write:reversible:internal',
-      'Set the workspace over-receipt posture. The DEFAULT (allowOverReceipt true, no overReceiptPct) accepts an over-delivery at its full quantity and flags it on the receipt, because blocking it at the loading dock does not un-deliver the goods, it only stops the ledger from saying they arrived. allowOverReceipt false is the hard ceiling: anything above the open order quantity is refused with qty_exceeds_open. OMIT overReceiptPct for no cap; set it (1..100, an integer percentage of the ORDERED quantity, rounded DOWN so a tolerance is never wider than granted) to refuse above that tolerance with over_receipt instead of flagging. Plain policy: posts no journal entry, moves no stock and never rewrites history, so changing it affects only what a future post will accept.',
+      'Set the workspace over-receipt posture (D236: a facade over the settings goods_receipts.over_receipt and goods_receipts.over_receipt_pct, written through settings_set, so it needs the post capability and is a person-only change for an agent seat). The DEFAULT (allowOverReceipt true, no overReceiptPct) accepts an over-delivery at its full quantity and flags it on the receipt, because blocking it at the loading dock does not un-deliver the goods, it only stops the ledger from saying they arrived. allowOverReceipt false is the hard ceiling: anything above the open order quantity is refused with qty_exceeds_open. OMIT overReceiptPct for no cap; set it (1..100, an integer percentage of the ORDERED quantity, rounded DOWN so a tolerance is never wider than granted) to refuse above that tolerance with over_receipt instead of flagging. Plain policy: posts no journal entry, moves no stock and never rewrites history, so changing it affects only what a future post will accept.',
       ctxSchema({ allowOverReceipt: BOOL, overReceiptPct: INT, idempotencyKey: STR }, [
         'allowOverReceipt',
         'idempotencyKey',
@@ -150,7 +154,7 @@ export function receiptActions(h: ReceiptActionHelpers): readonly ActionDef[] {
     ctxAction(
       'goods_receipt_list',
       'read',
-      'List goods receipts with filters: status (one value or an array of draft | posted | reversed | cancelled), poId, supplierContactId, a receivedAt date range (fromDate / toDate), hasOverReceipt (the exception cut: only the deliveries that came in over what was ordered) and a free-text search q over the number and the note. Each row carries the order number, the supplier name, the line count, the receipt value in Rappen and the over-delivered quantity. Accepts a savedViewId (G00 saved-view seam). Newest received date first.',
+      'List goods receipts with filters: status (one value or an array of draft | posted | reversed | cancelled), poId, supplierContactId, a receivedAt date range (fromDate / toDate), hasOverReceipt (the exception cut: only the deliveries that came in over what was ordered) and a free-text search q over the number and the note. Each row carries the order number, the supplier name, the supplier delivery-note number, the line count, the receipt value in Rappen (only recognised lines, never held or rejected ones), the over-delivered quantity, billedQty and billingStatus (none | unbilled | partial | billed, from what supplier bills consumed of the recognised lines). q also searches the delivery-note number. Accepts a savedViewId (G00 saved-view seam). Newest received date first.',
       ctxSchema({
         status: STR_OR_LIST,
         poId: STR,
@@ -173,7 +177,7 @@ export function receiptActions(h: ReceiptActionHelpers): readonly ActionDef[] {
     ctxAction(
       'goods_receipt_get_config',
       'read',
-      'Read the workspace over-receipt posture: allowOverReceipt (default true, meaning an over-delivery is accepted and flagged rather than refused) and overReceiptPct (null means no cap; a number is an integer percentage of the ordered quantity above which a receipt is refused instead of flagged).',
+      'Read the workspace over-receipt posture (overReceiptMode accept_flag | refuse | cap, the setting goods_receipts.over_receipt): allowOverReceipt (default true, meaning an over-delivery is accepted and flagged rather than refused) and overReceiptPct (null means no cap; a number is an integer percentage of the ordered quantity above which a receipt is refused instead of flagged).',
       ctxSchema(),
       (ctx) => goodsReceiptGetConfig(ctx),
     ),

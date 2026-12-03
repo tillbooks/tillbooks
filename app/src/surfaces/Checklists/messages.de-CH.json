@@ -91,7 +91,9 @@
     "template": {
       "vat_period": "MWST-Periode",
       "month_close": "Monatsabschluss",
-      "year_close": "Jahresabschluss"
+      "year_close": "Jahresabschluss",
+      "lohn_monat": "Lohn: Monat",
+      "lohn_jahr": "Lohn: Jahr"
     },
     "detail": {
       "period": "{period}, {from} bis {to}:",
@@ -427,7 +429,9 @@
       "period": {
         "vat_period": "Abrechnungsperiode",
         "month_close": "Monat",
-        "year_close": "Geschäftsjahr"
+        "year_close": "Geschäftsjahr",
+        "lohn_monat": "Monat",
+        "lohn_jahr": "Geschäftsjahr"
       },
       "noPeriod": "Noch keine abgeschlossene Periode.",
       "filedSuffix": "(eingereicht)",
@@ -436,7 +440,9 @@
       "consequence": {
         "vat_period": "Legt die Checkliste mit allen Schritten und Fristen an. Eine Checkliste wird abgebrochen, nie gelöscht.",
         "month_close": "Legt den Monatsabschluss mit allen Schritten an. Ein Monat startet sonst automatisch, sobald er vorbei ist.",
-        "year_close": "Legt den Jahresabschluss mit allen Schritten und Fristen an. Der letzte Monat des Jahres wird dann nicht mehr einzeln gestartet."
+        "year_close": "Legt den Jahresabschluss mit allen Schritten und Fristen an. Der letzte Monat des Jahres wird dann nicht mehr einzeln gestartet.",
+        "lohn_monat": "Legt den Lohnmonat mit allen Schritten an.",
+        "lohn_jahr": "Legt das Lohnjahr mit allen Schritten und Fristen an."
       },
       "needsConfig": "Ohne MWST-Einstellungen gibt es keine Abrechnungsperioden.",
       "needsConfigCta": "MWST einrichten",
@@ -515,7 +521,9 @@
     "templateHint": {
       "vat_period": "Von den offenen Büchern bis zur eingereichten, gesperrten und bezahlten Abrechnung.",
       "month_close": "Prüfungen, Fremdwährungen, Abgrenzungen und die weiche Sperre des Monats.",
-      "year_close": "Vom offenen Jahr bis zum versiegelten Geschäftsjahr, mit Vorschau vor jeder Buchung."
+      "year_close": "Vom offenen Jahr bis zum versiegelten Geschäftsjahr, mit Vorschau vor jeder Buchung.",
+      "lohn_monat": "Stammdaten übergeben, Lohnlauf, Lohnjournal, Nettolöhne, Abrechnungen.",
+      "lohn_jahr": "Lohnausweise, Schlussabrechnung der Ausgleichskasse, Konto 2270, Deklarationen."
     },
     "formula": {
       "locks_on_all_months": "Jeder Monat der Periode ausser dem letzten trägt eine Sperre.",

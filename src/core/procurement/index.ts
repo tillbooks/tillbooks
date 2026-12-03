@@ -17,6 +17,7 @@ export {
   requisitionClose,
   requisitionGet,
   requisitionList,
+  countRequisitions,
   requisitionMyPendingApprovals,
 } from './requisition.js';
 export type {
@@ -30,6 +31,22 @@ export type {
   RequisitionListInput,
 } from './requisition.js';
 export { PROCUREMENT_SCHEMA_SQL } from './schema.js';
+// D236 Einkauf (REQ): the approval inbox read, demand and reorder, and the requests for quotation.
+export { pendingApprovalsFor } from './requisition.js';
+export {
+  reorderList,
+  reorderLines,
+  reorderQuantity,
+  reorderDueCount,
+  incomingQty,
+  preferredSupplierFor,
+  poDraftFromCandidates,
+  reorderPolicySet,
+  reorderPolicyList,
+  salesOrderShortages,
+  procurementRunDue,
+} from './reorder.js';
+export { poDocumentTitle, poAlternativeCreate, poAlternativesCompare, poAlternativeChoose, poRfqList } from './rfq.js';
 
 // I02, the goods receipt: the reversible, inspection-aware document over the D02/I01 purchase order
 // whose only stock path is J02's movement ledger.
@@ -44,6 +61,7 @@ export {
   goodsReceiptCancel,
   goodsReceiptGet,
   goodsReceiptList,
+  countGoodsReceipts,
   goodsReceiptLinesForMatch,
   goodsReceiptGetConfig,
   goodsReceiptSetConfig,
@@ -82,8 +100,18 @@ export {
   landedCostAllocateConfirm,
   landedCostReverse,
   landedCostList,
+  countLandedCosts,
   landedCostGet,
 } from './landed_cost.js';
+// D236 Einkauf (slice LC): discard a draft, the receipt-reversal hook, the eVV proof, the voucher sources.
+export {
+  landedCostVoucherCancel,
+  reverseLandedCostsOfReceipt,
+  landedCostSetEvv,
+  landedCostsMissingEvv,
+  landedCostSources,
+} from './landed_cost.js';
+export type { VoucherCancelInput as LandedCostVoucherCancelInput, SetEvvInput as LandedCostSetEvvInput } from './landed_cost.js';
 export type {
   VoucherCreateInput,
   AllocatePreviewInput,
@@ -113,6 +141,19 @@ export {
   matchStatusForBill,
   computeEvaluation,
   DEFAULT_TOLERANCE,
+  // D236 Einkauf: the one engine's seams (match_bill facade, A17 post/void, A18 pay gate, PO detail, U3 pins).
+  createMatchCore,
+  readMatchPolicy,
+  toleranceMinorFor,
+  splitOnce,
+  settleBillMatches,
+  matchPayGate,
+  matchHoldRefusal,
+  matchesForPo,
+  poBillLinks,
+  linkBillToPo,
+  pinMatchToleranceI04,
+  pinMatchCurrencyBase,
 } from './threeWayMatch.js';
 export type {
   MatchStatus,
@@ -129,6 +170,10 @@ export type {
   MatchThreeWayListInput,
   MatchThreeWayExceptionsInput,
   MatchStatusForBillInput,
+  MatchPolicy,
+  PayGate,
+  PayMark,
+  PoBillLinksInput,
 } from './threeWayMatch.js';
 export { THREE_WAY_MATCH_SCHEMA_SQL } from './threeWayMatchSchema.js';
 
@@ -149,6 +194,7 @@ export {
   supplierPerformanceTrend,
   supplierPerformanceExplain,
   supplierPerformanceAlerts,
+  workspacePerformanceConfig,
 } from './supplier-performance.js';
 export type {
   MetricId,
@@ -179,6 +225,8 @@ export {
   procurementPoCycle,
   procurementAnomalies,
   procurementPoHistory,
+  procurementItemPriceTrend,
+  ANOMALY_DEFAULTS,
 } from './analytics.js';
 export type {
   OpenCommitmentsInput,

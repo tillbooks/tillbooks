@@ -1,13 +1,14 @@
 /**
- * B03's four verbs, defined here and spread into `ACTIONS` as one line (the `fxActions` /
+ * B03's verbs, defined here and spread into `ACTIONS` as one line (the `fxActions` /
  * `projectActions` / `billingActions` precedent), so several agents appending to the append-only
  * registry at once collide over a line rather than a block.
  *
- * FOUR READS AND NOT ONE WRITE, the A08 shape one register over: B03 owns no table and posts
- * nothing (pure P5), so every tool carries `readOnlyHint` on MCP, none carries an
- * `idempotency_key`, and there is no conformance write scenario to write. All four opt into
- * `READ_SCENARIOS` instead, and `test/costing/` holds the read-only claim up by census and by
- * static scan rather than by trusting this comment.
+ * EIGHT READS AND TWO WRITES. The read model posts nothing and owns no table (pure P5): every read
+ * carries `readOnlyHint` on MCP and opts into `READ_SCENARIOS`, and `test/costing/` holds the
+ * read-only claim up by census and by static scan rather than by trusting this comment. D239 adds
+ * the two planning writes (`costing_budget_plan_set`, `costing_capacity_set`): absolute setters of
+ * what a person decides about a budget or a capacity, each with an idempotency key and a write
+ * scenario, writing planning rows only (`src/core/costing/plan/`), never a posting.
  *
  * Every call gates on A24 `costing.read` (see `actionCapabilities.ts`): the profitability layer is
  * a separate right from B00's master-data reads because the cost basis is where employee pay data
@@ -30,9 +31,21 @@ import {
   costingPlList,
   costingBudgetVsActual,
   costingDrilldown,
+  costingTimeReport,
+  budgetAlertsReached,
+  budgetCapJudgement,
+  budgetPlanSet,
+  capacitySet,
+  capacityList,
   COSTING_COMPONENTS,
   COSTING_BASES,
+  TIME_REPORT_GROUPS,
+  BUDGET_PERIODS,
+  BUDGET_SPLITS,
+  BUDGET_CAPS,
 } from '../core/costing/index.js';
+import { ok, err } from '../core/result.js';
+import { readProject } from '../core/projects/index.js';
 import type { ActionKind } from './actionKind.js';
 
 export interface CostingActionHelpers {
@@ -72,14 +85,14 @@ export function costingActions(h: CostingActionHelpers): readonly ActionDef[] {
     ctxAction(
       'costing_pl_list',
       'read',
-      `Projekterfolg-Portfolio (P&L list): one revenue/cost/margin summary row per project, margin-sorted (die Marge, descending), the read that answers "welche Projekte oder Mandate tragen?". Closed projects are excluded unless status='closed' asks for them; any single B00 status filters exactly. A project with foreign-currency rows degrades to fxBaseMissing:true instead of blanking the portfolio. savedViewId applies a G00 saved view over the project entity kind: its stored filters merge underneath any filter named explicitly here. Same computation and same honesty flags as costing_project_pl (basisDegraded when a cost-basis entry lacks a cost rate).`,
-      ctxSchema({ status: STR, asOf: STR, basis: STR, includeOpenTime: BOOL, savedViewId: STR }),
+      `Projekterfolg-Portfolio (P&L list): one revenue/cost/margin summary row per project, margin-sorted (die Marge, descending), the read that answers "welche Projekte oder Mandate tragen?". Closed projects are excluded unless status='closed' asks for them; any single B00 status filters exactly. A project with foreign-currency rows degrades to fxBaseMissing:true instead of blanking the portfolio. savedViewId applies a G00 saved view over the project entity kind: its stored filters merge underneath any filter named explicitly here, and the project set is read by B00's own list reader (project_list), so contactId, parentId, query and every facet it knows narrow both lists alike. Each row also carries the list columns: budgetUsedBp (the larger of the money and hours share, the same standing project_budget_actual answers), overBudget, and unbilledMinor (the approved, unbilled hours at B02's own value, in base). Same computation and same honesty flags as costing_project_pl (basisDegraded when a cost-basis entry lacks a cost rate).`,
+      ctxSchema({ status: STR, asOf: STR, basis: STR, includeOpenTime: BOOL, savedViewId: STR, contactId: STR, parentId: STR, query: STR }),
       (ctx, input) => costingPlList(ctx, as(input)),
     ),
     ctxAction(
       'costing_budget_vs_actual',
       'read',
-      `Budgetvergleich (budget vs actual) for one project, in the workspace base currency: the B00 budget (the H-FX base snapshot where one was taken) against B03's cost-to-date (time at snapshot rates plus posted project bills plus the received-not-billed purchase accrual, the same terms B00's own budget seam reports), with remainingMinor, consumedBp (basis points, rounded once), logged hours vs budgetHours, and the overBudget flag. A project without budget fields answers budgeted:false and cost-to-date only, never a fake 0-budget overrun. remainingMinor goes negative on overrun, which an automation rule can read as condition data to fire an existing action (B03 emits no events of its own).`,
+      `Budgetvergleich (budget vs actual) for one project, in the workspace base currency: the SAME standing project_budget_actual answers (one reader for the budget bar and the Projekterfolg). The B00 budget (the H-FX base snapshot where one was taken; hours to the minute, budgetMinutes and decimal budgetHours) against cost-to-date: time valued at projects.budget_basis (bill by default) counting every status unless projects.budget_counts_open is off (includeOpenTime overrides per call), plus posted project bills, the received-not-billed purchase accrual and posted expense claims while projects.budget_includes_costs is on. With remainingMinor, consumedBp and hoursConsumedBp (basis points, rounded once), usedBp, overBudget and overHours, the phases (each phase budget converted with the project's own snapshot) and, when the project splits its budget by activity or person, the splits. asOf cuts every component at that Swiss day; a monthly budget (projects.budget_period month) covers the month of asOf (or today). A project without budget fields answers budgeted:false and cost-to-date only, never a fake 0-budget overrun. project.budget_reached fires from the tick when usedBp crosses the alert share (see costing_budget_alerts).`,
       ctxSchema({ projectId: STR, asOf: STR, includeOpenTime: BOOL }, ['projectId']),
       (ctx, input) => costingBudgetVsActual(ctx, as(input)),
     ),
@@ -101,6 +114,75 @@ export function costingActions(h: CostingActionHelpers): readonly ActionDef[] {
         ['projectId', 'component'],
       ),
       (ctx, input) => costingDrilldown(ctx, as(input)),
+    ),
+    // --- D239 (area 09): the hours report, the budget alerts and cap, and the planning inputs -----------------
+    ctxAction(
+      'costing_time_report',
+      'read',
+      `Stundenauswertung (pj-rep-time): hours for a period grouped by '${TIME_REPORT_GROUPS.join("' | '")}' (default project), each group with minutes, decimal hours, billable minutes, billed minutes (the billable split and the rounding, B02's own value), the billable share in basis points and the worth of the billable hours per currency (amounts[], never francs and euros added). from/to are inclusive Swiss days (time.zone); statuses 'approved' (default: approved, locked, billed) or 'all'. Narrow by projectId, contactId or userId. Grouped by person with withCapacity:true and a from/to, each person also carries weeklyCapacityMinutes (costing_capacity_set, else projects.weekly_capacity_minutes), capacityMinutes over the period's working days and utilisationBp, the billable minutes against it (pj-rep-utilisation). A pure read.`,
+      ctxSchema({ from: STR, to: STR, groupBy: STR, projectId: STR, contactId: STR, userId: STR, statuses: STR, withCapacity: BOOL }),
+      (ctx, input) => costingTimeReport(ctx, as(input)),
+    ),
+    ctxAction(
+      'costing_budget_alerts',
+      'read',
+      `Budgetwarnungen (pj-bud-alert): the budget thresholds each active or paused project has reached at asOf (a Swiss day, default today): its alert share (projects.budget_alert_bp, 8000 = 80 % by default, 0 = off, per project costing_budget_plan_set alertBp) and the whole budget (10000), with usedBp (the larger of the money and the hours share), the period (total or YYYY-MM for a monthly budget), the managerUserId to tell and the occurrenceKey. The automation event project.budget_reached fires from the tick over exactly this list, once per occurrenceKey. A pure read.`,
+      ctxSchema({ asOf: STR, projectId: STR }),
+      (ctx, input) => {
+        const i = as<{ asOf?: string; projectId?: string }>(input);
+        if (i.asOf !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(i.asOf)) return err('invalid_input', { field: 'asOf' });
+        if (i.projectId !== undefined && readProject(ctx, i.projectId) === undefined) return err('project_not_found', { projectId: i.projectId });
+        return ok({ alerts: budgetAlertsReached(ctx, i) });
+      },
+    ),
+    ctxAction(
+      'costing_budget_cap_check',
+      'read',
+      `Budgetgrenze prüfen (pj-bud-cap): would addMinutes more on projectId take it past its budget? verdict 'ok', 'warn' or 'block' under projects.budget_cap ('${BUDGET_CAPS.join("' | '")}', off by default; a project can set its own with costing_budget_plan_set cap). The hours budget decides when one is set; a money-only budget once its cost already exceeds it. Every recorded hour counts. unknown:true (verdict ok) when the standing cannot be read, so a missing exchange rate never blocks recording work. Answers minutes only (budgetMinutes, usedMinutes, afterMinutes, overByMinutes). A pure read; time capture calls the same judge.`,
+      ctxSchema({ projectId: STR, addMinutes: INT }, ['projectId']),
+      (ctx, input) => {
+        const i = as<{ projectId: string; addMinutes?: number }>(input);
+        if (readProject(ctx, i.projectId) === undefined) return err('project_not_found', { projectId: i.projectId });
+        // Minutes only: the check is for whoever records time (`time.read`), and amounts are `costing.read`'s.
+        const { budgetMinor: _budget, usedMinor: _used, ...judgement } = budgetCapJudgement(ctx, i.projectId, i.addMinutes ?? 0);
+        return ok({ judgement });
+      },
+    ),
+    ctxAction(
+      'costing_capacity_list',
+      'read',
+      'Wochenkapazität (pj-plan-capacity): every person with time or a capacity row, with weeklyMinutes and decimal weeklyHours, own:true where the person has their own value, else the workspace default projects.weekly_capacity_minutes (2520, 42 hours). A pure read.',
+      ctxSchema({}),
+      (ctx) => capacityList(ctx),
+    ),
+    ctxAction(
+      'costing_budget_plan_set',
+      'write:reversible:internal',
+      `Budget eines Projekts einstellen (pj-bud-monthly, pj-bud-expenses, pj-bud-split, pj-bud-alert, pj-bud-cap): one project's own budget decisions. period '${BUDGET_PERIODS.join("' | '")}' (month: the budget starts again every month), includesCosts (whether bills, purchases and expense claims count in the money budget), splitBy '${BUDGET_SPLITS.join("' | '")}', alertBp (basis points, 0 off) and cap '${BUDGET_CAPS.join("' | '")}'. A field left out stays; null follows the workspace setting (projects.budget_period, projects.budget_includes_costs, projects.budget_split, projects.budget_alert_bp, projects.budget_cap). splits [{ref, budgetHours or budgetMinutes, budgetMinor}] replaces the whole list of the split dimension (ref is a D00 service item id for activity, a member id for person; budgetMinor in the project's currency). Planning data only, nothing posts. Answers the effective policy and the splits.`,
+      ctxSchema(
+        {
+          projectId: STR,
+          period: { type: ['string', 'null'] },
+          includesCosts: { type: ['boolean', 'null'] },
+          splitBy: { type: ['string', 'null'] },
+          alertBp: { type: ['integer', 'null'] },
+          cap: { type: ['string', 'null'] },
+          splits: {
+            type: 'array',
+            items: { type: 'object', properties: { ref: STR, budgetHours: { type: 'number' }, budgetMinutes: INT, budgetMinor: INT } },
+          },
+          idempotencyKey: STR,
+        },
+        ['projectId'],
+      ),
+      (ctx, input) => budgetPlanSet(ctx, as(input)),
+    ),
+    ctxAction(
+      'costing_capacity_set',
+      'write:reversible:internal',
+      "Wochenkapazität einer Person setzen (pj-plan-capacity): weeklyMinutes (0 to 10080) or decimal weeklyHours for one userId; null returns the person to the workspace default projects.weekly_capacity_minutes. Planning data only, nothing posts; costing_time_report's utilisation reads it.",
+      ctxSchema({ userId: STR, weeklyMinutes: { type: ['integer', 'null'] }, weeklyHours: { type: ['number', 'null'] }, idempotencyKey: STR }, ['userId']),
+      (ctx, input) => capacitySet(ctx, as(input)),
     ),
   ];
 }

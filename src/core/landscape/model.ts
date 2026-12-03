@@ -107,6 +107,11 @@ export interface EnvAuditRecord {
   readonly target: string;
   /** A short machine-readable outcome tag (`created`, `reset`, `deleted`, `switched`, `bootstrap`). */
   readonly outcome: string;
+  /**
+   * D253 (D259): what a masked copy did (the policy, where each value came from, every per-copy override and its
+   * reason). Hashed with the record; absent on every other record, so older records hash as before.
+   */
+  readonly detail?: Readonly<Record<string, unknown>>;
   /** The previous record's hash, or the genesis constant for the first record. */
   readonly prev_hash: string;
   /** `H(prev_hash || canonical(record without prev_hash/hash))`. */

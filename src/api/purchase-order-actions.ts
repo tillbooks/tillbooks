@@ -1,5 +1,5 @@
 /**
- * D02's twelve verbs (eight writes, four reads), defined here and spread into `ACTIONS` as one line
+ * D02's verbs (eight writes, four reads), defined here and spread into `ACTIONS` as one line
  * (the `salesOrderActions` / `stockActions` precedent), so several agents appending to the append-only
  * registry at once collide over a line rather than a block.
  *
@@ -19,6 +19,12 @@ import type { ActionDef, ActionInput, ApiDeps, JsonSchema } from './registry.js'
 import type { WorkspaceContext } from '../core/context.js';
 import type { Result } from '../core/result.js';
 import { poUpsert, poSend, poCloseShort, poCancel, poRevise, poList, poGet, poOpenLines } from '../core/purchase/purchaseOrders.js';
+import type { PoUpsertInput } from '../core/purchase/purchaseOrders.js';
+import { poDraftFromSalesOrder } from '../core/purchase/poW3.js';
+import { poAmendmentStart } from '../core/purchase/poAmendment.js';
+import { filePoPdf, poRender } from '../core/purchase/poPdf.js';
+import { poMail } from '../core/purchase/poMail.js';
+import { poConfirmRecord, poReopen, poDelete, poDuplicate, poSubmit, poApprove, poOverdueScan, poLineSuggest } from '../core/purchase/poExtra.js';
 import { receiptRecord } from '../core/purchase/receipts.js';
 import { matchBill } from '../core/purchase/threeWayMatch.js';
 import { supplierPriceUpsert, supplierPriceList } from '../core/purchase/supplierPrices.js';
@@ -48,15 +54,22 @@ export function purchaseOrderActions(h: PurchaseOrderActionHelpers): readonly Ac
   const { ctxAction, ctxSchema, STR, INT, BOOL } = h;
 
   // A PO line: an item line prices once through the supplier resolver (D02.7) unless an explicit
-  // unitPriceRappen is given, and its tax code resolves once through A05 (both snapshotted). A
-  // free-text line needs unitPriceRappen. qty is a positive integer in the item's own unit.
+  // unitPriceRappen / unitPriceMicro is given, and its tax code goes through the D236 chokepoint (both
+  // snapshotted). A free-text line needs a price. qty is a positive quantity (up to three decimals, D236).
+  const NUM = { type: 'number' } as const;
   const PO_LINES = {
     type: 'array',
     items: {
       type: 'object',
-      properties: { itemId: STR, description: STR, qty: INT, unitPriceRappen: INT, taxCode: STR, projectId: STR },
+      properties: { itemId: STR, description: STR, qty: NUM, qtyMilli: INT, unitPriceRappen: INT, unitPriceMicro: INT, priceUnit: INT, taxCode: STR, projectId: STR, supplierSku: STR, expectedOn: STR, blanketLineId: STR, purchaseUnit: STR, purchaseFactor: INT },
     },
   } as const;
+  // D236: the order header members (an edit: absent keeps, null clears).
+  const PO_HEADER = {
+    orderDate: STR, expectedOn: STR, supplierReference: STR, confirmedOn: STR, confirmedDeliveryOn: STR, confirmBy: STR,
+    deliverToKind: STR, deliverToContactId: STR, deliverToText: STR, locationId: STR, paymentTermsDays: INT,
+    incoterm: STR, incotermPlace: STR, shipVia: STR, headerText: STR, footerText: STR, ownerId: STR, projectId: STR, language: STR,
+  };
 
   // A receipt line: which po_line arrived, and how much (a whole positive integer, never over the open qty).
   const RECEIPT_LINES = {
@@ -68,22 +81,22 @@ export function purchaseOrderActions(h: PurchaseOrderActionHelpers): readonly Ac
     ctxAction(
       'po_upsert',
       'write:correctable:internal',
-      'Lege eine Bestellung an oder bearbeite sie: a purchase order (its OWN D02 document, reusing Pattern P7 on purchase_order.status, NOT an A10 document kind) on a C00 supplier contact with D00 item lines. Each item line is priced once via resolveSupplierPrice (latest supplier valid_from, else the item cost price) unless an explicit unitPriceRappen is given, and its expected tax code resolved once through A05 (H-VAT-TRACE), then snapshotted on the po_line. POSTS NOTHING and touches no stock: the financial effect stays on the A17 vendor bill (P3). A EUR order snapshots the CHF/txn fx_rate (H-FX). Passing poId edits an existing DRAFT (a sent PO is refused with invalid_transition; changes go through po_revise). A line may carry projectId, a B00 project tag for the B03 Projekterfolg (reporting only: it prices nothing; B03 reads it for accrued/committed purchase cost). A supplier that is not a C00 contact, or a line with an unknown itemId or projectId, is refused (invalid_reference); qty <= 0 is invalid_qty.',
-      ctxSchema({ poId: STR, supplierContactId: STR, currency: STR, lines: PO_LINES, note: STR, actor: STR, idempotencyKey: STR }, []),
+      'Lege eine Bestellung an oder bearbeite sie: a purchase order (its OWN D02 document, reusing Pattern P7 on purchase_order.status, NOT an A10 document kind) on a C00 supplier contact with D00 item lines. Each item line is priced once via resolveSupplierPrice (latest supplier valid_from, else the item cost price) unless an explicit unitPriceRappen is given, and its expected tax code resolved once through A05 (H-VAT-TRACE), then snapshotted on the po_line. POSTS NOTHING and touches no stock: the financial effect stays on the A17 vendor bill (P3). A EUR order snapshots the CHF/txn fx_rate (H-FX). Passing poId edits an existing DRAFT (a sent PO is refused with invalid_transition; changes go through po_revise). A line may carry projectId, a B00 project tag for the B03 Projekterfolg (reporting only: it prices nothing; B03 reads it for accrued/committed purchase cost). A supplier that is not a C00 contact, or a line with an unknown itemId or projectId, is refused (invalid_reference); qty <= 0 is invalid_qty. D236: every line\'s VAT code goes through ONE chokepoint: an output or zero-rated (sales) code is tax_code_wrong_direction; in a VAT-registered book a line that ends without a code is tax_code_required (state none for keine MWST); an item line fills the purchase twin of the item code (items.purchase_line.fill), goods from a supplier without a Swiss MWST number take none and services BEZUG (purchasing.reverse_charge_default). A unit price may be given in micro units (unitPriceMicro, 1 Rappen = 10000) and per priceUnit pieces; the line amount is rounded once and its CHF base converted on the line totals. qty may carry three decimals (qtyMilli in thousandths); a fractional qty on a stock-tracked item is invalid_qty (fractional_stock_line). A new order without currency takes the supplier\'s currency (purchasing.price_currency); a supplier price in another currency converts at the order rate or is currency_mismatch. On an EDIT, lines absent keeps the stored lines, note:null clears the note, and the header members (orderDate, expectedOn, supplierReference, confirmedOn, confirmedDeliveryOn, confirmBy, deliverToKind own|location|customer, deliverToContactId, deliverToText, locationId, paymentTermsDays, incoterm (Incoterms 2020) and incotermPlace, shipVia, headerText, footerText, ownerId, projectId (fills lines without one), language de-CH|fr-CH|it-CH|en) follow absent keeps, null clears. A sent order is refused invalid_transition: it changes only through an amendment. D236 W3: kind blanket (purchasing.blankets, else setting_off; fixed at create) makes a Rahmenbestellung with a term validFrom/validTo: it is sent, then only called off, never received or billed. blanketId on a new order makes a call-off: same supplier (supplier_mismatch), a sent blanket (blanket_not_open), an order date inside the term (blanket_out_of_term), the blanket currency; each item line draws on the agreement line of its item (or blanketLineId) and takes the agreed price before the supplier price (priceSource blanket); a call-off above the remaining quantity answers warnings blanket_overrun, never a refusal. A line may carry purchaseUnit and purchaseFactor (purchasing.purchase_units, else setting_off): the quantity and price are per purchase unit, the receipt books qty x factor stock units; a supplier price row in a purchase unit fills them.',
+      ctxSchema({ poId: STR, supplierContactId: STR, currency: STR, lines: PO_LINES, note: STR, ...PO_HEADER, kind: STR, validFrom: STR, validTo: STR, blanketId: STR, actor: STR, idempotencyKey: STR }, []),
       (ctx, input) => poUpsert(ctx, as(input)),
     ),
     ctxAction(
       'po_send',
       'write:correctable:outbound',
-      'Sende die Bestellung an den Lieferanten (draft -> sent, P8 draft-gated): renders the outbound PO PDF ARTIFACT and STOPS. It returns { artifactRef, transmitted:false } and NEVER emails the supplier on its own: transmission needs the approval dial (Pattern P8/OP4). A zero-line PO cannot leave draft (no_lines); a non-draft PO is refused (invalid_transition).',
+      'Sende die Bestellung an den Lieferanten (draft -> sent, P8 draft-gated): renders the order as a PDF in the supplier\'s language and FILES it once in E00 linked to the order (fileId), then STOPS. It returns { artifactRef, fileId, transmitted:false } and NEVER emails the supplier on its own: transmission needs the approval dial (Pattern P8/OP4). A zero-line PO cannot leave draft (no_lines); a non-draft PO is refused (invalid_transition); an order at or above purchasing.approval_threshold_rappen that is not approved is approval_required.',
       ctxSchema({ poId: STR, actor: STR, idempotencyKey: STR }, ['poId']),
-      (ctx, input) => poSend(ctx, as(input)),
+      (ctx, input) => poSend(ctx, as(input), filePoPdf),
     ),
     ctxAction(
       'po_list',
       'read',
-      'Liste die Bestellungen (P5): filter by status or supplier. Each row carries the number, status, currency, totals and expected date. savedViewId support rides G00`s saved-view seam on the po customization surface.',
-      ctxSchema({ status: STR, supplierContactId: STR, savedViewId: STR }, []),
+      'Liste die Bestellungen (P5): filter by status or supplier, D236 also by order date (from, to, inclusive YYYY-MM-DD), a text search q (number, supplier, supplier reference), overdue:true (sent, expected date passed), unconfirmed:true (sent, no confirmation, its confirm-by date reached or none), kind (order | blanket), blanketId (the call-offs of one blanket) and billingStatus (nothing_to_bill | to_bill | billed). Each row carries the number, status, currency, net, expected VAT and gross, order and expected date, billingStatus, overdue, unconfirmed and toSend. savedViewId support rides G00`s saved-view seam on the po customization surface.',
+      ctxSchema({ status: STR, supplierContactId: STR, savedViewId: STR, from: STR, to: STR, q: STR, overdue: BOOL, unconfirmed: BOOL, billingStatus: STR, kind: STR, blanketId: STR }, []),
       (ctx, input) => poList(ctx, as(input)),
     ),
     ctxAction(
@@ -124,22 +137,22 @@ export function purchaseOrderActions(h: PurchaseOrderActionHelpers): readonly Ac
     ctxAction(
       'po_cancel',
       'write:correctable:internal',
-      'Storniere eine Bestellung (draft|sent -> cancelled): ONLY while nothing has been received. A cancelled PO keeps its rows (H-AUDIT, documents are trail, not trash). Cancelling a PO with any receipt is refused with has_receipts (use po_close_short instead); a non-draft/sent PO is refused (invalid_transition).',
-      ctxSchema({ poId: STR, actor: STR, idempotencyKey: STR }, ['poId']),
-      (ctx, input) => poCancel(ctx, as(input)),
+      'Storniere eine Bestellung (draft|sent -> cancelled): ONLY while nothing has been received. A cancelled PO keeps its rows (H-AUDIT, documents are trail, not trash) and the reason (D236). A sent order answers stornoToSupplier:true and transmitted:false: the Storno reaches the supplier only through the dial; its Storno PDF is filed once in E00 beside the sent PDF (stornoFileId, D236 ek-po-cancel). Cancelling a PO with any receipt is refused with has_receipts (use po_close_short instead); a non-draft/sent PO is refused (invalid_transition).',
+      ctxSchema({ poId: STR, reason: STR, actor: STR, idempotencyKey: STR }, ['poId']),
+      (ctx, input) => poCancel(ctx, as(input), filePoPdf),
     ),
     ctxAction(
       'po_revise',
       'write:correctable:internal',
-      'Revidiere eine gesendete Bestellung (sent -> draft, die Revise-Kante): snapshots the current header + lines into po_revision (append-only, H-AUDIT), increments revision, and re-opens the PO as a draft for editing via po_upsert. received_qty and billed_qty survive untouched (they belong to receipts/matches). The re-send rides the P8-gated po_send, so a revision can never leak to the supplier without the dial. Only a SENT PO is revisable (draft/received/closed/cancelled -> invalid_transition). Idempotent: a replay yields one snapshot + one increment.',
+      'Revidiere eine gesendete Bestellung als Änderung (D236 ek-amd-revise, the I01 facade): a sent or received order is NEVER sent back to draft; this opens the ONE open I01 amendment of the order (or returns the one already open, reused:true), so every change of a sent order is a versioned amendment (po_amendment_update_lines, _preview, _apply). Answers { poId, amendmentId, reused }. A draft, closed or cancelled order is invalid_transition; an order with nothing open is nothing_open. Idempotent.',
       ctxSchema({ poId: STR, reason: STR, actor: STR, idempotencyKey: STR }, ['poId']),
-      (ctx, input) => poRevise(ctx, as(input)),
+      (ctx, input) => poRevise(ctx, as(input), poAmendmentStart),
     ),
     ctxAction(
       'supplier_price_upsert',
       'write:correctable:internal',
-      'Erfasse einen Lieferantenpreis (append-only Historie nach valid_from): persists a supplier_item_price row (supplierContactId -> C00, itemId -> D00, supplierSku?, priceRappen, currency, validFrom, leadTimeDays?), mirroring D00`s price-list discipline. po_upsert pre-fills each line`s price (and derives expected_on from the longest lead time) from resolveSupplierPrice. A supplier that is not a C00 contact or an unknown itemId is refused (invalid_reference); priceRappen < 0 is refused.',
-      ctxSchema({ supplierContactId: STR, itemId: STR, supplierSku: STR, priceRappen: INT, currency: STR, validFrom: STR, leadTimeDays: INT, actor: STR, idempotencyKey: STR }, ['supplierContactId', 'itemId', 'priceRappen', 'validFrom']),
+      'Erfasse einen Lieferantenpreis (append-only Historie nach valid_from): persists a supplier_item_price row (supplierContactId -> C00, itemId -> D00, supplierSku?, priceRappen, currency, validFrom, leadTimeDays?), mirroring D00`s price-list discipline. po_upsert pre-fills each line`s price (and derives expected_on from the longest lead time) from resolveSupplierPrice. A supplier that is not a C00 contact or an unknown itemId is refused (invalid_reference); priceRappen < 0 is refused. D236 ek-line-unit: purchaseUnit (a label such as Karton) and purchaseFactor (stock units per purchase unit) price the row per purchase unit (purchasing.purchase_units, else setting_off).',
+      ctxSchema({ supplierContactId: STR, itemId: STR, supplierSku: STR, priceRappen: INT, currency: STR, validFrom: STR, leadTimeDays: INT, purchaseUnit: STR, purchaseFactor: INT, actor: STR, idempotencyKey: STR }, ['supplierContactId', 'itemId', 'priceRappen', 'validFrom']),
       (ctx, input) => supplierPriceUpsert(ctx, as(input)),
     ),
     ctxAction(
@@ -148,6 +161,86 @@ export function purchaseOrderActions(h: PurchaseOrderActionHelpers): readonly Ac
       'Liste die Lieferantenpreise (P5): the append-only price history for a supplier/item filter. When BOTH a supplier and an item are named, the ONE effective resolved price at `at` (including the item-cost fallback with source:item_cost) rides the read, so an agent can price a reorder in one call.',
       ctxSchema({ supplierContactId: STR, itemId: STR, at: STR }, []),
       (ctx, input) => supplierPriceList(ctx, as(input)),
+    ),
+    // --- D236 Einkauf, slice PO: the new purchase-order verbs ---
+    ctxAction(
+      'po_render',
+      'read',
+      'Zeichne die Bestellung als PDF (D236 ek-send-pdf): the order in the supplier\'s language (its language, else the supplier\'s, else de-CH) as base64, a READ that files nothing. po_send files the PDF of a sent order once.',
+      ctxSchema({ poId: STR }, ['poId']),
+      (ctx, input) => poRender(ctx, as(input)),
+    ),
+    ctxAction(
+      'po_confirm_record',
+      'write:reversible:internal',
+      'Erfasse die Auftragsbestätigung des Lieferanten (D236 ek-po-supplier-ref): supplierReference (his number), confirmedOn (default today) and confirmedDeliveryOn, also after the order was sent. A fact about his answer, never a status and never a change of the commitment. A cancelled order is invalid_transition. Idempotent.',
+      ctxSchema({ poId: STR, supplierReference: STR, confirmedOn: STR, confirmedDeliveryOn: STR, actor: STR, idempotencyKey: STR }, ['poId']),
+      (ctx, input) => poConfirmRecord(ctx, as(input)),
+    ),
+    ctxAction(
+      'po_reopen',
+      'write:correctable:internal',
+      'Setze eine abgeschlossene Bestellung wieder auf gesendet (D236 ek-po-reopen, closed -> sent) when a late delivery arrives. Needs the setting purchasing.allow_reopen (off: setting_off) and a reason (reason_required), kept in the revision trail. Only a closed order with open quantity (nothing_open otherwise).',
+      ctxSchema({ poId: STR, reason: STR, actor: STR, idempotencyKey: STR }, ['poId', 'reason']),
+      (ctx, input) => poReopen(ctx, as(input)),
+    ),
+    ctxAction(
+      'po_delete',
+      'write:final:erase',
+      'Lösche einen versehentlichen Bestellentwurf (D236 ek-list-delete): only a DRAFT that nothing refers to (no receipt, match, version, revision or file: po_linked), and only with the setting purchasing.allow_delete_draft (off: setting_off). Everything else is cancelled, never deleted.',
+      ctxSchema({ poId: STR, actor: STR, idempotencyKey: STR }, ['poId']),
+      (ctx, input) => poDelete(ctx, as(input)),
+    ),
+    ctxAction(
+      'po_duplicate',
+      'write:correctable:internal',
+      'Kopiere eine Bestellung als neuen Entwurf (D236 ek-list-duplicate), for the same supplier or another (supplierContactId). Item lines re-resolve their price today; free-text lines keep their typed price; for another supplier the VAT codes are filled again. Answers the new order (draftedPoId) and duplicatedFromPoId.',
+      ctxSchema({ poId: STR, supplierContactId: STR, actor: STR, idempotencyKey: STR }, ['poId']),
+      (ctx, input) => poDuplicate(ctx, as(input)),
+    ),
+    ctxAction(
+      'po_submit',
+      'write:correctable:internal',
+      'Reiche eine Bestellung zur Freigabe ein (D236 ek-po-approval): a draft whose net CHF total reaches purchasing.approval_threshold_rappen waits (approvalStatus pending) until po_approve. An order below the threshold is approval_not_required.',
+      ctxSchema({ poId: STR, actor: STR, idempotencyKey: STR }, ['poId']),
+      (ctx, input) => poSubmit(ctx, as(input)),
+    ),
+    ctxAction(
+      'po_approve',
+      'write:correctable:internal',
+      'Gib eine eingereichte Bestellung frei oder lehne sie ab (D236 ek-po-approval): decision approve (default) or reject. Needs the post right (the money right) in the engine. Only a pending draft (invalid_transition otherwise).',
+      ctxSchema({ poId: STR, decision: STR, reason: STR, actor: STR, idempotencyKey: STR }, ['poId']),
+      (ctx, input) => poApprove(ctx, as(input)),
+    ),
+    ctxAction(
+      'po_overdue_scan',
+      'write:reversible:internal',
+      'Finde überfällige Lieferungen (D236 ek-send-reminder): every sent order whose expected date has passed. With purchasing.overdue_event on, ONE order per call is reported once per expected date as po.overdue (overduePoId; remaining says how many wait, call again); off, it is a read. Idempotent.',
+      ctxSchema({ actor: STR, idempotencyKey: STR }, []),
+      (ctx, input) => poOverdueScan(ctx, as(input)),
+    ),
+    ctxAction(
+      'po_line_suggest',
+      'read',
+      'Zeige, was eine Bestellposition übernehmen würde, bevor sie gespeichert ist (D236 ek-line-price-show, ek-line-vat): the supplier price (unitPriceMicro, its currency and source supplier | item_cost), lead time, supplier SKU and the VAT code the chokepoint would fill, for a supplier and an item (or none, a free-text line).',
+      ctxSchema({ supplierContactId: STR, itemId: STR, currency: STR, qty: { type: 'number' }, at: STR }, ['supplierContactId']),
+      (ctx, input) => poLineSuggest(ctx, as(input)),
+    ),
+    // --- D236 Einkauf (slice D): the order mailed to the supplier ---
+    ctxAction(
+      'po_mail',
+      'write:final:outbound',
+      'Maile die Bestellung an den Lieferanten (D236 ek-send-mail, US-D02.54), through the same send as an Auftragsbestätigung: what leaves is the FILED paper of the order\'s current state: the order (po_send filed it), an amendment after po_amendment_apply (revision > 1, filed here once) or, for a cancelled order that was sent, its Storno (document order | amendment | storno). A draft, or a cancelled order that never left, is invalid_transition. P8-gated (pass confirmed=true or enable the workspace dial: needs_confirmation), to email or else the supplier\'s address (none: needs_supplier_email), over the wired relay (none: needs_email_config or needs_email_transport; a refusing relay: email_send_failed; a throw leaves send_outcome_unknown for that key). Every outcome is a G05 dispatch row. On success transmitted true, sentTo, fileId, and the order keeps mailedAt and mailedTo. Idempotent per order and key: a replay transmits nothing. POSTS NOTHING.',
+      ctxSchema({ poId: STR, email: STR, confirmed: BOOL, actor: STR, idempotencyKey: STR }, ['poId']),
+      (ctx, input) => poMail(ctx, as(input)),
+    ),
+    // --- D236 Einkauf (W3PO): drop shipment ---
+    ctxAction(
+      'po_draft_from_sales_order',
+      'write:correctable:internal',
+      'Entwirf eine Streckenbestellung aus einem Auftrag (D236 ek-drop-order, purchasing.dropship, else setting_off): ONE draft purchase order to supplierContactId for the open quantity of the confirmed sales order\'s item lines (or soLineIds), delivered straight to the customer (deliverToKind customer, the order\'s contact), each line linked to its sales line. Prices and VAT codes resolve as on po_upsert. A receipt on this order moves NO stock: it marks the sales line delivered (its Leistungsdatum is the delivery day) so D03 can invoice it; its reversal takes the delivery back. Lines already on another drop-ship order are left out; nothing left is nothing_open. A draft or cancelled sales order is invalid_transition. Posts nothing. Idempotent.',
+      ctxSchema({ salesOrderId: STR, supplierContactId: STR, soLineIds: { type: 'array', items: STR }, dropship: BOOL, actor: STR, idempotencyKey: STR }, ['salesOrderId', 'supplierContactId']),
+      (ctx, input) => poDraftFromSalesOrder(ctx, as(input), (c, i) => poUpsert(c, i as PoUpsertInput)),
     ),
   ];
 }

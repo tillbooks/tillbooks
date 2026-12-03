@@ -11,9 +11,10 @@
  *  (2) RESIDUAL IS ALWAYS ZERO. The largest-remainder distribution hands the Rappen that flooring
  *      dropped to the largest fractional remainders, so `Σ allocatedMinor === totalCostMinor` exactly,
  *      for every method and every input. A non-zero residual is a bug, not a rounding fact.
- *  (3) A METHOD THAT CANNOT BE COMPUTED FALLS BACK OR REFUSES, never guesses. by_weight / by_volume
- *      with a missing or zero attribute on any target warns and falls back to by_value; manual shares
- *      that do not sum to 1 are refused. There is no silent "value it at zero and move on".
+ *  (3) A METHOD THAT CANNOT BE COMPUTED REFUSES, never guesses. by_weight / by_volume with a missing
+ *      or zero measure on any target is refused with `missing_measure` (D236 ek-lc-weight: it used to
+ *      fall back to by_value silently, so a voucher said "by weight" and booked by value); manual
+ *      shares that do not sum to 1 are refused. There is no silent "value it at zero and move on".
  *
  * Signs: a positive total is an allocation (adds cost); this allocator only distributes magnitudes.
  * The reverse path negates the confirmed amounts directly and never re-runs the allocator, so a
@@ -27,7 +28,11 @@ export function isAllocationMethod(x: unknown): x is AllocationMethod {
   return typeof x === 'string' && METHOD_SET.has(x);
 }
 
-export const COMPONENT_TYPES = ['freight', 'duty', 'insurance', 'handling', 'brokerage', 'other'] as const;
+// D236 ek-lc-import-vat: `import_vat` is the Einfuhrsteuer the BAZG assessed. It may join the landed
+// cost ONLY where it is not deductible (Saldo- or Pauschalsteuersatz, a book not registered for MWST, the
+// non-deductible part under a Vorsteuerkürzung); the engine guard (`landed_cost.ts`) refuses the
+// deductible share, which is Vorsteuer on the Veranlagungsverfügung (A05 `import`), never stock value.
+export const COMPONENT_TYPES = ['freight', 'duty', 'insurance', 'handling', 'brokerage', 'import_vat', 'other'] as const;
 export type ComponentType = (typeof COMPONENT_TYPES)[number];
 const COMPONENT_SET: ReadonlySet<string> = new Set(COMPONENT_TYPES);
 export function isComponentType(x: unknown): x is ComponentType {
@@ -43,9 +48,9 @@ export interface AllocatorTarget {
   baseValueMinor: number;
   /** whole units received on this line. The by_qty weight, and the denominator of unit impact. */
   baseQty: number;
-  /** Relative integer weight for by_weight (grams, say). Missing / 0 triggers the fallback. */
+  /** Relative integer weight for by_weight (grams, say). Missing / 0 refuses `missing_measure`. */
   weightMilli?: number | null;
-  /** Relative integer weight for by_volume (cm3, say). Missing / 0 triggers the fallback. */
+  /** Relative integer weight for by_volume (cm3, say). Missing / 0 refuses `missing_measure`. */
   volumeMilli?: number | null;
 }
 
@@ -71,7 +76,7 @@ export interface AllocationInput {
 
 export interface AllocationPreview {
   method: AllocationMethod;
-  /** The method the amounts were ACTUALLY computed under (a fallback swaps this to `by_value`). */
+  /** The method the amounts were ACTUALLY computed under (equal to `method`; kept for the wire shape). */
   effectiveMethod: AllocationMethod;
   totalCostMinor: number;
   lines: AllocationPreviewLine[];
@@ -121,7 +126,12 @@ function allocateExactly(total: number, weights: readonly number[]): number[] {
   return out;
 }
 
-/** The weights this method distributes by, plus any warning and whether it fell back. */
+/** A by_weight / by_volume measure is usable only as a positive integer (D236 ek-lc-weight). */
+export function hasMeasure(x: number | null | undefined): boolean {
+  return typeof x === 'number' && Number.isInteger(x) && x > 0;
+}
+
+/** The weights this method distributes by, plus any warning, or the refusal when it cannot be computed. */
 function weightsFor(
   method: AllocationMethod,
   targets: readonly AllocatorTarget[],
@@ -136,19 +146,11 @@ function weightsFor(
     case 'equal':
       return { weights: targets.map(() => 1), effectiveMethod: 'equal', warnings };
     case 'by_weight': {
-      const missing = targets.some((t) => t.weightMilli === undefined || t.weightMilli === null || t.weightMilli <= 0);
-      if (missing) {
-        warnings.push('missing_weight');
-        return { weights: targets.map((t) => t.baseValueMinor), effectiveMethod: 'by_value', warnings };
-      }
+      if (targets.some((t) => !hasMeasure(t.weightMilli))) return { weights: [], effectiveMethod: 'by_weight', warnings, error: 'missing_measure' };
       return { weights: targets.map((t) => t.weightMilli as number), effectiveMethod: 'by_weight', warnings };
     }
     case 'by_volume': {
-      const missing = targets.some((t) => t.volumeMilli === undefined || t.volumeMilli === null || t.volumeMilli <= 0);
-      if (missing) {
-        warnings.push('missing_volume');
-        return { weights: targets.map((t) => t.baseValueMinor), effectiveMethod: 'by_value', warnings };
-      }
+      if (targets.some((t) => !hasMeasure(t.volumeMilli))) return { weights: [], effectiveMethod: 'by_volume', warnings, error: 'missing_measure' };
       return { weights: targets.map((t) => t.volumeMilli as number), effectiveMethod: 'by_volume', warnings };
     }
     case 'manual': {

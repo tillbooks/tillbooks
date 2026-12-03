@@ -130,3 +130,235 @@
   align-items: flex-start;
 }
 
+
+/* D235 layout A ("Liste mit Zeile"): the Zu-tun line of counts above the list, each a filter toggle. */
+.so-todo {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-1);
+}
+
+.so-todo-item[aria-pressed='true'] {
+  background: var(--t-bg-soft);
+}
+
+/* The open order below its row: the act bar, the facts, the positions, the totals. Full width, no band. */
+.so-order {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+  min-width: 0;
+}
+
+.so-order-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+.so-spacer {
+  flex: 1 1 auto;
+}
+
+.so-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(12rem, max-content));
+  gap: var(--t-space-1) var(--t-space-3);
+  margin: 0;
+}
+
+.so-facts > div {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-0-5);
+  min-width: 0;
+}
+
+.so-facts-wide {
+  grid-column: 1 / -1;
+}
+
+.so-facts dt,
+.so-totals dt {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+
+.so-facts dd,
+.so-totals dd {
+  margin: 0;
+}
+
+.so-totals {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--t-space-0-5);
+  margin: 0;
+}
+
+.so-totals > div {
+  display: flex;
+  gap: var(--t-space-2);
+}
+
+.so-totals-sum {
+  font-weight: 600;
+}
+
+.so-embedded {
+  min-width: 0;
+}
+
+/* US-D03.15: the delivery dialog, one quantity per open line under its own header. */
+.so-deliver-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+}
+
+.so-deliver-lines {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content max-content;
+  gap: var(--t-space-1) var(--t-space-2);
+  align-items: center;
+}
+
+.so-deliver-line {
+  display: contents;
+}
+
+.so-deliver-head {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+
+.so-deliver-head.t-num {
+  text-align: right;
+}
+
+.so-deliver-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* US-D03.17: the own fields (G00) of the order and the Lieferschein, beside each other as wide as they need. */
+.so-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(14rem, max-content));
+  gap: var(--t-space-1) var(--t-space-3);
+}
+
+.so-field-slot {
+  min-width: 0;
+}
+
+.so-field-error {
+  margin: var(--t-space-0-5) 0 0;
+  color: var(--t-danger);
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+
+/* D235 W1: the editor's header rows and the Mehr disclosure (currency, terms, notes, texts), and a typed address
+   kept on its own lines. */
+.so-editor-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-2);
+}
+
+.so-editor-more {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+}
+
+.so-editor-more > summary {
+  cursor: pointer;
+  font-size: var(--t-font-body);
+  line-height: var(--t-lh-body);
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+}
+
+.so-pre {
+  white-space: pre-line;
+}
+
+/* D235 W1 (US-D03.23): the order's timeline, one event per row. */
+.so-history {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-0-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.so-history > li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-1);
+  font-size: var(--t-font-body);
+  line-height: var(--t-lh-body);
+}
+
+/* D235 W2 (US-D03.32): the date filters beside the search, and the column chips in the page gear. */
+.so-dates {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-0-5);
+}
+
+.so-colchips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-0-5);
+}
+
+.so-colchip[aria-pressed='true'] {
+  background: var(--t-accent-soft);
+}
+
+/* D235 W4 (US-D03.33, list-bulk): the bulk bar over a selection and the outcome per order. */
+.so-bulk {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-2);
+  margin-block: var(--t-space-2);
+}
+
+.so-bulk-outcome {
+  list-style: none;
+  margin: 0 0 var(--t-space-2);
+  padding: 0;
+  display: grid;
+  gap: var(--t-space-1);
+}
+
+.so-bulk-outcome li {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-2);
+}
+
+/* D235 W4 (US-D03.29): the parcel fields of the deliver dialog, two to a row where the width allows. */
+.so-deliver-parcel {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: var(--t-space-2);
+}
+
+/* D235 critic r3 MINOR 4: a draft at another amount than the proposal, an icon with its words on hover or focus. */
+.so-accrual-stale {
+  display: inline-flex;
+  vertical-align: middle;
+  margin-inline-end: 4px;
+  color: var(--t-warn);
+}

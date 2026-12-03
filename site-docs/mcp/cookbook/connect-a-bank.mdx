@@ -1,0 +1,129 @@
+---
+title: "Connect a bank"
+description: "Register the bank account, import a camt.053 statement, and find out what the EBICS channel would take."
+---
+
+The agent registers the company's bank account against its ledger account, imports a camt.053 statement, and
+reads the lines it brought. Both writes are proposals a person approves.
+
+**Before you start:** a workspace with the Swiss chart of accounts, which every new workspace gets.
+
+{/* GENERATED:calls START (generated from the server; do not edit) */}
+`till mcp` lists the essentials tools by default. A step marked "through `call_tool`" is not in that list: the agent sends it as `call_tool { name, args }`, exactly as shown. A person's step is the call the Studio sends when the person clicks.
+
+### 1. `list_accounts` (agent)
+
+Find the ledger account the bank account books to, here 1020 Bankkonto. Runs at once.
+
+```json
+{
+  "workspaceId": "<workspaceId>"
+}
+```
+
+### 2. `create_bank_account` (agent, through `call_tool`)
+
+Register the account against 1020. Drafts a Vorschlag in the `pay` family: it does nothing until it is approved.
+
+```json
+{
+  "name": "create_bank_account",
+  "args": {
+    "workspaceId": "<workspaceId>",
+    "name": "Geschäftskonto",
+    "iban": "CH9300762011623852957",
+    "ledgerAccountId": "<id of account 1020 from list_accounts>",
+    "idempotencyKey": "bank-account-main"
+  }
+}
+```
+
+### 3. `approve_drafted_action` (person)
+
+The person clicks Freigeben in the Studio (Agent > Vorschläge), which sends this call. Runs at once.
+
+```json
+{
+  "workspaceId": "<workspaceId>",
+  "actionId": "<actionId from create_bank_account>"
+}
+```
+
+### 4. `list_bank_accounts` (agent, through `call_tool`)
+
+Read the new account id. Runs at once.
+
+```json
+{
+  "name": "list_bank_accounts",
+  "args": {
+    "workspaceId": "<workspaceId>"
+  }
+}
+```
+
+### 5. `import_camt` (agent, through `call_tool`)
+
+Import the statement. Its lines reach the bank inbox once a person approves. Drafts a Vorschlag in the `pay` family: it does nothing until it is approved.
+
+```json
+{
+  "name": "import_camt",
+  "args": {
+    "workspaceId": "<workspaceId>",
+    "bankAccountId": "<id from list_bank_accounts>",
+    "xml": "<the camt.053 statement, as XML text>",
+    "idempotencyKey": "camt-2026-07-01"
+  }
+}
+```
+
+### 6. `approve_drafted_action` (person)
+
+The person approves the import. Runs at once.
+
+```json
+{
+  "workspaceId": "<workspaceId>",
+  "actionId": "<actionId from import_camt>"
+}
+```
+
+### 7. `list_bank_inbox` (agent)
+
+The statement line is in the bank inbox, waiting to be booked. Runs at once.
+
+```json
+{
+  "workspaceId": "<workspaceId>",
+  "status": "open"
+}
+```
+
+### 8. `explain_permission` (agent)
+
+Before it tries the EBICS channel, the agent asks what would happen: the call would only draft a Vorschlag in the pay family. Runs at once.
+
+```json
+{
+  "workspaceId": "<workspaceId>",
+  "verb": "bank_channel_connect",
+  "input": {
+    "confirm": true
+  }
+}
+```
+{/* GENERATED:calls END */}
+
+## What only a person does here
+
+- Approve the two Vorschläge. They are in the `pay` family, which is set to `ask` until a person changes it.
+- Connect EBICS. The channel needs the bank's EBICS contract (host, partner and user ids) and an INI letter
+  signed on paper and posted to the bank. `bank_channel_directory` tells the agent what each Swiss bank needs;
+  the connection itself is a Vorschlag like the account was.
+
+## What changes this recipe
+
+- `set_agent_dial` with `pay` at `auto` lets the account and the import run at once. See
+  [Permissions](/mcp/permissions#the-dial).
+- `import_bank_statement` imports a CSV export instead of camt.053, with `bank_csv_preview` first.

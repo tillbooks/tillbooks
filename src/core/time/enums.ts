@@ -41,6 +41,8 @@ export const TIME_TRANSITIONS: readonly { readonly from: TimeStatus; readonly to
   // B02 (reserved touch): approved time becomes an A11 invoice line, and a cancelled draft releases it.
   { from: 'approved', to: 'billed' },
   { from: 'billed', to: 'approved' },
+  // D239 pj-appr-lock-bill (n8): a released hour that was locked when it was billed is locked again.
+  { from: 'billed', to: 'locked' },
 ];
 
 export function isLegalTimeTransition(from: TimeStatus, to: TimeStatus): boolean {
@@ -56,7 +58,13 @@ export const EDITABLE_TIME_STATUSES: readonly TimeStatus[] = ['open', 'submitted
  * 04.08.2026: the engine has no employee-role register to resolve a role card against (A24 roles are
  * access roles, not billing roles); a billing-role scope arrives with an HR master (E02).
  */
-export const RATE_CARD_SCOPES = ['client', 'project', 'employee', 'default'] as const;
+// D239 pj-rate-activity: `activity` (a D00 service item, e1) sits after project and before employee in the
+// default precedence; `time.rate_precedence` reorders it (pj-rate-basis, `rates.ts`).
+export const RATE_CARD_SCOPES = ['client', 'project', 'activity', 'employee', 'default'] as const;
+
+/** D239 pj-rate-day: the unit a card prices in. A day card snapshots its hourly equivalent onto the entry. */
+export const RATE_CARD_UNITS = ['hour', 'day'] as const;
+export type RateCardUnit = (typeof RATE_CARD_UNITS)[number];
 export type RateCardScope = (typeof RATE_CARD_SCOPES)[number];
 
 export function isRateCardScope(value: unknown): value is RateCardScope {

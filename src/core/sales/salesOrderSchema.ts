@@ -98,6 +98,8 @@ CREATE TABLE IF NOT EXISTS delivery_note (
   location_id          TEXT REFERENCES stock_location(id),
   status               TEXT NOT NULL DEFAULT 'draft',
   issued_at            TEXT,
+  -- D235 W0 (US-D03.12, ful-date): the ship day the invoice reads as the Leistungsdatum (the issue day by default).
+  shipped_on           TEXT,
   artifact_document_id TEXT,
   actor                TEXT,
   created_at           TEXT NOT NULL
@@ -134,6 +136,10 @@ CREATE TABLE IF NOT EXISTS so_line_invoice (
   invoice_line_id  TEXT NOT NULL,
   qty              INTEGER NOT NULL,
   idempotency_key  TEXT,
+  -- D235 W0 (US-D03.9): the audited reason an issued invoice line differs from its order line (price or VAT code).
+  override_reason  TEXT,
+  -- D235 critic r3 MINOR 5: the deviations that reason accepted (JSON, the guard's OrderDeviation list).
+  override_deviations TEXT,
   created_at       TEXT NOT NULL
 );
 

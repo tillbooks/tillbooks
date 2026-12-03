@@ -84,6 +84,20 @@ export interface LandscapeDeps {
    */
   readonly ids?: IdGen | undefined;
   readonly clock?: Clock | undefined;
+  /**
+   * D258: the caller is a governed seat (`isGovernedSeat`: the local agent, a served agent member, a plugin
+   * call), which may not make a raw or a secret-keeping copy. The api layer always sets it; a direct engine
+   * caller that leaves it out acts as the person who holds the file. (Whether the MASKED levels are open is
+   * not a dep: the gate reads `environments.masked_copies` from the source ledger itself.)
+   */
+  readonly governedSeat?: boolean | undefined;
+  /**
+   * D253 rebuild (D259, security review): the caller holds the owner-only `landscape.retain_secrets` sub-gate. A raw
+   * copy is the owner's; `env_copy` and `env_create` decide it from their input at the A24 boundary, but `env_reset`
+   * of a copy-policy environment re-copies at its STORED level, which only the engine sees, so it asks this. The api
+   * layer always sets it; a direct engine caller that leaves it out acts as the person who holds the file.
+   */
+  readonly ownerActs?: boolean | undefined;
 }
 
 // --- inputs (loose; the api layer maps the wire object straight through) ------------------------

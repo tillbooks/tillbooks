@@ -1,33 +1,28 @@
 /**
- * D02 US-D02.3: the 3-way match. Compares, in CHF base Rappen, the value of goods RECEIVED-but-not-yet-
- * billed at the PO's own line prices against the A17 vendor bill's base net, within a FIXED tolerance
- * (spec §6b). D02 posts NOTHING: the bill's expense/inventory + Vorsteuer posting is A17->A02, and this
- * verb stores only the A17 `bill_id` link. Traceability to the ledger runs through the journal entry
- * A17's post produced (OR 957a Belegnachweis).
+ * D02 US-D02.3: the 3-way match, since D236 (decision e1, row ek-use-two-matches) a FACADE over I04's one match
+ * engine (`../procurement/threeWayMatch.ts#createMatchCore`). `match_bill` keeps its schema and its answer shape;
+ * the decision, the tolerance (the registry pair `purchasing.match_tolerance_bp` / `_floor_rappen`), the table
+ * (`three_way_match`) and the consumption rules are I04's, so a bill matched here and one matched on the exceptions
+ * screen are the same record and read the same in every report. Existing `po_match` rows stay readable (U2) and
+ * still count as a match of their bill; this verb writes none any more.
  *
- * WHY THE BILL SIDE IS AN AMOUNT, NOT LINES (reconciled 2026-08-04): an A17 `vendor_bill` is a
- * header-amount document with no line table, so the bill contributes one net figure. The qty leg of the
- * three-way (ordered vs received) lives on `po_line.received_qty`; the price leg is this tolerance check.
+ * WHAT THE FACADE ADDS: the D02 guards in D02's words (a bill of another supplier is `invalid_reference`, an order
+ * that is not sent or received is `invalid_transition`, the same bill on the same order is `already_matched`) and
+ * the D02 refusal of an out-of-tolerance bill, `variance_exceeded`. The exception is no longer a stored row: the
+ * I04 exceptions list computes it live, so a refusal writes ZERO rows (the old persist-then-err branch is gone).
+ * The match closes the order when it bills it fully, as before; a DRAFT bill's match is a preview that consumes
+ * when the bill posts (decision e16).
  *
- * MONEY-PATH INVARIANTS THIS VERB ENFORCES:
- *  - NO OVER-MATCH: a match consumes exactly the received-not-billed qty (`billed_qty += received_qty -
- *    billed_qty`), so `billed_qty` can never exceed `received_qty` by construction.
- *  - NO DOUBLE-CONSUME: the SAME bill cannot be matched to the SAME PO twice (`already_matched`), and a
- *    retry under one `idempotency_key` replays (the matched path rides `runTx`; the variance path is
- *    idempotent on the existing `(po_id, bill_id)` variance row).
- *  - §H-TENANT: PO, bill and every write are workspace-scoped; a cross-tenant bill/PO is refused.
- *  - TX-ATOMICITY: every genuine refusal (bad supplier, nothing received, already matched, wrong state)
- *    is pre-checked and writes ZERO rows. The variance branch is the ONE documented persist-then-err
- *    (spec §2 boundary demands the exception be visible): it writes exactly ONE `po_match` row, mints no
- *    stock and increments no `billed_qty`, so it is a complete atomic effect, not a partial write.
+ * The override needs I04's own right, `purchasing.match_override` (ek-match-override), not `post`.
+ * D02 posts NOTHING: the bill's posting is A17 -> A02.
  */
 
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
-import { toleranceRappenFor } from './poEnums.js';
-import type { MatchStatus } from './poEnums.js';
-import { runTx, readPo, readPoLines, readBillRow, billBaseNetRappen, poNotFound } from './poShared.js';
+import { resolveContactRef } from '../sales/contact.js';
+import { readPo, readBillRow, poNotFound } from './poShared.js';
+import { createMatchCore } from '../procurement/threeWayMatch.js';
 
 export interface MatchBillInput {
   poId?: string;
@@ -36,18 +31,36 @@ export interface MatchBillInput {
   idempotencyKey?: string;
 }
 
-function existingVariance(ctx: WorkspaceContext, poId: string, billId: string): { id: string } | undefined {
-  return ctx.store.db
-    .prepare("SELECT id FROM po_match WHERE workspace_id = ? AND po_id = ? AND bill_id = ? AND status = 'variance' ORDER BY created_at DESC LIMIT 1")
-    .get(ctx.workspaceId, poId, billId) as { id: string } | undefined;
+/** The active match of a bill in either table, and the orders it covers. */
+function activeMatchOf(ctx: WorkspaceContext, billId: string): { id: string; poIds: string[] } | undefined {
+  const i04 = ctx.store.db
+    .prepare(
+      `SELECT id, po_id FROM three_way_match
+        WHERE workspace_id = ? AND bill_id = ? AND status IN ('matched','partial','overridden') AND reversing_match_id IS NULL LIMIT 1`,
+    )
+    .get(ctx.workspaceId, billId) as { id: string; po_id: string } | undefined;
+  if (i04 !== undefined) {
+    const shares = ctx.store.db.prepare('SELECT po_id FROM three_way_match_po WHERE workspace_id = ? AND match_id = ?').all(ctx.workspaceId, i04.id) as { po_id: string }[];
+    return { id: i04.id, poIds: shares.length > 0 ? shares.map((r) => r.po_id) : [i04.po_id] };
+  }
+  const legacy = ctx.store.db
+    .prepare("SELECT id, po_id FROM po_match WHERE workspace_id = ? AND bill_id = ? AND status IN ('matched','overridden')")
+    .all(ctx.workspaceId, billId) as { id: string; po_id: string }[];
+  const first = legacy[0];
+  return first === undefined ? undefined : { id: first.id, poIds: legacy.map((r) => r.po_id) };
 }
 
-function alreadyMatched(ctx: WorkspaceContext, poId: string, billId: string): boolean {
-  return (
-    ctx.store.db
-      .prepare("SELECT 1 FROM po_match WHERE workspace_id = ? AND po_id = ? AND bill_id = ? AND status IN ('matched','overridden') LIMIT 1")
-      .get(ctx.workspaceId, poId, billId) !== undefined
-  );
+interface CoreMatch {
+  id: string;
+  status: string;
+  valueVarianceRappen: number;
+  totalExpectedRappen: number;
+  totalBilledRappen: number;
+  matchCurrency: string;
+  valueVarianceMinor: number;
+  toleranceMinor: number;
+  consumption: string;
+  closedPoIds: string[];
 }
 
 export function matchBill(ctx: WorkspaceContext, input: MatchBillInput): Result {
@@ -55,10 +68,7 @@ export function matchBill(ctx: WorkspaceContext, input: MatchBillInput): Result 
   const capable = ctx.capabilities.assert('manage_master_data');
   if (!capable.ok) return capable;
 
-  // §H-IDEMPOTENT: a stored SUCCESS (a matched/overridden result) replays BEFORE any guard re-runs,
-  // so a retry after the PO has already closed does not reject with `already_matched`/`invalid_transition`.
-  // The variance branch below is deliberately NOT memoised (it returns an err), so it never lands here;
-  // its own replay-safety is the `existingVariance` check.
+  // §H-IDEMPOTENT: a stored success replays BEFORE any guard re-runs (the order may have closed since).
   const key = input.idempotencyKey;
   if (typeof key === 'string' && key.length > 0) {
     const prior = ctx.store.recallIdempotent<Result>(ctx.workspaceId, key, 'match_bill');
@@ -66,12 +76,10 @@ export function matchBill(ctx: WorkspaceContext, input: MatchBillInput): Result 
   }
 
   const override = input.override === true;
-  // The override is a stronger, money-authority judgment (approving a variance on Vorsteuer-bearing
-  // goods): it additionally requires `post`, the same capability A17 gates its bill posting on, so a
-  // routine matcher cannot force a variance through. `match_bill` is also denylisted from automation
-  // (tripwire #3), so no rule or plugin action can ever reach this branch.
+  // ek-match-override: forcing a match past the tolerance is I04's own right, the same one the Studio
+  // button follows. `match_bill` is also denylisted from automation, so no rule reaches this branch.
   if (override) {
-    const canOverride = ctx.capabilities.assert('post');
+    const canOverride = ctx.capabilities.assert('purchasing.match_override');
     if (!canOverride.ok) return canOverride;
   }
 
@@ -79,117 +87,63 @@ export function matchBill(ctx: WorkspaceContext, input: MatchBillInput): Result 
   if (po === undefined) return poNotFound(input.poId);
   const bill = readBillRow(ctx, input.billId);
   if (bill === undefined) return err('invalid_reference', { billId: input.billId });
-  // The bill's supplier must be the PO's supplier (spec §2 error).
-  if (bill.contact_id !== po.supplier_contact_id) return err('invalid_reference', { billId: bill.id, reason: 'supplier_mismatch' });
-  // Matching needs receipts: a 2-way PO<->bill match is explicitly not silently substituted.
-  if (po.status !== 'sent' && po.status !== 'received') return err('invalid_transition', { poId: po.id, status: po.status });
-  // The same bill cannot be matched to the same PO twice (no double-consume across bills).
-  if (alreadyMatched(ctx, po.id, bill.id)) return err('already_matched', { poId: po.id, billId: bill.id });
-
-  const lines = readPoLines(ctx, po.id);
-  const openBillable = lines.map((l) => ({ line: l, qty: Math.max(0, l.received_qty - l.billed_qty) }));
-  const expectedBase = openBillable.reduce((sum, o) => sum + o.qty * o.line.unit_price_base_rappen, 0);
-  const consumedQty = openBillable.reduce((sum, o) => sum + o.qty, 0);
-  if (consumedQty === 0) return err('nothing_received', { poId: po.id });
-
-  const billBase = billBaseNetRappen(bill);
-  if (billBase === null) return err('bill_not_convertible', { billId: bill.id, reason: 'foreign_currency_unposted' });
-
-  // The qty leg (delivered vs ordered), stored for the audit record; <= 0 for a normal (non-over) delivery.
-  const qtyVariance = lines.reduce((sum, l) => sum + (l.received_qty - l.qty), 0);
-  const priceVariance = billBase - expectedBase;
-  const tolerance = toleranceRappenFor(expectedBase);
-  const within = Math.abs(priceVariance) <= tolerance;
-
-  // --- The variance branch: persist the exception and return err (spec §2 boundary) ------------
-  if (!within && !override) {
-    const existing = existingVariance(ctx, po.id, bill.id);
-    if (existing !== undefined) {
-      // Idempotent: a re-attempt does not stack a second variance row; the exception is already visible.
-      return err('variance_exceeded', {
-        poId: po.id,
-        billId: bill.id,
-        matchId: existing.id,
-        expectedBaseRappen: expectedBase,
-        billBaseRappen: billBase,
-        priceVarianceRappen: priceVariance,
-        toleranceRappen: tolerance,
-      });
-    }
-    const matchId = ctx.ids.next('pomatch');
-    ctx.store.tx(() => {
-      insertMatch(ctx, matchId, po.id, bill.id, 'variance', qtyVariance, priceVariance, expectedBase, billBase, null);
-    });
-    return err('variance_exceeded', {
-      poId: po.id,
-      billId: bill.id,
-      matchId,
-      expectedBaseRappen: expectedBase,
-      billBaseRappen: billBase,
-      priceVarianceRappen: priceVariance,
-      toleranceRappen: tolerance,
-    });
+  // The bill's supplier must be the PO's supplier (spec §2 error), compared as SURVIVORS (K1 finding 4).
+  const survivorOf = (id: string): string => resolveContactRef(ctx, id)?.id ?? id;
+  if (survivorOf(bill.contact_id) !== survivorOf(po.supplier_contact_id)) return err('invalid_reference', { billId: bill.id, reason: 'supplier_mismatch' });
+  // The one-match guard first (the I04 order): an order this bill closed would otherwise hide the real reason.
+  const active = activeMatchOf(ctx, bill.id);
+  if (active !== undefined) {
+    // One bill, one match (ek-match-multi-po): its francs are never counted against a second order.
+    if (active.poIds.includes(po.id)) return err('already_matched', { poId: po.id, billId: bill.id, matchId: active.id });
+    return err('match_already_exists', { poId: po.id, billId: bill.id, matchId: active.id, poIds: active.poIds });
   }
+  if (po.status !== 'sent' && po.status !== 'received') return err('invalid_transition', { poId: po.id, status: po.status });
 
-  // --- The match branch: consume received-not-billed qty, link the bill, maybe close the PO --------
-  const status: MatchStatus = within ? 'matched' : 'overridden';
-  const run = (): Result => {
-    const matchId = ctx.ids.next('pomatch');
-    insertMatch(ctx, matchId, po.id, bill.id, status, qtyVariance, priceVariance, expectedBase, billBase, status === 'overridden' ? ctx.actor : null);
-    for (const o of openBillable) {
-      if (o.qty > 0) {
-        ctx.store.db.prepare('UPDATE po_line SET billed_qty = billed_qty + ? WHERE workspace_id = ? AND id = ?').run(o.qty, ctx.workspaceId, o.line.id);
-      }
-    }
-    // Fully billed => received -> closed (the invoiced/closed transition). Every line billed to its
-    // ordered qty means fully received AND fully billed. Note received_qty can EXCEED qty since I02
-    // accepts and flags an over-delivery rather than refusing it, so the old `billed_qty <=
-    // received_qty <= qty` chain no longer holds; `billed_qty >= qty` is the test, and it is the one
-    // used below.
-    const after = readPoLines(ctx, po.id);
-    const fullyBilled = after.every((l) => l.billed_qty >= l.qty);
-    let closed = false;
-    if (fullyBilled && po.status === 'received') {
-      ctx.store.db.prepare("UPDATE purchase_order SET status = 'closed', updated_at = ? WHERE workspace_id = ? AND id = ?").run(ctx.clock.now(), ctx.workspaceId, po.id);
-      closed = true;
-    }
+  const shape = (r: Result): Result => {
+    const body = r as unknown as { match: CoreMatch; evaluation: { lines: { receivedQty: number; orderedQty: number }[] } };
+    const m = body.match;
+    const qtyVariance = body.evaluation.lines.reduce((s, l) => s + (l.receivedQty - l.orderedQty), 0);
+    const closed = m.closedPoIds.includes(po.id);
+    const after = readPo(ctx, po.id);
     return ok({
       match: {
-        id: matchId,
+        id: m.id,
         poId: po.id,
         billId: bill.id,
-        status,
+        // D02's vocabulary (matched | overridden); I04's own status (a partial delivery reads `partial`) beside it.
+        status: m.status === 'overridden' ? 'overridden' : 'matched',
+        matchStatus: m.status,
         qtyVariance,
-        priceVarianceRappen: priceVariance,
-        expectedBaseRappen: expectedBase,
-        billBaseRappen: billBase,
+        priceVarianceRappen: m.valueVarianceRappen,
+        expectedBaseRappen: m.totalExpectedRappen,
+        billBaseRappen: m.totalBilledRappen,
+        matchCurrency: m.matchCurrency,
+        valueVarianceMinor: m.valueVarianceMinor,
+        toleranceMinor: m.toleranceMinor,
+        consumption: m.consumption,
       },
       matched: true,
-      poStatus: closed ? 'closed' : po.status,
+      poStatus: after?.status ?? po.status,
       ...(closed ? { closedPoId: po.id } : {}),
     });
   };
 
-  return runTx(ctx, 'match_bill', input.idempotencyKey, run);
-}
-
-function insertMatch(
-  ctx: WorkspaceContext,
-  id: string,
-  poId: string,
-  billId: string,
-  status: MatchStatus,
-  qtyVariance: number,
-  priceVariance: number,
-  expectedBase: number,
-  billBase: number,
-  overriddenBy: string | null,
-): void {
-  const now = ctx.clock.now();
-  ctx.store.db
-    .prepare(
-      `INSERT INTO po_match (id, workspace_id, po_id, bill_id, status, qty_variance, price_variance_rappen, expected_base_rappen, bill_base_rappen, overridden_by, matched_at, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .run(id, ctx.workspaceId, poId, billId, status, qtyVariance, priceVariance, expectedBase, billBase, overriddenBy, now, now);
+  const res = createMatchCore(ctx, override ? 'override' : 'create', { billId: bill.id, poIds: [po.id], idempotencyKey: key }, 'match_bill', shape);
+  if (res.ok) return res;
+  if (res.error === 'out_of_tolerance') {
+    const r = res as unknown as Record<string, unknown> & { evaluation?: { totalExpectedRappen: number; totalBilledRappen: number } };
+    return err('variance_exceeded', {
+      poId: po.id,
+      billId: bill.id,
+      expectedBaseRappen: r.evaluation?.totalExpectedRappen ?? null,
+      billBaseRappen: r.evaluation?.totalBilledRappen ?? null,
+      priceVarianceRappen: r.priceVarianceRappen,
+      matchCurrency: r.matchCurrency,
+      valueVarianceMinor: r.valueVarianceMinor,
+      toleranceMinor: r.toleranceMinor,
+      toleranceRappen: r.toleranceMinor,
+    });
+  }
+  if (res.error === 'no_candidate_po') return err('invalid_reference', { billId: bill.id, poId: po.id });
+  return res;
 }

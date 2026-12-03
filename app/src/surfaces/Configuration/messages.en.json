@@ -1,0 +1,63 @@
+{
+  "nav": {
+    "configuration": "Configuration"
+  },
+  "configuration": {
+    "title": "Configuration",
+    "denied": "You do not have the right to see the configuration.",
+    "export": "Export",
+    "exportContext": "Settings, forms and custom fields as a file",
+    "import": "Import",
+    "importContext": "A configuration package from a file",
+    "standards": "Templates",
+    "standardsContext": "Start from a template for your kind of business",
+    "upgradeCheck": "Check an update",
+    "upgradeContext": "What an update changes in your configuration",
+    "upgradeClean": "The update changes nothing in your configuration.",
+    "previewIt": "Preview",
+    "previewTitle": "Preview: {name}",
+    "changes": "Changes",
+    "refused": "Refused",
+    "nothing": "Nothing to change.",
+    "notApplied": "Not applied ({count})",
+    "retired": "No longer exists",
+    "retiredTo": "Now called {to}",
+    "moneyMark": "Changes what is booked",
+    "personMark": "Person only",
+    "agentMark": "Agent",
+    "cancel": "Cancel",
+    "apply": "Apply ({count})",
+    "applied": "{count} changes applied.",
+    "layer": {
+      "settings": "Setting",
+      "forms": "Form",
+      "fields": "Custom field"
+    },
+    "refusal": {
+      "invalid_package": "This file is not a configuration package.",
+      "package_too_new": "The package comes from a newer TILL version.",
+      "package_refused": "The package holds something refused. Nothing was changed.",
+      "preview_stale": "Something changed meanwhile. The preview has been reloaded.",
+      "unknown_setting": "TILL does not know this setting.",
+      "invalid_setting_value": "This value is not allowed.",
+      "permission_denied": "You do not have the right for this.",
+      "unknown_form": "TILL does not know this form.",
+      "unknown_form_member": "The form does not know this field.",
+      "form_group_locked": "This group cannot be hidden.",
+      "required_field_hidden": "A hidden group holds a required field.",
+      "invalid_form_layout": "This form is not possible like this.",
+      "field_archived": "An archived field has this name. Restore it in Customization first.",
+      "field_draft": "A draft has this name. Confirm it in Customization first.",
+      "type_immutable": "This field already holds values of another type.",
+      "too_many_fields": "That many custom fields are not possible."
+    }
+  },
+  "help": {
+    "Configuration": {
+      "title": "Configuration",
+      "body": "The configuration is your workspace's setup as one file: settings, forms and custom fields, never your bookings or data. Export it to use it for another client, or start from a template. Before you apply, the preview shows every change; it applies all or nothing. What only concerns this computer or this book, such as the voucher numbers, never travels. An agent sets a package up item by item, each change under the same rules as by hand.",
+      "concepts": [],
+      "docsPath": "introduction"
+    }
+  }
+}

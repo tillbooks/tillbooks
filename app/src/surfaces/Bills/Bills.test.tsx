@@ -13,7 +13,7 @@
  * `app/src/loading-state-convention.test.ts`: the skeleton is on screen from the first commit, so
  * without the seam the assertion would pass over a surface that reads nothing at all.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, onTestFinished } from 'vitest';
 import { act, fireEvent, render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { axe } from 'jest-axe';
@@ -28,6 +28,7 @@ import { neverSettles, watchReads } from '../../test-transport';
 import { billErrorMessage } from './BillEditor';
 import { defaultDueDate, todayIso } from './model';
 import Bills from './index';
+import { findBillRow, getBillRow, openBillRow, queryBillRow } from './testKit';
 
 import listFixture from './list-vendor-bills.fixture.json';
 import mismatchFixture from './list-vendor-bills.mismatch.fixture.json';
@@ -176,6 +177,14 @@ async function openEditor(canned: Canned = HAPPY, options: RenderOptions = {}) {
   return dialog;
 }
 
+/** The capture drawer opened by its URL (`?new=1`), for an actor whose "Rechnung erfassen" is disabled. */
+async function openEditorByUrl(canned: Canned = HAPPY, options: RenderOptions = {}) {
+  renderBills(canned, { ...options, route: '/bills?new=1' });
+  const dialog = await screen.findByRole('dialog');
+  await waitFor(() => expect(dialog.querySelector('[aria-busy="true"]')).toBeNull());
+  return dialog;
+}
+
 // --- the list, five states ------------------------------------------------------------------------
 
 describe('the Kreditoren list, in all five states', () => {
@@ -236,7 +245,7 @@ describe('the Kreditoren list, in all five states', () => {
     // The reference is the row's identity, and the row itself is the opener (K-21). The date renders
     // dd.mm.yyyy. The money renders exactly as the engine sends it: an open payable is POSITIVE on
     // Kreditoren (K-39, D137), as on the Übersicht tile and in the payment run.
-    expect(await screen.findByRole('row', { name: 'Rechnung LG-2026-0093 öffnen' })).toBeInTheDocument();
+    expect(await findBillRow('LG-2026-0093')).toBeInTheDocument();
     expect(screen.getByText('10.07.2026')).toBeInTheDocument();
     expect(screen.getAllByText("CHF 1'081.00").length).toBeGreaterThan(0);
     // The partly paid remainder is exact, from the engine, never browser arithmetic.
@@ -278,41 +287,41 @@ describe('the Kreditoren list, in all five states', () => {
       ...HAPPY,
       list_vendor_bills: ok({ ...listFixture, bills: [payable, credit], baseTotalOpenMinor: 2302823 }),
     });
-    const payableRow = await screen.findByRole('row', { name: 'Rechnung K39-OFFEN öffnen' });
-    // Gross and open: both the positive figure, exactly the engine's value.
-    expect(within(payableRow).getAllByText("CHF 23'151.68")).toHaveLength(2);
+    const payableRow = await findBillRow('K39-OFFEN');
+    // The open figure (the standard columns carry no gross), positive, exactly the engine's value.
+    expect(within(payableRow).getAllByText("CHF 23'151.68")).toHaveLength(1);
     expect(within(payableRow).queryByText(/CHF -/)).not.toBeInTheDocument();
-    const creditRow = screen.getByRole('row', { name: 'Rechnung K39-GUTSCHRIFT öffnen' });
+    const creditRow = getBillRow('K39-GUTSCHRIFT');
     expect(within(creditRow).getByText('CHF -123.45')).toBeInTheDocument();
-    expect(within(creditRow).getByText('CHF 500.00')).toBeInTheDocument();
     // The header total is the engine's figure, printed with its own sign.
     expect(document.querySelector('.bills-total')?.textContent).toBe("Offen CHF 23'028.23");
   });
 
   it('shows every recorded status word, and the overdue note only on an overdue open row', async () => {
     renderBills();
-    await screen.findByText('LG-2026-0093');
+    await findBillRow('LG-2026-0093');
     for (const word of ['Entwurf', 'Teilweise bezahlt', 'Bezahlt', 'Storniert']) {
       expect(screen.getAllByText(word).length).toBeGreaterThan(0);
     }
     const overdue = recorded('WA-4471');
     expect(overdue.overdue).toBe(true);
-    expect(screen.getAllByText(`${overdue.daysOverdue} Tage überfällig`)).toHaveLength(1);
+    // The overdue note is the row's clock sign, its words on hover and as its name.
+    expect(screen.getAllByRole('img', { name: `${overdue.daysOverdue} Tage überfällig` })).toHaveLength(1);
     // K-22: the word rides the shared Status primitive (glyph plus word), never a coloured chip.
-    const overdueRow = screen.getByRole('row', { name: 'Rechnung WA-4471 öffnen' });
+    const overdueRow = getBillRow('WA-4471');
     expect(overdueRow.querySelector('.status-word[data-kind="warn"]')).not.toBeNull();
   });
 
   it('suppresses the reconciliation line on a healthy recording', async () => {
     renderBills();
-    await screen.findByText('LG-2026-0093');
+    await findBillRow('LG-2026-0093');
     expect(document.querySelector('.bills-mismatch')).toBeNull();
     expect(screen.queryByText(/weichen um/)).not.toBeInTheDocument();
   });
 
   it('D152: the mismatch is ONE line with the SIGNED difference, and the sentence sits behind its (i)', async () => {
     renderBills({ ...HAPPY, list_vendor_bills: ok(mismatchFixture) });
-    await screen.findByText('LG-2026-0093');
+    await findBillRow('LG-2026-0093');
     const line = document.querySelector('.bills-mismatch') as HTMLElement;
     // The fact and the figure on the surface, nothing else: the sign kept as the engine sent it, in its
     // own money span (C2 F4), and no box (the old two-line band is gone).
@@ -336,37 +345,52 @@ describe('the Kreditoren list, in all five states', () => {
       { ...HAPPY, list_vendor_bills: ok({ ...mismatchFixture, filtered: true }) },
       { route: '/bills?status=posted' },
     );
-    await screen.findByText('LG-2026-0093');
+    await findBillRow('LG-2026-0093');
     expect(document.querySelector('.bills-mismatch')).toBeNull();
   });
 
   it('offers Zahlung erfassen only on a posted row with an open amount', async () => {
     renderBills();
-    await screen.findByText('LG-2026-0093');
+    await findBillRow('LG-2026-0093');
     const open = recorded('LG-2026-0093');
     const paid = recorded('LG-2026-0031');
     expect(open.openMinor).toBeGreaterThan(0);
     expect(paid.openMinor).toBe(0);
 
-    await userEvent.click(screen.getByRole('button', { name: 'Aktionen für LG-2026-0093' }));
+    // Layout A: the acts live in the row's panel, which opens below it.
+    let panel = await openBillRow('LG-2026-0093');
+    await userEvent.click(within(panel).getByRole('button', { name: 'Aktionen für LG-2026-0093' }));
     expect(await screen.findByRole('menuitem', { name: 'Zahlung erfassen' })).toBeInTheDocument();
     await userEvent.keyboard('{Escape}');
 
-    // A settled row has no verb besides opening, so it carries no overflow at all (K-21).
-    expect(screen.queryByRole('button', { name: 'Aktionen für LG-2026-0031' })).not.toBeInTheDocument();
+    // A settled row is not paid again: its overflow holds only the credit note (A49, D237 round 2).
+    panel = await openBillRow('LG-2026-0031');
+    await userEvent.click(within(panel).getByRole('button', { name: 'Aktionen für LG-2026-0031' }));
+    expect(await screen.findByRole('menuitem', { name: 'Gutschrift erfassen' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Zahlung erfassen' })).not.toBeInTheDocument();
+    await userEvent.keyboard('{Escape}');
+    // A draft is posted from its panel (the one brass button) and carries no overflow at all.
+    panel = await openBillRow('LG-2026-0107');
+    expect(within(panel).getByRole('button', { name: 'Buchen' })).toHaveClass('btn--primary');
+    expect(within(panel).queryByRole('button', { name: 'Aktionen für LG-2026-0107' })).not.toBeInTheDocument();
   });
 
-  it('K-21: the whole row opens the bill in the drawer', async () => {
+  it('layout A: the row opens below itself, and Bearbeiten opens the bill in the drawer', async () => {
     renderBills();
-    await userEvent.click(await screen.findByRole('row', { name: 'Rechnung LG-2026-0093 öffnen' }));
+    await userEvent.click(await findBillRow('LG-2026-0093'));
+    const panel = document.querySelector('.bill-panel') as HTMLElement;
+    expect(panel).not.toBeNull();
+    // The booking in Soll and Haben, the engine's figures.
+    expect(within(panel).getByRole('table', { name: 'Buchung' })).toBeInTheDocument();
+    await userEvent.click(within(panel).getByRole('button', { name: 'Bearbeiten' }));
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByRole('heading', { name: /LG-2026-0093/ })).toBeInTheDocument();
   });
 
   it('A24: pre-disables Zahlung erfassen with the reason for an actor without pay', async () => {
     renderBills(HAPPY, { held: [CAP.readMasterData, CAP.post] });
-    await screen.findByText('LG-2026-0093');
-    await userEvent.click(screen.getByRole('button', { name: 'Aktionen für LG-2026-0093' }));
+    const panel = await openBillRow('LG-2026-0093');
+    await userEvent.click(within(panel).getByRole('button', { name: 'Aktionen für LG-2026-0093' }));
     const item = await screen.findByRole('menuitem', {
       name: 'Zahlung erfassen (erfordert die Buchhalter-Rolle)',
     });
@@ -379,7 +403,7 @@ describe('the Kreditoren list, in all five states', () => {
     const transport = watchReads(fakeTransport(HAPPY));
     const { container } = renderBills(HAPPY, { transport });
     await transport.started('list_vendor_bills');
-    await screen.findByText('LG-2026-0093');
+    await findBillRow('LG-2026-0093');
     await waitFor(() => expect(container.querySelectorAll('[aria-busy="true"]')).toHaveLength(0));
     expect(await axe(container)).toHaveNoViolations();
   });
@@ -569,7 +593,9 @@ describe('the BillEditor drawer', () => {
   });
 
   it('A24: pre-disables every write control with the reason for an actor without post', async () => {
-    const dialog = await openEditor(HAPPY, { held: [CAP.readMasterData] });
+    // kr-list-gate: "Rechnung erfassen" is itself disabled without `post`, so the drawer is reached by
+    // its URL here; its write controls still gate on their own.
+    const dialog = await openEditorByUrl(HAPPY, { held: [CAP.readMasterData] });
     expect(within(dialog).getByText('Erfordert die Buchhalter-Rolle.')).toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: 'Buchen' })).toBeDisabled();
     expect(within(dialog).getByRole('button', { name: 'Als Entwurf speichern' })).toBeDisabled();
@@ -581,7 +607,7 @@ describe('the BillEditor drawer', () => {
     const posted = recorded('LG-2026-0093');
     const dialog = await openEditorFor(posted.id);
     // One line on the surface; why it is frozen is the (i)'s description.
-    expect(within(dialog).getByText('Gebucht: nur der Beleg lässt sich noch nachtragen.')).toBeInTheDocument();
+    expect(within(dialog).getByText('Gebucht')).toBeInTheDocument();
     const why = within(dialog).getByRole('button', { name: 'Warum die Rechnung gesperrt ist' });
     expect(document.getElementById(why.getAttribute('aria-describedby') ?? '')).toHaveTextContent(
       /Gebuchtes wird nie überschrieben/,
@@ -707,7 +733,7 @@ const withoutKey = ({ idempotencyKey: _key, ...rest }: Record<string, unknown>) 
 const minorText = (minor: number) => `${Math.trunc(minor / 100)}.${String(minor % 100).padStart(2, '0')}`;
 
 describe('D152: the capture drawer infers before it asks', () => {
-  it('at rest asks seven things, in the order of the paper bill, and nothing it could infer', async () => {
+  it('at rest asks eight things, in the order of the paper bill, and nothing it could infer', async () => {
     const dialog = await openEditor();
     // Before: 12 inputs (Vorsteuer, Kostenstelle, Projekt, Fällig and Beleg all asked up front).
     expect(drawerInputs(dialog)).toEqual([
@@ -718,8 +744,10 @@ describe('D152: the capture drawer infers before it asks', () => {
       'Brutto',
       'Netto',
       'Aufwand- oder Aktivkonto',
+      // US-A17.7: the MWST code is always asked, and nothing is chosen for the person.
+      'Vorsteuer',
     ]);
-    expect(within(dialog).queryByLabelText('Vorsteuer')).not.toBeInTheDocument();
+    expect(within(dialog).getByLabelText('Vorsteuer')).toHaveTextContent('MWST-Code wählen');
     expect(within(dialog).queryByLabelText('Fällig')).not.toBeInTheDocument();
     expect(within(dialog).queryByLabelText('Kostenstelle')).not.toBeInTheDocument();
     expect(within(dialog).queryByLabelText('Projekt')).not.toBeInTheDocument();
@@ -740,25 +768,30 @@ describe('D152: the capture drawer infers before it asks', () => {
     expect(within(dialog).getByLabelText('Vorsteuer')).toHaveTextContent('Vorsteuer Material');
     const order = drawerInputs(dialog);
     expect(order.indexOf('Vorsteuer')).toBeGreaterThan(order.indexOf('Aufwand- oder Aktivkonto'));
-    // An account whose default is an OUTPUT code brings nothing: a purchase never carries it.
+    // An account whose default is an OUTPUT code brings nothing: a purchase never carries it, and
+    // nothing is chosen in its place (US-A17.7: "keine MWST" is a choice, never a silent default).
     await chooseAccount(dialog, '4000');
-    expect(within(dialog).getByLabelText('Vorsteuer')).toHaveTextContent('Keine MWST');
+    expect(within(dialog).getByLabelText('Vorsteuer')).toHaveTextContent('MWST-Code wählen');
     // Anlagevermögen (14xx to 17xx) carries MWST (owner D152 point 5), here with no default.
     await chooseAccount(dialog, '1510');
-    expect(within(dialog).getByLabelText('Vorsteuer')).toHaveTextContent('Keine MWST');
+    expect(within(dialog).getByLabelText('Vorsteuer')).toHaveTextContent('MWST-Code wählen');
     // Back to 6500: its default again, never the value chosen for another account.
     await chooseAccount(dialog, '6500');
     expect(within(dialog).getByLabelText('Vorsteuer')).toHaveTextContent('Vorsteuer Material');
     // Vorräte (1200) carry MWST too (owner, 04.10.2026: asset accounts 12xx or 14xx to 17xx).
     await chooseAccount(dialog, '1200');
-    expect(within(dialog).getByLabelText('Vorsteuer')).toHaveTextContent('Keine MWST');
-    // Liquid funds (1060 Wertpapiere) carry no code: no control, and nothing hidden keeps a value.
+    expect(within(dialog).getByLabelText('Vorsteuer')).toHaveTextContent('MWST-Code wählen');
+    // Liquid funds (1060 Wertpapiere): the code chosen for another account never rides along.
     await pickCode(dialog, 'Vorsteuer Material');
     await chooseAccount(dialog, '1060');
-    expect(within(dialog).queryByLabelText('Vorsteuer')).not.toBeInTheDocument();
-    // Nor does 1300 Aktive Rechnungsabgrenzung (accruals: a code would invite a second Vorsteuer claim).
+    expect(within(dialog).getByLabelText('Vorsteuer')).toHaveTextContent('MWST-Code wählen');
+    // Nor on 1300 Aktive Rechnungsabgrenzung: the person names the code, "Keine MWST" first.
     await chooseAccount(dialog, '1300');
-    expect(within(dialog).queryByLabelText('Vorsteuer')).not.toBeInTheDocument();
+    expect(within(dialog).getByLabelText('Vorsteuer')).toHaveTextContent('MWST-Code wählen');
+    await userEvent.click(within(dialog).getByLabelText('Vorsteuer'));
+    const codes = screen.getAllByRole('option').map((o) => (o.textContent ?? '').replace('✓', '').trim());
+    expect(codes.slice(0, 2)).toEqual(['MWST-Code wählen', 'Keine MWST']);
+    await userEvent.keyboard('{Escape}');
     // 1100 Debitoren is not even offered (the engine books it itself), so it can never carry one.
     await userEvent.click(within(dialog).getByLabelText('Aufwand- oder Aktivkonto'));
     const offered = screen.getAllByRole('option').map((o) => (o.textContent ?? '').replace('✓', '').trim());
@@ -766,17 +799,17 @@ describe('D152: the capture drawer infers before it asks', () => {
     await userEvent.keyboard('{Escape}');
   });
 
-  it('critic L2: a Bankkonto linked to 1500 in a custom chart never offers MWST, default code or not', async () => {
+  it('critic L2: a Bankkonto linked to 1500 in a custom chart never infers its MWST default', async () => {
     const dialog = await openEditor({
       ...HAPPY,
       list_accounts: chartWith({ '1500': 'VST-I' }),
       list_bank_accounts: ok({ bankAccounts: [{ id: 'ba_1', name: 'Konto', ledgerAccountId: account('1500').id, archived: false }] }),
     });
     await chooseAccount(dialog, '1500');
-    expect(within(dialog).queryByLabelText('Vorsteuer')).not.toBeInTheDocument();
-    // Its default code is not inferred either: nothing hidden carries a value.
+    // Its default code is not inferred: the person names the code (US-A17.7).
+    expect(within(dialog).getByLabelText('Vorsteuer')).toHaveTextContent('MWST-Code wählen');
     await chooseAccount(dialog, '1510');
-    expect(within(dialog).getByLabelText('Vorsteuer')).toHaveTextContent('Keine MWST');
+    expect(within(dialog).getByLabelText('Vorsteuer')).toHaveTextContent('MWST-Code wählen');
   });
 
   it('critic L3 (M5): a stored code on an account that carries none stays on screen, so it is seen before it posts', async () => {
@@ -803,7 +836,7 @@ describe('D152: the capture drawer infers before it asks', () => {
       await userEvent.type(dialog.querySelector('#bill-amount') as HTMLElement, '1081');
       await chooseAccount(dialog, '6500');
       // The recorded chart sets no default, so the code is chosen by hand, as on develop.
-      expect(within(dialog).getByLabelText('Vorsteuer')).toHaveTextContent('Keine MWST');
+      expect(within(dialog).getByLabelText('Vorsteuer')).toHaveTextContent('MWST-Code wählen');
       await pickCode(dialog, 'Vorsteuer Material');
     });
     expect(withoutKey(inferred)).toEqual(withoutKey(byHand));
@@ -822,7 +855,7 @@ describe('D152: the capture drawer infers before it asks', () => {
     });
   });
 
-  it('MONEY PATH: a deleted inferred code posts as "no VAT", exactly as an empty one always did', async () => {
+  it('MONEY PATH (US-A17.7, Fehler): "Keine MWST" posts the code none on purpose; an unchosen code sends none at all', async () => {
     const previews: Record<string, unknown>[] = [];
     const deleted = await captureOnce(
       {
@@ -845,10 +878,14 @@ describe('D152: the capture drawer infers before it asks', () => {
       await userEvent.type(dialog.querySelector('#bill-amount') as HTMLElement, '1081');
       await chooseAccount(dialog, '6500');
     });
-    // No `taxCode` key at all: never an empty string, never the inferred code riding along.
-    expect('taxCode' in deleted).toBe(false);
-    expect(withoutKey(deleted)).toEqual(withoutKey(empty));
-    // And the split on screen was asked for the same question: the last preview carries no code.
+    // Regression: "Keine MWST" used to send no key, the same as nothing chosen, so the engine could not
+    // tell a deliberate no-VAT bill from a forgotten code. Now the choice is the code `none`.
+    expect(deleted.taxCode).toBe('none');
+    // Nothing chosen sends no code at all, never an empty string: the engine refuses it needs_tax_code.
+    expect('taxCode' in empty).toBe(false);
+    const { taxCode: _code, ...rest } = withoutKey(deleted);
+    expect(rest).toEqual(withoutKey(empty));
+    // The split on screen previews "keine MWST" as no code.
     expect('taxCode' in previews[previews.length - 1]).toBe(false);
   });
 
@@ -926,6 +963,14 @@ describe('D152: the capture drawer infers before it asks', () => {
   });
 
   it('Fällig is editable: a typed date stays put, and a cleared one sends no dueDate', async () => {
+    // The bill date opens on today, so the derived Fällig is today + 30 days. On 24.11.2026 that IS the
+    // typed 24.12.2026, the change event never fires (same value), and the test failed by calendar. Pin
+    // the clock to a day whose derived date differs from the typed one.
+    vi.useFakeTimers({ toFake: ['Date'], shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-11-10T09:00:00.000Z'));
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const writes: Record<string, unknown>[] = [];
     let refuse = true;
     const dialog = await openEditor({
@@ -1119,13 +1164,13 @@ describe('D152: the capture drawer infers before it asks', () => {
     const conflict = await within(dialog).findByRole('alert');
     expect(conflict).toHaveTextContent('Diese Rechnung ist schon erfasst.');
     await userEvent.click(within(conflict).getByRole('button', { name: 'Öffnen' }));
-    // The draft opens read-only with ITS stored figures (here the recorded 1'081.00), not the typed 99,
-    // and from there Buchen posts that draft by id. (The drawer is keyed by the bill, so the capture's
+    // The draft opens with ITS stored figures (here the recorded 1'081.00), not the typed 99, editable
+    // in place (D237 round 2), and from there an unchanged Buchen posts that draft by id. (The drawer is keyed by the bill, so the capture's
     // typed state never rides into it, even when the draft is already in the list.)
     const opened = await screen.findByRole('dialog', { name: /LG-2026-0107/ });
     await drawerSettled(opened);
     expect(opened.querySelector('#bill-amount')).toHaveValue(minorText(draft.grossMinor));
-    expect(opened.querySelector('#bill-amount')).toBeDisabled();
+    expect(opened.querySelector('#bill-amount')).toBeEnabled();
     expect(within(opened).getByRole('button', { name: 'Buchen' })).toBeEnabled();
     expect(engine.sent).toHaveLength(2);
   });
@@ -1223,7 +1268,7 @@ describe('D152: the capture drawer infers before it asks', () => {
     await userEvent.click(within(conflict).getByRole('button', { name: 'Öffnen' }));
     expect(await screen.findByRole('dialog', { name: /FERN-0001/ })).toBeInTheDocument();
     expect(byId).toContain('vb_beyond_the_cap');
-    expect(screen.queryByRole('row', { name: /FERN-0001/ })).not.toBeInTheDocument();
+    expect(queryBillRow(/FERN-0001/)).not.toBeInTheDocument();
   });
 
   it('a retry of the same capture after a lost answer replays it under the same key', async () => {
@@ -1258,18 +1303,17 @@ describe('D152: the capture drawer infers before it asks', () => {
     fireEvent.change(dialog.querySelector('#bill-amount') as HTMLElement, { target: { value: '1' } });
     await waitFor(() => expect(calls).toBe(1));
     fireEvent.change(dialog.querySelector('#bill-amount') as HTMLElement, { target: { value: '1081' } });
-    const split = dialog.querySelector('.bill-split') as HTMLElement;
-    await waitFor(() => expect(split).toHaveTextContent("Brutto CHF 1'081.00"));
+    await waitFor(() => expect(dialog.querySelector('.bill-split')).toHaveTextContent("Brutto CHF 1'081.00"));
     // The answer for "1" arrives last. It describes a figure no longer in the field: it is dropped.
     await act(async () => {
       releaseFirst(ok({ ...previewFixture, netMinor: 93, taxMinor: 7, grossMinor: 100 }));
       await first;
     });
-    expect(split).toHaveTextContent("Brutto CHF 1'081.00");
-    expect(split).not.toHaveTextContent('CHF 1.00');
+    expect(dialog.querySelector('.bill-split')).toHaveTextContent("Brutto CHF 1'081.00");
+    expect(dialog.querySelector('.bill-split')).not.toHaveTextContent('CHF 1.00');
   });
 
-  it('a DRAFT opens read-only: Buchen posts the stored draft by id, so nothing typed can diverge from it', async () => {
+  it('a DRAFT opens editable (D237 round 2): untouched, Speichern waits and Buchen posts the stored draft by id', async () => {
     const writes: Array<{ action: string; input: Record<string, unknown> }> = [];
     const draft = recorded('LG-2026-0107');
     expect(draft.status).toBe('draft');
@@ -1286,10 +1330,10 @@ describe('D152: the capture drawer infers before it asks', () => {
     );
     const dialog = await screen.findByRole('dialog');
     await drawerSettled(dialog);
-    expect(within(dialog).getByText('Entwurf: Buchen bucht genau diese Angaben.')).toBeInTheDocument();
-    for (const el of dialog.querySelectorAll('.bill-form input, .bill-form [aria-haspopup="listbox"]')) {
-      expect(el).toBeDisabled();
-    }
+    expect(within(dialog).getByLabelText('Lieferant')).toBeEnabled();
+    expect(dialog.querySelector('#bill-amount')).toBeEnabled();
+    // Nothing changed yet, so there is nothing to save.
+    expect(within(dialog).getByRole('button', { name: 'Speichern' })).toBeDisabled();
     // The stored code shows as stored (never re-inferred) and the stored Fälligkeit with it.
     expect(within(dialog).getByLabelText('Vorsteuer')).toHaveTextContent('Vorsteuer Material');
     expect(within(dialog).getByLabelText('Fällig')).toHaveValue(draft.dueDate);
@@ -1334,12 +1378,12 @@ describe('D152: the capture drawer infers before it asks', () => {
     expect(asked[asked.length - 1].supplyDate).toBe('2026-02-03');
   });
 
-  it('a row is one line: the Nummer and the Lieferant clip, and carry the whole text in the title', async () => {
+  it('a row is one line: the Lieferant clips and carries the whole text in the title, the number and dates never wrap', async () => {
     renderBills();
-    const row = await screen.findByRole('row', { name: 'Rechnung LG-2026-0093 öffnen' });
+    const row = await findBillRow('LG-2026-0093');
     const clips = row.querySelectorAll('.bills-clip');
-    expect([...clips].map((c) => c.getAttribute('title'))).toEqual(['LG-2026-0093', 'Lieferant GmbH']);
-    expect(row.querySelectorAll('.bills-nowrap')).toHaveLength(2);
+    expect([...clips].map((c) => c.getAttribute('title'))).toEqual(['Lieferant GmbH']);
+    expect(row.querySelectorAll('.bills-nowrap')).toHaveLength(3);
   });
 });
 
@@ -1406,7 +1450,7 @@ describe('Kreditoren across a workspace switch', () => {
     await screen.findByRole('dialog');
     switchTo('ws_b');
     // ws_b answers the same recording (so the id exists there too), and the drawer still stays shut.
-    await screen.findByText('LG-2026-0093');
+    await findBillRow('LG-2026-0093');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
@@ -1430,7 +1474,7 @@ describe('Kreditoren across a workspace switch', () => {
     await waitFor(() =>
       expect(asked.some((a) => a.action === 'list_vendor_bills' && a.input.workspaceId === 'ws_b')).toBe(true),
     );
-    await screen.findByText('LG-2026-0093');
+    await findBillRow('LG-2026-0093');
     const before = asked.length;
     await act(async () => {
       answer(ok({ vendorBillId: 'vb_ws_a' }));
@@ -1457,14 +1501,14 @@ describe('Kreditoren across a workspace switch', () => {
     };
     const { switchTo } = renderSwitchable(transport);
     switchTo('ws_b');
-    await screen.findByText('LG-2026-0107');
+    await findBillRow('LG-2026-0107');
     await act(async () => {
       answerA(ok(listFixture));
       await pendingA;
     });
     // ws_b's one row stays; ws_a's six never appear.
-    expect(screen.queryByText('LG-2026-0093')).not.toBeInTheDocument();
-    expect(screen.getByText('LG-2026-0107')).toBeInTheDocument();
+    expect(queryBillRow('LG-2026-0093')).toBeNull();
+    expect(getBillRow('LG-2026-0107')).toBeInTheDocument();
   });
 });
 
@@ -1492,7 +1536,28 @@ describe('billErrorMessage', () => {
     );
   });
 
-  it('falls back to the shared transport sentence for anything unrecognised, never a raw code', () => {
-    expect(billErrorMessage(t, { ok: false, error: 'some_future_code' })).toBe('bills.error.transport');
+  it('US-A17.11 (kr-list-errors, Fehler): an unmapped refusal shows its code, never the transport sentence', () => {
+    // Regression: `billErrorMessage` mapped ten codes and let every other refusal read "versuch es nochmals".
+    const words = (key: string, params?: Record<string, string | number>) =>
+      key === 'bills.error.unmapped' ? `TILL lehnt ab (${String(params?.code)}).` : key;
+    expect(billErrorMessage(words, { ok: false, error: 'some_future_code' })).toBe('TILL lehnt ab (some_future_code).');
+    expect(billErrorMessage(words, { ok: false, error: 'some_future_code' })).not.toBe('bills.error.transport');
+    // A transport failure alone keeps the retry sentence.
+    expect(billErrorMessage(t, { ok: false, error: 'transport_error' })).toBe('bills.error.transport');
+  });
+
+  it('US-A17.11: every D237 refusal of the bill verbs has its own sentence', () => {
+    const cases: Record<string, string> = {
+      needs_tax_code: 'bills.error.needsTaxCode',
+      possible_duplicate: 'bills.error.possibleDuplicate',
+      migrated_needs_writeoff: 'bills.error.migratedNeedsWriteoff',
+      in_payment_run: 'bills.error.inPaymentRun',
+      needs_reason: 'bills.error.needsReason',
+      not_a_draft: 'bills.error.notADraft',
+      nothing_open: 'bills.error.nothingOpen',
+      needs_bill_date: 'bills.error.needsBillDate',
+      invalid_payment_reference: 'bills.error.invalidPaymentReference',
+    };
+    for (const [code, key] of Object.entries(cases)) expect(billErrorMessage(t, { ok: false, error: code })).toBe(key);
   });
 });

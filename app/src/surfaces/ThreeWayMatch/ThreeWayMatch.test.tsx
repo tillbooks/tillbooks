@@ -165,3 +165,14 @@ describe('ThreeWayMatch, the exception list and the match panel', () => {
     expect(await screen.findByText(de.procurement.match.done.overridden)).toBeInTheDocument();
   });
 });
+
+describe('ThreeWayMatch, the exceptions name the bill and the order (D236 ek-match-exceptions)', () => {
+  it('shows the bill number and the order number, each with its open icon', async () => {
+    renderSurface(baseCanned([EXC({ billNumber: 'RE-2026-17', poNumber: 'PO-0001' })]));
+    // The number shows in its cell and again as the open icon's tooltip context.
+    expect((await screen.findAllByText('RE-2026-17')).length).toBeGreaterThan(0);
+    expect(screen.getAllByText('PO-0001').length).toBeGreaterThan(0);
+    expect(screen.getByRole('button', { name: de.procurement.match.openBill })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: de.procurement.match.openPo })).toBeInTheDocument();
+  });
+});

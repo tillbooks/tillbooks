@@ -48,7 +48,10 @@ import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { useWorkspace } from '../../app/workspace';
 import { NAV_ITEMS } from '../../app/nav';
-import { useT, formatDate } from '../../i18n';
+import { useI18n, useT, formatDate } from '../../i18n';
+import { NavIcon } from '../../app/nav-icons';
+import type { NavIconName } from '../../app/nav';
+import { BETRIEBSART_DEFS, type Betriebsart } from '../../../../src/core/settings/bookAreas.js';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { IconButton } from '../../components/IconButton';
@@ -76,6 +79,50 @@ const ADOPT_ERRORS = new Set([
 
 /** D187: how many bundles the restore door lists before "Alle zeigen". */
 const BACKUPS_AT_REST = 3;
+
+/** D257 item 1: the glyph of each Betriebsart tile (the picker's option B). */
+const BETRIEBSART_ICON: Readonly<Record<Betriebsart, NavIconName>> = {
+  dienstleistung: 'bizService',
+  handel: 'bizShop',
+  gastronomie: 'bizFood',
+  handwerk_bau: 'bizBuild',
+  verein: 'bizClub',
+  alle: 'bizAll',
+};
+
+/** The tile pre-selected on "Anlegen": the most common small Swiss business, one click to change. */
+export const DEFAULT_BETRIEBSART: Betriebsart = 'dienstleistung';
+
+interface StandardPackage {
+  meta?: { id?: unknown };
+}
+
+/**
+ * D257 item 1: apply the Betriebsart's G23 standard package to the new book, the way Einstellungen >
+ * Konfiguration does (`config_standards`, the preview `config_diff`, then `config_apply`, a person's act). True when
+ * it applied. A refusal leaves the book on its defaults (the compact menu), one switch away under
+ * Einstellungen > Bereiche, so "Anlegen" never strands a created book on this page.
+ */
+export async function applyBetriebsart(
+  client: ReturnType<typeof useClient>,
+  workspaceId: string,
+  betriebsart: Betriebsart,
+  idempotencyKey: string,
+): Promise<boolean> {
+  const def = BETRIEBSART_DEFS.find((b) => b.id === betriebsart);
+  if (def === undefined) return false;
+  const standards = await client.call('config_standards', { workspaceId });
+  if (isErr(standards.body)) return false;
+  const list = (standards.body as { standards?: unknown }).standards;
+  const pkg = Array.isArray(list) ? (list as StandardPackage[]).find((p) => p.meta?.id === def.packageId) : undefined;
+  if (pkg === undefined) return false;
+  const diff = await client.call('config_diff', { workspaceId, package: pkg });
+  if (isErr(diff.body)) return false;
+  const previewSha256 = (diff.body as { previewSha256?: unknown }).previewSha256;
+  if (typeof previewSha256 !== 'string') return false;
+  const applied = await client.call('config_apply', { workspaceId, package: pkg, expectPreviewSha256: previewSha256, idempotencyKey });
+  return !isErr(applied.body);
+}
 
 /** The adopted book `till up` could not open (`delivery_status.adoptedBookUnavailable`). */
 interface AdoptedBookUnavailable {
@@ -123,11 +170,14 @@ function newKey(prefix: string): string {
 
 export function FirstRun() {
   const t = useT();
+  const { locale } = useI18n();
   const client = useClient();
   const { setWorkspaceId } = useWorkspace();
   const navigate = useNavigate();
 
   const [name, setName] = useState('');
+  // D257 item 1: the kind of business, which switches the new book's areas of the menu on.
+  const [betriebsart, setBetriebsart] = useState<Betriebsart>(DEFAULT_BETRIEBSART);
   const [source, setSource] = useState('');
   const [restoreName, setRestoreName] = useState('');
   /** F-06: the bundles this machine can see, null until the read lands (or when it failed: the
@@ -271,6 +321,9 @@ export function FirstRun() {
     }
     const id = (response.body as { workspaceId?: string }).workspaceId;
     if (typeof id === 'string') {
+      setBusy('create');
+      await applyBetriebsart(client, id, betriebsart, newKey('betriebsart'));
+      setBusy(null);
       setWorkspaceId(id);
       navigate(landing, { replace: true });
     }
@@ -586,6 +639,27 @@ export function FirstRun() {
             {busy === 'create' ? t('firstrun.create.busy') : t('firstrun.create.action')}
           </button>
         </div>
+        {/* D257 item 1: the Betriebsart, as icon tiles with their name; the examples on hover (rule 7). Native
+            radios, so the arrow keys move between them and a screen reader hears one choice of six. */}
+        <fieldset className="firstrun-betriebsart">
+          <legend className="visually-hidden">{t('firstrun.create.betriebsart')}</legend>
+          {BETRIEBSART_DEFS.map((b) => (
+            <Tooltip key={b.id} content={<span className="tooltip-context">{b.examples[locale]}</span>}>
+              <label className="firstrun-tile" data-checked={betriebsart === b.id ? '' : undefined}>
+                <input
+                  type="radio"
+                  name="betriebsart"
+                  className="visually-hidden"
+                  value={b.id}
+                  checked={betriebsart === b.id}
+                  onChange={() => setBetriebsart(b.id)}
+                />
+                <NavIcon name={BETRIEBSART_ICON[b.id]} size={20} />
+                <span>{b.label[locale]}</span>
+              </label>
+            </Tooltip>
+          ))}
+        </fieldset>
       </form>
 
       {/* The rarer doors as icons, each named on hover, each opening its form in place beneath. */}

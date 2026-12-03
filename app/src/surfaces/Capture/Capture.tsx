@@ -164,6 +164,32 @@ function fileToBase64(file: File): Promise<string> {
   });
 }
 
+/** One line of the engine's proposed split of a two-rate bill (`needs_split.proposedSplit`). */
+export interface SplitLine {
+  rate: number;
+  netMinor: number | null;
+  grossMinor: number | null;
+  suggestedTaxCode: string | null;
+}
+
+/** The proposal as the engine sends it; a line it cannot read is left out, never invented. */
+export function parseSplit(raw: unknown): SplitLine[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((line) => {
+    if (line === null || typeof line !== 'object') return [];
+    const { rate, netMinor, grossMinor, suggestedTaxCode } = line as Record<string, unknown>;
+    if (typeof rate !== 'number') return [];
+    return [
+      {
+        rate,
+        netMinor: typeof netMinor === 'number' ? netMinor : null,
+        grossMinor: typeof grossMinor === 'number' ? grossMinor : null,
+        suggestedTaxCode: typeof suggestedTaxCode === 'string' ? suggestedTaxCode : null,
+      },
+    ];
+  });
+}
+
 /** A money field ({minor,currency}): its cell takes the shared `.t-money` (tabular, never wraps). */
 function isMoneyValue(field: CaptureField): boolean {
   const v = field.value;
@@ -222,6 +248,17 @@ interface VendorUsual {
 /** The tax choice the pane sends: '' undecided (the act waits), 'none' books without VAT, else a code. */
 const TAX_NONE = 'none';
 
+/**
+ * sp-exp-capture-studio (D240): an expense category as `expense_category_list` answers it, the subset the
+ * "Spesen" target reads. A km or meal category is priced by quantity and carries no VAT (sp-km-no-vat).
+ */
+interface ExpenseCategory {
+  id: string;
+  label: string;
+  defaultTaxCode: string | null;
+  unit: string;
+}
+
 /** The shared Status vocabulary for a capture's state (K-22): waiting for a look, taken over, dropped. */
 function captureStatusKind(status: string): StatusKind {
   if (status === 'committed') return 'success';
@@ -260,11 +297,22 @@ export function Capture() {
   const [taxCodes, setTaxCodes] = useState<PurchaseTaxCode[] | null>(null);
   const [taxChoice, setTaxChoice] = useState('');
   const taxHandPicked = useRef<string | null>(null);
+  // sp-exp-capture-studio (D240): the "Spesen" target's category, from the workspace's category master.
+  const [categories, setCategories] = useState<ExpenseCategory[]>([]);
+  const [category, setCategory] = useState('');
   const usualCache = useRef(new Map<string, Promise<VendorUsual>>());
   // The Commit moment (D122 D-I): the queue row the commit just moved to "Übernommen" lands with
   // the decaying tint once the queue has refetched.
   const [justCommittedId, setJustCommittedId] = useState<string | null>(null);
   const [posted, setPosted] = useState<{ captureId: string; billId: string; posted: boolean } | null>(null);
+  /**
+   * D237 (kr-use-capture-date): the document shows no invoice date and the engine asked for one
+   * (`needs_bill_date`), so the drawer asks for it instead of failing; the next commit sends it as the
+   * target's `billDate`. Held with the capture it belongs to.
+   */
+  const [dateAsk, setDateAsk] = useState<{ captureId: string; date: string } | null>(null);
+  /** D237 (kr-use-capture-multirate): a two-rate bill, refused `needs_split` with the engine's proposal. */
+  const [splitAsk, setSplitAsk] = useState<{ captureId: string; proposal: SplitLine[] } | null>(null);
   // A31 §0a: the QR payload a person reads in (pasted from a phone scanner, or found by the browser in
   // an image capture at drop time), and what the strict decoder said about the last attempt.
   const [qrText, setQrText] = useState('');
@@ -300,12 +348,19 @@ export function Capture() {
     if (workspaceId === null) return;
     let live = true;
     void (async () => {
-      const [acc, con, vat] = await Promise.all([
+      const [acc, con, vat, cat] = await Promise.all([
         client.call('list_accounts', { workspaceId }),
         client.call('list_contacts', { workspaceId }),
         client.call('vat_codes', { workspaceId }),
+        client.call('expense_category_list', { workspaceId }),
       ]);
       if (!live) return;
+      if (!isErr(cat.body)) {
+        const rows = ((cat.body as { categories?: { id: string; label?: string; defaultTaxCode?: string | null; unit?: string; archived?: boolean }[] }).categories ?? [])
+          .filter((c) => c.archived !== true)
+          .map((c) => ({ id: c.id, label: c.label ?? c.id, defaultTaxCode: c.defaultTaxCode ?? null, unit: c.unit ?? 'amount' }));
+        setCategories(rows);
+      }
       // No codes (MWST not configured, or the read refused) means the bill books without VAT, stated.
       const codes = isErr(vat.body)
         ? []
@@ -423,6 +478,7 @@ export function Capture() {
       if (taxHandPicked.current !== body.capture.id) {
         taxHandPicked.current = null;
         setTaxChoice('');
+        setCategory('');
       }
       if (proposedAccount !== '') setExpenseAccountId(proposedAccount);
       else if (proposedVendor !== '') setExpenseAccountId((await lastAccountFor(proposedVendor)) ?? '');
@@ -460,6 +516,16 @@ export function Capture() {
     if (detail === null || detail.capture.status !== 'needs_review' || taxCodes === null) return;
     const captureId = detail.capture.id;
     if (taxHandPicked.current === captureId) return;
+    // sp-exp-capture-studio: a Spesen line takes its category's default code, the way the editor in
+    // Personal does (no codes at all, a km or meal category, or a category without one: no VAT). No
+    // category yet: the act waits for it, and the code with it.
+    if (target === 'expense_line') {
+      const cat = categories.find((c) => c.id === category);
+      if (cat === undefined) setTaxChoice('');
+      else if (taxCodes.length === 0 || cat.unit !== 'amount' || cat.defaultTaxCode === null) setTaxChoice(TAX_NONE);
+      else setTaxChoice(taxCodes.some((c) => c.code === cat.defaultTaxCode) ? cat.defaultTaxCode : '');
+      return;
+    }
     let live = true;
     void (async () => {
       const code = await defaultTaxFor(vendorId, detail.capture.fields ?? []);
@@ -468,7 +534,7 @@ export function Capture() {
     return () => {
       live = false;
     };
-  }, [detail, vendorId, taxCodes, defaultTaxFor]);
+  }, [detail, vendorId, taxCodes, defaultTaxFor, target, category, categories]);
 
   // A vendor picked by hand brings its last account along, unless an account is already chosen.
   const onPickVendor = useCallback(
@@ -604,23 +670,40 @@ export function Capture() {
     setNotice(null);
     try {
       const captureId = detail.capture.id;
+      const askedDate = dateAsk !== null && dateAsk.captureId === captureId && dateAsk.date !== '' ? dateAsk.date : null;
       const response = await client.call('capture_commit', {
         workspaceId,
         captureId,
         target: {
           kind: target,
           ...(target === 'vendor_bill' && vendorId !== '' ? { vendorId } : {}),
-          ...(expenseAccountId !== '' ? { expenseAccountId } : {}),
-          // The decided Vorsteuer: a code, or null for a bill that carries no VAT. Never absent on the
-          // bill path, so the engine's fall-back to a field the capture never proposes is never taken.
-          ...(target === 'vendor_bill' && taxChoice !== '' ? { taxCode: taxChoice === TAX_NONE ? null : taxChoice } : {}),
+          ...(target === 'vendor_bill' && expenseAccountId !== '' ? { expenseAccountId } : {}),
+          // sp-exp-capture-studio: the Spesen line names its category and NO employee or claim: the
+          // engine puts it on the caller's own newest open draft (one is made when none is open).
+          ...(target === 'expense_line' && category !== '' ? { category } : {}),
+          // The decided Vorsteuer: a code, or null for a receipt that carries no VAT. Never absent, so
+          // the engine's fall-back to a field the capture never proposes is never taken.
+          ...(taxChoice !== '' ? { taxCode: taxChoice === TAX_NONE ? null : taxChoice } : {}),
+          // kr-use-capture-date: the invoice date the person named after the engine asked for it.
+          ...(target === 'vendor_bill' && askedDate !== null ? { billDate: askedDate } : {}),
         },
         // Keyed on the capture, so a double press (or a retry after a refused post) replays the
         // commit and gets the ORIGINAL target back instead of a second draft. The person's act again after
         // "Lösen" is a new attempt under its own key: the refused one committed nothing.
-        idempotencyKey: `capture-commit:${captureId}${retryKey ?? ''}`,
+        // A named date is a new question (the refused commit wrote nothing), so its own key.
+        idempotencyKey: `capture-commit:${captureId}${retryKey ?? ''}${askedDate !== null ? `:date-${askedDate}` : ''}`,
       });
       if (isErr(response.body)) {
+        // kr-use-capture-date: no invoice date on the paper: ask for it here, never book today's.
+        if (response.body.error === 'needs_bill_date') {
+          setDateAsk({ captureId, date: askedDate ?? '' });
+          setNotice(null);
+          return;
+        }
+        // kr-use-capture-multirate: one paper, two rates: the engine's proposed split, as a list.
+        if (response.body.error === 'needs_split') {
+          setSplitAsk({ captureId, proposal: parseSplit(response.body.proposedSplit) });
+        }
         if (
           askAssigned(response.body, async () => {
             await commitRef.current(`:again-${crypto.randomUUID()}`);
@@ -656,7 +739,7 @@ export function Capture() {
     } finally {
       setBusy(false);
     }
-  }, [client, detail, workspaceId, target, vendorId, expenseAccountId, taxChoice, canCommitBill, load, loadDetail, t, askAssigned]);
+  }, [client, detail, workspaceId, target, vendorId, expenseAccountId, category, taxChoice, canCommitBill, load, loadDetail, t, askAssigned, dateAsk]);
   commitRef.current = onCommit;
 
   const onDiscard = useCallback(
@@ -695,11 +778,19 @@ export function Capture() {
   if (workspaceId === null) return <NoWorkspaceState />;
   if (denied) return <PermissionDenied title={t('capture.route.title')} />;
 
+  // The document's currency, for the proposed split's figures (the amount field's own).
+  const amountValue = liveFields.find((f) => f.key === 'amount')?.value;
+  const currencyOfDetail =
+    amountValue !== null && typeof amountValue === 'object' && typeof (amountValue as { currency?: unknown }).currency === 'string'
+      ? (amountValue as { currency: string }).currency
+      : 'CHF';
+
   // K-13: the shared FileDrop in the header slot, the Studio's own "Beleg wählen" button, never the
   // browser's English "Choose File / No file chosen" in Arial.
   const dropAction = canDrop ? (
     <FileDrop
       variant="button"
+      id="capture-file-input"
       label={t('capture.action.choose')}
       disabled={busy}
       onFiles={(files) => {
@@ -749,7 +840,14 @@ export function Capture() {
         // class with its own fill.
         isRowCurrent={(row) => row.id === selectedId}
         rowClassName={(row) => (row.id === justCommittedId ? COMMIT_TARGET_CLASS : undefined)}
-        emptyState={<EmptyState title={t('capture.empty.queue')} hint={t('capture.empty.queueHint')} />}
+        emptyState={
+          <EmptyState
+            title={t('capture.empty.queue')}
+            hint={t('capture.empty.queueHint')}
+            // UI pass 25.11.2026: the way forward is the same file picker as the header's "Beleg wählen".
+            action={canDrop ? { label: t('capture.action.choose'), onClick: () => document.getElementById('capture-file-input')?.click() } : undefined}
+          />
+        }
       />
 
       {detail !== null ? (
@@ -773,7 +871,16 @@ export function Capture() {
                 type="button"
                 className={target === 'vendor_bill' && canCommitBill ? 'btn btn--accent' : 'btn btn--primary'}
                 data-money-commit={target === 'vendor_bill' && canCommitBill ? 'post_vendor_bill' : undefined}
-                disabled={busy || (target === 'vendor_bill' && (!canCommitBill || vendorId === '' || expenseAccountId === '' || taxChoice === ''))}
+                disabled={
+                  busy ||
+                  (target === 'vendor_bill' &&
+                    (!canCommitBill ||
+                      vendorId === '' ||
+                      expenseAccountId === '' ||
+                      taxChoice === '' ||
+                      (dateAsk !== null && dateAsk.captureId === detail.capture.id && dateAsk.date === ''))) ||
+                  (target === 'expense_line' && (category === '' || taxChoice === ''))
+                }
                 title={target === 'vendor_bill' && !canCommitBill ? t('capture.commit.requires') : undefined}
                 onClick={() => void onCommit()}
               >
@@ -811,6 +918,8 @@ export function Capture() {
               <EmptyState
                 title={t('capture.empty.fields')}
                 hint={detail.capture.qrPresent ? t('capture.empty.fieldsHintManual') : t('capture.empty.fieldsHintNoqr')}
+                // The way forward: the QR content field below (open while nothing is read).
+                action={{ label: t('capture.qr.paste'), onClick: () => document.getElementById('capture-qr-text')?.focus() }}
               />
             ) : (
               <table>
@@ -979,6 +1088,34 @@ export function Capture() {
                       />
                     </Field>
                   )}
+                  {dateAsk !== null && dateAsk.captureId === detail.capture.id && (
+                    <Field label={t('capture.pick.billDate')} id="capture-bill-date" info={t('capture.pick.billDateWhy')}>
+                      <input
+                        className="field"
+                        type="date"
+                        value={dateAsk.date}
+                        autoFocus
+                        onChange={(event) => setDateAsk({ captureId: detail.capture.id, date: event.target.value })}
+                      />
+                    </Field>
+                  )}
+                  {splitAsk !== null && splitAsk.captureId === detail.capture.id && splitAsk.proposal.length > 0 && (
+                    <section className="capture__split" aria-labelledby="capture-split-title">
+                      <h3 id="capture-split-title" className="capture__discardedTitle">
+                        {t('capture.split.title')}
+                      </h3>
+                      <ul>
+                        {splitAsk.proposal.map((line) => (
+                          <li key={line.rate}>
+                            <span>{t('capture.split.rate', { rate: line.rate })}</span>
+                            {line.suggestedTaxCode !== null && <span>{line.suggestedTaxCode}</span>}
+                            <span className="t-money">{line.netMinor === null ? '' : formatMoney(line.netMinor, currencyOfDetail)}</span>
+                            <span className="t-money">{line.grossMinor === null ? '' : formatMoney(line.grossMinor, currencyOfDetail)}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
+                  )}
                   {canCommitBill && (
                     <p className="capture__consequence">
                       {taxChoice === ''
@@ -989,6 +1126,46 @@ export function Capture() {
                     </p>
                   )}
                   {canCommitBill && <ConsequenceLine verb="post_vendor_bill" />}
+                </div>
+              )}
+              {/* sp-exp-capture-studio (D240): the Spesen line's category and the same Vorsteuer picker the
+                  bill has; the code shows only where one can apply (not on a km or meal category). */}
+              {target === 'expense_line' && (
+                <div className="capture__pickers">
+                  <Field label={t('capture.pick.category')}>
+                    <Select
+                      id="capture-category"
+                      value={category}
+                      onChange={(value) => {
+                        setCategory(value);
+                        if (taxHandPicked.current === detail.capture.id) taxHandPicked.current = null;
+                      }}
+                      placeholder={t('capture.pick.categoryChoose')}
+                      options={categories.map((c) => ({ value: c.id, label: c.label }))}
+                      ariaLabel={t('capture.pick.category')}
+                    />
+                  </Field>
+                  {taxCodes !== null && taxCodes.length > 0 && categories.find((c) => c.id === category)?.unit === 'amount' && (
+                    <Field label={t('capture.pick.tax')}>
+                      <Select
+                        id="capture-expense-tax"
+                        value={taxChoice}
+                        onChange={(value) => {
+                          taxHandPicked.current = detail.capture.id;
+                          setTaxChoice(value);
+                        }}
+                        options={[
+                          { value: '', label: t('capture.pick.taxChoose') },
+                          { value: TAX_NONE, label: t('capture.pick.taxNone') },
+                          ...taxCodes.map((c) => ({
+                            value: c.code,
+                            label: c.label !== null && c.label !== '' ? `${c.code}, ${c.label}` : c.code,
+                          })),
+                        ]}
+                        ariaLabel={t('capture.pick.tax')}
+                      />
+                    </Field>
+                  )}
                 </div>
               )}
             </>

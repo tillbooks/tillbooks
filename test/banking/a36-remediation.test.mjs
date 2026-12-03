@@ -51,7 +51,7 @@ function mkBankAccount(ctx, acc) {
 }
 function openBill(ctx, acc, amountMinor, vendorReference, seed, vendorName = 'Swisscom') {
   const vendor = must(createContact(ctx, { partyRole: 'vendor', name: vendorName, idempotencyKey: `v-${seed}` }), 'vendor').contact.id;
-  const bill = must(createVendorBill(ctx, { vendorId: vendor, billDate: '2026-06-01', dueDate: '2026-07-03', vendorReference, amountMinor, expenseAccountId: acc('6500'), idempotencyKey: `bill-${seed}` }), 'bill');
+  const bill = must(createVendorBill(ctx, { taxCode: 'none', vendorId: vendor, billDate: '2026-06-01', dueDate: '2026-07-03', vendorReference, amountMinor, expenseAccountId: acc('6500'), idempotencyKey: `bill-${seed}` }), 'bill');
   must(postVendorBill(ctx, { vendorBillId: bill.vendorBillId, idempotencyKey: `post-${seed}` }), 'post');
   return { vendorId: vendor, vendorBillId: bill.vendorBillId };
 }
@@ -93,10 +93,10 @@ function dayEnd(seq, opening, entries, date = '2026-07-01') {
 // Build a generated A18 batch funded by one bank debit; returns { batchId, bankTxnId, acc, otherAmount }.
 function batchWithFundingDebit(t, acc, statementId, seed) {
   const vendor = must(createContact(t.ctx, { partyRole: 'vendor', name: 'Lieferant', idempotencyKey: `bv-${seed}` }), 'vendor').contact.id;
-  const bill = must(createVendorBill(t.ctx, { vendorId: vendor, billDate: '2026-06-01', amountMinor: 100000, expenseAccountId: t.acc('6500'), idempotencyKey: `bbill-${seed}` }), 'bill');
+  const bill = must(createVendorBill(t.ctx, { taxCode: 'none', vendorId: vendor, billDate: '2026-06-01', amountMinor: 100000, expenseAccountId: t.acc('6500'), idempotencyKey: `bbill-${seed}` }), 'bill');
   must(postVendorBill(t.ctx, { vendorBillId: bill.vendorBillId, idempotencyKey: `bpost-${seed}` }), 'post');
   must(setCreditorBankProfile(t.ctx, { vendorId: vendor, iban: PLAIN_IBAN, idempotencyKey: `bcbp-${seed}` }), 'cbp');
-  const batch = must(createPaymentBatch(t.ctx, { bankAccountId: acc, itemIds: [bill.vendorBillId], executionDate: '2026-07-10', idempotencyKey: `bbatch-${seed}` }), 'batch');
+  const batch = must(createPaymentBatch(t.ctx, { bankAccountId: acc, itemIds: [bill.vendorBillId], executionDate: '2027-01-11', idempotencyKey: `bbatch-${seed}` }), 'batch');
   must(generatePain001(t.ctx, { batchId: batch.batchId, idempotencyKey: `bgen-${seed}` }), 'gen');
   const pmtInfId = frozenPmtInfId(t, batch.batchId);
   const stmt = must(importCamt(t.ctx, { bankAccountId: acc, xml: camtDebit(statementId, '1000.00', { pmtInfId }), idempotencyKey: `imp-${seed}` }), 'import');

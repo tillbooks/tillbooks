@@ -3,7 +3,7 @@
  * states name the first action, and the four-eyes approve CTA is gated by capability.
  */
 import { describe, it, expect } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 
@@ -55,29 +55,39 @@ function tree(canned: Canned, asked?: Array<{ action: string; input: Record<stri
   );
 }
 
+/** Layout A: a claim's decisions sit in the row that opens below it. */
+async function decide(name: string, title = 'Reise Zürich') {
+  await userEvent.click(await screen.findByRole('button', { name: new RegExp(`^Abrechnung ${title} öffnen`) }));
+  await userEvent.click(await screen.findByRole('button', { name }));
+}
+
 describe('Personal surface', () => {
   it('renders the three tabs and the roster, with the AHV masked', async () => {
     render(tree(base(['hr.read', 'hr.manage'])));
-    expect(await screen.findByRole('tab', { name: 'Mitarbeitende' })).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: 'Abwesenheiten' })).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: 'Spesen' })).toBeInTheDocument();
-    expect(await screen.findByText('Muster, Alex')).toBeInTheDocument();
-    expect(screen.getByText(/zugriffsbeschränkt/)).toBeInTheDocument();
+    expect(await screen.findByRole('tab', { name: /^Mitarbeitende/ })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /^Abwesenheiten/ })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /^Spesen/ })).toBeInTheDocument();
+    expect(await screen.findByText('Alex Muster')).toBeInTheDocument();
+    // The AHV number lives in the open row, masked.
+    await userEvent.click(screen.getByRole('button', { name: /^Alex Muster bearbeiten/ }));
+    expect(await screen.findByDisplayValue(/zugriffsbeschränkt/)).toBeInTheDocument();
   });
 
   it('shows the Spesen approve CTA for an approver and hides it otherwise', async () => {
-    const { unmount } = render(tree(base(['hr.read', 'spesen.approve'])));
-    await userEvent.click(await screen.findByRole('tab', { name: 'Spesen' }));
-    // K-21: the decision sits in the claim row's one overflow.
-    await userEvent.click(await screen.findByRole('button', { name: /^Aktionen für Spesen/ }));
-    expect(await screen.findByRole('menuitem', { name: 'Genehmigen & buchen' })).toBeInTheDocument();
+    const { unmount } = render(tree(base(['hr.read', 'spesen.approve', 'post'])));
+    await userEvent.click(await screen.findByRole('tab', { name: /^Spesen/ }));
+    // Layout A: the decision sits in the opened claim, under its lines; approving is brass (it posts).
+    await userEvent.click(await screen.findByRole('button', { name: /^Abrechnung Reise Zürich öffnen/ }));
+    expect(await screen.findByRole('button', { name: 'Genehmigen & buchen' })).toHaveClass('btn--primary');
     unmount();
 
     render(tree(base(['hr.read'])));
-    await userEvent.click(await screen.findByRole('tab', { name: 'Spesen' }));
+    await userEvent.click(await screen.findByRole('tab', { name: /^Spesen/ }));
     await screen.findByText('Reise Zürich');
-    // Without the right there is no overflow at all, so no decision can be reached.
-    expect(screen.queryByRole('button', { name: /^Aktionen für Spesen/ })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /^Abrechnung Reise Zürich öffnen/ }));
+    // Without the right no decision is offered.
+    await screen.findByRole('alert');
+    expect(screen.queryByRole('button', { name: 'Genehmigen & buchen' })).not.toBeInTheDocument();
   });
 
   it('empty roster names the first action', async () => {
@@ -87,17 +97,28 @@ describe('Personal surface', () => {
     expect(screen.getAllByRole('button', { name: 'Mitarbeitende hinzufügen' }).length).toBeGreaterThan(0);
   });
 
-  it('calls expense_claim_approve with confirm when the approver approves', async () => {
+  // sp-rep-approve-preview (D240, a Fix row): the menu opens the preview; only the dialog's confirm books.
+  it('calls expense_claim_approve with confirm only after the preview, from the dialog', async () => {
     const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
-    render(tree(base(['hr.read', 'spesen.approve'], { expense_claim_approve: ok({ claimId: 'clm_1', postedEntryId: 'je_1', confirmed: true }) }), asked));
-    await userEvent.click(await screen.findByRole('tab', { name: 'Spesen' }));
-    await userEvent.click(await screen.findByRole('button', { name: /^Aktionen für Spesen/ }));
-    await userEvent.click(await screen.findByRole('menuitem', { name: 'Genehmigen & buchen' }));
+    render(tree(base(['hr.read', 'spesen.approve', 'post'], {
+      expense_claim_approve: (input) =>
+        input.confirm === true
+          ? ok({ claimId: 'clm_1', postedEntryId: 'je_1', confirmed: true })
+          : ok({ preview: { date: '2026-03-31', totalBaseMinor: 4000, lines: [{ account: 'acc_6200', debit: 4000 }, { account: 'acc_2260', credit: 4000 }], payableAccountNumber: '2260', payeeContactId: 'c1', warnings: [], forPayroll: [] }, confirmed: false }),
+    }), asked));
+    await userEvent.click(await screen.findByRole('tab', { name: /^Spesen/ }));
+    await decide('Genehmigen & buchen');
+    const dialog = await screen.findByRole('alertdialog');
+    expect(await within(dialog).findByText(/Buchung vom 31\.03\.2026/)).toBeInTheDocument();
+    expect(asked.filter((a) => a.action === 'expense_claim_approve').every((a) => a.input.confirm !== true)).toBe(true);
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Genehmigen & buchen' }));
     await waitFor(() => {
-      const call = asked.find((a) => a.action === 'expense_claim_approve');
+      const call = asked.find((a) => a.action === 'expense_claim_approve' && a.input.confirm === true);
       expect(call).toBeDefined();
-      expect(call?.input.confirm).toBe(true);
       expect(typeof call?.input.idempotencyKey).toBe('string');
+      // One key per act (D153): the confirm never replays the preview's key.
+      const previewKey = asked.find((a) => a.action === 'expense_claim_approve' && a.input.confirm !== true)?.input.idempotencyKey;
+      expect(call?.input.idempotencyKey).not.toBe(previewKey);
     });
   });
 
@@ -111,9 +132,8 @@ describe('Personal surface', () => {
       expense_claim_list: ok({ claims: [APPROVED], selfScoped: false }),
       expense_claim_reverse: ok({ claimId: 'clm_1', reversalEntryId: 'je_2' }),
     }), asked));
-    await userEvent.click(await screen.findByRole('tab', { name: 'Spesen' }));
-    await userEvent.click(await screen.findByRole('button', { name: /^Aktionen für Spesen/ }));
-    await userEvent.click(await screen.findByRole('menuitem', { name: 'Stornieren' }));
+    await userEvent.click(await screen.findByRole('tab', { name: /^Spesen/ }));
+    await decide('Stornieren');
 
     const dialog = await screen.findByRole('alertdialog');
     expect(dialog).toHaveTextContent('Korrekturbuchung');
@@ -136,9 +156,8 @@ describe('Personal surface', () => {
   it('cancelling the confirm sends nothing', async () => {
     const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
     render(tree(base(['hr.read', 'spesen.approve', 'post'], { expense_claim_list: ok({ claims: [APPROVED], selfScoped: false }) }), asked));
-    await userEvent.click(await screen.findByRole('tab', { name: 'Spesen' }));
-    await userEvent.click(await screen.findByRole('button', { name: /^Aktionen für Spesen/ }));
-    await userEvent.click(await screen.findByRole('menuitem', { name: 'Stornieren' }));
+    await userEvent.click(await screen.findByRole('tab', { name: /^Spesen/ }));
+    await decide('Stornieren');
     await screen.findByRole('alertdialog');
     const footerCancel = screen.getAllByRole('button', { name: 'Abbrechen' }).find((b) => b.className.includes('btn--secondary'));
     expect(footerCancel).toBeDefined();
@@ -151,12 +170,15 @@ describe('Personal surface', () => {
     const { unmount } = render(tree(base(['hr.read', 'spesen.approve', 'post'], {
       expense_claim_list: ok({ claims: [{ ...CLAIM, status: 'reimbursed' }, { ...CLAIM, id: 'clm_2', title: 'Alt', status: 'reversed' }], selfScoped: false }),
     })));
-    await userEvent.click(await screen.findByRole('tab', { name: 'Spesen' }));
+    await userEvent.click(await screen.findByRole('tab', { name: /^Spesen/ }));
+    // Both are closed claims: the view «Alle» shows them.
+    await userEvent.click(await screen.findByRole('combobox', { name: 'Ansicht' }));
+    await userEvent.click(await screen.findByRole('option', { name: /^Alle/ }));
     expect(await screen.findByText('Storniert')).toBeInTheDocument();
-    for (const button of screen.queryAllByRole('button', { name: /^Aktionen für Spesen/ })) {
-      await userEvent.click(button);
-      expect(screen.queryByRole('menuitem', { name: 'Stornieren' })).not.toBeInTheDocument();
-      await userEvent.keyboard('{Escape}');
+    for (const title of ['Reise Zürich', 'Alt']) {
+      await userEvent.click(screen.getByRole('button', { name: new RegExp(`^Abrechnung ${title} öffnen`) }));
+      await screen.findByRole('alert');
+      expect(screen.queryByRole('button', { name: 'Stornieren' })).not.toBeInTheDocument();
     }
     unmount();
 
@@ -164,9 +186,8 @@ describe('Personal surface', () => {
       expense_claim_list: ok({ claims: [APPROVED], selfScoped: false }),
       expense_claim_reverse: { status: 422, body: { ok: false, error: 'claim_reimbursed', claimId: 'clm_1', paymentId: 'pay_1' } },
     })));
-    await userEvent.click(await screen.findByRole('tab', { name: 'Spesen' }));
-    await userEvent.click(await screen.findByRole('button', { name: /^Aktionen für Spesen/ }));
-    await userEvent.click(await screen.findByRole('menuitem', { name: 'Stornieren' }));
+    await userEvent.click(await screen.findByRole('tab', { name: /^Spesen/ }));
+    await decide('Stornieren');
     await userEvent.click(await screen.findByRole('button', { name: 'Abrechnung stornieren' }));
     expect(await screen.findByText(/zuerst die Auszahlung stornieren/)).toBeInTheDocument();
   });

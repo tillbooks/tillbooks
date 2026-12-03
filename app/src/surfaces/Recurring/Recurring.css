@@ -83,9 +83,14 @@
 
 .recurring__lineRow {
   display: grid;
-  grid-template-columns: minmax(12rem, 2fr) minmax(5rem, 1fr) minmax(7rem, 1fr) minmax(11rem, 1.5fr) auto;
+  /* D234 W3 (US-A12.12): description, quantity, unit, price, VAT, remove; a refusal line spans the row. */
+  grid-template-columns: minmax(12rem, 2fr) minmax(5rem, 1fr) minmax(5rem, 1fr) minmax(7rem, 1fr) minmax(11rem, 1.5fr) auto;
   gap: var(--t-space-1);
   align-items: end;
+}
+
+.recurring__lineRow > .recurring__fieldError {
+  grid-column: 1 / -1;
 }
 
 /* The A06 picker slot (C15): aligned with the inputs beside it. */
@@ -182,4 +187,61 @@
   font-size: var(--t-font-sm);
   line-height: var(--t-lh-sm);
   max-width: 62ch;
+}
+
+/* D234 W2 (US-A12.20): "Fällige bis", the dry-run list above the Serien, opened in place. */
+.recurring__due {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--t-space-1);
+  background: var(--t-bg-soft);
+  border-radius: var(--t-radius-md);
+  padding: var(--t-space-2);
+}
+
+/* D234 W2 (US-A12.19): the reason for skipping the next period, in the row's detail. */
+.recurring__skip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--t-space-1);
+}
+
+/* D234 W3 (US-A12.27): the next invoice in the Serie detail, its lines and their net, then the VAT and the total. */
+.recurring__preview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-0-5);
+}
+
+.recurring__previewLines {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.recurring__previewLine {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--t-space-1);
+}
+
+.recurring__preview .num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* D234 W4 (US-A12.34): the selection bar and its per-Serie result. */
+.recurring__bulk {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1);
+  padding: var(--t-space-1) var(--t-space-2);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-md);
+}
+.recurring__bulkResults {
+  margin: 0;
+  padding-left: var(--t-space-3);
 }

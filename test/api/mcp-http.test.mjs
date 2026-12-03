@@ -16,8 +16,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
 import { createMcpHttpHandler, STUDIO_CLIENT_NAME, resolveSessionActor } from '../../dist/api/mcp-http.js';
-import { makeApiDeps } from '../../dist/api/mcp.js';
-import { getAction } from '../../dist/api/registry.js';
+import { ESSENTIALS_TOOLS, makeApiDeps } from '../../dist/api/mcp.js';
+import { ACTIONS, getAction } from '../../dist/api/registry.js';
 import { mintStudioKey, studioHeaders } from './studio-key-support.mjs';
 
 /** Start the MCP HTTP handler on an ephemeral port. Returns the base URL, the key and a teardown. */
@@ -93,13 +93,49 @@ test('resolveSessionActor: only the Studio key seats the Studio; every name, the
   assert.equal(resolveSessionActor({ name: 'unknown' }, 'studio'), 'agent');
 });
 
-test('the MCP HTTP transport lists the same tools the registry defines', async () => {
-  await withServer(async ({ open }) => {
-    const client = await open('probe');
-    const { tools } = await client.listTools();
-    assert.ok(tools.length >= 51, `expected the full registry surface, saw ${tools.length}`);
+test('the MCP HTTP transport lists the registry: the Studio every verb, an agent the essentials (D257 item 5)', async () => {
+  await withServer(async ({ open, openStudio }) => {
+    const studio = await openStudio();
+    const { tools } = await studio.listTools();
+    assert.equal(tools.length, ACTIONS.length, 'the Studio seat lists every verb, as before');
     assert.ok(tools.some((t) => t.name === 'list_workspaces'));
     assert.equal(tools.find((t) => t.name === 'get_entry').annotations.readOnlyHint, true);
+    const agent = await open('probe');
+    const lean = (await agent.listTools()).tools.map((t) => t.name).sort();
+    assert.deepEqual(lean, [...ESSENTIALS_TOOLS].sort(), 'an agent session lists the essentials by default');
+  });
+});
+
+test('D257 item 5: agent.http_tools = full in one workspace widens the NEXT agent session; an unlisted verb runs either way', async () => {
+  await withServer(async ({ open, openStudio }) => {
+    const studio = await openStudio();
+    const a = await callVerb(studio, 'create_workspace', { name: 'Tools A GmbH', idempotencyKey: 'tools-a' });
+    const b = await callVerb(studio, 'create_workspace', { name: 'Tools B GmbH', idempotencyKey: 'tools-b' });
+    assert.equal(a.ok && b.ok, true);
+    const before = await open('cursor');
+    assert.equal((await before.listTools()).tools.length, ESSENTIALS_TOOLS.length);
+    // An unlisted verb answers a direct call under the agent seat (a read here: the dial still governs writes).
+    assert.equal(ESSENTIALS_TOOLS.includes('list_bank_accounts'), false, 'the probe verb is outside the essentials');
+    const unlisted = await callVerb(before, 'list_bank_accounts', { workspaceId: a.workspaceId });
+    assert.notEqual(unlisted.error, 'unknown_action', JSON.stringify(unlisted));
+    // The agent cannot widen its own list: the setting is human-only, its change waits for a person.
+    const own = await callVerb(before, 'settings_set', { workspaceId: a.workspaceId, key: 'agent.http_tools', value: 'full', idempotencyKey: 'own' });
+    assert.equal(own.ok, true, JSON.stringify(own));
+    assert.equal(own.drafted, true, `a person-only Vorschlag, never a write: ${JSON.stringify(own)}`);
+    assert.equal(own.reason, 'person_only', JSON.stringify(own));
+    const stillLean = await open('cursor-2');
+    assert.equal((await stillLean.listTools()).tools.length, ESSENTIALS_TOOLS.length, 'an agent proposal widens nothing');
+    // A person sets it in ONE workspace; the handshake names none, so the door lists every verb.
+    const set = await callVerb(studio, 'settings_set', { workspaceId: b.workspaceId, key: 'agent.http_tools', value: 'full', idempotencyKey: 'person-sets-full' });
+    assert.equal(set.ok, true, JSON.stringify(set));
+    const after = await open('cursor-3');
+    assert.equal((await after.listTools()).tools.length, ACTIONS.length);
+    assert.equal((await before.listTools()).tools.length, ESSENTIALS_TOOLS.length, 'an open session keeps the list it opened with');
+    // An archived mandate takes no writes, so it cannot be reset there: it no longer holds the door open.
+    const archived = await callVerb(studio, 'archive_workspace', { workspaceId: b.workspaceId, archived: true, idempotencyKey: 'archive-b' });
+    assert.equal(archived.ok, true, JSON.stringify(archived));
+    const lateAgent = await open('cursor-4');
+    assert.equal((await lateAgent.listTools()).tools.length, ESSENTIALS_TOOLS.length, 'an archived workspace does not widen the list');
   });
 });
 

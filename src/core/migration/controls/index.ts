@@ -34,6 +34,7 @@ import { vatBalanceAtCutover } from './vatBalance.js';
 import { rowCount } from './rowCount.js';
 import { documentIntegrity } from './documentIntegrity.js';
 import { sourceAsAt } from './sourceAsAt.js';
+import { stockControl, assetControl } from './subledgerControl.js';
 
 export const CONTROL_REGISTRY: readonly ControlModule[] = [
   trialBalanceBalanced,
@@ -45,4 +46,6 @@ export const CONTROL_REGISTRY: readonly ControlModule[] = [
   rowCount,
   documentIntegrity,
   sourceAsAt,
+  stockControl,
+  assetControl,
 ];

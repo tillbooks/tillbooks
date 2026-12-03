@@ -1,0 +1,6 @@
+/* D236 ek-ch-evv: the Veranlagungsverfügung slot (EvvSlot.tsx), on a posted receipt and a posted supplier bill. */
+.gr-evv { display: flex; flex-direction: column; gap: var(--t-space-1); margin-top: var(--t-space-2); }
+.gr-evv__title { margin: 0; font-size: inherit; font-weight: 600; }
+.gr-evv__value { display: flex; align-items: center; gap: var(--t-space-2); margin: 0; }
+.gr-evv__form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--t-space-2); }
+.gr-evv__dim { color: var(--t-text-dim); }

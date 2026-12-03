@@ -76,12 +76,13 @@ describe('RailResizer: the WAI-ARIA window splitter (D118 A4)', () => {
 
   it('resizes by a 16px step on Left/Right and tracks it in aria-valuenow', () => {
     render(<Harness />);
+    // From the D222 default of 256px.
     fireEvent.keyDown(sep(), { key: 'ArrowRight' });
-    expect(sep()).toHaveAttribute('aria-valuenow', '256');
-    expect(width()).toBe('256');
+    expect(sep()).toHaveAttribute('aria-valuenow', String(RAIL_DEFAULT_WIDTH + 16));
+    expect(width()).toBe(String(RAIL_DEFAULT_WIDTH + 16));
     fireEvent.keyDown(sep(), { key: 'ArrowLeft' });
     fireEvent.keyDown(sep(), { key: 'ArrowLeft' });
-    expect(sep()).toHaveAttribute('aria-valuenow', '224');
+    expect(sep()).toHaveAttribute('aria-valuenow', String(RAIL_DEFAULT_WIDTH - 16));
   });
 
   it('clamps at the bounds: Home to the minimum, End to the maximum, no overshoot', () => {
@@ -118,8 +119,8 @@ describe('RailResizer: the WAI-ARIA window splitter (D118 A4)', () => {
   it('a free drag resizes within the range', () => {
     render(<Harness />);
     firePointer('pointerdown', 300);
-    firePointer('pointermove', 350); // dx +50 -> 290
-    expect(width()).toBe('290');
+    firePointer('pointermove', 350); // dx +50 from the default
+    expect(width()).toBe(String(RAIL_DEFAULT_WIDTH + 50));
     firePointer('pointerup', 350);
   });
 

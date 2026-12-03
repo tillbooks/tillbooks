@@ -28,7 +28,15 @@
       "client": "Kunde",
       "status": "Status",
       "budget": "Budget",
-      "actions": "Aktionen"
+      "actions": "Aktionen",
+      "number": "Nr.",
+      "project": "Projekt",
+      "billing": "Verrechnung",
+      "manager": "Verantwortlich",
+      "use": "Budget",
+      "hours": "Stunden",
+      "unbilled": "Nicht verrechnet",
+      "term": "Laufzeit"
     },
     "noWorkspaceHint": "Wähle zuerst einen Mandanten, dann siehst du dessen Projekte.",
     "action": {
@@ -39,7 +47,8 @@
       "hold": "Pausieren",
       "resume": "Fortsetzen",
       "close": "Abschliessen",
-      "reopen": "Wieder öffnen"
+      "reopen": "Wieder öffnen",
+      "duplicate": "Kopieren"
     },
     "status": {
       "draft": "Entwurf",
@@ -53,7 +62,8 @@
       "search": "Suchen (Code oder Name)",
       "statusFilter": "Nach Status filtern",
       "rowActions": "Aktionen für {name}",
-      "subprojectOf": "Unterprojekt von {code}"
+      "subprojectOf": "Unterprojekt von {code}",
+      "billingFilter": "Verrechnung"
     },
     "detail": {
       "contact": "Kunde",
@@ -61,29 +71,41 @@
       "code": "Code",
       "parent": "Überprojekt",
       "statusMenu": "Status ändern",
-      "close": "Projekt schliessen"
+      "close": "Projekt schliessen",
+      "open": "Projekt {name} öffnen"
     },
     "phase": {
       "title": "Phasen",
       "add": "Phase hinzufügen",
-      "name": "Bezeichnung",
+      "name": "Phase",
       "budget": "Budget",
       "milestone": "Meilenstein",
       "done": "Erledigt",
+      "stand": "Stand",
       "doneOn": "Erledigt am {date}",
       "empty": "Keine Phasen.",
       "save": "Speichern",
       "cancel": "Abbrechen",
-      "markDone": "Phase {name} als erledigt markieren"
+      "markDone": "Phase {name} als erledigt markieren",
+      "estimate": "Geschätzt",
+      "order": "Reihenfolge",
+      "actions": "Phase {name}",
+      "up": "Nach oben",
+      "down": "Nach unten",
+      "delete": "Löschen",
+      "actual": "Geleistet"
     },
     "budget": {
-      "title": "Budget vs. Ist",
+      "title": "Budget",
       "budget": "Budget",
       "actual": "Ist-Kosten",
       "remaining": "Verbleibend",
-      "hours": "Stunden",
+      "hours": "Erfasste Stunden",
       "over": "Budget überschritten",
-      "barLabel": "Budgetauslastung: {pct}%"
+      "barLabel": "Budgetauslastung: {pct}%",
+      "effort": "Aufwand",
+      "hoursOf": "{actual} von {budget}",
+      "none": "Kein Budget"
     },
     "warning": {
       "phase_budgets": "Phasenbudgets übersteigen das Projektbudget."
@@ -109,18 +131,70 @@
       "save": "Speichern",
       "cancel": "Abbrechen",
       "invalidBudget": "Bitte gib einen gültigen Betrag ein.",
-      "invalidHours": "Bitte gib ganze Stunden ein."
+      "invalidHours": "Bitte gib Stunden ein, zum Beispiel 7,5 oder 7:30.",
+      "billingMethod": "Verrechnung",
+      "fixedFee": "Pauschale ({currency})",
+      "manager": "Verantwortlich",
+      "managerNone": "Niemand",
+      "customerReference": "Bestellnummer des Kunden",
+      "kind": "Art",
+      "description": "Beschreibung"
     },
     "confirm": {
       "delete": "Diesen Projektentwurf löschen?",
       "deleteConfirm": "Löschen",
-      "cancel": "Abbrechen"
+      "cancel": "Abbrechen",
+      "clientChange": "Auf diesem Projekt sind Stunden verrechnet. Die bisherigen Rechnungen bleiben beim alten Kunden. Kunden trotzdem wechseln?",
+      "clientChangeConfirm": "Wechseln"
     },
     "empty": "Noch keine Projekte.",
     "emptyHint": "Ein Projekt bündelt Budget, Phasen und später Zeit und Spesen für einen Kunden.",
     "emptySearch": "Kein Projekt passt zum Filter.",
     "clearSearch": "Suche zurücksetzen",
-    "readonly": "Nur Lesezugriff"
+    "readonly": "Nur Lesezugriff",
+    "billing": {
+      "hourly": "Nach Aufwand",
+      "fixed": "Pauschal",
+      "none": "Nicht verrechnet"
+    },
+    "kind": {
+      "client": "Kundenprojekt",
+      "internal": "Intern"
+    },
+    "reopen": {
+      "title": "{name} wieder öffnen",
+      "reason": "Grund"
+    },
+    "tab": {
+      "label": "Projekte nach Status",
+      "active": "Aktiv",
+      "on_hold": "Pausiert",
+      "draft": "Entwurf",
+      "closed": "Abgeschlossen",
+      "all": "Alle"
+    },
+    "term": {
+      "open": "offen"
+    },
+    "facts": {
+      "fee": "Pauschale",
+      "budgetHours": "Budget Stunden",
+      "start": "Beginn",
+      "end": "Ende",
+      "reference": "Bestell-Nr. Kunde"
+    },
+    "time": {
+      "title": "Zeit",
+      "all": "Alle {count}"
+    },
+    "unbilled": {
+      "title": "Nicht verrechnet",
+      "bill": "Verrechnen"
+    },
+    "lanes": {
+      "label": "Projekte nach Status",
+      "more": "{count} weitere zeigen"
+    }
   },
   "help": {
     "Projects": {

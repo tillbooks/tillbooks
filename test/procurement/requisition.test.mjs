@@ -249,10 +249,10 @@ test('over-conversion and non-whole-unit quantities are refused, and a mixed sel
     requisitionConvertToPo(ctx, { requisitionId: r.id, lines: [{ lineId: lineA.id, qtyMilli: 9000 }], idempotencyKey: 'co1' }).error,
     'over_conversion',
   );
-  // 1500 milli is 1.5 units, not a whole-unit multiple.
+  // 1500 milli is 1.5 units, not a whole-unit multiple: D236 e12 names it qty_not_convertible.
   assert.equal(
     requisitionConvertToPo(ctx, { requisitionId: r.id, lines: [{ lineId: lineA.id, qtyMilli: 1500 }], idempotencyKey: 'co2' }).error,
-    'invalid_qty',
+    'qty_not_convertible',
   );
 
   // A line with no preferred supplier and no override cannot resolve a PO supplier.

@@ -18,6 +18,48 @@
 /* Per-tab content wrapper inside a tab panel: stacks the optional form and the table. */
 .hr-panel { display: flex; flex-direction: column; gap: var(--t-space-2); }
 
+/* --- D240 area 10: Spesen und Personal deepened --- */
+
+.hr-form-contact { width: 14rem; }
+
+/* A dialog's body: the preview, the four-eyes question and the reason, stacked. */
+.hr-dialog { display: flex; flex-direction: column; gap: var(--t-space-2); }
+.hr-dialog p { margin: 0; }
+
+/* One quiet line of state ("Buchung vom 12.03.2026 · gegen 2260"). */
+.hr-line { margin: 0; color: var(--t-text); }
+
+.hr-check { display: flex; align-items: center; gap: var(--t-space-1); }
+
+/* The approve preview's legs: account left, Soll and Haben right in tabular figures. */
+.hr-legs { width: 100%; border-collapse: collapse; font-size: var(--t-font-table); }
+.hr-legs th,
+.hr-legs td { padding: var(--t-space-0-5) var(--t-space-1); text-align: start; }
+.hr-legs th { color: var(--t-text-dim); font-weight: 500; }
+.hr-legs .t-num { text-align: end; white-space: nowrap; }
+.hr-legs tfoot th,
+.hr-legs tfoot td { border-top: 1px solid var(--t-border); }
+
+.hr-warnings { margin: 0; padding-inline-start: var(--t-space-3); color: var(--t-text-dim); }
+
+/* The open claim row: its lines, the line editor, the history and the Dateien, stacked. */
+.hr-claim-detail { display: flex; flex-direction: column; gap: var(--t-space-2); padding-block: var(--t-space-1); }
+.hr-line-editor {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+  padding: var(--t-space-2);
+  background: var(--t-bg-elev);
+  border-radius: var(--t-radius-md);
+}
+.hr-editor-actions { justify-content: flex-end; }
+.hr-receipt { color: var(--t-text-dim); }
+
+.hr-history summary { cursor: pointer; color: var(--t-text-dim); }
+.hr-history ol { margin: var(--t-space-1) 0 0; padding-inline-start: var(--t-space-3); }
+
+.hr-bulk { display: flex; align-items: center; gap: var(--t-space-2); }
+
 /* A cancelled absence row reads dim and says "Storniert" in its status cell (K-36). */
 .hr-cancelled td,
 .hr-cancelled th { color: var(--t-text-dim); }
@@ -75,3 +117,159 @@
   align-items: center;
   gap: var(--t-space-1);
 }
+
+/* --- Lohn (Q05): the column mapping step and the payroll year --- */
+
+.payroll-map-save,
+.payroll-recon-input {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--t-space-2);
+  flex-wrap: wrap;
+}
+
+/* The reconciliation: three label and value pairs in a row, wrapping on a phone. */
+.payroll-recon {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-3);
+  margin: 0;
+}
+
+.payroll-recon dt {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+
+.payroll-recon dd { margin: 0; }
+
+/* --- Lohn page (owner pick 25.11.2026): A "Monate mit Zeile", C "Monate links, Monat rechts" --- */
+
+.payroll-page { display: flex; flex-direction: column; gap: var(--t-space-3); }
+/* The tab names the card: a card title that repeats it is kept for its landmark name only. */
+.payroll-tabpanel > .payroll-card > .payroll-card-head > h2 {
+  position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
+}
+.payroll-dim { color: var(--t-text-dim); }
+.payroll-spacer { flex: 1; }
+
+/* An open month: the four steps one below the other, a hairline between them. */
+.payroll-month { display: flex; flex-direction: column; gap: var(--t-space-2); padding: var(--t-space-1) 0; min-width: 0; }
+.payroll-step { display: grid; gap: var(--t-space-1); padding-top: var(--t-space-2); border-top: 1px solid var(--t-border); min-width: 0; }
+.payroll-step:first-child { border-top: 0; padding-top: 0; }
+.payroll-step-head { margin: 0; font-size: var(--t-font-md); line-height: var(--t-lh-md); font-weight: 600; }
+.payroll-step-meta { margin: 0; color: var(--t-text-dim); }
+.payroll-step-body { display: grid; gap: var(--t-space-2); min-width: 0; }
+.payroll-step-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--t-space-2); }
+.payroll-check { display: inline-flex; align-items: center; gap: var(--t-space-1); }
+
+/* The Buchung as booked by hand: account, Soll, Haben; the sums tie under a hairline. */
+.payroll-book { display: grid; grid-template-columns: minmax(0, 30rem) max-content max-content; gap: var(--t-space-0-5) var(--t-space-2); align-items: center; }
+.payroll-book > [role='row'] { display: contents; }
+.payroll-book-head > * { color: var(--t-text-dim); }
+.payroll-book-acc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.payroll-book-sum > * { font-weight: 600; border-top: 1px solid var(--t-border); padding-top: var(--t-space-0-5); }
+
+/* C: the year in four figures. */
+.payroll-kpis-wrap { display: flex; gap: var(--t-space-2); align-items: flex-start; }
+.payroll-kpis { flex: 1; display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: var(--t-space-2); }
+.payroll-kpi { display: grid; gap: var(--t-space-0-5); padding: var(--t-space-2) var(--t-space-3); border-radius: var(--t-radius-md); background: var(--t-bg-elev); min-width: 0; }
+.payroll-kpi-k { color: var(--t-text-dim); font-size: var(--t-font-sm); }
+.payroll-kpi-v { font-size: var(--t-font-lg); line-height: var(--t-lh-lg); }
+
+/* C: the months on the left, the chosen month on the right. */
+.payroll-split { display: grid; grid-template-columns: 17rem minmax(0, 1fr); gap: var(--t-space-3); align-items: start; }
+.payroll-strip { display: grid; gap: 2px; }
+.payroll-strip-item {
+  display: grid; grid-template-columns: minmax(0, 1fr) max-content; gap: var(--t-space-2); align-items: center; width: 100%;
+  padding: var(--t-space-1) var(--t-space-2); border: 0; border-radius: var(--t-radius-sm); background: transparent; color: var(--t-text); text-align: left; cursor: pointer;
+}
+.payroll-strip-item:hover { background: var(--t-bg-soft); }
+.payroll-strip-item[aria-pressed='true'] { background: var(--t-bg-soft); font-weight: 500; }
+.payroll-strip-n { color: var(--t-text-dim); }
+.payroll-split-month { display: grid; gap: var(--t-space-2); padding: var(--t-space-3); border-radius: var(--t-radius-md); background: var(--t-bg-elev); min-width: 0; }
+.payroll-split-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--t-space-2); }
+.payroll-split-head h2 { margin: 0; font-size: var(--t-font-lg); line-height: var(--t-lh-lg); font-weight: 600; }
+
+@media (max-width: 720px) {
+  .payroll-book { grid-template-columns: minmax(0, 1fr) max-content max-content; font-size: var(--t-font-sm); }
+  .payroll-split { grid-template-columns: minmax(0, 1fr); }
+  .payroll-strip { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .payroll-strip-item { grid-template-columns: minmax(0, 1fr); justify-items: center; padding: var(--t-space-1) 2px; }
+  .payroll-strip-n { display: none; }
+  .payroll-kpis-wrap { flex-direction: column; }
+}
+
+/* --- Area 10 build to the owner's pick of 25.11.2026: A «Reiter mit Zeile», C «Pro Person» --- */
+
+.hr-mute { color: var(--t-text-dim); }
+.hr-owed { white-space: nowrap; font-size: var(--t-font-sm); }
+
+/* The tool row above the claims: the view, then the search and filters, what is still owed at the end. */
+.hr-tbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--t-space-1); }
+.hr-tbar > .filter-bar { flex: 1 1 20rem; min-width: 0; }
+.hr-view { flex: 0 0 auto; }
+.hr-tbar .filter-bar-slot { margin-inline-start: auto; }
+
+/* A row's title with its warning glyph in front, and the icon-only cells (receipt, contact). */
+.hr-title { display: inline-flex; align-items: center; gap: var(--t-space-1); min-width: 0; }
+.hr-glyph { display: inline-flex; align-items: center; color: var(--t-text-dim); }
+.hr-glyph--warn { color: var(--t-warn); }
+.hr-clip { display: inline-block; max-width: 16rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+
+/* A closed claim (paid, refused, discarded, taken back) reads dim, with its word. */
+.hr-row--closed td,
+.hr-row--closed th { color: var(--t-text-dim); }
+
+/* A line's text, with its warnings, Eigenbeleg and project stacked under it. */
+.hr-text { display: grid; gap: 2px; min-width: 0; }
+.hr-warn { display: inline-flex; align-items: center; gap: var(--t-space-0-5); color: var(--t-warn); font-size: var(--t-font-sm); }
+.hr-text .hr-mute { font-size: var(--t-font-sm); }
+
+/* The notes of an opened claim: why it came back, the advance offset. */
+.hr-note { display: flex; align-items: center; gap: var(--t-space-1); margin: 0; font-size: var(--t-font-sm); color: var(--t-text-dim); }
+.hr-note--warn { color: var(--t-warn); }
+
+/* The history, quiet and always shown; the decisions in one row under it. */
+.hr-hist { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; font-size: var(--t-font-sm); color: var(--t-text-dim); }
+.hr-acts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--t-space-1); }
+
+/* Layout C: the people left, the chosen person right; stacked on a narrow screen. */
+.hr-split { display: grid; grid-template-columns: minmax(16rem, 21rem) minmax(0, 1fr); gap: var(--t-space-3); align-items: start; }
+.hr-split > * { min-width: 0; }
+.hr-people { display: grid; gap: 2px; }
+.hr-person {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  gap: 2px var(--t-space-1);
+  padding: var(--t-space-1);
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: transparent;
+  color: var(--t-text);
+  text-align: start;
+  font: inherit;
+  cursor: pointer;
+}
+.hr-person:hover { background: var(--t-bg-soft); }
+.hr-person[aria-current='true'] { background: var(--t-bg-soft); }
+.hr-person:focus-visible { outline: none; box-shadow: var(--t-focus-ring); }
+.hr-person__name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hr-person__meta { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: var(--t-space-1); color: var(--t-text-dim); font-size: var(--t-font-sm); }
+.hr-pane { display: flex; flex-direction: column; gap: var(--t-space-1); min-width: 0; }
+.hr-pane__name { margin: 0; font-size: var(--t-font-lg); font-weight: 600; overflow-wrap: anywhere; }
+.hr-pane__meta { margin: 0; font-size: var(--t-font-sm); }
+.hr-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr)); gap: var(--t-space-2); margin: 0; }
+.hr-facts dt { color: var(--t-text-dim); font-size: var(--t-font-sm); }
+.hr-facts dd { margin: 0; }
+
+@media (max-width: 760px) {
+  .hr-split { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* At phone width the four tabs with their counts are wider than the screen: the strip scrolls in itself, the page never. */
+.hr .tabs-list { overflow-x: auto; scrollbar-width: none; max-width: 100%; }
+.hr .tabs { min-width: 0; }
+/* A wide table's screen-reader-only labels stay inside its scrolling frame (else they widen the page at 390). */
+.hr .data-table-frame { position: relative; }

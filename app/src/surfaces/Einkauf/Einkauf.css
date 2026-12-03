@@ -1,0 +1,22 @@
+/* UI pass 25.11.2026: the Einkauf page, pick A (C via `purchasing.page_layout`). Design tokens only. */
+
+.einkauf {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-1);
+  min-width: 0;
+}
+
+.einkauf__panel {
+  min-width: 0;
+}
+
+/* An embedded surface's own acts (the tab's «Neu» button), right-aligned above its list. */
+.einkauf-tool {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--t-space-1);
+  align-items: center;
+  margin-bottom: var(--t-space-1);
+}

@@ -34,7 +34,11 @@
       "lineTotalMinor": 150000,
       "taxCode": "UST81",
       "supplyDate": null,
-      "creditedLinePosition": null
+      "supplyPeriodEnd": null,
+      "creditedLinePosition": null,
+      "filledFromItemAt": null,
+      "optional": false,
+      "sourceLinePosition": null
     }
   ],
   "history": [

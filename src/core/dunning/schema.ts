@@ -37,6 +37,27 @@
  * invoice already past all three thresholds escalated 1->2->3 in three daily runs. It is
  * constant-defaulted 10 so a pre-K-60 file widens on open with the safe cadence, never 0.
  *
+ * D233 (P2, the letter): `deadline_days` freezes the level's payment window at issue (US-A15.8; the
+ * pay-by date is the letter date plus these days, derived, never stored twice); `interest_from` and
+ * `interest_days` freeze the Verzugszins start and its day count (US-A15.9, `dunning.interest_from`);
+ * `party_snapshot` freezes the creditor block, the creditor IBAN, the debtor block and the locale per
+ * debtor (US-A15.7, D233 decision 2), the same JSON on every item of the debtor's group, written once in
+ * the issue transaction and never rewritten. All four are NULL on a row issued before this build: the
+ * renderer then reads live data and says so ("Stand heute").
+ *
+ * D251 (decisions 2 and 3): `reminder_account` freezes, PER ITEM (a run can dun one debtor in several
+ * currencies), the account the reminder asks this invoice to be paid into where D251 decides it, together with
+ * the mode the item was issued under: the reminder of an invoice issued before S1a
+ * (`dunning.legacy_reminder_account`: `freeze` or `profile_only`) and the reminder of a frozen QR-IBAN invoice on a
+ * non-CHF bill, whatever the run date (`dunning.reminder_account_after_cutover`: `currency_account` or `frozen`;
+ * before the cutover `currency_account` holds the mode alone, the invoice's own account, until a re-issue dated
+ * from the cutover resolves it). JSON (`ReminderAccount` in `./pdf.ts`): the rule, the mode, and under `freeze` or
+ * `currency_account` the IBAN, the reference type and the reference, or the named reason there is no payment
+ * part. Written in the issue transaction, by the same UPDATE that freezes the figures, and rewritten only by the
+ * D174 re-freeze of a letter nothing of which has left (a re-issued letter is a new letter: the same rule and
+ * mode, the account resolved again from its new party snapshot on its letter date). NULL on every item D251 does
+ * not decide and on every run issued before D251: that item keeps the path it had, a re-issue included.
+ *
  * `send_error` and `sent_at` on the item carry the per-debtor outbound outcome (P9: a run whose
  * relay failed for one debtor stays `issued`, and a retry sends only what has not gone out).
  */
@@ -47,6 +68,7 @@ CREATE TABLE IF NOT EXISTS dunning_config (
   level                  INTEGER NOT NULL CHECK (level IN (1, 2, 3)),
   days_overdue           INTEGER NOT NULL,
   min_interval_days      INTEGER NOT NULL DEFAULT 10,
+  deadline_days          INTEGER NOT NULL DEFAULT 10,
   fee_minor              INTEGER NOT NULL DEFAULT 0,
   book_fee               INTEGER NOT NULL DEFAULT 0,
   fee_income_account_id  TEXT,
@@ -92,7 +114,12 @@ CREATE TABLE IF NOT EXISTS dunning_item (
   number          TEXT,
   interest_minor  INTEGER,
   sent_at         TEXT,
-  send_error      TEXT
+  send_error      TEXT,
+  deadline_days   INTEGER,
+  interest_from   TEXT,
+  interest_days   INTEGER,
+  party_snapshot  TEXT,
+  reminder_account TEXT
 );
 
 CREATE INDEX IF NOT EXISTS dunning_item_run ON dunning_item (workspace_id, run_id);

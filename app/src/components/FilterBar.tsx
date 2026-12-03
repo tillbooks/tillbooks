@@ -24,6 +24,7 @@ import './FilterBar.css';
 
 const AddGlyph = VOCABULARY.add.glyph;
 const SearchGlyph = VOCABULARY.search.glyph;
+const FilterGlyph = VOCABULARY.filter.glyph;
 
 /**
  * D187 (the owner's pick "Listen A"): a facet the list can be narrowed by. While it holds a value it
@@ -74,6 +75,8 @@ export interface FilterBarProps {
   active?: boolean;
   /** D187: the facets, shown as removable chips while set and offered under "+ Filter" while not. */
   facets?: readonly FilterFacet[];
+  /** D216 P1: "+ Filter" as the filter glyph alone (its word on hover and to a reader), after the surface's filters. */
+  facetsAsIcon?: boolean;
 }
 
 export function FilterBar({
@@ -86,6 +89,7 @@ export function FilterBar({
   clearLabel,
   active,
   facets,
+  facetsAsIcon = false,
 }: FilterBarProps) {
   const anyFacet = (facets ?? []).some((f) => f.value !== null);
   const showClear = onClear !== undefined && (active ?? (searchValue.trim() !== '' || anyFacet));
@@ -106,8 +110,9 @@ export function FilterBar({
           onChange={(event) => onSearchChange(event.target.value)}
         />
       </label>
-      {facets !== undefined && facets.length > 0 && <FacetChips facets={facets} />}
+      {facets !== undefined && facets.length > 0 && !facetsAsIcon && <FacetChips facets={facets} />}
       {children !== undefined && <div className="filter-bar-slot">{children}</div>}
+      {facets !== undefined && facets.length > 0 && facetsAsIcon && <FacetChips facets={facets} asIcon />}
       {showClear && (
         <button type="button" className="btn btn--ghost btn--sm filter-bar-clear" onClick={onClear}>
           {clearLabel}
@@ -121,7 +126,7 @@ export function FilterBar({
  * The set facets as chips, then "+ Filter" for the rest (D187). Its own component so the words it needs
  * come from the i18n context only when a list has facets.
  */
-function FacetChips({ facets }: { facets: readonly FilterFacet[] }) {
+function FacetChips({ facets, asIcon = false }: { facets: readonly FilterFacet[]; asIcon?: boolean }) {
   const t = useT();
   const set = facets.filter((f) => f.value !== null);
   const unset = facets.filter((f) => f.value === null);
@@ -165,12 +170,19 @@ function FacetChips({ facets }: { facets: readonly FilterFacet[] }) {
         <OverflowMenu
           label={t('calm.filterAddLabel')}
           triggerLabel={
-            <>
-              <AddGlyph size={14} />
-              {t('calm.filterAdd')}
-            </>
+            asIcon ? (
+              <>
+                <FilterGlyph size={16} />
+                <span className="visually-hidden">{t('calm.filterAdd')}</span>
+              </>
+            ) : (
+              <>
+                <AddGlyph size={14} />
+                {t('calm.filterAdd')}
+              </>
+            )
           }
-          triggerClassName="facet-chip-add"
+          triggerClassName={asIcon ? 'facet-chip-add facet-chip-add--icon' : 'facet-chip-add'}
           items={unset.flatMap((facet) =>
             facet.options.map((o) => ({
               key: `${facet.key}:${o.value}`,

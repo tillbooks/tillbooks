@@ -66,7 +66,7 @@ test('C1: a run\'s item payment marked paid in /creditor-payments is reversed by
   const t = world();
   const bills = [60000, 40000].map((a, i) => postedBill(t, { grossMinor: a, seed: `r-${i}`, vendorName: `Lieferant ${i}` }));
   for (const [i, b] of bills.entries()) must(setCreditorBankProfile(t.ctx, { vendorId: b.vendorId, iban: SAVINGS_IBAN, idempotencyKey: `cbp-${i}` }));
-  const batch = must(createPaymentBatch(t.ctx, { bankAccountId: t.bankAccountId, itemIds: bills.map((b) => b.vendorBillId), executionDate: '2026-07-22', idempotencyKey: 'batch' }));
+  const batch = must(createPaymentBatch(t.ctx, { bankAccountId: t.bankAccountId, itemIds: bills.map((b) => b.vendorBillId), executionDate: '2027-01-11', idempotencyKey: 'batch' }));
   must(generatePain001(t.ctx, { batchId: batch.batchId, idempotencyKey: 'gen' }));
   const paid = must(markBatchPaid(t.ctx, { batchId: batch.batchId, confirmation: true, valueDate: '2026-07-22', idempotencyKey: 'hand' }));
   const item = t.store.db.prepare('SELECT id, journal_entry_id AS e FROM payment WHERE id = ?').get(paid.paymentIds[0]);

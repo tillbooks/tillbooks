@@ -173,42 +173,31 @@
 
 .fa-recon-cards {
   display: flex;
-  gap: var(--t-space-2);
-  margin: var(--t-space-2) 0;
+  gap: var(--t-space-1) var(--t-space-3);
+  margin: var(--t-space-1) 0;
   flex-wrap: wrap;
+  align-items: baseline;
 }
 
+/* UI pass 25.11.2026 (pick A): the counts read as one tie line over the table, not as cards. */
 .fa-recon-card {
-  display: flex;
-  flex-direction: column;
+  display: inline-flex;
+  flex-direction: row-reverse;
+  align-items: baseline;
   gap: var(--t-space-0-5);
-  padding: var(--t-space-1) var(--t-space-2);
-  border: 1px solid var(--t-border);
-  border-radius: var(--t-radius-sm);
-  min-width: 8rem;
 }
 
-.fa-recon-card-drift {
-  border-color: var(--t-danger);
+.fa-recon-card-drift .fa-recon-card-num {
+  color: var(--t-danger);
 }
 
-.fa-recon-card-num {
-  font-size: var(--t-font-2xl);
-  line-height: var(--t-lh-2xl);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-
+.fa-recon-card-num,
 .fa-recon-card-cutoff {
-  font-size: var(--t-font-lg);
-  line-height: var(--t-lh-lg);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 
 .fa-recon-card-label {
-  font-size: var(--t-font-sm);
-  line-height: var(--t-lh-sm);
   color: var(--t-text-dim);
 }
 
@@ -237,11 +226,30 @@
   border-radius: var(--t-radius-sm);
 }
 
-.fa-recon-drill-row {
+/* Class j: the lines under an opened account share one template (`fillColumns`, set on the list): the text (the
+   asset's name, the entry's Text) takes the spare width down to its floor and ends in an ellipsis, every other column
+   is as wide as its content. Asset lines: number, name, amount; drift lines: date, Beleg, Text, amount. */
+.fa-recon-lines {
+  --fa-recon-fill-min: 16ch;
   display: grid;
-  grid-template-columns: 1fr auto;
-  gap: var(--t-space-1);
-  padding: 2px 0;
+  align-items: baseline;
+  gap: var(--t-space-0-5) var(--t-space-2);
+  min-width: 0;
+}
+
+.fa-recon-fill {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fa-recon-drill-row {
+  display: contents;
+}
+
+.fa-recon-drill-row > .fa-num {
+  text-align: end;
 }
 
 /* H08: the archived-asset note on the maintenance log, and the forecast's production-data note. */
@@ -280,5 +288,636 @@
 .fa-subtitle-row {
   display: flex;
   align-items: center;
+  gap: var(--t-space-1);
+}
+
+/* D241 (area 11, layout A): the row detail an asset row opens below itself: its head with the verbs as
+   icons, its facts in a grid, then its files (the shared E00 panel). */
+.fa-row-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+  padding-block: var(--t-space-1);
+}
+
+.fa-row-detail-head {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+.fa-row-detail-name {
+  font-weight: 600;
+}
+
+.fa-row-detail-actions {
+  margin-inline-start: auto;
+  display: inline-flex;
+  gap: var(--t-space-0-5);
+  /* The Mehr trigger's 44px touch target reaches 4px past its 36px button: the bar keeps it inside. */
+  padding-inline-end: var(--t-space-0-5);
+}
+
+.fa-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: var(--t-space-1) var(--t-space-2);
+  margin: 0;
+}
+
+.fa-facts dt {
+  font-size: var(--t-font-sm);
+  color: var(--t-text-dim);
+}
+
+.fa-facts dd {
+  margin: 0;
+}
+
+/* D241 (an-loc-bulk-studio, an-list-bulk): the bar over a selection and the outcome per asset. */
+.fa-bulk {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-2);
+}
+
+.fa-bulk-outcome {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--t-space-1);
+}
+
+/* D241 (an-list-columns): the column chips in the view gear. */
+.fa-colchips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-0-5);
+}
+
+.fa-colchip[aria-pressed='true'] {
+  background: var(--t-accent-soft);
+}
+
+/* D241 (an-set-forms): a group of the master form, and the person's group switches in the drawer gear. */
+.fa-form-group + .fa-form-group {
+  margin-block-start: var(--t-space-2);
+}
+
+.fa-form-hide {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-0-5);
+}
+
+.fa-check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+}
+
+/* D241 (an-ch-nachholung): the months a run names as never charged, one asset per line. */
+.fa-gap-list {
+  margin: var(--t-space-0-5) 0 0;
+  padding-inline-start: var(--t-space-2);
+}
+
+/* D241 (an-meth-change): the method changes under an asset's facts, one line each. */
+.fa-method-history ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-0-5);
+}
+
+.fa-dim {
+  color: var(--t-text-dim);
+}
+
+/* D241 (an-acq-auto-draft): what the draft sweep did, above the lines still open. */
+.fa-bill-outcome {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-0-5);
+  margin-block-end: var(--t-space-2);
+}
+
+.fa-bill-outcome ul {
+  margin: 0;
+  padding-inline-start: var(--t-space-2);
+}
+
+/* D241 (an-stamm-split, an-ch-private-use): the two parts of a split, and the private-share lines. */
+.fa-split-parts,
+.fa-private-lines {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.fa-split-parts th,
+.fa-split-parts td,
+.fa-private-lines th,
+.fa-private-lines td {
+  padding-block: var(--t-space-0-5);
+  border-block-end: 1px solid var(--t-border);
+  text-align: start;
+  font-weight: 400;
+}
+
+.fa-split-parts thead th,
+.fa-private-lines thead th {
+  color: var(--t-text-dim);
+}
+
+.fa-split-parts .fa-num,
+.fa-private-lines .fa-num {
+  text-align: end;
+}
+
+.fa-private-lines tr[data-excluded='true'] > :not(:last-child) {
+  color: var(--t-text-dim);
+  text-decoration: line-through;
+}
+
+/* UI pass 25.11.2026 (pick A "Liste mit Zeile"): an opened asset, its facts left and its parts right as steps,
+   one at a time. Grid children carry min-width 0 so a wide table scrolls inside its column, never the page. */
+.fa-code {
+  white-space: nowrap;
+}
+
+.fa-row-two {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  gap: var(--t-space-3);
+  align-items: start;
+}
+
+.fa-row-two > *,
+.fa-part,
+.fa-part-stack > * {
+  min-width: 0;
+}
+
+.fa-row-left,
+.fa-row-right,
+.fa-part-stack {
+  display: grid;
+  /* One track exactly as wide as the column (BAD 3, move-p): an auto track grew to a field's own width (a 22rem
+     name-size field, 352px) and ran the Abgang form 26px past the opened row on the phone; `minmax(0, 1fr)` holds
+     the track, so the field's `max-width: 100%` brings it back inside. */
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--t-space-2);
+  align-content: start;
+}
+
+.fa-row-left .fa-facts {
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+}
+
+.fa-part {
+  overflow-x: auto;
+}
+
+.fa-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-0-5);
+}
+
+/* STOP 3 (10, 18): the parts read as one segmented track; the chosen part is the shared Segmented's NEUTRAL raise
+   (--t-bg-elev, the control shadow, a hairline), visible on the open line's soft ground. Weight never changes, so
+   choosing never reshapes the track. */
+.fa-steps {
+  justify-self: start;
+  width: fit-content;
+  max-width: 100%;
+  padding: 2px;
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-sm);
+}
+
+.fa-step {
+  border: 1px solid transparent;
+  color: var(--t-text-dim);
+  font-weight: 500;
+}
+
+.fa-step[aria-pressed='true'] {
+  background: var(--t-bg-elev);
+  border-color: var(--t-border);
+  box-shadow: var(--t-shadow-control);
+  color: var(--t-text);
+}
+
+.fa-step-count {
+  margin-left: var(--t-space-0-5);
+  color: var(--t-text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.fa-part-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: var(--t-space-1) var(--t-space-2);
+  align-items: end;
+}
+
+.fa-part-fields > * {
+  min-width: 0;
+}
+
+.fa-part-acts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+.fa-mute {
+  margin: 0;
+  color: var(--t-text-dim);
+}
+
+.fa-bulk-panel {
+  padding-block: var(--t-space-1);
+}
+
+@media (max-width: 760px) {
+  .fa-row-two {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* UI pass 25.11.2026: up to twelve report tabs scroll inside their own row on a narrow screen, the page never does. */
+.fa-reports .tabs-list {
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.fa-reports .tabs-tab {
+  flex-shrink: 0;
+}
+
+/* The kept option C (`assets.page_layout = split`): a narrow list left, the whole asset (or the Anlagespiegel)
+   right; the list stays in view while the asset scrolls. A phone shows the list, the asset its own view. */
+.fa-split {
+  display: grid;
+  grid-template-columns: minmax(300px, 0.38fr) minmax(0, 1fr);
+  gap: var(--t-space-3);
+  align-items: start;
+}
+
+.fa-split > * {
+  min-width: 0;
+}
+
+.fa-split-side {
+  position: sticky;
+  top: 0;
+  max-height: 100vh;
+  overflow: auto;
+}
+
+.fa-split-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.fa-split-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  gap: 0 var(--t-space-1);
+  width: 100%;
+  padding: var(--t-space-1);
+  border: 0;
+  border-bottom: 1px solid var(--t-border);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.fa-split-item:hover {
+  background: var(--t-bg-soft);
+}
+
+.fa-split-item[aria-pressed='true'] {
+  background: var(--t-bg-soft);
+}
+
+.fa-split-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fa-split-sub {
+  grid-column: 1 / -1;
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  color: var(--t-text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fa-split-main,
+.fa-record {
+  display: grid;
+  gap: var(--t-space-2);
+  align-content: start;
+  min-width: 0;
+}
+
+.fa-record > *,
+.fa-record-part {
+  min-width: 0;
+}
+
+.fa-record-part {
+  overflow-x: auto;
+}
+
+.fa-record-name {
+  margin: 0;
+  font-size: var(--t-font-lg);
+  line-height: var(--t-lh-lg);
+  font-weight: 600;
+}
+
+.fa-record-back {
+  justify-self: start;
+}
+
+/* STOP 3 (2, 9, 36): a table inside the open line or the record view is not the page's list. Its header stays in
+   flow above its rows: the page list's sticky offset (the surface header's height) pushed it under the first row. */
+.fa :is(.data-table-detail, .fa-split-main) .data-table thead th {
+  position: static;
+}
+
+/* STOP 3 (17): the open line takes the list's width and never sets it, so opening a row (its plan, its Abgang form)
+   never widens or re-flows the rows around it; a wide part scrolls inside its own column. */
+.fa .data-table-detail-row > td > .data-table-detail {
+  contain: inline-size;
+}
+
+/* Class j (25.11.2026): every Anlagen table takes the shared column rule (DataTable `fill`): the table fills its
+   panel, its ONE text column takes the spare width with a floor of its own and ends in an ellipsis (its full words on
+   hover), every other column is as wide as its content. */
+
+/* The register's place: one line, its own short cut beside the Name (the fill column), its full words on hover. */
+.fa-place {
+  display: block;
+  max-width: 12ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* At 1920 the register has room for the whole place beside the Name. */
+@media (min-width: 1700px) {
+  .fa-place {
+    max-width: 40ch;
+  }
+}
+
+/* A fill cell's text span is a block, so the shared rule's one-line ellipsis applies to it and it never runs past its
+   cell (an inline span ignores max-width). */
+.fa .data-table :is(td, th)[data-fill] > :is(span:not([class]), .fa-lead) {
+  display: block;
+}
+
+/* A reference (a journal number, a recon entry): the text ink, a quiet button that underlines on hover. Brass stays
+   on the posting acts. */
+.fa-ref {
+  border-radius: var(--t-radius-sm);
+  color: var(--t-text);
+  font-weight: 400;
+  text-decoration: none;
+}
+
+.fa-ref:hover {
+  text-decoration: underline;
+}
+
+.fa-ref:focus-visible {
+  outline: 2px solid var(--t-focus-border);
+  outline-offset: 1px;
+}
+
+/* STOP 3 (42 to 45): the kept option C's Anlagespiegel, its title with the currency once, its state and its run. */
+.fa-spiegel {
+  display: grid;
+  gap: var(--t-space-2);
+  min-width: 0;
+}
+
+.fa-spiegel-head,
+.fa-spiegel-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+.fa-spiegel-head > h2 {
+  margin-right: auto;
+}
+
+.fa-spiegel-cur {
+  font-size: var(--t-font-md);
+  font-weight: 400;
+}
+
+.fa-spiegel-run {
+  margin-left: auto;
+}
+
+/* The summary takes its column's width and never sets it; its heads may take two lines. */
+.fa-spiegel {
+  contain: inline-size;
+}
+
+.fa .fa-spiegel .data-table > thead > tr:not(.data-table-detail-row, .data-table-group-row) > th {
+  white-space: normal;
+}
+
+/* STOP 3 (47, class d): on a phone every Anlagen table is a list of two-line rows: the name (or the row's
+   identifying cell) and its last amount on the first line, the other cells quiet on the second. The column heads
+   stay for a screen reader only. Nothing is cut at the right and nothing scrolls sideways. */
+@media (max-width: 760px) {
+  .fa .data-table-frame {
+    overflow: visible;
+  }
+
+  .fa .data-table,
+  .fa .data-table > :is(tbody, tfoot) {
+    display: block;
+    width: 100%;
+  }
+
+  .fa .data-table > thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  /* Each hidden head is a 1px box at the table's start too, so no hidden head reaches past the screen's edge. */
+  .fa .data-table.data-table > thead > tr > th {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+  }
+
+  .fa .fa-place {
+    max-width: none;
+  }
+
+  .fa .data-table > :is(tbody, tfoot) > tr:not(.data-table-detail-row, .data-table-group-row) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: var(--t-space-1);
+    row-gap: var(--t-space-0-5);
+    padding: var(--t-space-1) var(--t-cell-pad-x);
+    border-bottom: 1px solid var(--t-border);
+  }
+
+  .fa .data-table > :is(tbody, tfoot) > tr:not(.data-table-detail-row, .data-table-group-row) > :is(td, th) {
+    display: block;
+    order: 1;
+    width: auto;
+    min-width: 0;
+    height: auto;
+    padding: 0;
+    border: 0;
+    white-space: nowrap;
+    font-size: var(--t-font-sm);
+    line-height: var(--t-lh-sm);
+    color: var(--t-text-dim);
+  }
+
+  .fa .data-table > :is(tbody, tfoot) > tr:not(.data-table-detail-row, .data-table-group-row) > .data-table-check {
+    order: -5;
+  }
+
+  .fa .data-table > :is(tbody, tfoot) > tr:not(.data-table-detail-row, .data-table-group-row):not(:has(.fa-lead)) > [data-lead],
+  .fa .data-table > :is(tbody, tfoot) > tr:not(.data-table-detail-row, .data-table-group-row) > :is(td, th):has(.fa-lead) {
+    order: -4;
+    flex: 1 1 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: var(--t-font-table);
+    line-height: var(--t-lh-body);
+    color: var(--t-text);
+  }
+
+  .fa .data-table > :is(tbody, tfoot) > tr:not(.data-table-detail-row, .data-table-group-row) > .t-num:not(:has(~ .t-num)) {
+    order: -3;
+    font-size: var(--t-font-table);
+    line-height: var(--t-lh-body);
+    color: var(--t-text);
+  }
+
+  .fa .data-table > :is(tbody, tfoot) > tr:not(.data-table-detail-row, .data-table-group-row) > .data-table-expand {
+    order: -2;
+    flex: none;
+  }
+
+  /* The row menu ends the second line, so the first keeps its width for the name. */
+  .fa .data-table > :is(tbody, tfoot) > tr:not(.data-table-detail-row, .data-table-group-row) > .data-table-actions {
+    order: 2;
+    margin-left: auto;
+  }
+
+  /* The line break: everything after it is the second line. */
+  .fa .data-table > :is(tbody, tfoot) > tr:not(.data-table-detail-row, .data-table-group-row)::after {
+    content: '';
+    order: -1;
+    flex-basis: 100%;
+    height: 0;
+  }
+
+  .fa .data-table > tbody > tr.data-table-detail-row,
+  .fa .data-table > tbody > tr.data-table-detail-row > td {
+    display: block;
+    width: 100%;
+  }
+
+  /* BAD 2: DataTable gives every body cell the row height (`height: --t-row-h`). A table cell treats it as a floor,
+     but a block (the phone's open line) treats it as THE height, so the open part spilled over the rows below.
+     The open line, and every phone row, takes its content's height and pushes the next row down. */
+  .fa .data-table > tbody > tr.data-table-detail-row > td {
+    height: auto;
+    padding: var(--t-space-1) var(--t-cell-pad-x) var(--t-space-2);
+  }
+
+  /* Class j on the phone: a row is two lines, not a table row, so the shared rule's cell widths (1% and the fill
+     column's floor) give way to the line; the name keeps its ellipsis from the lead rule above. */
+  .fa .data-table[data-fill] > :is(tbody, tfoot) > tr:not(.data-table-detail-row, .data-table-group-row) > :is(td, th),
+  .fa .data-table[data-fill] > :is(tbody, tfoot) > tr:not(.data-table-detail-row, .data-table-group-row) > :is(td, th)[data-fill] {
+    width: auto;
+    min-width: 0;
+    max-width: none;
+  }
+
+  .fa-recon-lines {
+    --fa-recon-fill-min: 6ch;
+  }
+
+  .fa-filters > * {
+    max-width: 100%;
+  }
+}
+
+/* Round 3 (37): option C's Plan with the Buchwert curve beside it while there is room, below it when there is not. */
+.fa-plan-with-curve {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--t-space-3);
+}
+
+/* The Plan takes the row it is on: beside the curve it shares the spare width, alone (the curve below) it fills it. */
+.fa-plan-with-curve > .data-table-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.fa-curve {
+  flex: 1 1 16rem;
+  max-width: 32rem;
+  min-width: 0;
+}
+
+/* Round 3 (20): the run controls stay on one row on a wide screen, the act on the controls' baseline. */
+@media (min-width: 761px) {
+  .fa-run-controls {
+    flex-wrap: nowrap;
+    align-items: flex-end;
+  }
+
+  .fa-run-controls > * {
+    flex: none;
+  }
+}
+
+.fa-run-post {
+  display: flex;
+  justify-content: flex-start;
   gap: var(--t-space-1);
 }

@@ -12,6 +12,8 @@
 import type { Result } from '../core/result.js';
 import { getAction } from './registry.js';
 import { runGoverned, runGovernedAsync } from './agent-gate.js';
+import { shapeRefusal } from './refusal-shape.js';
+import { refuseKeylessAgentCall } from './idempotency-contract.js';
 import type { ApiDeps } from './registry.js';
 
 export interface RestResponse {
@@ -31,7 +33,8 @@ export function handleRest(actionName: string, input: Record<string, unknown>, d
   // A35: the governed transport dispatch. Identical to `action.run` for every non-agent actor; for
   // the agent seat it records the call and routes a dial-governed write. REST has no connection, so
   // no transport key rides along and the recorder's idle-gap session rule applies.
-  const result = runGoverned(deps, action, input ?? {});
+  // D213 (R11): one refusal shape on both doors (`refusal-shape.ts`).
+  const result = shapeRefusal(input ?? {}, refuseKeylessAgentCall(deps, action, input ?? {}) ?? runGoverned(deps, action, input ?? {}));
   return { status: result.ok ? 200 : 422, body: result };
 }
 
@@ -45,7 +48,7 @@ export async function handleRestAsync(actionName: string, input: Record<string, 
   if (action === undefined) {
     return { status: 404, body: { ok: false, error: 'unknown_action', action: actionName } };
   }
-  const result = await runGovernedAsync(deps, action, input ?? {});
+  const result = shapeRefusal(input ?? {}, refuseKeylessAgentCall(deps, action, input ?? {}) ?? await runGovernedAsync(deps, action, input ?? {}));
   return { status: result.ok ? 200 : 422, body: result };
 }
 

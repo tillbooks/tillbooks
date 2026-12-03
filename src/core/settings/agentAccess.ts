@@ -6,11 +6,14 @@
  * THE ROUTE, in this order (G00 §11.5):
  *  1. The pure screen (`screenSettingsChange`): a known key, an idempotency key, a value that fits, the key's
  *     own rule. A refusal drafts nothing.
- *  2. An ASK-FIRST key (A41) is refused `human_only`: an open question is a person's to answer.
+ *  2. An ASK-FIRST key (A41) is refused `human_only`: an open question is a person's to answer. The MWST
+ *     question of the Einrichten hub is refused `vat_question_person_only` (critic B1): not even a Vorschlag.
  *  3. A HUMAN-ONLY key is a PERSON-ONLY Vorschlag under every dial and every permission (reverses D183 for
  *     proposals). It is never applied by the agent: the engine refuses a governed seat's write of it at
  *     execution (`refuseHumanOnly`), so the only way it changes is a person's approval, which replays as that
  *     person.
+ *  3b. A business question of the Einrichten hub (`setup.*`) is a Vorschlag the hub confirms in one click, unless
+ *      a person set `setup.agent_may_answer` to `direct`.
  *  4. A non-protected key whose area the owner granted (`agent.settings_sections`, live) applies at once.
  *  5. Otherwise the dial of the key's family decides.
  * A running plugin call is never "the agent" here (`isSettingsAgentSeat`): it keeps D183 for a protected key.
@@ -24,12 +27,14 @@ import type { WorkspaceContext } from '../context.js';
 import { err, type Err } from '../result.js';
 import { settingInForce, unchangedAnswer, type SettingsSetOk } from './settings.js';
 import { capabilityFor, isGovernedSeat } from '../access/capability.js';
-import { getSetting, isSettingsAgentSeat, liveSettingsAreaGrant, screenSettingsChange, SETTINGS_PROPOSALS_OPEN_MAX_KEY } from './settings.js';
+import { getSetting, isSettingsAgentSeat, liveSettingsAreaGrant, personOnlyQuestionRefusal, screenSettingsChange, SETTINGS_PROPOSALS_OPEN_MAX_KEY } from './settings.js';
 import { SETTINGS, settingDef, type SettingDef } from './registry.js';
 import { presentationOf } from './presentation.js';
 import type { SettingsArea } from './areas.js';
 // D103's strong-default families (`vat-file`, `plugin-install`); a leaf of the dial module, no cycle.
 import { STRONG_DEFAULT_ASK_CAPABILITIES } from '../agent/dial.js';
+import { isPersonOnlyQuestionKey, isSetupQuestionKey } from '../onboarding/setupCatalog.js';
+import { SETUP_AGENT_MAY_ANSWER_KEY } from '../onboarding/setupSettings.js';
 
 /** D202 critic L1: the setting that keeps sensitive settings a Vorschlag in an opened area. */
 export const AREA_RESPECTS_STRONG_DEFAULT_KEY = 'agent.settings_area_respects_strong_default';
@@ -44,7 +49,7 @@ export type AgentSettingsPlan =
   // about the setting (security review: no value oracle).
   | { route: 'refuse'; result: Err; delegated: boolean }
   | { route: 'unchanged'; result: SettingsSetOk & { unchanged: true }; delegated: boolean }
-  | { route: 'propose'; key: string; dialCapability: string; reason: 'person_only' | 'area_strong_default' }
+  | { route: 'propose'; key: string; dialCapability: string; reason: 'person_only' | 'area_strong_default' | 'setup_answer' }
   | { route: 'standing'; key: string; area: SettingsArea }
   | { route: 'dial'; key: string; dialCapability: string };
 
@@ -63,6 +68,9 @@ export function planAgentSettingsCall(ctx: WorkspaceContext, verb: string, input
   const screened = screenSettingsChange(ctx, verb as 'settings_set' | 'settings_reset', input);
   if ('refusal' in screened) return { route: 'refuse', result: screened.refusal, delegated };
   const def = screened.def;
+  // Critic B1: the MWST question is not even a Vorschlag. A proposal would sit in the hub's one-click list and let
+  // a person confirm the agent's MWST answer with the harmless ones.
+  if (isPersonOnlyQuestionKey(def.key)) return { route: 'refuse', delegated, result: personOnlyQuestionRefusal(def.key) };
   if (def.askFirst === true) {
     return {
       route: 'refuse',
@@ -109,6 +117,12 @@ function respectsStrongDefault(ctx: WorkspaceContext): boolean {
 /** The route a known key takes for the agent seat: person-only, the opened area, or the dial. */
 function routeOf(ctx: WorkspaceContext, def: SettingDef): Extract<AgentSettingsPlan, { route: 'propose' | 'standing' | 'dial' }> {
   if (def.humanOnly === true) return { route: 'propose', key: def.key, dialCapability: def.dialCapability, reason: 'person_only' };
+  // The Einrichten hub (owner, 02.12.2026): an agent's answer to a business question is a Vorschlag the person
+  // confirms with the others in one click, unless a person switched `setup.agent_may_answer` to `direct` (then the
+  // opened area or the dial decides, as for any key). Under every dial, so the hub shows it as a proposal.
+  if (isSetupQuestionKey(def.key) && getSetting<string>(ctx, SETUP_AGENT_MAY_ANSWER_KEY) !== 'direct') {
+    return { route: 'propose', key: def.key, dialCapability: def.dialCapability, reason: 'setup_answer' };
+  }
   const area = presentationOf(def.key, def.label).area;
   if (liveSettingsAreaGrant(ctx)?.areas.includes(area) === true) {
     // D202 critic L1 (D172 setting, default true): an opened area never applies a strong-default family's

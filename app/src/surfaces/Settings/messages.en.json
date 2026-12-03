@@ -12,16 +12,29 @@
     "noneChosen": "None",
     "saved": "Saved: {setting}",
     "undo": "Undo",
+    "reason": {
+      "label": "Reason",
+      "save": "Save with the reason"
+    },
+    "numberRanges": {
+      "next": "Next number: {number}",
+      "takeHint": "Take the migration's suggestion: {start}",
+      "hintFrom": "Highest migrated number: {number}"
+    },
     "bounds": "From {min} to {max}",
     "unit": {
       "days": "days",
-      "percent": "%"
+      "percent": "%",
+      "day": "day"
     },
     "search": {
       "label": "Find a setting",
-      "placeholder": "Search",
+      "placeholder": "Find a setting",
       "results": "Results",
-      "none": "No setting matches “{query}”."
+      "title": "Matches for “{query}”",
+      "none": "No setting matches “{query}”.",
+      "wholeStudio": "Search the whole Studio",
+      "askAgent": "Ask the agent"
     },
     "lock": {
       "noRight": "You lack the right for this in this workspace."
@@ -41,7 +54,21 @@
       "invalid_setting_value": "This value is outside what the setting allows.",
       "invalid_input": "This value does not fit.",
       "belegnummer_display_clash": "This change could repeat a later voucher number {display} that is already taken. Choose another prefix, start number or numbering.",
-      "belegnummer_prefix_invalid": "A prefix is empty or up to 12 characters from {characters}, starts with a letter or a digit and does not end in a digit."
+      "belegnummer_prefix_invalid": "A prefix is empty or up to 12 characters from {characters}, starts with a letter or a digit and does not end in a digit.",
+      "number_start_below_issued": "The start must be above {highestNumber}, the highest number this year: at least {minimum}.",
+      "reason_required": "Give a reason. It stays in the changes.",
+      "zone_change_backdates": "In {value} it is still {today}, before {latestIssueDay}, the date of the latest document. Switch once that day has come."
+    },
+    "changed": "Changed",
+    "mineOnly": "yours only",
+    "paymentDials": {
+      "title": "Matching",
+      "qrAutoApply": "Book QR payments with a sure match automatically",
+      "qrAutoApplyTip": "Books a QR payment without asking when the reference and the amount match exactly. Everything else waits for you.",
+      "threshold": "One-click write-off up to",
+      "thresholdTip": "Up to this amount the Werkbank offers to write off a difference in one click. Default CHF 1.00.",
+      "on": "On",
+      "off": "Off"
     }
   },
   "help": {

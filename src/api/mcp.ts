@@ -9,29 +9,23 @@
  * it is idempotent for the same arguments, says so. Every
  * tool's input schema is the action's minimal JSON Schema. The server sends `instructions`. The tool handler calls `action.run` and
  * returns the verb's `Result` as JSON content: a verb rejection (`{ ok:false, ... }`) is a normal
- * result the caller reads, NOT an MCP protocol error, so `isError` is never set for a verb outcome.
+ * result the caller reads, NOT an MCP protocol error. Since D213 (R11) it carries `isError: true` and the
+ * one refusal shape (`refusal-shape.ts`): `retryable`, and a `fix` where TILL knows one.
  *
  * `callTool` is exported and used BOTH by the live server's request handler AND by the parity test, so
  * the test drives the exact code path the transport does.
  */
 
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import {
-  CallToolRequestSchema,
-  GetPromptRequestSchema,
-  ListPromptsRequestSchema,
-  ListResourcesRequestSchema,
-  ListResourceTemplatesRequestSchema,
-  ListToolsRequestSchema,
-  ReadResourceRequestSchema,
-} from '@modelcontextprotocol/sdk/types.js';
-import type { ServerResult } from '@modelcontextprotocol/sdk/types.js';
+import { CLIENT_INFO_META_KEY, Server } from '@modelcontextprotocol/server';
+import type { CallToolResult, Implementation, ServerContext, Tool } from '@modelcontextprotocol/server';
+import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
+import type { Readable, Writable } from 'node:stream';
 
 import { SqliteStore } from '../core/store/sqlite-store.js';
+import { anyWorkspaceHoldsSetting } from '../core/settings/settings.js';
 import { systemClock } from '../core/clock.js';
 import { systemIdGen } from '../core/ids.js';
 import { err } from '../core/result.js';
@@ -51,10 +45,14 @@ import type { ActionDef } from './registry.js';
 import type { ConsequenceTag, Reversibility } from './actionKind.js';
 import { CONSEQUENCE_ENTRY_FOR_ACTION } from '../core/agent/dialMap.js';
 import { runGoverned, runGovernedAsync } from './agent-gate.js';
+import { shapeRefusal } from './refusal-shape.js';
+import { advertisedRequired, keyIsOptional, refuseKeylessAgentCall } from './idempotency-contract.js';
 import { resolveSessionActor, type ServedIdentity } from './session.js';
 import { makeDiagnosticsPort } from './support-actions.js';
 import { resolveEbicsRuntime, type HostEbicsPorts } from './host-runtime.js';
 import { resolveSettlementFeedPort } from './settlement-feed-host.js';
+import { resolveShopChannelPort } from './shop-channel-host.js';
+import { startShopDailySweep, sweepShopAtStart } from '../core/shop/retention.js';
 import {
   SETTLEMENT_FORMAT_RESOURCE,
   SETTLEMENT_FORMAT_RESOURCE_URI,
@@ -63,15 +61,16 @@ import {
   readSettlementFormatResource,
   renderSettlementFromSourcePrompt,
 } from './settlement-format-mcp.js';
-import type { SettlementFeedPort } from '../core/context.js';
+import { EINRICHTEN_PROMPT, EINRICHTEN_PROMPT_DEF, renderEinrichtenPrompt } from './einrichten-mcp.js';
+import type { SettlementFeedPort, ShopChannelPort } from '../core/context.js';
 import type { ApiDeps } from './registry.js';
 import { TILL_PACKAGE_VERSION } from '../core/version.js';
 
 /** The MCP `CallToolResult` shape this server emits: a single JSON text block. */
-export interface ToolCallResult {
+export type ToolCallResult = {
   content: { type: 'text'; text: string }[];
   isError?: boolean;
-}
+};
 
 /**
  * Invoke a tool by name and serialise the verb `Result` as a JSON text block. An unknown tool name is
@@ -83,8 +82,18 @@ export function callTool(deps: ApiDeps, name: string, args: Record<string, unkno
   // A35: `runGoverned` is the transport dispatch. For every non-agent actor it IS `action.run`;
   // for the agent seat it records the call in the trace and routes a dial-governed write through
   // `decideAction` (execute / draft / deny). Direct `action.run` callers bypass it by construction.
-  const result = action === undefined ? err('unknown_action', { action: name }) : runGoverned(deps, action, args ?? {});
-  return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+  const result = shapeRefusal(args ?? {}, action === undefined ? err('unknown_action', { action: name }) : refuseKeylessAgentCall(deps, action, args ?? {}) ?? runGoverned(deps, action, args ?? {}));
+  return toolResult(result);
+}
+
+/**
+ * D213 (R11): a verb's Result as the tool result. A refusal is still a normal result the caller reads (the
+ * JSON text block, in the one refusal shape of `refusal-shape.ts`), and now says `isError: true` too, so a
+ * client shows it as a refusal (MCP: tool execution errors are reported in the result with `isError`).
+ */
+function toolResult(result: Result): ToolCallResult {
+  const content: ToolCallResult['content'] = [{ type: 'text', text: JSON.stringify(result) }];
+  return result.ok ? { content } : { content, isError: true };
 }
 
 /**
@@ -94,8 +103,8 @@ export function callTool(deps: ApiDeps, name: string, args: Record<string, unkno
  */
 export async function callToolAsync(deps: ApiDeps, name: string, args: Record<string, unknown>): Promise<ToolCallResult> {
   const action = getAction(name);
-  const result = action === undefined ? err('unknown_action', { action: name }) : await runGovernedAsync(deps, action, args ?? {});
-  return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+  const result = shapeRefusal(args ?? {}, action === undefined ? err('unknown_action', { action: name }) : refuseKeylessAgentCall(deps, action, args ?? {}) ?? await runGovernedAsync(deps, action, args ?? {}));
+  return toolResult(result);
 }
 
 /**
@@ -162,7 +171,8 @@ export const MCP_SERVER_INSTRUCTIONS =
 
 /**
  * N01 US-N01.9: THE TOOL PROFILE, a property of the MCP PROCESS (`tools/list` carries no workspace, so it
- * cannot be a workspace setting). `full` (the default, D183 rule 5) lists every verb; `essentials` lists the
+ * cannot be a workspace setting). `essentials` is the stdio default since D213 (R7 of the MCP-first audit:
+ * 870 tools and about 1 MB of definitions overwhelm every client); `full` lists every verb. `essentials` lists the
  * verbs an agent books a month with (`ESSENTIALS_TOOLS`) and reaches every other verb through
  * `get_api_catalog { query }` and `call_tool { name, args }`, which dispatches through the same governed
  * door. A profile changes what is LISTED, never what may run: a listed or unlisted verb meets the same
@@ -175,6 +185,32 @@ export type ToolProfile = (typeof TOOL_PROFILES)[number];
 export const TOOL_PROFILE_ENV = 'TILL_MCP_PROFILE';
 
 /**
+ * D213 (R7): the profile `till mcp` serves when neither `--profile` nor `TILL_MCP_PROFILE` names one.
+ * `buildMcpServer` keeps `full` unless its caller names a profile; the shared HTTP door names one per session
+ * (`httpToolProfile`, D257 item 5).
+ */
+export const DEFAULT_TOOL_PROFILE: ToolProfile = 'essentials';
+
+/** D257 item 5: the workspace setting that widens the HTTP door's list to `full`. */
+export const HTTP_TOOLS_SETTING = 'agent.http_tools';
+
+/**
+ * D257 item 5 (owner, 30.11.2026): the profile the shared HTTP door lists to an agent session. `essentials`, like
+ * `till mcp`, unless a person set `agent.http_tools` to `full`. The handshake names no workspace, so `full` holds
+ * while ANY active (not archived) workspace of the book holds it: a wider list only shows more names, and every listed or unlisted verb
+ * meets the same permissions, dial and trace (`call_tool` dispatches through the same governed door). Read at every
+ * session open (and every 2026-07-28 request), so a changed setting reaches the next connection without a restart.
+ * A read that fails lists `essentials` (fail closed to the default): the session still opens, and nothing widens.
+ */
+export function httpToolProfile(store: SqliteStore): ToolProfile {
+  try {
+    return anyWorkspaceHoldsSetting(store, HTTP_TOOLS_SETTING, 'full') ? 'full' : 'essentials';
+  } catch {
+    return 'essentials';
+  }
+}
+
+/**
  * The essentials profile, in the order an agent meets them: orient, then the ledger, the bank inbox, sales,
  * purchases, payments, the Vorschläge, and the two doors to everything else. Every name is held to the
  * registry by `test/api/mcp-tool-profile.test.mjs`.
@@ -182,12 +218,16 @@ export const TOOL_PROFILE_ENV = 'TILL_MCP_PROFILE';
 export const ESSENTIALS_TOOLS: readonly string[] = [
   // orient
   'whoami',
+  // D213 (R10): may I, and what would let me.
+  'explain_permission',
   'workspace_brief',
   'list_workspaces',
   'hausbuch_notes',
   'hausbuch_note_set',
   'search_global',
   'get_company_profile',
+  // The Einrichten hub (02.12.2026): what is set up, what is open, and what to ask the person next.
+  'setup_status',
   // the two doors to every other verb
   'get_api_catalog',
   'call_tool',
@@ -228,6 +268,19 @@ export const ESSENTIALS_TOOLS: readonly string[] = [
   // Belege and the Vorschläge
   'files_upload',
   'list_drafted_actions',
+  // P8 critic M7: the decision verbs are listed too. Two are human-only tagged, so `call_tool` refuses them, and an
+  // agent the owner granted (D196) or that carries the owner's word (D209) must still reach them on an essentials
+  // connection. Without a grant they refuse it, as on every door.
+  'approve_drafted_action',
+  'approve_drafted_actions',
+  'reject_drafted_action',
+  'reject_drafted_actions',
+  // D213 P4a: a verb with a secret argument never travels through `call_tool` (`secret_argument`), so the one the
+  // agent can now draft (a settlement source by reference, or its one-time paste link) keeps its own listed door.
+  'set_settlement_source',
+  // D213 (R7): the verbs `call_tool` cannot dispatch for an agent keep their own listed door, or an
+  // essentials connection would lose them. `bank_sync` runs off the main thread (`callToolExclusion` async).
+  'bank_sync',
 ];
 
 /** The tools one profile advertises, in registry order. */
@@ -239,7 +292,7 @@ export function actionsForProfile(profile: ToolProfile): readonly ActionDef[] {
 
 /**
  * The profile `till mcp` runs: `--profile <name>` or `--profile=<name>` on the command line, else
- * `TILL_MCP_PROFILE`, else `full`. An unknown name THROWS (the CLI prints it and exits): a typo must not
+ * `TILL_MCP_PROFILE`, else `essentials` (D213; it was `full` under D183 rule 5). An unknown name THROWS (the CLI prints it and exits): a typo must not
  * silently serve the full list to a client that asked for a lean one.
  */
 export function resolveToolProfile(argv: readonly string[], env: Readonly<Record<string, string | undefined>>): ToolProfile {
@@ -249,9 +302,66 @@ export function resolveToolProfile(argv: readonly string[], env: Readonly<Record
     if (arg === '--profile') named = argv[i + 1] ?? '';
     else if (arg.startsWith('--profile=')) named = arg.slice('--profile='.length);
   }
-  const value = (named ?? env[TOOL_PROFILE_ENV] ?? 'full').trim();
+  // A blank variable is an unset one: the desktop extension fills TILL_MCP_PROFILE from a user-config field
+  // that may be left empty.
+  const fromEnv = env[TOOL_PROFILE_ENV]?.trim();
+  const value = (named ?? (fromEnv === undefined || fromEnv === '' ? undefined : fromEnv) ?? DEFAULT_TOOL_PROFILE).trim();
   if ((TOOL_PROFILES as readonly string[]).includes(value)) return value as ToolProfile;
   throw new Error(`Unknown tool profile "${value}": choose ${TOOL_PROFILES.join(' or ')} (--profile or ${TOOL_PROFILE_ENV}).`);
+}
+
+/**
+ * D213 (R17 of the MCP-first audit): WHICH PROTOCOL ERAS A TILL MCP DOOR SERVES, a property of the PROCESS
+ * like the tool profile (the handshake carries no workspace). Since the move to the v2 SDK a door can speak
+ * the 2026-07-28 revision (stateless: no `initialize`, no `Mcp-Session-Id`, the client's identity on every
+ * request) beside 2025-11-25.
+ *
+ * - `negotiate` (the default): the CLIENT chooses. A 2025-era client (the Studio, every shipped client
+ *   today) opens with `initialize` and is served exactly as before: same handshake, same session, same
+ *   seat rule. A 2026-07-28 client that probes with `server/discover` is served the modern revision.
+ *   Nothing new is ever forced on an old client.
+ * - `2025-11-25`: the pre-v2 wire only. A modern-only client is refused; a negotiating client falls back
+ *   to `initialize`. The switch for a host that must not answer the new revision yet.
+ */
+export const MCP_PROTOCOL_MODES = ['negotiate', '2025-11-25'] as const;
+export type McpProtocolMode = (typeof MCP_PROTOCOL_MODES)[number];
+
+/** The environment variable every MCP door reads when no `--protocol` is given. */
+export const MCP_PROTOCOL_ENV = 'TILL_MCP_PROTOCOL';
+
+/** The era policy a door runs when neither `--protocol` nor `TILL_MCP_PROTOCOL` names one. */
+export const DEFAULT_MCP_PROTOCOL_MODE: McpProtocolMode = 'negotiate';
+
+/**
+ * The era policy: `--protocol <mode>` or `--protocol=<mode>`, else `TILL_MCP_PROTOCOL`, else `negotiate`.
+ * An unknown value THROWS, as an unknown profile does: a typo must not silently open a door wider or
+ * narrower than the one asked for.
+ */
+export function resolveProtocolMode(argv: readonly string[], env: Readonly<Record<string, string | undefined>>): McpProtocolMode {
+  let named: string | undefined;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i] as string;
+    if (arg === '--protocol') named = argv[i + 1] ?? '';
+    else if (arg.startsWith('--protocol=')) named = arg.slice('--protocol='.length);
+  }
+  const fromEnv = env[MCP_PROTOCOL_ENV]?.trim();
+  const value = (named ?? (fromEnv === undefined || fromEnv === '' ? undefined : fromEnv) ?? DEFAULT_MCP_PROTOCOL_MODE).trim();
+  if ((MCP_PROTOCOL_MODES as readonly string[]).includes(value)) return value as McpProtocolMode;
+  throw new Error(`Unknown MCP protocol mode "${value}": choose ${MCP_PROTOCOL_MODES.join(' or ')} (--protocol or ${MCP_PROTOCOL_ENV}).`);
+}
+
+/**
+ * The client's declared identity for one request: the 2026-07-28 per-request envelope when the request
+ * carries one, else what the 2025-era `initialize` declared (the v2 SDK keeps `getClientVersion` for that
+ * era). A label only: the seat never follows it (F12, `session.ts`).
+ */
+export function declaredClientInfo(server: Server, ctx: ServerContext | undefined): Implementation | undefined {
+  const envelope = ctx?.mcpReq.envelope as Record<string, unknown> | undefined;
+  const fromEnvelope = envelope?.[CLIENT_INFO_META_KEY];
+  if (fromEnvelope !== null && typeof fromEnvelope === 'object' && typeof (fromEnvelope as { name?: unknown }).name === 'string') {
+    return fromEnvelope as Implementation;
+  }
+  return server.getClientVersion();
 }
 
 /** The server instructions for a profile: the essentials connection says how to reach the rest. */
@@ -284,6 +394,22 @@ export const DESTRUCTIVE_DESPITE_CLASS: Readonly<Record<string, string>> = {
   transition_document:
     "its quote `accepted` edge is quotes_accept, which the D161 map classes final (the quote binds both sides), and its `cancelled` edge on a draft deletes the draft",
 };
+
+/**
+ * D213 (R15): the verbs that reach a party outside this computer although their D160 tag is not `outbound`,
+ * each with what it reaches. With every `outbound`-tagged write they advertise `openWorldHint: true`; every
+ * other tool says `false` explicitly, because MCP reads a MISSING hint as true and a client gating egress
+ * on it would otherwise treat a local ledger read like an email.
+ */
+export const OPEN_WORLD_BEYOND_OUTBOUND: Readonly<Record<string, string>> = {
+  bank_sync: 'it talks EBICS to the bank (the host transport, `syncBankChannel`)',
+  pull_settlement: "it fetches the settlement feed from the source's own server (the host feed port, `settlement/source.ts`)",
+};
+
+/** Whether a tool reaches outside this computer (MCP `openWorldHint`). */
+export function isOpenWorld(a: ActionDef): boolean {
+  return a.consequenceTag === 'outbound' || OPEN_WORLD_BEYOND_OUTBOUND[a.name] !== undefined;
+}
 
 /** What a write's tool says under `CONSEQUENCE_META_KEY`. */
 export interface ConsequenceMeta {
@@ -357,6 +483,49 @@ export function toolTitle(name: string): string {
     .join(' ');
 }
 
+/**
+ * D213 (R16 of the MCP-first audit): THE DESCRIPTION BUDGET. A tool list is read into the model's context on
+ * every turn, and 273 of the 871 descriptions were over 600 characters (the longest 9,535). The advertised
+ * description is now at most `DESCRIPTION_BUDGET` characters: the summary cut at a sentence end, then the
+ * CONSEQUENCE sentence whole (A35 critic F11: the client's confirmation prose must still read it), then a
+ * pointer to the full text, the `till://verb/{name}` resource. The full summary also stays in
+ * `get_api_catalog` and `docs/CONTRACT.md`. A verb whose whole text fits is advertised unchanged.
+ */
+export const DESCRIPTION_BUDGET = 600;
+
+/** The resource that holds one verb's whole description and input schema. */
+export const VERB_RESOURCE_TEMPLATE = 'till://verb/{name}';
+
+/** The full, uncut description of a verb: its summary, and its consequence where it has one. */
+export function fullDescription(a: ActionDef): string {
+  return a.consequence === undefined ? a.summary : `${a.summary} CONSEQUENCE: ${a.consequence}`;
+}
+
+/** `text` cut to at most `room` characters at the last sentence end that fits, else at a word, with "...". */
+function cutAtSentence(text: string, room: number): string {
+  if (text.length <= room) return text;
+  const head = text.slice(0, room);
+  let end = -1;
+  const sentence = /[.!?](?=\s)/g;
+  for (let m = sentence.exec(head); m !== null; m = sentence.exec(head)) end = m.index + 1;
+  // A sentence end inside the first third would throw most of the text away: cut at a word instead.
+  if (end >= room / 3) return head.slice(0, end);
+  const word = head.slice(0, room - 3).lastIndexOf(' ');
+  return `${head.slice(0, word > 0 ? word : room - 3)}...`;
+}
+
+/** The description a tool advertises, within `DESCRIPTION_BUDGET` (see above). */
+export function toolDescription(a: ActionDef): string {
+  const whole = fullDescription(a);
+  if (whole.length <= DESCRIPTION_BUDGET) return whole;
+  const pointer = ` Full text: till://verb/${a.name}`;
+  const tail = a.consequence === undefined ? '' : ` CONSEQUENCE: ${a.consequence}`;
+  const room = DESCRIPTION_BUDGET - pointer.length - tail.length;
+  // A consequence so long that no summary fits keeps the first sentence of the summary at least; the
+  // conformance budget test fails such a verb, which is the prompt to shorten the consequence.
+  return `${cutAtSentence(a.summary, Math.max(room, 80))}${tail}${pointer}`;
+}
+
 /** The MCP `Tool` this server advertises for one action (exported so the parity test reads the same shape). */
 export function toolFor(a: ActionDef): Record<string, unknown> {
   const props = a.inputSchema.properties;
@@ -365,9 +534,9 @@ export function toolFor(a: ActionDef): Record<string, unknown> {
     return {
       name: a.name,
       title,
-      description: a.consequence === undefined ? a.summary : `${a.summary} CONSEQUENCE: ${a.consequence}`,
+      description: toolDescription(a),
       inputSchema: a.inputSchema,
-      annotations: { title, readOnlyHint: true },
+      annotations: { title, readOnlyHint: true, openWorldHint: isOpenWorld(a) },
     };
   }
   // Every write carries both (the registry asserts it at load); a hand-built ActionDef that does not is
@@ -379,9 +548,11 @@ export function toolFor(a: ActionDef): Record<string, unknown> {
   }
   const sentence = CONSEQUENCE_ENTRY_FOR_ACTION[a.name];
   // A write is idempotent for the SAME arguments when its key is required (§H-IDEMPOTENT) or when it
-  // takes none at all (an absolute setter, the conformance gate's `IDEMPOTENCY_KEY_EXEMPT`). A write
-  // whose key is optional only replays when the caller passes one, so it claims nothing.
-  const idempotent = a.inputSchema.required.includes('idempotencyKey') || !('idempotencyKey' in props);
+  // takes none at all (an absolute setter, the conformance gate's `IDEMPOTENCY_KEY_EXEMPT`). D213 (R12): a
+  // write whose key the registry leaves optional is advertised with the key REQUIRED, because an agent seat
+  // must pass it (`idempotency-contract.ts`), so it replays too.
+  const required = advertisedRequired(a);
+  const idempotent = required.includes('idempotencyKey') || !('idempotencyKey' in props);
   const annotations = {
     title,
     // MCP: `destructiveHint: false` means additive-only. Only a `correctable` write is (append-only); a
@@ -390,6 +561,7 @@ export function toolFor(a: ActionDef): Record<string, unknown> {
     // A verb in DESTRUCTIVE_DESPITE_CLASS has a non-additive edge, so it claims nothing either.
     destructiveHint: reversibility !== 'correctable' || DESTRUCTIVE_DESPITE_CLASS[a.name] !== undefined,
     ...(idempotent ? { idempotentHint: true } : {}),
+    openWorldHint: isOpenWorld(a),
   };
   const consequence: ConsequenceMeta = {
     tag,
@@ -401,8 +573,8 @@ export function toolFor(a: ActionDef): Record<string, unknown> {
     // A35 (critic F11): the consequence sentence reaches the MCP CLIENT here, appended to the
     // advertised description, so "the MCP client's confirmation prose" consumer is real: a client
     // deciding whether to call a governed write reads what it does and what can still be done after.
-    description: a.consequence === undefined ? a.summary : `${a.summary} CONSEQUENCE: ${a.consequence}`,
-    inputSchema: a.inputSchema,
+    description: toolDescription(a),
+    inputSchema: keyIsOptional(a) ? { ...a.inputSchema, required: [...required] } : a.inputSchema,
     annotations,
     // D156: the description stays English; `_meta` carries both languages, the same entry the Studio
     // renders. D159/D160: every write also carries its declared class and its consequence tag.
@@ -423,6 +595,25 @@ export function briefResourceUri(workspaceId: string): string {
 }
 
 const BRIEF_URI = /^till:\/\/workspace\/([^/]+)\/brief$/;
+
+const VERB_URI = /^till:\/\/verb\/([a-z0-9_]+)$/;
+
+/**
+ * D213 (R16): `resources/read` of `till://verb/{name}`: the verb's whole description, its input schema, its
+ * kind and annotations, as JSON. The tool list advertises the cut description and points here.
+ */
+export function readVerbResource(uri: string): { uri: string; mimeType: string; text: string } | undefined {
+  const match = VERB_URI.exec(uri);
+  if (match === null) return undefined;
+  const action = getAction(match[1] as string);
+  if (action === undefined) throw new Error(`unknown_resource: ${uri}`);
+  const tool = toolFor(action);
+  return {
+    uri,
+    mimeType: 'application/json',
+    text: JSON.stringify({ name: action.name, title: tool.title, kind: action.kind, description: fullDescription(action), inputSchema: tool.inputSchema, annotations: tool.annotations }),
+  };
+}
 
 /**
  * `resources/list`: one brief per workspace the session may open, read through the governed
@@ -471,7 +662,7 @@ export function readBriefResource(deps: ApiDeps, uri: string): { uri: string; mi
  */
 export function buildMcpServer(
   deps: ApiDeps,
-  opts: { pinnedActor?: string; servedIdentity?: ServedIdentity; profile?: ToolProfile } = {},
+  opts: { pinnedActor?: string; servedIdentity?: ServedIdentity; profile?: ToolProfile; connectionless?: boolean } = {},
 ): Server {
   const profile = opts.profile ?? 'full';
   const server = new Server(
@@ -487,7 +678,11 @@ export function buildMcpServer(
   // A35 §2a: ONE MCP CONNECTION IS ONE SESSION. The key is minted per `Server` (one per stdio
   // process, one per MCP-over-HTTP session), never taken from the client, so a session is not a
   // thing a caller can choose.
-  const transportKey = `mcp-${randomUUID()}`;
+  // D213 (R17): a 2026-07-28 HTTP request has no connection (the revision removed sessions, and the
+  // SDK builds one `Server` per request). Such a `Server` is `connectionless`: it carries NO key, so
+  // its calls join the actor's open trace session by the idle gap, exactly as a REST call does
+  // (`resolveAgentSession`), instead of opening one session per request.
+  const transportKey = opts.connectionless === true ? undefined : `mcp-${randomUUID()}`;
 
   /**
    * The deps every request in THIS session runs under: the session actor (D13 / F12 pin / M01
@@ -495,20 +690,23 @@ export function buildMcpServer(
    * Shared by the tool handler and the prompt handler, so a prompt can never run under a seat a
    * tool call would not.
    */
-  const sessionDeps = (): ApiDeps => {
-    const clientInfo = server.getClientVersion();
+  const sessionDeps = (ctx?: ServerContext): ApiDeps => {
+    // The declared client: the 2026-07-28 per-request envelope, else the 2025-era `initialize`.
+    const clientInfo = declaredClientInfo(server, ctx);
     const served = opts.servedIdentity;
     const actor = served?.actor ?? opts.pinnedActor ?? resolveSessionActor(clientInfo);
     return {
       ...deps,
       actor,
-      agentTransportKey: transportKey,
+      ...(transportKey !== undefined ? { agentTransportKey: transportKey } : {}),
       ...(typeof clientInfo?.name === 'string' ? { agentClientLabel: clientInfo.name } : {}),
       ...(served !== undefined ? { subject: served.subject, identitySource: served.identitySource } : {}),
     };
   };
 
-  server.setRequestHandler(ListPromptsRequestSchema, () => ({
+  // v2 SDK: a handler is registered by its METHOD name (the v1 SDK took a request schema), and receives
+  // the per-request `ctx` (which carries the 2026-07-28 envelope).
+  server.setRequestHandler('prompts/list', () => ({
     prompts: [
       ...listChecklistPrompts().map((p) => ({
         name: p.name,
@@ -517,23 +715,27 @@ export function buildMcpServer(
       })),
       // A43 section 5: the walk from any source to a settlement document, validated, reviewed and imported.
       { ...SETTLEMENT_FROM_SOURCE_PROMPT_DEF, arguments: SETTLEMENT_FROM_SOURCE_PROMPT_DEF.arguments.map((a) => ({ ...a })) },
+      // The Einrichten hub: set the book up with the person, rendered over the governed setup_status.
+      { ...EINRICHTEN_PROMPT_DEF, arguments: EINRICHTEN_PROMPT_DEF.arguments.map((a) => ({ ...a })) },
     ],
   }));
 
-  server.setRequestHandler(GetPromptRequestSchema, (request) => {
+  server.setRequestHandler('prompts/get', (request, ctx) => {
     const rendered =
       request.params.name === SETTLEMENT_FROM_SOURCE_PROMPT
         ? renderSettlementFromSourcePrompt((request.params.arguments ?? {}) as Record<string, unknown>)
-        : renderPromptOverActions(sessionDeps(), request.params.name, (request.params.arguments ?? {}) as Record<string, unknown>);
+        : request.params.name === EINRICHTEN_PROMPT
+          ? renderEinrichtenPrompt(sessionDeps(ctx), (request.params.arguments ?? {}) as Record<string, unknown>)
+          : renderPromptOverActions(sessionDeps(ctx), request.params.name, (request.params.arguments ?? {}) as Record<string, unknown>);
     return {
       description: rendered.description,
-      messages: [{ role: 'user', content: { type: 'text', text: rendered.text } }],
+      messages: [{ role: 'user' as const, content: { type: 'text' as const, text: rendered.text } }],
     };
   });
 
-  server.setRequestHandler(ListResourcesRequestSchema, () => ({ resources: [...listBriefResources(sessionDeps()), { ...SETTLEMENT_FORMAT_RESOURCE }] }));
+  server.setRequestHandler('resources/list', (_request, ctx) => ({ resources: [...listBriefResources(sessionDeps(ctx)), { ...SETTLEMENT_FORMAT_RESOURCE }] }));
 
-  server.setRequestHandler(ListResourceTemplatesRequestSchema, () => ({
+  server.setRequestHandler('resources/templates/list', () => ({
     resourceTemplates: [
       {
         uriTemplate: BRIEF_RESOURCE_TEMPLATE,
@@ -541,19 +743,31 @@ export function buildMcpServer(
         description: 'How a workspace books, in one read (workspace_brief); {id} is the workspace id from list_workspaces.',
         mimeType: 'application/json',
       },
+      {
+        uriTemplate: VERB_RESOURCE_TEMPLATE,
+        name: 'verb reference',
+        description: 'One tool\'s whole description, input schema and annotations; {name} is the tool name. A long tool description ends with a pointer here.',
+        mimeType: 'application/json',
+      },
     ],
   }));
 
-  server.setRequestHandler(ReadResourceRequestSchema, (request) => ({
-    contents: [request.params.uri === SETTLEMENT_FORMAT_RESOURCE_URI ? readSettlementFormatResource() : readBriefResource(sessionDeps(), request.params.uri)],
+  server.setRequestHandler('resources/read', (request, ctx) => ({
+    contents: [
+      request.params.uri === SETTLEMENT_FORMAT_RESOURCE_URI
+        ? readSettlementFormatResource()
+        : (readVerbResource(request.params.uri) ?? readBriefResource(sessionDeps(ctx), request.params.uri)),
+    ],
   }));
 
-  server.setRequestHandler(ListToolsRequestSchema, () => ({
+  server.setRequestHandler('tools/list', () => ({
     // N01 US-N01.9: the process's profile decides what is LISTED; every verb still answers a call.
-    tools: actionsForProfile(profile).map(toolFor),
+    // `toolFor` builds the wire `Tool` from the registry (its JSON Schema is the action's own, passed
+    // through untouched); the SDK's `Tool` type is the shape it already is.
+    tools: actionsForProfile(profile).map(toolFor) as unknown as Tool[],
   }));
 
-  server.setRequestHandler(CallToolRequestSchema, (request) => {
+  server.setRequestHandler('tools/call', async (request, ctx) => {
     const args = (request.params.arguments ?? {}) as Record<string, unknown>;
     // D13: the audit actor is whatever THIS session declared at `initialize`, not a per-call field
     // and not a server-wide constant. `getClientVersion()` returns the client identity captured
@@ -566,9 +780,10 @@ export function buildMcpServer(
     // subject by naming itself something else), and its subject + identity source ride onto the deps so
     // `whoami` can name them. Local sessions have no `servedIdentity`, so this is the pre-M01 path.
     // All of that is `sessionDeps()`, shared with the prompt handler.
-    // The SDK's handler return type is a broad union (it also covers task results); our content-only
-    // shape is a valid CallToolResult, so widen it to ServerResult for the registration.
-    return callToolAsync(sessionDeps(), request.params.name, args) as unknown as Promise<ServerResult>;
+    // Our content-only shape is a valid `CallToolResult`. No tool declares an `outputSchema`, so the SDK's
+    // per-era projection (`projectCallToolResult`) is the identity here and is not called.
+    const result: CallToolResult = await callToolAsync(sessionDeps(ctx), request.params.name, args);
+    return result;
   });
 
   return server;
@@ -586,7 +801,8 @@ export function makeApiDeps(
   dbPath?: string,
   hostPorts: HostEbicsPorts = {},
   // D198: the settlement feed's Keychain and fetch, when the host wired one (`resolveSettlementFeedPort`).
-  extra: { settlementFeed?: SettlementFeedPort | undefined } = {},
+  // P00 S1: the shop channel's Keychain and calls, likewise (`resolveShopChannelPort`).
+  extra: { settlementFeed?: SettlementFeedPort | undefined; shopChannel?: ShopChannelPort | undefined } = {},
 ): { deps: ApiDeps; store: SqliteStore } {
   const store = new SqliteStore({ location: dbPath ?? ':memory:' });
   // G08 §4: the host is the ONLY thing that wires `DiagnosticsPort`, and until it did, `guarded()`'s
@@ -602,6 +818,7 @@ export function makeApiDeps(
     ...(hostPorts.ebicsTransport !== undefined ? { ebicsTransport: hostPorts.ebicsTransport } : {}),
     ...(hostPorts.ebicsKeystore !== undefined ? { ebicsKeystore: hostPorts.ebicsKeystore } : {}),
     ...(extra.settlementFeed !== undefined ? { settlementFeed: extra.settlementFeed } : {}),
+    ...(extra.shopChannel !== undefined ? { shopChannel: extra.shopChannel } : {}),
   };
   return { deps, store };
 }
@@ -610,25 +827,57 @@ export function makeApiDeps(
  * Start the MCP server on stdio. Opens a SqliteStore at `dbPath` (or an ephemeral `:memory:` db when
  * none is given), builds the server, and connects the stdio transport.
  *
- * The STORE is returned alongside the server because the caller owns shutdown: closing it is what
+ * The STORE is returned alongside the handle because the caller owns shutdown: closing it is what
  * checkpoints the write-ahead log, and a process that exits without doing so leaves the WAL to grow.
+ *
+ * D213 (R17): under `negotiate` (the default) the v2 SDK's `serveStdio` owns the era decision: the
+ * client's opening message picks it, ONE `Server` from the factory is pinned for the connection, and a
+ * 2025-era client (`initialize` first) is served exactly as a hand-wired stdio server served it before.
+ * Under `2025-11-25` the server is connected the pre-v2 way, which answers the 2025 handshake only.
+ * `stdio` is injectable so a test drives this very entry over a pipe pair.
  */
 export async function startMcpServer(
-  opts: { dbPath?: string; profile?: ToolProfile } = {},
-): Promise<{ server: Server; store: SqliteStore }> {
+  opts: {
+    dbPath?: string;
+    profile?: ToolProfile;
+    protocol?: McpProtocolMode;
+    stdio?: { stdin: Readable; stdout: Writable };
+  } = {},
+): Promise<{ store: SqliteStore; close: () => Promise<void> }> {
   // D108: attach the private live bank wire when the operator configured one; otherwise the EBICS
   // network steps degrade honestly. Resolved once at startup and shared by every session's deps.
   const hostPorts = await resolveEbicsRuntime();
-  const opened = makeApiDeps(opts.dbPath, hostPorts, { settlementFeed: resolveSettlementFeedPort() });
+  const opened = makeApiDeps(opts.dbPath, hostPorts, { settlementFeed: resolveSettlementFeedPort(), shopChannel: resolveShopChannelPort() });
   const { store } = opened;
+  // P00 (critic F7, F8): the shop's retention and orphan-credential sweep, once per start, for every workspace.
+  sweepShopAtStart(store, { clock: opened.deps.clock, shopChannel: opened.deps.shopChannel });
+  // Critic R2 m2: and once a day while the stdio server runs.
+  const stopShopSweep = startShopDailySweep(store, { clock: opened.deps.clock, shopChannel: opened.deps.shopChannel });
   // N02 (D183): stdio is a LOCAL door (the agent runs on this computer), so it may hand TILL a receipt by
   // path, confined to `files.source_roots`. `till serve` builds its deps through `makeApiDeps` too and
   // never gets this grant.
   const deps: ApiDeps = { ...opened.deps, localFiles: { home: homedir() } };
   // F12: the stdio door IS the agent door (the Studio never speaks stdio), so the seat is pinned
   // from the transport and a client-declared `till-studio` name cannot shed the dial or the trace.
-  const server = buildMcpServer(deps, { pinnedActor: 'agent', ...(opts.profile !== undefined ? { profile: opts.profile } : {}) });
-  const transport = new StdioServerTransport();
-  await server.connect(transport);
-  return { server, store };
+  const build = (): Server => buildMcpServer(deps, { pinnedActor: 'agent', ...(opts.profile !== undefined ? { profile: opts.profile } : {}) });
+  const transport = opts.stdio === undefined ? new StdioServerTransport() : new StdioServerTransport(opts.stdio.stdin, opts.stdio.stdout);
+  if ((opts.protocol ?? DEFAULT_MCP_PROTOCOL_MODE) === '2025-11-25') {
+    const server = build();
+    await server.connect(transport);
+    return {
+      store,
+      close: () => {
+        stopShopSweep();
+        return server.close();
+      },
+    };
+  }
+  const handle = serveStdio(build, { transport });
+  return {
+    store,
+    close: () => {
+      stopShopSweep();
+      return handle.close();
+    },
+  };
 }

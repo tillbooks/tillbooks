@@ -1,0 +1,167 @@
+---
+title: "Prepare the MWST"
+description: "Prepare a quarter's MWST return, hand over the eCH-0217 file, record the filing and book the Saldierung."
+---
+
+The agent prepares the second quarter: it reads the return, builds the eCH-0217 file, records the filing once
+the person has filed, and proposes the booking that clears the VAT accounts. TILL never sends anything to the
+ESTV. The person files in the ESTV ePortal.
+
+**Before you start:** MWST is configured (effektiv, vereinbart, with a VAT number), the company UID is in the
+profile, and the quarter has a sale with VAT.
+
+{/* GENERATED:calls START (generated from the server; do not edit) */}
+`till mcp` lists the essentials tools by default. A step marked "through `call_tool`" is not in that list: the agent sends it as `call_tool { name, args }`, exactly as shown. A person's step is the call the Studio sends when the person clicks.
+
+### 1. `vat_periods` (agent, through `call_tool`)
+
+Find the period and whether it is filed. Runs at once.
+
+```json
+{
+  "name": "vat_periods",
+  "args": {
+    "workspaceId": "<workspaceId>",
+    "year": "2026"
+  }
+}
+```
+
+### 2. `checklist_start` (agent, through `call_tool`)
+
+The MWST-Periode checklist walks the period from open books to a filed, locked and paid return. Runs at once.
+
+```json
+{
+  "name": "checklist_start",
+  "args": {
+    "workspaceId": "<workspaceId>",
+    "templateId": "vat_period",
+    "period": "2026-Q2",
+    "idempotencyKey": "checklist-2026-q2"
+  }
+}
+```
+
+### 3. `vat_return` (agent, through `call_tool`)
+
+The return, every line with the entries behind it. Go through its warnings with the person. Runs at once.
+
+```json
+{
+  "name": "vat_return",
+  "args": {
+    "workspaceId": "<workspaceId>",
+    "periodStart": "2026-04-01",
+    "periodEnd": "2026-06-30"
+  }
+}
+```
+
+### 4. `vat_export_ech0217` (agent, through `call_tool`)
+
+The eCH-0217 file the person uploads in the ESTV ePortal. TILL sends nothing to the ESTV; filing is the person's act there. Runs at once.
+
+```json
+{
+  "name": "vat_export_ech0217",
+  "args": {
+    "workspaceId": "<workspaceId>",
+    "periodStart": "2026-04-01",
+    "periodEnd": "2026-06-30"
+  }
+}
+```
+
+### 5. `vat_mark_filed` (agent, through `call_tool`)
+
+Once the person has filed, record it. This seals the three months for good. vat-file is a strong default, so the Vorschlag says force_ask. Drafts a Vorschlag in the `vat-file` family (reason `force_ask`): it does nothing until it is approved.
+
+```json
+{
+  "name": "vat_mark_filed",
+  "args": {
+    "workspaceId": "<workspaceId>",
+    "period": "2026-Q2",
+    "idempotencyKey": "filed-2026-q2"
+  }
+}
+```
+
+### 6. `approve_drafted_action` (agent)
+
+The agent cannot approve it: no grant is set, so deciding a Vorschlag is a person's right. Even with the grant, vat-file is never covered, and the owner's word skips it while vat-file is in agent.owner_word_excluded, as it is by default. Refused: `permission_denied`.
+
+```json
+{
+  "workspaceId": "<workspaceId>",
+  "actionId": "<actionId from vat_mark_filed>"
+}
+```
+
+### 7. `approve_drafted_action` (person)
+
+The person approves with a click. April to June are now locked for good. Runs at once.
+
+```json
+{
+  "workspaceId": "<workspaceId>",
+  "actionId": "<actionId from vat_mark_filed>"
+}
+```
+
+### 8. `vat_settlement_preview` (agent, through `call_tool`)
+
+Preview the MWST-Saldierung: the balances on the VAT accounts move to the ESTV account. Keep its previewSha256. Runs at once.
+
+```json
+{
+  "name": "vat_settlement_preview",
+  "args": {
+    "workspaceId": "<workspaceId>",
+    "period": "2026-Q2"
+  }
+}
+```
+
+### 9. `vat_settlement_post` (agent, through `call_tool`)
+
+Booking it is a Vorschlag. With the digest, it books only what the preview showed. Drafts a Vorschlag in the `post` family: it does nothing until it is approved.
+
+```json
+{
+  "name": "vat_settlement_post",
+  "args": {
+    "workspaceId": "<workspaceId>",
+    "period": "2026-Q2",
+    "expectPreviewSha256": "<previewSha256 from vat_settlement_preview>",
+    "idempotencyKey": "settle-2026-q2"
+  }
+}
+```
+
+### 10. `approve_drafted_action` (person)
+
+The person approves the booking. Runs at once.
+
+```json
+{
+  "workspaceId": "<workspaceId>",
+  "actionId": "<actionId from vat_settlement_post>"
+}
+```
+{/* GENERATED:calls END */}
+
+## What only a person does here
+
+- File with the ESTV. Upload the eCH-0217 file in the ESTV ePortal, check it there and submit it.
+- Approve the filing record. Neither the agent's grant nor, by default, the owner's word in the chat
+  releases a `vat-file` Vorschlag.
+- Approve the Saldierung. It is in the `post` family.
+
+## What changes this recipe
+
+- `agent.owner_word_excluded` decides which families wait for a click even when the owner approves in the chat.
+  See [Permissions](/mcp/permissions#vorschläge-and-who-releases-them).
+- `agent.require_preview_digest` makes the digest mandatory on `vat_settlement_post`.
+- A correction after filing goes to the ESTV as a correction return; the filed months stay sealed.

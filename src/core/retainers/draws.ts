@@ -27,7 +27,7 @@
  *
  * THE TX-ATOMICITY DISCIPLINE (the C02/D03 bug this must not reintroduce): `ctx.store.tx` and
  * `rememberIdempotent` roll back ONLY on a throw. So every refusal (retainer_not_found,
- * retainer_not_active, invalid_period_key, period_not_closed, currency_mismatch, an already-invoiced
+ * retainer_not_active, invalid_period_key, period_not_closed, earlier_period_open, an already-invoiced
  * period) is a pure READ pre-checked before any write and returned directly; the one in-transaction
  * failure (a `createDocument` rejection) THROWS `RetainerAbort` to force the rollback and is
  * translated to an err outside the transaction (the B02 `BillingAbort` pattern).
@@ -38,8 +38,13 @@ import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { entryValueMinor } from '../time/index.js';
 import { resolveTax } from '../vat/index.js';
-import { createDocument } from '../sales/document.js';
+import { createDocument, passWarnings } from '../sales/document.js';
+import { getSetting } from '../settings/settings.js';
+import { dayStartUtc, workDayOf } from '../time/day.js';
 import type { DocumentLineInput } from '../sales/document.js';
+import { isVatRegisteredBook, refuseMissingGeneratedTaxCode } from '../vat/generatedLineTax.js';
+import { feeLineText, mandateLang, overageLineText, periodLabel } from './lineText.js';
+import { settledPeriodKeys } from './coverage.js';
 import { isRetainerPeriod } from './enums.js';
 import type { RetainerPeriod } from './enums.js';
 import {
@@ -49,11 +54,32 @@ import {
   periodKeyOf,
   periodStart as periodStartOf,
   periodEndExclusive as periodEndExclusiveOf,
+  periodLastDay,
 } from './periods.js';
-import { pendingPeriods, readRetainer } from './retainers.js';
+import {
+  capModeOf,
+  feeIsDue,
+  feePendingPeriods,
+  feeTimingOf,
+  includedMinutesOf,
+  mandateAccountTaxCode,
+  overuseOf,
+  pendingPeriods,
+  readRetainer,
+  recordRetainerHistory,
+  settlePendingChange,
+  termsFor,
+} from './retainers.js';
 import type { RetainerRow } from './retainers.js';
+import { claimTimeEntries, type TimeClaim } from '../time/claim.js';
 
-const DEFAULT_REVENUE_ACCOUNT = '3200';
+/** The contact's correspondence language (C00 `lang`), tenant-scoped; null when unset. */
+function contactLang(ctx: WorkspaceContext, contactId: string): string | null {
+  const row = ctx.store.db
+    .prepare('SELECT lang FROM contact WHERE workspace_id = ? AND id = ?')
+    .get(ctx.workspaceId, contactId) as { lang: string | null } | undefined;
+  return row?.lang ?? null;
+}
 
 /** Abort the transaction so a partial write rolls back and nothing is memoised (B02's pattern). */
 class RetainerAbort {
@@ -64,21 +90,19 @@ function today(ctx: WorkspaceContext): string {
   return ctx.clock.now().slice(0, 10);
 }
 
-/** The revenue account's default tax code (P6, one resolve). NULL when no default: an unregistered
- *  freelancer's line bears no VAT, honestly (the B02 `billingTaxCode` shape). */
-function feeTaxCode(ctx: WorkspaceContext): string | null {
-  const row = ctx.store.db
-    .prepare('SELECT vat_code_default FROM account WHERE workspace_id = ? AND number = ?')
-    .get(ctx.workspaceId, DEFAULT_REVENUE_ACCOUNT) as { vat_code_default: string | null } | undefined;
-  return row?.vat_code_default ?? null;
-}
-
 interface EligibleTimeRow {
   id: string;
   minutes: number;
   rate_minor: number;
   rate_currency: string;
   started_at: string;
+  /** The work day of `started_at` in `time.zone` (critic 2511 finding 4); set by `entriesInWindow`. */
+  day?: string;
+}
+
+/** An entry's work day: the stamped one, else (a hand-built row) the UTC day. */
+function workDay(e: EligibleTimeRow): string {
+  return e.day ?? e.started_at.slice(0, 10);
 }
 
 /**
@@ -87,9 +111,70 @@ interface EligibleTimeRow {
  * scoped, so a foreign entry resolves to nothing. Ordered deterministically so the coverage/cap split
  * lands on the same boundary entry every run.
  */
-function eligibleEntries(ctx: WorkspaceContext, retainer: RetainerRow, period: RetainerPeriod, periodKey: string): EligibleTimeRow[] {
-  const start = periodStartOf(period, periodKey);
-  const endExclusive = periodEndExclusiveOf(period, periodKey);
+function eligibleEntries(
+  ctx: WorkspaceContext,
+  retainer: RetainerRow,
+  period: RetainerPeriod,
+  periodKey: string,
+  settled: ReadonlySet<string> = settledPeriodKeys(ctx, retainer.id),
+): EligibleTimeRow[] {
+  // Critic 0424 round 4: ONE currency per Mandat. An entry at a rate in another currency is not the Mandat's: it
+  // is left out here (and out of `mandateCoverage`, so B02 bills it by the hour) and named on the generate result
+  // (`foreignCurrencyEntries`), so it never blocks the period.
+  return scopeEntries(ctx, retainer, period, periodKey, settled).filter((e) => e.rate_currency === retainer.currency);
+}
+
+/** The period's approved, billable, unbilled entries of the Mandat's scope in any currency (see eligibleEntries). */
+function scopeEntries(
+  ctx: WorkspaceContext,
+  retainer: RetainerRow,
+  period: RetainerPeriod,
+  periodKey: string,
+  settled: ReadonlySet<string>,
+): EligibleTimeRow[] {
+  // US-B04.20: time after the Mandat's agreed last day is not its time (B02 bills it by the hour).
+  const windowEnd = periodEndExclusiveOf(period, periodKey);
+  const end = typeof retainer.ends_on === 'string' && nextDay(retainer.ends_on) < windowEnd ? nextDay(retainer.ends_on) : windowEnd;
+  const own = entriesInWindow(ctx, retainer, periodStartOf(period, periodKey), end);
+  if (lateTimeMode(ctx) !== 'next_period') return own;
+  // US-B04.12: an entry approved after its own period was billed draws into this period as a Nachtrag.
+  // Only entries of an earlier period whose TIME is settled qualify (D234 W1: an advance fee alone does
+  // not settle it): an earlier period still open keeps its own time (it is settled first, in order), so
+  // nothing is drawn twice or early.
+  const firstStart = periodStartOf(period, periodKeyOf(period, retainer.starts_on));
+  const thisStart = periodStartOf(period, periodKey);
+  if (firstStart >= thisStart) return own;
+  const late = entriesInWindow(ctx, retainer, firstStart, thisStart).filter((e) => settled.has(periodKeyOf(period, workDay(e))));
+  return [...late, ...own];
+}
+
+/** The ISO day after `isoDay`. */
+function nextDay(isoDay: string): string {
+  const d = new Date(`${isoDay}T00:00:00.000Z`);
+  d.setUTCDate(d.getUTCDate() + 1);
+  return d.toISOString().slice(0, 10);
+}
+
+/** US-B04.12: `retainers.late_time`, where time approved after its period was billed goes. */
+export function lateTimeMode(ctx: WorkspaceContext): 'next_period' | 'hourly' {
+  return getSetting<string>(ctx, 'retainers.late_time') === 'hourly' ? 'hourly' : 'next_period';
+}
+
+/** The periods of a retainer that have their fee draw (billed). */
+function billedPeriodKeys(ctx: WorkspaceContext, retainerId: string): Set<string> {
+  return new Set(
+    (ctx.store.db
+      .prepare("SELECT period_key FROM retainer_draws_live WHERE workspace_id = ? AND retainer_id = ? AND kind = 'fee'")
+      .all(ctx.workspaceId, retainerId) as { period_key: string }[]).map((r) => r.period_key),
+  );
+}
+
+/**
+ * The approved, billable, unbilled entries of the retainer's scope worked on a day in [start, end). Days are work
+ * days in `time.zone` (critic 2511 finding 4, pj-te-timezone): the bounds are the UTC instants those local days
+ * begin, the same cut B02 and `mandateCoverage` make, so an entry is the Mandat's exactly when coverage says so.
+ */
+function entriesInWindow(ctx: WorkspaceContext, retainer: RetainerRow, start: string, endExclusive: string): EligibleTimeRow[] {
   const clauses = [
     'te.workspace_id = ?',
     "te.status = 'approved'",
@@ -99,7 +184,7 @@ function eligibleEntries(ctx: WorkspaceContext, retainer: RetainerRow, period: R
     'te.started_at >= ?',
     'te.started_at < ?',
   ];
-  const params: (string | number)[] = [ctx.workspaceId, `${start}T00:00:00.000Z`, `${endExclusive}T00:00:00.000Z`];
+  const params: (string | number)[] = [ctx.workspaceId, dayStartUtc(ctx, start), dayStartUtc(ctx, endExclusive)];
   if (retainer.project_id !== null) {
     clauses.push('te.project_id = ?');
     params.push(retainer.project_id);
@@ -107,7 +192,7 @@ function eligibleEntries(ctx: WorkspaceContext, retainer: RetainerRow, period: R
     clauses.push('p.contact_id = ?');
     params.push(retainer.contact_id);
   }
-  return ctx.store.db
+  return (ctx.store.db
     .prepare(
       `SELECT te.id, te.minutes, te.rate_minor, te.rate_currency, te.started_at
          FROM time_entry te
@@ -115,14 +200,14 @@ function eligibleEntries(ctx: WorkspaceContext, retainer: RetainerRow, period: R
         WHERE ${clauses.join(' AND ')}
         ORDER BY te.started_at, te.id`,
     )
-    .all(...params) as EligibleTimeRow[];
+    .all(...params) as EligibleTimeRow[]).map((e) => ({ ...e, day: workDayOf(ctx, e.started_at) }));
 }
 
 /** Σ of carryover_in minutes credited to this period (minted when the PREVIOUS period was generated). */
 function carryoverInMinutes(ctx: WorkspaceContext, retainerId: string, periodKey: string): number {
   const row = ctx.store.db
     .prepare(
-      "SELECT COALESCE(SUM(minutes), 0) AS m FROM retainer_draws WHERE workspace_id = ? AND retainer_id = ? AND period_key = ? AND kind = 'carryover_in'",
+      "SELECT COALESCE(SUM(minutes), 0) AS m FROM retainer_draws_live WHERE workspace_id = ? AND retainer_id = ? AND period_key = ? AND kind = 'carryover_in'",
     )
     .get(ctx.workspaceId, retainerId, periodKey) as { m: number };
   return row.m;
@@ -132,7 +217,7 @@ function carryoverInMinutes(ctx: WorkspaceContext, retainerId: string, periodKey
 function feeDraw(ctx: WorkspaceContext, retainerId: string, periodKey: string): { invoice_id: string | null } | undefined {
   return ctx.store.db
     .prepare(
-      "SELECT invoice_id FROM retainer_draws WHERE workspace_id = ? AND retainer_id = ? AND period_key = ? AND kind = 'fee'",
+      "SELECT invoice_id FROM retainer_draws_live WHERE workspace_id = ? AND retainer_id = ? AND period_key = ? AND kind = 'fee'",
     )
     .get(ctx.workspaceId, retainerId, periodKey) as { invoice_id: string | null } | undefined;
 }
@@ -218,10 +303,6 @@ export function computeCoverage(includedMinutes: number, carryIn: number, capRap
   };
 }
 
-function hoursLabel(minutes: number): string {
-  return (minutes / 60).toLocaleString('de-CH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-}
-
 export interface GenerateInvoiceInput {
   retainerId?: string;
   periodKey?: string;
@@ -258,125 +339,434 @@ export function generateInvoice(ctx: WorkspaceContext, input: GenerateInvoiceInp
 
 /**
  * The shared per-period generation, called by `generateInvoice` (with a caller key) and by `runDue`
- * (keyless, guarded by the fee-draw uniqueness). `asOf` is the reference day the period-closed gate
- * measures against.
+ * (keyless, guarded by the fee-draw uniqueness). `asOf` is the reference day the period gates measure
+ * against.
+ *
+ * D234 W1 splits a period into its two halves, each with its own once-only floor:
+ *  - THE FEE of period P (`fee` draw, unique per period): due when P has ended (`arrears`, default) or from
+ *    P's first day (`advance`, US-B04.19).
+ *  - THE TIME of a period Q (covered, over-cap, carried, written-off draws and the rollover): settled once
+ *    (an arrears fee draw of Q, or a `retainer_time_settlement` row, unique per period). This invoice settles
+ *    every ENDED period Q <= P whose time is open and that is either P itself or already has its fee (an
+ *    advance fee billed earlier), in order, so under `arrears` it is exactly today's "P with its own time",
+ *    and under `advance` it is "P's fee with the time of the period just ended".
+ * A call that finds P's fee drawn and no open time answers the existing invoice and writes nothing.
  */
-function generateForPeriod(ctx: WorkspaceContext, retainer: RetainerRow, periodKey: string, asOf: string, idempotencyKey?: string): Result {
-  const period = retainer.period as RetainerPeriod;
-  // period_not_closed: a period still running cannot be billed (US-B04.2 error). Pre-checked.
-  if (!periodHasEnded(period, periodKey, asOf)) return err('period_not_closed', { retainerId: retainer.id, periodKey });
+function generateForPeriod(ctx: WorkspaceContext, outer: RetainerRow, periodKey: string, asOf: string, idempotencyKey?: string): Result {
+  // Critic 0424 (hole 6): every plan read runs INSIDE the IMMEDIATE write transaction, so what the plan read
+  // (carry-ins, fee draws, settlements, eligible time) cannot move under it before the writes land. A refusal or
+  // the existing-draft answer throws `RetainerAbort`, so the transaction rolls back and nothing is memoised.
+  const attempt = (): Result => {
+    const prepared = prepare();
+    if (typeof prepared !== 'function') throw new RetainerAbort(prepared);
+    return prepared();
+  };
+  const prepare = (): Result | (() => Result) => {
+    // Critic 0424 round 4 (minor 2): the plan uses the in-transaction copy of the Mandat, never the caller's.
+    const retainer = readRetainer(ctx, outer.id);
+    if (retainer === undefined) return err('retainer_not_found', { retainerId: outer.id });
+    if (retainer.status !== 'active') return err('retainer_not_active', { retainerId: retainer.id, status: retainer.status });
+    const period = retainer.period as RetainerPeriod;
+    const existing = feeDraw(ctx, retainer.id, periodKey);
+    const feeKeys = billedPeriodKeys(ctx, retainer.id);
+    const settled = settledPeriodKeys(ctx, retainer.id);
+    const firstKey = periodKeyOf(period, retainer.starts_on);
+    const timeKeys: string[] = [];
+    // Keys of one period type compare as strings (`2026-06` < `2026-07`, `2026-Q1` < `2026-Q2`).
+    for (let k = firstKey, guard = 0; k <= periodKey && guard < 600; k = nextPeriodKey(period, k), guard += 1) {
+      if (periodHasEnded(period, k, asOf) && !settled.has(k) && (k === periodKey || feeKeys.has(k))) timeKeys.push(k);
+    }
 
-  // NO DOUBLE-INVOICE: a period that already has a fee draw returns the existing invoice, no write.
-  const existing = feeDraw(ctx, retainer.id, periodKey);
-  if (existing !== undefined) {
-    return ok({ invoiceId: existing.invoice_id, retainerId: retainer.id, periodKey, existing: true, overCapRef: null });
-  }
+    if (existing === undefined) {
+      // period_not_closed: the fee is not due yet (arrears: the period still runs; advance: not started).
+      if (!feeIsDue(retainer, periodKey, asOf)) return err('period_not_closed', { retainerId: retainer.id, periodKey });
+    } else if (timeKeys.length === 0) {
+      // NO DOUBLE-INVOICE: the fee is drawn and no time is open, so return the existing invoice, no write.
+      return ok({ invoiceId: existing.invoice_id, retainerId: retainer.id, periodKey, existing: true, overCapRef: null });
+    }
+    // Critic 0424 (hole 7): periods bill in order. While an EARLIER period of this Mandat has no fee draw, or ended
+    // time this invoice does not settle, generating this one would strand its carry (the carry-in an earlier
+    // period mints later would land on a period already billed). runDue walks in order; this guards the call.
+    const open: string[] = [];
+    for (let k = firstKey, guard = 0; k < periodKey && guard < 600; k = nextPeriodKey(period, k), guard += 1) {
+      if (!feeKeys.has(k) || (periodHasEnded(period, k, asOf) && !settled.has(k) && !timeKeys.includes(k))) open.push(k);
+    }
+    if (open.length > 0) {
+      return err('earlier_period_open', {
+        retainerId: retainer.id,
+        periodKey,
+        openPeriodKeys: open,
+        message: `Zuerst die frühere Periode abrechnen: ${open.join(', ')}.`,
+      });
+    }
+    const billFee = existing === undefined;
 
-  const entries = eligibleEntries(ctx, retainer, period, periodKey);
-  // ONE currency: B04 never silently converts a rate. Any entry priced off the mandate's currency is
-  // refused before any write (§H-FX: A11 stores the CHF conversion; a mixed set is an operator error).
-  const foreign = entries.filter((e) => e.rate_currency !== retainer.currency).map((e) => e.id);
-  if (foreign.length > 0) return err('currency_mismatch', { retainerId: retainer.id, entryIds: foreign, currency: retainer.currency });
+    // ONE currency per Mandat (critic 0424 round 4): time at a rate in another currency is left out of every
+    // period this invoice settles and named in a warning; B02 bills it by the hour. The period still bills.
+    const plans: PeriodPlan[] = [];
+    const foreign: string[] = [];
+    let carryForward = 0;
+    for (const q of timeKeys) {
+      const all = scopeEntries(ctx, retainer, period, q, settled);
+      const entries = all.filter((e) => e.rate_currency === retainer.currency);
+      for (const e of all) if (e.rate_currency !== retainer.currency) foreign.push(e.id);
+      const carryIn = carryoverInMinutes(ctx, retainer.id, q) + carryForward;
+      // US-B04.18: each period at its own terms (a pending change applies from its key on).
+      const plan = planPeriod(termsFor(retainer, q), q, entries, carryIn);
+      plans.push(plan);
+      // The next period settled in this same invoice sees the carry minted here (it is written in the tx).
+      carryForward = plan.carryOut;
+    }
 
-  const includedMinutes = retainer.included_hours * 60;
-  const carryIn = carryoverInMinutes(ctx, retainer.id, periodKey);
-  const coverage = computeCoverage(includedMinutes, carryIn, retainer.cap_rappen, entries);
+    // US-B04.6 (D234 W0): the fee and overage lines carry the MANDAT's own code. In a VAT-registered book
+    // a Mandat without one is refused here, before any write, through the one generated-line chokepoint
+    // (A12 US-A12.5 shares it): the period stays unbilled, nothing drafts at 0%. A book that is not
+    // registered keeps today's behaviour: the revenue account's default code, else none.
+    const registered = isVatRegisteredBook(ctx);
+    const taxCode: string | null = retainer.tax_code ?? (registered ? null : mandateAccountTaxCode(ctx));
+    const missingCode = refuseMissingGeneratedTaxCode(ctx, [{ taxCode }], () => 'taxCode');
+    if (missingCode !== null) {
+      const detail = missingCode as unknown as { reason: string; detail: string };
+      return err('invalid_input', { field: 'taxCode', reason: detail.reason, detail: detail.detail, retainerId: retainer.id, periodKey });
+    }
+    // US-B04.8: the Leistungsdatum. The fee line takes the period's LAST day (D72's per-line law); the
+    // pre-check resolves the code on that same day, so a December period billed in January is priced at
+    // December's rate. Resolved ONCE (P6, §H-VAT-TRACE); A11 resolves the amount.
+    const feeDay = periodLastDay(period, periodKey);
+    if (taxCode !== null) {
+      const resolved = resolveTax(ctx, { taxCode, supplyDate: feeDay });
+      if (!resolved.ok) return resolved;
+    }
 
-  // Resolve the fee/overage tax code ONCE (P6, §H-VAT-TRACE). A misconfigured default is a pre-write
-  // refusal, never a surprise at issue; the code travels on the line and A11 resolves the amount.
-  const taxCode = feeTaxCode(ctx);
-  if (taxCode !== null) {
-    const resolved = resolveTax(ctx, { taxCode, supplyDate: periodEndExclusiveOf(period, periodKey) });
-    if (!resolved.ok) return resolved;
-  }
-
-  const overageSplits = coverage.splits.filter((s) => s.overageMinutes > 0);
-
-  const run = (): Result => {
-    const lines: DocumentLineInput[] = [
-      { description: `Pauschale ${periodKey}`, quantityMilli: 1000, unitPriceMinor: retainer.fee_rappen, taxCode },
-      ...overageSplits.map((s) => ({
-        description: `Zusatzaufwand: ${hoursLabel(s.overageMinutes)} Std.`,
+    const lang = mandateLang(contactLang(ctx, retainer.contact_id));
+    // US-B04.18: the fee of THIS period, at the pending change's fee from its key on.
+    const feeRappen = termsFor(retainer, periodKey).fee_rappen;
+    const feeItemId = retainer.fee_item_id ?? null;
+    const itemPart = feeItemId !== null ? { itemId: feeItemId } : {};
+    const lines: DocumentLineInput[] = [];
+    if (billFee) {
+      lines.push({
+        ...itemPart,
+        // US-B04.9: customer-facing words in the contact's language; US-B04.15: the Mandat's own text.
+        description: mandateFeeText(retainer, period, periodKey, lang),
         quantityMilli: 1000,
-        unitPriceMinor: s.overageValue,
+        unitPriceMinor: feeRappen,
         taxCode,
-      })),
-    ];
-    const created = createDocument(ctx, { type: 'invoice', contactId: retainer.contact_id, currency: retainer.currency, lines, notes: `Retainer ${periodKey}` });
-    if (!created.ok) throw new RetainerAbort(created);
-    const invoice = created as unknown as { document: { id: string }; lines: { id: string }[] };
-    const invoiceId = invoice.document.id;
-    const feeLineId = invoice.lines[0]?.id;
-    if (feeLineId === undefined) throw new RetainerAbort(err('invoice_line_missing', { position: 1 }));
-    const now = ctx.clock.now();
-
-    const insertDraw = ctx.store.db.prepare(
-      `INSERT INTO retainer_draws (id, workspace_id, retainer_id, period_key, kind, time_entry_id, minutes,
-                                   amount_rappen, currency, invoice_id, invoice_line_id, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    );
-    const flip = ctx.store.db.prepare(
-      "UPDATE time_entry SET status = 'billed', invoice_line_id = ?, updated_at = ? WHERE workspace_id = ? AND id = ?",
-    );
-
-    // The fee draw is the period's §H-IDEMPOTENT anchor; the unique index refuses a second one.
-    insertDraw.run(ctx.ids.next('retainer_draw'), ctx.workspaceId, retainer.id, periodKey, 'fee', null, 0, retainer.fee_rappen, retainer.currency, invoiceId, null, now);
-
-    // Map each overage split to its invoice line, in the same order the lines were built (index 1..).
-    let lineIndex = 1;
-    for (const s of coverage.splits) {
-      let overageLineId: string | null = null;
-      if (s.overageMinutes > 0) {
-        overageLineId = invoice.lines[lineIndex]?.id ?? null;
-        if (overageLineId === null) throw new RetainerAbort(err('invoice_line_missing', { position: lineIndex + 1 }));
-        lineIndex += 1;
-        // The overage portion: its own draw carries the invoice line and the entry flips to billed
-        // pointing at it (B02's billed-flip semantics on the excess).
-        insertDraw.run(ctx.ids.next('retainer_draw'), ctx.workspaceId, retainer.id, periodKey, 'time', s.entryId, s.overageMinutes, s.overageValue, retainer.currency, invoiceId, overageLineId, now);
+        supplyDate: feeDay,
+      });
+    }
+    // One line per billed over-cap portion, in plan order; `lineOf` maps the portion to its line index.
+    const lineOf = new Map<string, number>();
+    for (const plan of plans) {
+      for (const p of plan.portions) {
+        if (p.billedMinutes <= 0) continue;
+        lineOf.set(`${plan.key}|${p.entryId}`, lines.length);
+        lines.push({
+          ...itemPart,
+          // One unit at the round-once value (P2): the hours and the rate are named, never re-multiplied.
+          description: overageLineText(period, periodKeyOf(period, p.day), p.billedMinutes, retainer.currency, p.rateMinor, lang),
+          quantityMilli: 1000,
+          unitPriceMinor: p.billedValue,
+          taxCode,
+          // US-B04.8: each overage line carries its time entry's own day.
+          supplyDate: p.day,
+        });
       }
-      if (s.coveredMinutes > 0) {
-        // The covered portion rides the fee: a draw with invoice_line_id NULL, traceable in the ledger.
-        insertDraw.run(ctx.ids.next('retainer_draw'), ctx.workspaceId, retainer.id, periodKey, 'time', s.entryId, s.coveredMinutes, s.coveredValue, retainer.currency, invoiceId, null, now);
-      }
-      // The entry is consumed exactly once: billed, pointing at its overage line when it has one, else
-      // NULL (fee-covered). B02's approved-eligibility then excludes it forever (no double-billing).
-      flip.run(overageLineId, now, ctx.workspaceId, s.entryId);
     }
 
-    // Rollover (US-B04.5): unused coverage minutes close this period and open the next, conserved in
-    // MINUTES so no rounding compounds. Only when the mandate rolls over and something is unused.
-    let carriedOver = 0;
-    if (retainer.rollover === 1 && coverage.unusedMinutes > 0) {
-      carriedOver = coverage.unusedMinutes;
-      insertDraw.run(ctx.ids.next('retainer_draw'), ctx.workspaceId, retainer.id, periodKey, 'carryover_out', null, carriedOver, 0, retainer.currency, null, null, now);
-      insertDraw.run(ctx.ids.next('retainer_draw'), ctx.workspaceId, retainer.id, nextPeriodKey(period, periodKey), 'carryover_in', null, carriedOver, 0, retainer.currency, null, null, now);
-    }
+    const run = (): Result => {
+      let invoiceId: string | null = null;
+      let invoiceLines: { id: string }[] = [];
+      let created: Result | null = null;
+      if (lines.length > 0) {
+        // K2 integration critic 23.11.2026: a period of a running mandate continues it; an archived client is
+        // recorded as an audited override, never a stop (warn, don't block).
+        created = createDocument(ctx, {
+          type: 'invoice',
+          contactId: retainer.contact_id,
+          currency: retainer.currency,
+          lines,
+          // US-B04.15: the Mandat's own payment terms (the clock day plus dueDays); else A11's law at issue.
+          ...(typeof retainer.due_days === 'number' ? { dueDate: addDays(today(ctx), retainer.due_days) } : {}),
+          // US-B04.9: no machine note on the customer's invoice.
+          overrideReason: `Fortsetzung: Mandat ${periodKey}`,
+        });
+        if (!created.ok) throw new RetainerAbort(created);
+        const invoice = created as unknown as { document: { id: string }; lines: { id: string }[] };
+        invoiceId = invoice.document.id;
+        invoiceLines = invoice.lines;
+        if (invoiceLines.length !== lines.length) throw new RetainerAbort(err('invoice_line_missing', { position: invoiceLines.length + 1 }));
+      }
+      const now = ctx.clock.now();
 
-    return ok({
-      invoiceId,
-      retainerId: retainer.id,
-      periodKey,
-      existing: false,
-      feeRappen: retainer.fee_rappen,
-      overageValueRappen: coverage.overageValueRappen,
-      overCapMinutes: coverage.overCapMinutes,
-      carriedOverMinutes: carriedOver,
-      // The over_cap automation event's entity id: the retainer when there is overage, else null so
-      // the dispatch's null-collapse emits no occurrence for a within-cap period.
-      overCapRef: coverage.overCapMinutes > 0 ? retainer.id : null,
-    });
+      const insertDraw = ctx.store.db.prepare(
+        `INSERT INTO retainer_draws (id, workspace_id, retainer_id, period_key, kind, time_entry_id, minutes,
+                                     amount_rappen, currency, invoice_id, invoice_line_id, created_at, worked_period_key, fee_timing, draft_seq)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      const draw = (key: string, kind: string, entryId: string | null, minutes: number, value: number, lineId: string | null, worked: string | null, timing: string | null = null): void => {
+        // Critic 0424: a fee draw carries its period's draft sequence (0 first, +1 per voided draft before it).
+        const seq = kind === 'fee' ? voidedCount(ctx, 'fee', retainer.id, key) : null;
+        insertDraw.run(ctx.ids.next('retainer_draw'), ctx.workspaceId, retainer.id, key, kind, entryId, minutes, value, retainer.currency, invoiceId, lineId, now, worked, timing, seq);
+      };
+      const claims: TimeClaim[] = [];
+
+      // The fee draw is the period's §H-IDEMPOTENT anchor; the unique index refuses a second one. An
+      // advance fee is stamped so its period's time stays open until it is settled (US-B04.19).
+      if (billFee) {
+        const timing = feeTimingOf(retainer) === 'advance' && !timeKeys.includes(periodKey) ? 'advance' : null;
+        draw(periodKey, 'fee', null, 0, feeRappen, null, null, timing);
+      }
+
+      let overageValue = 0;
+      let overCapMinutes = 0;
+      let writtenOffMinutes = 0;
+      let carriedOver = 0;
+      const insertSettled = ctx.store.db.prepare(
+        'INSERT INTO retainer_time_settlement (id, workspace_id, retainer_id, period_key, invoice_id, created_at, draft_seq) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      );
+      for (const plan of plans) {
+        for (const p of plan.portions) {
+          const worked = periodKeyOf(period, p.day);
+          const workedKey = worked !== plan.key ? worked : null;
+          let lineId: string | null = null;
+          if (p.billedMinutes > 0) {
+            const idx = lineOf.get(`${plan.key}|${p.entryId}`) as number;
+            lineId = invoiceLines[idx]?.id ?? null;
+            if (lineId === null) throw new RetainerAbort(err('invoice_line_missing', { position: idx + 1 }));
+            // The overage portion: its own draw carries the invoice line (B02's billed-flip semantics).
+            draw(plan.key, 'time', p.entryId, p.billedMinutes, p.billedValue, lineId, workedKey);
+            overageValue += p.billedValue;
+            overCapMinutes += p.billedMinutes;
+          }
+          // The covered portion rides the fee: a draw with invoice_line_id NULL, traceable in the ledger.
+          if (p.coveredMinutes > 0) draw(plan.key, 'time', p.entryId, p.coveredMinutes, p.coveredValue, null, workedKey);
+          // US-B04.21: an over-cap portion carried into the next period instead of billed (value 0, never billed).
+          if (p.carriedMinutes > 0) draw(plan.key, 'time', p.entryId, p.carriedMinutes, 0, null, workedKey);
+          // US-B04.22: time beyond the Kostendach, recorded and billed nowhere.
+          if (p.writtenOffMinutes > 0) {
+            draw(plan.key, 'written_off', p.entryId, p.writtenOffMinutes, p.writtenOffValue, null, workedKey);
+            writtenOffMinutes += p.writtenOffMinutes;
+          }
+          // The entry is consumed exactly once: billed, pointing at its overage line when it has one, else
+          // NULL. B02's approved-eligibility then excludes it forever (no double-billing).
+          claims.push({ entryId: p.entryId, invoiceLineId: lineId });
+        }
+        // Rollover (US-B04.5, US-B04.21): the carry closes this period and opens the next, conserved in
+        // MINUTES (a negative carry is overuse taken from the next period).
+        if (plan.carryOut !== 0) {
+          draw(plan.key, 'carryover_out', null, plan.carryOut, 0, null, null);
+          // Critic 0424: the carry-in names the invoice that minted it, so a voided draft takes it back too.
+          insertDraw.run(ctx.ids.next('retainer_draw'), ctx.workspaceId, retainer.id, nextPeriodKey(period, plan.key), 'carryover_in', null, plan.carryOut, 0, retainer.currency, invoiceId, null, now, null, null, null);
+        }
+        carriedOver = plan.carryOut;
+        // The time half's once-only floor (an arrears fee draw of this very period settles it already).
+        if (!(billFee && plan.key === periodKey && feeTimingOf(retainer) === 'arrears')) {
+          insertSettled.run(ctx.ids.next('retainer_settle'), ctx.workspaceId, retainer.id, plan.key, invoiceId, now, voidedCount(ctx, 'settlement', retainer.id, plan.key));
+        }
+      }
+      // D234 W3 (pj-bill-race): the one conditional claim, shared with hourly billing; a lost race rolls back.
+      const lost = claimTimeEntries(ctx, claims);
+      if (lost !== null) throw new RetainerAbort(lost);
+      // US-B04.14: the run log of this period now reads drafted (a failure before settles here).
+      recordRun(ctx, retainer.id, periodKey, 'drafted', null, invoiceId);
+      // US-B04.18: a pending change reached by this fee becomes the record's terms (once nothing earlier waits).
+      settlePendingChange(ctx, retainer.id, asOf);
+
+      return ok({
+        invoiceId,
+        retainerId: retainer.id,
+        periodKey,
+        existing: false,
+        feeRappen: billFee ? feeRappen : 0,
+        settledPeriods: timeKeys,
+        overageValueRappen: overageValue,
+        overCapMinutes,
+        writtenOffMinutes,
+        carriedOverMinutes: carriedOver,
+        // The over_cap automation event's entity id: the retainer when there is overage, else null so
+        // the dispatch's null-collapse emits no occurrence for a within-cap period.
+        overCapRef: overCapMinutes > 0 ? retainer.id : null,
+        ...passWarnings(
+          created ?? ok({}),
+          foreign.length > 0 ? [{ code: 'foreign_currency_time', entryIds: foreign, currency: retainer.currency, billedBy: 'billing_generate_invoice' }] : [],
+        ),
+      });
+    };
+
+    return run;
   };
 
   try {
     if (typeof idempotencyKey === 'string' && idempotencyKey.length > 0) {
-      return ctx.store.rememberIdempotent(ctx.workspaceId, idempotencyKey, 'retainer_generate_invoice', run);
+      return ctx.store.rememberIdempotent(ctx.workspaceId, idempotencyKey, 'retainer_generate_invoice', attempt);
     }
-    return ctx.store.tx(run);
+    return ctx.store.tx(attempt);
   } catch (e) {
     if (e instanceof RetainerAbort) return e.result;
+    // Critic 0424 (finding 6): a concurrent run on another connection drafted this period between the
+    // pre-check and the write. The fee-once index refused the second fee draw and the tx rolled back, so
+    // nothing of this attempt landed: answer the period's existing draft and let the run continue.
+    if (isUniqueViolation(e)) {
+      const winner = feeDraw(ctx, outer.id, periodKey);
+      if (winner !== undefined) {
+        return ok({ invoiceId: winner.invoice_id, retainerId: outer.id, periodKey, existing: true, overCapRef: null });
+      }
+    }
     throw e;
   }
 }
+
+/** A SQLite UNIQUE constraint failure (better-sqlite3 code SQLITE_CONSTRAINT_UNIQUE). */
+function isUniqueViolation(e: unknown): boolean {
+  const code = (e as { code?: unknown } | null)?.code;
+  return code === 'SQLITE_CONSTRAINT_UNIQUE' || (e instanceof Error && e.message.includes('UNIQUE constraint failed'));
+}
+
+/**
+ * Critic 0424 (finding 1): how many of a period's fee draws (or time settlements) belong to a VOIDED draft.
+ * The next one takes this as its draft_seq, so the once-only index admits exactly one live row per period.
+ * Tenant-scoped.
+ */
+function voidedCount(ctx: WorkspaceContext, what: 'fee' | 'settlement', retainerId: string, periodKey: string): number {
+  const sql =
+    what === 'fee'
+      ? `SELECT COUNT(*) AS n FROM retainer_draws d WHERE d.workspace_id = ? AND d.retainer_id = ? AND d.period_key = ? AND d.kind = 'fee'
+           AND EXISTS (SELECT 1 FROM retainer_draws v WHERE v.kind = 'void' AND v.workspace_id = d.workspace_id AND v.invoice_id = d.invoice_id)`
+      : `SELECT COUNT(*) AS n FROM retainer_time_settlement d WHERE d.workspace_id = ? AND d.retainer_id = ? AND d.period_key = ?
+           AND EXISTS (SELECT 1 FROM retainer_draws v WHERE v.kind = 'void' AND v.workspace_id = d.workspace_id AND v.invoice_id = d.invoice_id)`;
+  return (ctx.store.db.prepare(sql).get(ctx.workspaceId, retainerId, periodKey) as { n: number }).n;
+}
+
+
+/** ISO day plus n days (UTC calendar). */
+function addDays(isoDay: string, days: number): string {
+  const d = new Date(`${isoDay}T00:00:00.000Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * US-B04.15: the fee line's words. The Mandat's own `feeText` with its `{Periode}` placeholder replaced by
+ * the period in the contact's language; a text without the placeholder gets the period appended once; no
+ * text is US-B04.9's default ("Pauschale Juni 2026").
+ */
+export function mandateFeeText(retainer: Pick<RetainerRow, 'fee_text'>, period: RetainerPeriod, periodKey: string, lang: ReturnType<typeof mandateLang>): string {
+  const text = typeof retainer.fee_text === 'string' ? retainer.fee_text.trim() : '';
+  if (text.length === 0) return feeLineText(period, periodKey, lang);
+  const label = periodLabel(period, periodKey, lang);
+  return text.includes('{Periode}') ? text.split('{Periode}').join(label) : `${text}, ${label}`;
+}
+
+/** One entry's portions in a settled period (minutes and round-once values). */
+interface Portion {
+  entryId: string;
+  day: string;
+  rateMinor: number;
+  coveredMinutes: number;
+  coveredValue: number;
+  billedMinutes: number;
+  billedValue: number;
+  carriedMinutes: number;
+  writtenOffMinutes: number;
+  writtenOffValue: number;
+}
+
+interface PeriodPlan {
+  key: string;
+  portions: Portion[];
+  /** The carry this period hands the next (negative: overuse taken from it, US-B04.21). */
+  carryOut: number;
+}
+
+/**
+ * THE PLAN OF ONE PERIOD'S TIME (pure). The coverage computation (§4, unchanged) splits each entry into a
+ * covered and an over-cap portion; W1 then decides what the over-cap portion does:
+ *  - `overuse` = `carry` (US-B04.21): it is carried into the next period as a negative rollover, never
+ *    billed; the last period before the Mandat's agreed end bills it instead (no next period exists);
+ *  - `capMode` = `ceiling` (US-B04.22, "Kostendach"): the period bills at most `cap_rappen` in all (the fee
+ *    plus over-cap lines); what lies beyond is `written_off`. The cap does not limit the covered time here;
+ *  - otherwise (default) it is billed, as today.
+ * The positive rollover is capped at `rollover_max_minutes` (US-B04.21; empty: no limit).
+ */
+export function planPeriod(retainer: RetainerRow, key: string, entries: readonly EligibleTimeRow[], carryIn: number): PeriodPlan {
+  const period = retainer.period as RetainerPeriod;
+  const ceiling = capModeOf(retainer) === 'ceiling' && retainer.cap_rappen !== null;
+  const final = typeof retainer.ends_on === 'string' && retainer.ends_on < periodEndExclusiveOf(period, key);
+  const carry = overuseOf(retainer) === 'carry' && !final;
+  const coverage = computeCoverage(includedMinutesOf(retainer), carryIn, ceiling ? null : retainer.cap_rappen, entries);
+  let budget = ceiling ? Math.max(0, (retainer.cap_rappen as number) - retainer.fee_rappen) : Number.POSITIVE_INFINITY;
+  const day = new Map(entries.map((e) => [e.id, workDay(e)]));
+  let carried = 0;
+  const portions: Portion[] = coverage.splits.map((s) => {
+    const p: Portion = {
+      entryId: s.entryId,
+      day: day.get(s.entryId) as string,
+      rateMinor: s.rateMinor,
+      coveredMinutes: s.coveredMinutes,
+      coveredValue: s.coveredValue,
+      billedMinutes: 0,
+      billedValue: 0,
+      carriedMinutes: 0,
+      writtenOffMinutes: 0,
+      writtenOffValue: 0,
+    };
+    if (s.overageMinutes <= 0) return p;
+    if (carry) {
+      p.carriedMinutes = s.overageMinutes;
+      carried += s.overageMinutes;
+    } else if (ceiling) {
+      const billed = budget === Number.POSITIVE_INFINITY ? s.overageMinutes : maxMinutesWithinValue(s.overageMinutes, s.rateMinor, budget);
+      p.billedMinutes = billed;
+      p.billedValue = entryValueMinor(billed, s.rateMinor);
+      budget -= p.billedValue;
+      p.writtenOffMinutes = s.overageMinutes - billed;
+      p.writtenOffValue = entryValueMinor(p.writtenOffMinutes, s.rateMinor);
+    } else {
+      p.billedMinutes = s.overageMinutes;
+      p.billedValue = s.overageValue;
+    }
+    return p;
+  });
+  const limit = retainer.rollover_max_minutes ?? null;
+  const positive = retainer.rollover === 1 && coverage.unusedMinutes > 0 ? (limit === null ? coverage.unusedMinutes : Math.min(coverage.unusedMinutes, limit)) : 0;
+  // Under `carry` the deficit moves on: the carried over-cap minutes, plus a coverage that was already
+  // negative (an earlier overuse larger than this period's hours) and was not used up by entries.
+  const carryOut = carry ? positive - carried + Math.min(0, coverage.coverageMinutes) : positive;
+  return { key, portions, carryOut };
+}
+
+/** US-B04.14: upsert the run log row of (retainer, period). Tenant-scoped; a status read model, not money. */
+function recordRun(ctx: WorkspaceContext, retainerId: string, periodKey: string, outcome: 'drafted' | 'failed', errorCode: string | null, invoiceId: string | null): void {
+  const now = ctx.clock.now();
+  const row = ctx.store.db
+    .prepare('SELECT id FROM retainer_run WHERE workspace_id = ? AND retainer_id = ? AND period_key = ?')
+    .get(ctx.workspaceId, retainerId, periodKey) as { id: string } | undefined;
+  if (row === undefined) {
+    ctx.store.db
+      .prepare('INSERT INTO retainer_run (id, workspace_id, retainer_id, period_key, outcome, error_code, invoice_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(ctx.ids.next('retainer_run'), ctx.workspaceId, retainerId, periodKey, outcome, errorCode, invoiceId, now, now);
+  } else {
+    ctx.store.db
+      .prepare('UPDATE retainer_run SET outcome = ?, error_code = ?, invoice_id = ?, updated_at = ? WHERE workspace_id = ? AND id = ?')
+      .run(outcome, errorCode, invoiceId, now, ctx.workspaceId, row.id);
+  }
+}
+
+/** US-B04.14: the open failures of the book (or of one Mandat), oldest first: what still needs a person. */
+export function failedRuns(ctx: WorkspaceContext, retainerId?: string): { retainerId: string; periodKey: string; error: string; at: string }[] {
+  const rows = ctx.store.db
+    .prepare(
+      `SELECT retainer_id, period_key, error_code, updated_at FROM retainer_run
+        WHERE workspace_id = ? AND outcome = 'failed' ${retainerId !== undefined ? 'AND retainer_id = ?' : ''}
+        ORDER BY retainer_id, period_key`,
+    )
+    .all(...(retainerId !== undefined ? [ctx.workspaceId, retainerId] : [ctx.workspaceId])) as { retainer_id: string; period_key: string; error_code: string | null; updated_at: string }[];
+  return rows.map((r) => ({ retainerId: r.retainer_id, periodKey: r.period_key, error: r.error_code ?? 'unknown', at: r.updated_at }));
+}
+
+/** D234 W1 (US-B04.13): the most periods one Mandat drafts in one run (A12's catch-up cap). */
+export const RETAINER_CATCH_UP_CAP = 24;
 
 export interface RunDueInput {
   asOf?: string;
@@ -385,11 +775,16 @@ export interface RunDueInput {
 }
 
 /**
- * US-B04.2: bill every active retainer's ended-but-unbilled periods as of `asOf`. Iterates the
+ * US-B04.2: bill every active retainer's due-but-unbilled periods as of `asOf`. Iterates the
  * `retainer` table directly (never an A12 `recurring_schedule`, §3) and calls the shared per-period
  * generation, which is idempotent per period via the fee-draw guard, so re-running the tick at any
  * cadence bills each period exactly once. SELF-KEYED: the per-period guard is the discriminator, not a
  * caller key. Each period is its own transaction, so one retainer's failure never rolls back another's.
+ *
+ * D234 W1: at most `RETAINER_CATCH_UP_CAP` periods per Mandat per run (US-B04.13: 30 missed periods draft
+ * 24, then 6 on the next run); a failure is recorded on the run log and retried next run (US-B04.14), and
+ * never stops the other Mandate. Under `arrears` an ended period whose fee was billed in advance gets its
+ * time settled on its own; a Mandat past its agreed end settles its last time and ends (US-B04.20).
  */
 export function runDue(ctx: WorkspaceContext, input: RunDueInput = {}): Result {
   const asOf = typeof input.asOf === 'string' && input.asOf.length >= 10 ? input.asOf.slice(0, 10) : today(ctx);
@@ -400,21 +795,44 @@ export function runDue(ctx: WorkspaceContext, input: RunDueInput = {}): Result {
   const generated: { retainerId: string; periodKey: string; invoiceId: string | null }[] = [];
   const existing: { retainerId: string; periodKey: string; invoiceId: string | null }[] = [];
   const failed: { retainerId: string; periodKey: string; error: string }[] = [];
+  const ended: string[] = [];
 
   for (const retainer of retainers) {
-    // Every ended period from starts_on to asOf that has no fee draw yet.
-    const pending = pendingPeriods(ctx, retainer, asOf);
-    for (const periodKey of pending) {
+    const feePending = new Set(feePendingPeriods(ctx, retainer, asOf));
+    const advance = feeTimingOf(retainer) === 'advance';
+    const pastEnd = typeof retainer.ends_on === 'string' && asOf > retainer.ends_on;
+    // Fee periods in order; an ended period with open time only where no later fee will carry it.
+    const todo = pendingPeriods(ctx, retainer, asOf).filter((k) => feePending.has(k) || !advance || pastEnd);
+    let budget = RETAINER_CATCH_UP_CAP;
+    let stopped = false;
+    for (const periodKey of todo) {
+      if (budget <= 0) {
+        stopped = true;
+        break;
+      }
+      budget -= 1;
       const res = generateForPeriod(ctx, retainer, periodKey, asOf);
       if (res.ok) {
-        const r = res as unknown as { invoiceId: string | null };
-        generated.push({ retainerId: retainer.id, periodKey, invoiceId: r.invoiceId });
+        const r = res as unknown as { invoiceId: string | null; existing?: boolean };
+        if (r.existing === true) existing.push({ retainerId: retainer.id, periodKey, invoiceId: r.invoiceId });
+        else generated.push({ retainerId: retainer.id, periodKey, invoiceId: r.invoiceId });
       } else {
-        failed.push({ retainerId: retainer.id, periodKey, error: (res as unknown as { error: string }).error });
+        const code = (res as unknown as { error: string }).error;
+        failed.push({ retainerId: retainer.id, periodKey, error: code });
+        ctx.store.tx(() => recordRun(ctx, retainer.id, periodKey, 'failed', code, null));
       }
     }
+    // US-B04.20: past its agreed end with nothing left to bill, the Mandat ends.
+    if (pastEnd && !stopped && pendingPeriods(ctx, retainer, asOf).length === 0) {
+      ctx.store.tx(() => {
+        ctx.store.db.prepare("UPDATE retainer SET status = 'ended', updated_at = ? WHERE workspace_id = ? AND id = ?").run(ctx.clock.now(), ctx.workspaceId, retainer.id);
+        // D234 W5 (US-A12.23): the tick's own end is in the Mandat's history, under the tick's actor.
+        recordRetainerHistory(ctx, retainer.id, 'retainer_closed');
+      });
+      ended.push(retainer.id);
+    }
   }
-  return ok({ generated, existing, failed });
+  return ok({ generated, existing, failed, ended, failedRef: failed[0]?.retainerId ?? null });
 }
 
 export interface BurnDownInput {
@@ -438,7 +856,7 @@ export function burnDown(ctx: WorkspaceContext, input: BurnDownInput): Result {
   const period = retainer.period as RetainerPeriod;
   const periodKey = isPeriodKey(period, input.periodKey) ? input.periodKey : periodKeyOf(period, today(ctx));
 
-  const includedMinutes = retainer.included_hours * 60;
+  const includedMinutes = includedMinutesOf(retainer);
   const carryIn = carryoverInMinutes(ctx, retainer.id, periodKey);
   const coverageMinutes = includedMinutes + carryIn;
   const generated = feeDraw(ctx, retainer.id, periodKey) !== undefined;
@@ -446,23 +864,30 @@ export function burnDown(ctx: WorkspaceContext, input: BurnDownInput): Result {
   let coveredMinutes: number;
   let coveredValueRappen: number;
   let overCapMinutes: number;
+  // US-B04.22: minutes beyond a Kostendach ("über Kostendach, nicht verrechnet"), read from the ledger.
+  let writtenOffMinutes = 0;
   if (generated) {
     // Read the frozen ledger: covered = time draws with no invoice line, overage = time draws with one.
     const covered = ctx.store.db
       .prepare(
-        "SELECT COALESCE(SUM(minutes),0) AS m, COALESCE(SUM(amount_rappen),0) AS v FROM retainer_draws WHERE workspace_id = ? AND retainer_id = ? AND period_key = ? AND kind = 'time' AND invoice_line_id IS NULL",
+        "SELECT COALESCE(SUM(minutes),0) AS m, COALESCE(SUM(amount_rappen),0) AS v FROM retainer_draws_live WHERE workspace_id = ? AND retainer_id = ? AND period_key = ? AND kind = 'time' AND invoice_line_id IS NULL",
       )
       .get(ctx.workspaceId, retainer.id, periodKey) as { m: number; v: number };
     const over = ctx.store.db
       .prepare(
-        "SELECT COALESCE(SUM(minutes),0) AS m FROM retainer_draws WHERE workspace_id = ? AND retainer_id = ? AND period_key = ? AND kind = 'time' AND invoice_line_id IS NOT NULL",
+        "SELECT COALESCE(SUM(minutes),0) AS m FROM retainer_draws_live WHERE workspace_id = ? AND retainer_id = ? AND period_key = ? AND kind = 'time' AND invoice_line_id IS NOT NULL",
       )
       .get(ctx.workspaceId, retainer.id, periodKey) as { m: number };
     coveredMinutes = covered.m;
     coveredValueRappen = covered.v;
     overCapMinutes = over.m;
+    writtenOffMinutes = (ctx.store.db
+      .prepare("SELECT COALESCE(SUM(minutes),0) AS m FROM retainer_draws_live WHERE workspace_id = ? AND retainer_id = ? AND period_key = ? AND kind = 'written_off'")
+      .get(ctx.workspaceId, retainer.id, periodKey) as { m: number }).m;
   } else {
-    const coverage = computeCoverage(includedMinutes, carryIn, retainer.cap_rappen, eligibleEntries(ctx, retainer, period, periodKey));
+    // US-B04.22: under a Kostendach the cap bounds the bill, not the covered time.
+    const coverageCap = capModeOf(retainer) === 'ceiling' ? null : retainer.cap_rappen;
+    const coverage = computeCoverage(includedMinutes, carryIn, coverageCap, eligibleEntries(ctx, retainer, period, periodKey));
     coveredMinutes = coverage.coveredMinutes;
     coveredValueRappen = coverage.coveredValueRappen;
     overCapMinutes = coverage.overCapMinutes;
@@ -480,6 +905,8 @@ export function burnDown(ctx: WorkspaceContext, input: BurnDownInput): Result {
     remainingMinutes: Math.max(0, coverageMinutes - coveredMinutes),
     coverageValueRappen: coveredValueRappen,
     capRappen: retainer.cap_rappen,
+    capMode: capModeOf(retainer),
     overCapMinutes,
+    writtenOffMinutes,
   });
 }

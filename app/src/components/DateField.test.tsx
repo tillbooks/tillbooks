@@ -63,7 +63,8 @@ describe('DateField (D195)', () => {
   });
 
   it('the calendar: Alt+ArrowDown and the glyph open the browser picker on the hidden date field, whose pick is the value', async () => {
-    const { input, onChange, view } = field();
+    // D216 W7: the browser's picker is the `native` value of `appearance.calendar`.
+    const { input, onChange, view } = field({ calendar: 'native' });
     const native = view.container.querySelector('input[type="date"]') as HTMLInputElement & { showPicker?: () => void };
     const showPicker = vi.fn();
     native.showPicker = showPicker;
@@ -77,5 +78,47 @@ describe('DateField (D195)', () => {
     // The hidden field is out of the tab order and out of the accessibility tree.
     expect(native).toHaveAttribute('tabindex', '-1');
     expect(native).toHaveAttribute('aria-hidden', 'true');
+  });
+
+  it('D216 W7: the Studio calendar opens below the field on Alt+ArrowDown, the keys move the day, Enter picks in Swiss format', async () => {
+    const { input, onChange } = field({ value: '2026-11-20' });
+    expect(input).toHaveAttribute('aria-haspopup', 'dialog');
+    input.focus();
+    await userEvent.keyboard('{Alt>}{ArrowDown}{/Alt}');
+    const dialog = screen.getByRole('dialog', { name: 'Kalender' });
+    expect(dialog).toContainElement(document.activeElement as HTMLElement);
+    // The chosen day holds the focus; Monday leads the week.
+    expect(document.activeElement).toHaveAttribute('data-day', '2026-11-20');
+    expect(dialog.querySelectorAll('[role="columnheader"]')[0]?.textContent).toBe('Mo');
+    expect(screen.getByText('November 2026')).toBeInTheDocument();
+    await userEvent.keyboard('{ArrowRight}');
+    expect(document.activeElement).toHaveAttribute('data-day', '2026-11-21');
+    await userEvent.keyboard('{ArrowDown}');
+    expect(document.activeElement).toHaveAttribute('data-day', '2026-11-28');
+    await userEvent.keyboard('{PageDown}');
+    expect(document.activeElement).toHaveAttribute('data-day', '2026-12-28');
+    expect(screen.getByText('Dezember 2026')).toBeInTheDocument();
+    await userEvent.keyboard('{Home}');
+    expect(document.activeElement).toHaveAttribute('data-day', '2026-12-28');
+    await userEvent.keyboard('{End}');
+    expect(document.activeElement).toHaveAttribute('data-day', '2027-01-03');
+    await userEvent.keyboard('{Enter}');
+    expect(onChange).toHaveBeenLastCalledWith('2027-01-03');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(input).toHaveValue('03.01.2027');
+    expect(input).toHaveFocus();
+  });
+
+  it('D216 W7: Escape closes without a pick; a day outside min and max cannot be chosen; the glyph opens it too', async () => {
+    const { input, onChange, view } = field({ value: '2026-11-20', min: '2026-11-10', max: '2026-11-25' });
+    await userEvent.click(view.container.querySelector('.date-field__glyph') as HTMLElement);
+    const dialog = screen.getByRole('dialog', { name: 'Kalender' });
+    const early = dialog.querySelector('button[data-day="2026-11-09"]') as HTMLButtonElement;
+    expect(early).toBeDisabled();
+    expect(dialog.querySelector('button[data-day="2026-11-26"]')).toBeDisabled();
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(onChange).not.toHaveBeenCalled();
+    expect(input).toHaveFocus();
   });
 });

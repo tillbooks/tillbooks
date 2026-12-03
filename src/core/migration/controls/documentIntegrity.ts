@@ -8,16 +8,17 @@
  */
 
 import { getFileContent } from '../../files/files.js';
+import { sourceReadContext } from '../payrollMaster.js';
 import type { ControlModule } from './registry.js';
 
 export const documentIntegrity: ControlModule = {
   kind: 'document_integrity',
   declarable: false,
   appliesTo: () => true,
-  compute(ctx, _plan, _step, env) {
+  compute(ctx, _plan, step, env) {
     const findings = [];
     for (const file of env.files) {
-      const content = getFileContent(ctx, { fileId: file.fileId });
+      const content = getFileContent(ctx, { fileId: file.fileId }, sourceReadContext(ctx, step.data_class));
       if (!content.ok) {
         findings.push({
           scope: file.fileId,

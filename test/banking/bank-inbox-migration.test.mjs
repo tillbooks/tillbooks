@@ -88,7 +88,7 @@ function legacyWorld() {
   // 'payment_batch' (critic H2: the legacy-run claims of the adoption).
   const bills = [60000, 40000].map((a, i) => postedBill(t, { grossMinor: a, seed: `lg-run-${i}`, vendorName: `Lieferant Lauf ${i}` }));
   for (const [i, b] of bills.entries()) must(setCreditorBankProfile(t.ctx, { vendorId: b.vendorId, iban: SAVINGS_IBAN, idempotencyKey: `lg-cbp-${i}` }));
-  const batch = must(createPaymentBatch(t.ctx, { bankAccountId: t.bankAccountId, itemIds: bills.map((b) => b.vendorBillId), executionDate: '2026-07-20', idempotencyKey: 'lg-batch' }));
+  const batch = must(createPaymentBatch(t.ctx, { bankAccountId: t.bankAccountId, itemIds: bills.map((b) => b.vendorBillId), executionDate: '2027-01-11', idempotencyKey: 'lg-batch' }));
   must(generatePain001(t.ctx, { batchId: batch.batchId, idempotencyKey: 'lg-gen' }));
   must(markBatchPaid(t.ctx, { batchId: batch.batchId, confirmation: true, valueDate: '2026-07-20', idempotencyKey: 'lg-paid' }));
   db.prepare("INSERT INTO bank_txn_link (id, workspace_id, bank_txn_id, kind, target_id, created_by, created_at) VALUES ('legacy-run', ?, ?, 'payment_batch', ?, 'a18', '2026-07-20T00:00:06.000Z')").run(t.workspaceId, lines.RUN, batch.batchId);

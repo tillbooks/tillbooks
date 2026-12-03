@@ -29,6 +29,7 @@
     "tile": {
       "revenue": "Revenue",
       "cash": "Cash",
+      "cash_bank_only": "On the bank accounts",
       "ar_aging": "Receivables due",
       "ap_aging": "Payables due",
       "utilisation": "Utilisation",
@@ -74,20 +75,6 @@
     },
     "more_tiles": "More tiles become available as modules are set up.",
     "omitted_note": "Some tiles require additional permissions.",
-    "setup": {
-      "title": "Initial setup",
-      "lead": "Your books are still empty. These steps get you to your first posting.",
-      "dismiss": "Hide",
-      "done": "done",
-      "step": {
-        "profile": "Complete the company profile",
-        "vat": "Set up VAT",
-        "accounts": "Review the chart of accounts",
-        "contacts": "Create or import your first contact",
-        "items": "Create your first item",
-        "invoice": "Create your first invoice"
-      }
-    },
     "view": {
       "label": "View",
       "default": "Default view",
@@ -125,7 +112,8 @@
       "bankPlace": {
         "tile": "Tile",
         "card": "Card on top",
-        "bar": "Slim bar"
+        "bar": "Slim bar",
+        "footer": "Last line of the bank card"
       },
       "announce": {
         "start": "Arranging: drag the grip, or move with Alt and an arrow key. Every change is saved at once.",
@@ -138,7 +126,8 @@
         "bank": {
           "tile": "Bank now as a tile.",
           "card": "Bank now as a card on top.",
-          "bar": "Bank now as a slim bar."
+          "bar": "Bank now as a slim bar.",
+          "footer": "Bank now the last line of the bank card."
         },
         "double": "{name} now double width."
       },
@@ -162,8 +151,8 @@
       "demoBusy": "Creating the demo"
     },
     "bankBand": {
-      "loading": "Loading the bank inbox",
-      "error": "The bank inbox could not be loaded.",
+      "loading": "Loading the bank lines",
+      "error": "The bank lines could not be loaded.",
       "retry": "Try again",
       "caption": "Bank",
       "bankFallback": "Bank",
@@ -289,11 +278,13 @@
       "withVorschlag": "{count} with a proposal"
     },
     "bank": {
-      "title": "Bank inbox",
+      "title": "Bank lines",
       "open": "{count} open",
       "openOne": "1 open",
       "toBank": "Go to bank",
-      "book": "Book bank lines"
+      "book": "Book bank lines",
+      "openWord": "open",
+      "bookShort": "Book"
     },
     "widget": {
       "denied": "You lack the right to read these figures.",
@@ -433,7 +424,19 @@
         "no_statement": "No statement",
         "no_balance": "No closing balance",
         "currency_differs": "Other currency"
-      }
+      },
+      "col": {
+        "account": "Account",
+        "balance": "Balance",
+        "asOf": "As of"
+      },
+      "total": "Total {currency}",
+      "reasonShort": {
+        "no_statement": "no statement",
+        "no_balance": "no balance",
+        "currency_differs": "other currency"
+      },
+      "tableLabel": "Accounts on the bank"
     },
     "detail": {
       "bank": "Bank",
@@ -451,7 +454,9 @@
       "decided": "Decided",
       "missing": "Without receipt",
       "previous": "{against} {amount}",
-      "bankBooked": "Bank, booked"
+      "bankBooked": "Bank, booked",
+      "overdue": "Overdue",
+      "credit": "Credits"
     },
     "library": {
       "groups": {
@@ -477,7 +482,8 @@
       "allCount": "See all {count}",
       "none": "Nothing open",
       "error": "The suggestions could not be loaded.",
-      "denied": "You lack the right to read the suggestions."
+      "denied": "You lack the right to read the suggestions.",
+      "vatPeriod": "VAT {period}"
     },
     "sheet": {
       "title": "Cards",
@@ -491,6 +497,47 @@
         "work": "Work",
         "cards": "Charts and lists"
       }
+    },
+    "asOf": {
+      "todayShort": "As of {date}",
+      "todayLong": "As of today, {date}",
+      "vatShort": "Period until {date}",
+      "vatLong": "VAT period until {date}",
+      "cutoffShort": "Closing date {date}",
+      "cutoffLong": "Closing date {date}",
+      "periodEndLong": "Closing date {date}, end of the chosen period"
+    },
+    "setupSource": {
+      "utilisation": "Set up time tracking",
+      "auto_rate": "Set up booking rules",
+      "receipt_rate": "Open the receipt inbox"
+    },
+    "fill": {
+      "balance": "Bank balance, last 12 months"
+    },
+    "fold": {
+      "hide": "Fold the key figures",
+      "show": "Show the key figures",
+      "title": "Key figures",
+      "hidden": "{count} hidden",
+      "label": "Key figures or charts",
+      "figures": "Key figures",
+      "charts": "Charts",
+      "announceFolded": "{count} key figures folded",
+      "announceOpen": "{count} key figures shown"
+    },
+    "gear": {
+      "open": "Adjust the view",
+      "label": "Overview view",
+      "byQuestion": "Order by question",
+      "reset": "Back to default",
+      "all": "All settings"
+    },
+    "sections": {
+      "todo": "To do",
+      "money": "Money",
+      "business": "Business",
+      "label": "Overview by question"
     }
   },
   "help": {

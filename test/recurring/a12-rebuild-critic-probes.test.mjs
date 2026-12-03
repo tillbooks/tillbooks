@@ -180,8 +180,9 @@ test('X1c (FLIPPED): the LIST and DETAIL reads are contained like the tick; one 
 // --- X2: the discarded settle, attacked ----------------------------------------------------------
 
 test('X2: discarded is a SETTLED outcome, occupies the index, and is never re-billed', () => {
-  assert.deepEqual([...SETTLED_OUTCOMES], ['drafted', 'issued', 'discarded']);
-  assert.deepEqual([...RUN_OUTCOMES], ['drafted', 'issued', 'discarded', 'skipped_locked', 'failed']);
+  // D234 W2 (US-A12.18, US-A12.19) appended the settled outcome `skipped`.
+  assert.deepEqual([...SETTLED_OUTCOMES], ['drafted', 'issued', 'discarded', 'skipped']);
+  assert.deepEqual([...RUN_OUTCOMES], ['drafted', 'issued', 'discarded', 'skipped_locked', 'failed', 'skipped']);
 
   const { deps, workspaceId, contactId } = sellerWorkspace('x2');
   const created = schedule(deps, workspaceId, contactId, 'x2');
@@ -197,7 +198,7 @@ test('X2: discarded is a SETTLED outcome, occupies the index, and is never re-bi
 
   // The index really holds it: a hand-written second settle of that period is refused, whichever
   // settled outcome is attempted.
-  for (const outcome of ['drafted', 'issued', 'discarded']) {
+  for (const outcome of ['drafted', 'issued', 'discarded', 'skipped']) {
     assert.throws(
       () =>
         deps.store.db
@@ -499,7 +500,7 @@ test('X9: the schedule idempotency key is enforced by the memo alone now, and it
   const first = call(deps, 'create_recurring_schedule', {
     workspaceId,
     contactId,
-    lines: [{ unitPriceMinor: 100000 }],
+    lines: [{ unitPriceMinor: 100000, taxCode: 'UST81' }],
     interval: 'monthly',
     anchorDate: '2026-08-01',
     idempotencyKey: 'x9-same',
@@ -509,7 +510,7 @@ test('X9: the schedule idempotency key is enforced by the memo alone now, and it
   const other = call(deps, 'create_recurring_schedule', {
     workspaceId,
     contactId,
-    lines: [{ unitPriceMinor: 999999 }],
+    lines: [{ unitPriceMinor: 999999, taxCode: 'UST81' }],
     interval: 'yearly',
     anchorDate: '2027-01-01',
     idempotencyKey: 'x9-same',
@@ -517,7 +518,7 @@ test('X9: the schedule idempotency key is enforced by the memo alone now, and it
   const second = call(deps, 'create_recurring_schedule', {
     workspaceId,
     contactId,
-    lines: [{ unitPriceMinor: 100000 }],
+    lines: [{ unitPriceMinor: 100000, taxCode: 'UST81' }],
     interval: 'monthly',
     anchorDate: '2026-08-01',
     idempotencyKey: 'x9-same',

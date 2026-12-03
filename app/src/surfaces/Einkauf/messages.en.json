@@ -1,0 +1,21 @@
+{
+  "einkauf": {
+    "title": "Purchasing",
+    "tabs": "Purchasing",
+    "tab": {
+      "req": "Requisitions",
+      "po": "Orders",
+      "gr": "Goods receipts",
+      "lc": "Landed costs",
+      "match": "Match"
+    }
+  },
+  "help": {
+    "Einkauf": {
+      "title": "Purchasing",
+      "body": "Purchasing runs on one page: requisitions, orders, goods receipts, landed costs and the match of a bill against its order and receipt.\n\nAn order opens under its row with its lines (ordered, delivered, open), its goods receipts and its bill with any variance. Three small marks in the row show whether it is ordered, delivered and billed. In the gear, «Show the page as» chooses whether the order opens under its row or beside the list.",
+      "concepts": [],
+      "docsPath": "introduction"
+    }
+  }
+}

@@ -28,6 +28,8 @@ import { ENTITY_KINDS, editCapabilityForKind, entityKindDef } from '../customiza
 import type { EntityKindDef } from '../customization/entities.js';
 // D172: the settings registry is a leaf (it imports only `capabilities.ts`), so this creates no cycle.
 import { owningCapabilityFor } from '../settings/registry.js';
+// D253 (D259): the copy's mask policy is a leaf too (it imports only the settings registry back, no cycle).
+import { asksLessProtectiveMasking } from '../landscape/maskPolicy.js';
 
 /**
  * The READ capability a G00 verb inherits for an entity kind: the read twin of `editCapabilityForKind`.
@@ -59,6 +61,8 @@ import { owningCapabilityFor } from '../settings/registry.js';
  */
 const READ_FOR_EDIT_CAPABILITY: ReadonlyMap<Capability, Capability> = new Map([
   ['manage_master_data', 'read_master_data'],
+  // D239 (pj-perm-projects): a project's custom fields are as hard to write as the project, and read like its list.
+  ['projects.manage', 'read_master_data'],
   // The chart and the cost centres are the SHAPE of the books, which is the same reading that put
   // `list_accounts` and `list_cost_centers` behind `read_books`.
   ['manage_chart', 'read_books'],
@@ -115,6 +119,8 @@ const READ_FOR_EDIT_CAPABILITY: ReadonlyMap<Capability, Capability> = new Map([
   // on an employee, an absence or a claim is exactly as sensitive as reading the record itself, which
   // is `hr.read` (and the self-scoping filter narrows even that to the caller's own rows).
   ['hr.manage', 'hr.read'],
+  // Q02 (D242): a custom field on a net-pay run, an advance or a slip is as hard to read as the pay it annotates.
+  ['hr.payroll', 'hr.payroll'],
   ['spesen.submit', 'hr.read'],
   // B04: a retainer is a billing surface on the Zeit route, so the custom fields and saved views hung
   // on a mandate read exactly as the billing reads do (`billing.read`, the read domain B02's own reads
@@ -440,13 +446,23 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // `manage_master_data`, including the draft-only `project_delete`, which is a master-data delete
   // fenced by the engine's own census, the `delete_item` reasoning verbatim. The reads sit in the
   // `read_master_data` section below with the other registers.
-  project_create: 'manage_master_data',
-  project_update: 'manage_master_data',
-  project_set_status: 'manage_master_data',
-  project_delete: 'manage_master_data',
-  project_phase_add: 'manage_master_data',
-  project_phase_update: 'manage_master_data',
-  project_phase_done: 'manage_master_data',
+  // D239 (pj-perm-projects): the project master has its own right now, `projects.manage`; the reopen of a closed
+  // project is `projects.reopen` (pj-perm-reopen), on its own verb, and `project_set_status` refuses closed to active.
+  project_create: 'projects.manage',
+  project_update: 'projects.manage',
+  project_set_status: 'projects.manage',
+  project_delete: 'projects.manage',
+  project_phase_add: 'projects.manage',
+  project_phase_update: 'projects.manage',
+  project_phase_done: 'projects.manage',
+  project_reopen: 'projects.reopen',
+  project_duplicate: 'projects.manage',
+  project_from_quote: 'projects.manage',
+  project_phase_delete: 'projects.manage',
+  project_phase_reorder: 'projects.manage',
+  project_member_set: 'projects.manage',
+  project_activity_set: 'projects.manage',
+  project_import_commit: 'projects.manage',
 
   // --- D01, inventory / stock ------------------------------------------------------------------
   // The OPERATIONAL writes are master data: a location is a register row, and a stock movement is an
@@ -651,6 +667,8 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   create_document: 'issue',
   update_document: 'issue',
   convert_document: 'issue',
+  // US-A10.18 (S5a): a duplicate is a new draft, gated exactly as create_document.
+  duplicate_document: 'issue',
   issue_invoice: 'issue',
   send_invoice: 'send',
   // A13: document issuance has always been `issue` (`post` gates raw journal writes), and both
@@ -715,6 +733,17 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   resume_recurring_schedule: 'issue',
   end_recurring_schedule: 'issue',
   run_due_recurring: 'issue',
+  // D234 W2 (US-A12.19): skipping a period decides that it is never billed.
+  skip_recurring_period: 'issue',
+  // D234 W3 (US-A12.37): the year-end Abgrenzung proposal reads the books (the tax_provision_preview shape).
+  recurring_year_end_accruals: 'read_books',
+  // D234 W3 (US-A12.16): a copy creates a generator, a delete removes a never-run one; both under issue.
+  duplicate_recurring_schedule: 'issue',
+  delete_recurring_schedule: 'issue',
+  // D234 W3 (US-A12.36): the monthly recurring value, a read of the Serien and the Mandate.
+  recurring_summary: 'read_sales',
+  // D234 W3 (US-A12.27): the next invoice of a Serie, a read over the tick's decisions.
+  preview_recurring_invoice: 'read_sales',
 
   // --- A22 / H-FX, exchange rates --------------------------------------------------------------
   record_exchange_rate: 'post',
@@ -789,6 +818,40 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   post_vendor_bill: 'post',
   attach_receipt: 'post',
   void_vendor_bill: 'post',
+  // D237: a draft edit is the create shape (`post`); a reference or the hold changes no ledger row but
+  // decides what a run sends or whether it pays, so the edit asks `post` and the hold asks `pay` (the engine
+  // asserts the same); the migrated write-off posts, so it asks `post`.
+  update_vendor_bill_draft: 'post',
+  update_vendor_bill_reference: 'post',
+  set_vendor_bill_hold: 'pay',
+  write_off_migrated_vendor_bill: 'post',
+  // D237 (US-A17.14): both corrections post one entry, so both ask `post`; the chronicle is a read of the bill.
+  reclassify_vendor_bill: 'post',
+  correct_vendor_bill_vat: 'post',
+  approve_vendor_bill: 'post',
+  reject_vendor_bill: 'post',
+  import_vendor_bills: 'post',
+  link_bill_line: 'post',
+  create_bill_series: 'post',
+  pause_bill_series: 'post',
+  run_due_bill_series: 'post',
+  resolve_bill_series_missed: 'post',
+  list_bill_series: 'read_books',
+  get_vendor_bill_history: 'read_books',
+  // A49 (D237): a credit is the mirror of a bill, so it asks what a bill asks; a set-off decides what is paid.
+  release_payment_batch: 'pay',
+  import_pain002: 'pay',
+  // A47 (D237): booking an Anzahlung or its refund posts; the set-off decides what is paid.
+  create_supplier_prepayment: 'post',
+  apply_supplier_prepayment: 'pay',
+  release_bill_retention: 'post',
+  refund_supplier_prepayment: 'post',
+  void_supplier_prepayment: 'post',
+  create_vendor_credit: 'post',
+  post_vendor_credit: 'post',
+  apply_vendor_credit: 'pay',
+  refund_vendor_credit: 'post',
+  void_vendor_credit: 'post',
 
   // --- A31, document capture -------------------------------------------------------------------
   // NO NEW RIGHTS INVENTED (spec §3, the P1 proposal). Intake, re-extract and discard are E00
@@ -836,6 +899,14 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // `discard_payment_batch` abandons a batch that must not be paid; it writes no journal row and
   // reaches no poster (the `create_payment_batch` shape), so `pay` alone is the honest declaration.
   discard_payment_batch: 'pay',
+  // D237: confirming an IBAN decides where money goes, master data gated like `set_creditor_bank_profile`
+  // (and person-only in the engine); the supplier's payment options are master data too. Taking a bill out
+  // of a run is the `discard_payment_batch` + `create_payment_batch` shape: `pay`. The profile read is
+  // master data.
+  confirm_creditor_iban: 'manage_master_data',
+  set_creditor_payment_options: 'manage_master_data',
+  remove_payment_batch_item: 'pay',
+  get_creditor_bank_profile: 'read_master_data',
 
   // --- A40, payment timing ---------------------------------------------------------------------
   // A supplier's Skonto condition is its payment terms: master data beside the creditor IBAN
@@ -1637,9 +1708,20 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   time_lock: 'time.approve',
   time_list: 'time.read',
   time_resolve_rate: 'time.read',
+  // D239: the two backward edges are sign-off decisions (time.approve); the trail and the CSV reads ride the
+  // timesheet read; an import commit is capture (time.write). Another person's entry is checked in the engine
+  // against `time.edit_others` (e20), because which entry is whose is only known once the row is read.
+  time_reject: 'time.approve',
+  time_reopen: 'time.approve',
+  time_history: 'time.read',
+  time_import_preview: 'time.read',
+  time_import_commit: 'time.write',
+  time_export: 'time.read',
   rate_card_upsert: 'manage_master_data',
   rate_card_end: 'manage_master_data',
   rate_card_list: 'read_master_data',
+  // D239 pj-rate-basis: which card wins on one project is rate master data, exactly as the cards are.
+  time_project_rate_basis_set: 'manage_master_data',
 
   // --- B02, time -> billing --------------------------------------------------------------------
   // The two WRITES gate on `billing.generate`, B02's own name (spec §2 US-B02.5). Generation is a
@@ -1652,6 +1734,11 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // built-ins so a Treuhänder can read WIP without the sales-surface `billing.generate`.
   billing_generate_invoice: 'billing.generate',
   billing_release_time: 'billing.generate',
+  // D239 (area 09): the credit-note give-back and the fee drafts take the same write right; the trail reads.
+  billing_release_credited_time: 'billing.generate',
+  billing_generate_fixed_fee: 'billing.generate',
+  billing_generate_milestone: 'billing.generate',
+  billing_entry_trail: 'billing.read',
   billing_unbilled_preview: 'billing.read',
   billing_wip_report: 'billing.read',
 
@@ -1709,6 +1796,14 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // D186: the turnover the open bank lines would add. The lines are `list_bank_inbox`'s (`read_sales`), the
   // revenue accounts the preview books them to are the ledger's (`read_books`): both, ALL-OF.
   dashboard_revenue_estimate: ['read_books', 'read_sales'],
+  // D211: the area overview pages' key figures. Each figure asserts its SOURCE's own read gate in the
+  // engine (the tile's `requires`, the queue's `readCapability`, the source verb's rule here) and is
+  // absent when refused, the dashboard_overview posture: an area spans several domains, so no single
+  // boundary capability can state the rule.
+  area_figures: ungated(
+    'asserted_in_engine',
+    'Per-figure RBAC: each figure asserts its source’s own read gate in core/dashboards/areaFigures.ts and is absent from the answer when refused; an area spans several read domains, so no single boundary capability can state the rule.',
+  ),
 
   // --- G15, the attention hub ------------------------------------------------------------------
   // Two reads, no writes (pure P5), and the gate is PER QUEUE, not per verb, exactly as F00's
@@ -1775,6 +1870,14 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // produce the data, and only C01's writes produce deal rows). Deliberately NOT in the viewer
   // anchor: the funnel is relationship work, not the books (see `capabilities.ts`).
   deals_list: 'deals.read',
+  // D235 W3 (US-C01.11, .12): archive, unarchive and copy are funnel writes; the field history reads with the board.
+  deals_archive: 'deals.write',
+  deals_unarchive: 'deals.write',
+  deals_duplicate: 'deals.write',
+  deals_history: 'deals.read',
+  // D235 W5 (US-C01.11, .19): delete and merge are funnel writes, each off by its own setting.
+  deals_delete: 'deals.write',
+  deals_merge: 'deals.write',
 
   // --- C02, quotes / proposals -----------------------------------------------------------------
   // A quote is an A10 document rider, so its writes take the SAME `issue` capability A10's own
@@ -1815,6 +1918,23 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   sales_order_list: 'read_sales',
   sales_order_get: 'read_sales',
   sales_order_backorders: 'read_sales',
+  sales_order_year_end_accruals: 'read_books',
+  // D235 W1: correcting an order, closing its remainder and reversing a Lieferschein are sales writes on `issue`;
+  // the reversal also trips D01's `manage_master_data` inside stock.move, as the issue does.
+  sales_order_update: 'issue',
+  sales_order_close_remainder: 'issue',
+  delivery_note_reverse: 'issue',
+  // D235 W4 (US-D03.35): putting an order on hold and releasing it are sales writes on `issue`.
+  sales_order_hold: 'issue',
+  sales_order_release: 'issue',
+  // D235 W4 (US-D03.29): the delivery notice leaves by mail, the invoice send's right.
+  delivery_note_notify: 'send',
+  sales_order_history: 'read_sales',
+  sales_order_duplicate: 'issue',
+  // D235 W2 (US-D03.30): rendering the Auftragsbestätigung files a Beleg like delivery_note_render (`issue`); mailing it
+  // rides Verkauf's send and is gated as `send_invoice` is (`send`).
+  sales_order_render: 'issue',
+  sales_order_send: 'send',
 
   // --- D02 purchasing (PO -> goods receipt -> 3-way match, supplier prices) ----------------------
   // The eight writes gate on `manage_master_data`, NOT `post`: D02 posts nothing (P3, the whole
@@ -1855,6 +1975,23 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   po_version_get: 'read_master_data',
   po_version_diff: 'read_master_data',
   po_amendment_preview: 'read_master_data',
+  // --- D236 Einkauf, slice PO: the new purchase-order verbs. Writes on `manage_master_data` like their D02
+  // siblings. `po_approve` asserts `post` (the money right) UNCONDITIONALLY in the engine (poExtra.ts), so `post` is
+  // what it declares: a custom role that holds manage_master_data alone is refused the approval, and the Roles tab says so.
+  po_render: 'read_master_data',
+  po_confirm_record: 'manage_master_data',
+  po_reopen: 'manage_master_data',
+  po_delete: 'manage_master_data',
+  po_duplicate: 'manage_master_data',
+  po_submit: 'manage_master_data',
+  po_approve: 'post',
+  po_overdue_scan: 'manage_master_data',
+  po_line_suggest: 'read_master_data',
+  po_amendment_list: 'read_master_data',
+  // D236 Einkauf (W3PO): the drop-ship draft is a PO draft like po_upsert.
+  po_draft_from_sales_order: 'manage_master_data',
+  // D236 Einkauf (slice D), ek-send-mail: the order leaves the building by mail, gated as `sales_order_send` is (`send`).
+  po_mail: 'send',
 
   // --- E02 HR-lite (employees, absences, expense claims) ----------------------------------------
   // The roster and absence WRITES gate on `hr.manage`. `hr_employee_upsert` additionally asserts
@@ -1878,6 +2015,13 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   expense_claim_submit: 'spesen.submit',
   expense_claim_approve: ['spesen.approve', 'post'],
   expense_claim_reject: 'spesen.approve',
+  expense_claim_cancel: 'spesen.submit',
+  expense_line_delete: 'spesen.submit',
+  expense_line_split: 'spesen.submit',
+  expense_claim_duplicate: 'spesen.submit',
+  expense_category_upsert: 'hr.manage',
+  expense_category_list: 'hr.read',
+  expense_claim_return: 'spesen.approve',
   expense_claim_reimburse: ['spesen.approve', 'pay', 'post'],
   // D168: the reverse mirrors the approve posting through A02 (which asserts `post`) under the same
   // review right that approved it, so it declares approve's own ALL-OF pair.
@@ -1887,6 +2031,14 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   hr_absence_list: 'hr.read',
   expense_claim_list: 'hr.read',
   expense_claim_get: 'hr.read',
+  // D240: the archive is a roster write; the balance and the export are self-scoped personnel reads; an advance
+  // PAYS via A14 like the reimbursement; the bulk approve posts through the single approve, so approve's pair.
+  hr_employee_archive: 'hr.manage',
+  hr_absence_end: 'hr.manage',
+  hr_employee_balance: 'hr.read',
+  expense_claim_export: 'hr.read',
+  expense_advance_pay: ['spesen.approve', 'pay', 'post'],
+  expense_claim_approve_many: ['spesen.approve', 'post'],
 
   // --- A34 payroll hand-off ---------------------------------------------------------------------
   // The export gates on `hr.manage` at the boundary (the widest employee-master read); `hr.sensitive`
@@ -1901,6 +2053,43 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // same boundary right as the posting it takes back.
   wage_journal_reverse: 'post',
   list_payroll_handoffs: 'hr.read',
+  // Q01 (D242): the wage file is personnel data (hr.manage, asserted in the engine too); a settlement posts
+  // through A02 (post); the settlement list shows aggregate liabilities only (read_books).
+  wage_file_upload: 'hr.manage',
+  payroll_settlement_post: 'post',
+  list_payroll_settlements: 'read_books',
+  // Q03 (D242): a payroll accrual posts an A38 pair (post); its list is aggregate (read_books).
+  payroll_accrual_post: 'post',
+  list_payroll_accruals: 'read_books',
+  // Q05 (D242): a column mapping shapes what a wage journal books, so it takes the posting's right, `post`;
+  // listing it is a personnel-data read. The payroll year reads the wage cost (already in the Erfolgsrechnung)
+  // and the headcount (personnel data), so `hr.read`, the stricter. The declared AHV wage and the bexio employee
+  // import are personnel administration (`hr.manage`; the import's upsert asserts `hr.sensitive` for an AHV number).
+  payroll_mapping_save: 'post',
+  payroll_mapping_archive: 'post',
+  list_payroll_mappings: 'hr.read',
+  payroll_year: 'hr.read',
+  payroll_ahv_declared_set: 'hr.manage',
+  payroll_bexio_employees_import: 'hr.manage',
+  // Q04 (D242): the payroll profile is personnel master data. The boundary declares the unconditional
+  // minimum (`hr.manage` to write, `hr.read` to read); the engine asserts `hr.sensitive` for the sensitive
+  // fields, the `hr_employee_upsert` shape.
+  payroll_profile_set: 'hr.manage',
+  payroll_profile_get: 'hr.read',
+  payroll_absence_detail_set: 'hr.manage',
+  holiday_balance: 'hr.read',
+
+  // --- Q02 Nettolöhne auszahlen (D242) ------------------------------------------------------------
+  // Every per-person amount reads and writes under `hr.payroll` (decision l18). The two money writes post
+  // through A02 (which asserts `post`) and hand out a payment file, so they declare the settlement ALL-OF
+  // `['hr.payroll', 'pay', 'post']`, the `expense_claim_reimburse` shape with the pay-data right in front.
+  payroll_payout_profile_set: 'hr.payroll',
+  payroll_payout_profile_get: 'hr.payroll',
+  payroll_net_pay: ['hr.payroll', 'pay', 'post'],
+  list_payroll_net_pay_runs: 'hr.payroll',
+  payroll_advance_post: ['hr.payroll', 'pay', 'post'],
+  payroll_slip_file: 'hr.payroll',
+  list_payroll_slips: 'hr.payroll',
 
   // --- E04 local mail store ---------------------------------------------------------------------
   // `mail_connect` and `mail_draft_write` gate on `mail.write` (pointing TILL at Art. 321
@@ -2018,6 +2207,8 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // The one the critic exported the whole ledger through.
   export_statement: 'read_books',
   get_opening_balances: 'read_books',
+  preview_opening_balances: 'read_books',
+  read_opening_import_file: 'read_books',
   // Two PREVIEWS of a posting, so they take the posting's domain and not the domain of the thing
   // they name. `preview_bank_opening_balance` names a bank account and previews a journal entry.
   preview_opening_import: 'read_books',
@@ -2032,6 +2223,7 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   forecast_weighted_pipeline: 'read_books',
   forecast_sales_kpis: 'read_books',
   forecast_revenue: 'read_books',
+  forecast_stage_conversion: 'read_books', // D235 W3 (C03 US-C03.10)
   forecast_vs_actual: 'read_books',
   // A17's two reads, by the rule in `capabilities.ts`: a read belongs to the domain whose WRITES
   // produce the data it returns, and A17's writes are posting writes gated on `post`, whose read twin
@@ -2043,10 +2235,21 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // without a role edit, which is the honest default for a figure that is already in the trial balance.
   list_vendor_bills: 'read_books',
   get_vendor_bill: 'read_books',
+  list_vendor_credits: 'read_books',
+  list_supplier_prepayments: 'read_books',
+  vendor_aging: 'read_books',
+  vendor_spend: 'read_books',
+  vendor_statement: 'read_books',
+  vendor_vorsteuer: 'read_books',
+  export_vendor_bills: 'read_books',
+  suggest_vendor_bill_coding: 'read_books',
+  get_vendor_credit: 'read_books',
   // A18's three reads: the payable list mirrors list_vendor_bills exactly (it IS a filtered view
   // over the same rows), and a payment batch is a Kreditoren artefact, not a sales one.
   list_payable: 'read_books',
   get_payment_batch: 'read_books',
+  // D237 (kr-pay-remittance): the Zahlungsavis reads the run's frozen items.
+  payment_batch_remittance: 'read_books',
   list_payment_batches: 'read_books',
   // A40's five reads: a cash forecast over the bank balance, the Kreditoren and the Debitoren, and
   // the proposals over the payables. The books domain, the list_payable reasoning.
@@ -2094,6 +2297,8 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // --- read_sales: documents, settlement, and what is still owed --------------------------------
   get_document: 'read_sales',
   list_documents: 'read_sales',
+  // A10 US-A10.15: the Nummernkreise read (the start, the highest used and the next number per series).
+  list_number_ranges: 'read_sales',
   preview_payment: 'read_sales',
   suggest_payment_matches: 'read_sales',
   get_payment: 'read_sales',
@@ -2142,6 +2347,9 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   turnover_summary: 'read_books',
   settlement_periods: 'read_books',
   settlement_payout_for_bank_line: 'read_books',
+  // D216 W3: the 0.00 payouts' Pendenzen (a read) and their booking (it posts, like the import).
+  settlement_open_payouts: 'read_books',
+  book_settlement_payout: 'post',
   // N03 (D183): a rule's track record and its backtest read the inbox's bookings, as list_bank_standards does.
   bank_rule_stats: 'read_sales',
   backtest_bank_rule: 'read_sales',
@@ -2161,6 +2369,19 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   price_lists_list: 'read_master_data',
   price_lists_get: 'read_master_data',
   price_resolve: 'read_master_data',
+  // D00 US-D00.9: the per-item figures are SALES figures (turnover and quantity of issued invoices) over the
+  // master's items, so they need BOTH domains: a purchasing role that reads master data does not see what each
+  // item sold. The cost and margin inside it are cut further in the engine (`read_books`, until US-D00.27's
+  // `read_item_costs` exists).
+  item_sales_summary: ['read_master_data', 'read_sales'],
+  // D00 S4a: a set's component list is item master data, written like update_item.
+  item_components_set: 'manage_master_data',
+  // D00 S5a: the bulk set writes item master data, like update_item.
+  items_bulk_update: 'manage_master_data',
+  // D00 S6: the agent upsert and the import write item master data, like update_item.
+  items_upsert: 'manage_master_data',
+  items_import_preview: 'manage_master_data',
+  items_import_commit: 'manage_master_data',
   // B00: the projects register and its two reads-with-figures. `project_budget_actual` stays in
   // this domain by the D50 rule: the data it returns is produced by the master-data writes above
   // (budgets) and by the registered read-only cost sources, and a preview/report inherits the
@@ -2168,6 +2389,9 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   project_list: 'read_master_data',
   project_get: 'read_master_data',
   project_budget_actual: 'read_master_data',
+  // D239 pj-io-import-projects, pj-io-export: the preview writes nothing; the export is the list as CSV.
+  project_import_preview: 'read_master_data',
+  project_export: 'read_master_data',
   // D01's four reads, by the D50 domain rule: on-hand, the low-stock list, the valuation report and
   // the stocktake diff are all produced by D01's own master-data writes (movements, locations,
   // stocktakes), so they read as hard as the registers they summarise. `stock_valuation_report`
@@ -2454,6 +2678,44 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   asset_end_of_life_list: 'read_master_data',
   asset_disposal_summary: 'read_books',
   asset_acquisition_summary: 'read_books',
+  // D241, area 11 Anlagen. The Anlagespiegel, the two tax reads and the Anhang list read the sub-ledger's
+  // GL-reconciled figures by date, so they ride `read_books` like the disposal/acquisition summaries; the
+  // insurance list reads only the asset master, so it rides `read_master_data` like the register. The
+  // export renders any of them, ledger figures included, so it rides the stricter `read_books`.
+  asset_schedule_report: 'read_books',
+  asset_tax_schedule_report: 'read_books',
+  asset_tax_allowable_report: 'read_books',
+  asset_anhang_report: 'read_books',
+  asset_insurance_list: 'read_master_data',
+  asset_report_export: 'read_books',
+  // The import posts one opening journal per asset through asset_opening_balance, so it is `post`, the
+  // capability asset_opening_balance itself asserts (never cheaper than the write it wraps).
+  asset_import: 'post',
+  // Its read twin checks a file against the books (the opening accounts, the period locks) and keeps
+  // nothing, so it rides `read_books`.
+  asset_import_check: 'read_books',
+  // D241 (area 11 Anlagen): the from-bill capitalisation, the corrections and the split change what the
+  // books hold, so they are `post`; the drafts post nothing (master data); the two lists are reads.
+  asset_capitalise_from_bill: 'post',
+  asset_bill_candidates: 'read_books',
+  asset_drafts_from_bills: 'manage_master_data',
+  asset_extra_depreciation: 'post',
+  // D241 an-ch-private-use: the preview reads the books; the post and its undo book an entry.
+  // D241 an-stamm-split: moves cost and accumulated depreciation between two assets in one entry.
+  asset_split: 'post',
+  // D241 an-ch-vat-zeitwert: a read of the master's input tax beside the books.
+  asset_input_tax_zeitwert: 'read_books',
+  asset_private_share_preview: 'read_books',
+  asset_private_share_list: 'read_books',
+  asset_private_share_post: 'post',
+  asset_private_share_reverse: 'post',
+  asset_method_change: 'post',
+  asset_method_change_list: 'read_master_data',
+  // D241 an-run-auto: preparing the run drafts it through asset_depreciation_run_create, so it takes that
+  // verb's `post` (never cheaper than the write it wraps); it posts nothing. an-mnt-warranty's list reads
+  // the asset master, `read_master_data` like asset_list.
+  asset_depreciation_run_prepare: 'post',
+  asset_warranty_due_list: 'read_master_data',
   // --- I00, requisitions (the internal-demand document, no money path) -------------------------
   // A requisition is an OPERATIONAL document that opens the procure-to-pay chain: it posts nothing and
   // emits no outward artifact, and its OWN writes are master-data-grade, exactly as D02's purchase
@@ -2477,6 +2739,17 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   requisition_get: 'read_master_data',
   requisition_list: 'read_master_data',
   requisition_my_pending_approvals: 'read_master_data',
+  // D236 Einkauf (REQ): reorder and requests for quotation make or change D02 drafts (`po_upsert`,
+  // `po_cancel` gate on `manage_master_data`), so they gate the same; the reads on its read twin.
+  reorder_list: 'read_master_data',
+  po_draft_from_candidates: 'manage_master_data',
+  reorder_policy_set: 'manage_master_data',
+  reorder_policy_list: 'read_master_data',
+  procurement_run_due: 'manage_master_data',
+  po_alternative_create: 'manage_master_data',
+  po_alternatives_compare: 'read_master_data',
+  po_alternative_choose: 'manage_master_data',
+  po_rfq_list: 'read_master_data',
 
   // --- I02, the goods receipt (the physical-receipt document; money path by way of J02) ---------
   // A goods receipt moves STOCK, and the one verb that actually does so, J02's `inventory_move`,
@@ -2503,6 +2776,25 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   goods_receipt_list: 'read_master_data',
   goods_receipt_lines_for_match: 'read_master_data',
   goods_receipt_get_config: 'read_master_data',
+  // --- D236 Einkauf (A55 supplier returns) ---
+  // The return is the receipt's mirror and sits on the receipt's own vocabulary: it moves stock through J02 and the
+  // order quantity through I02's seam, and posts no journal entry (the credit note is A49's), so `post` would claim a
+  // ledger act it does not perform. The two money-path postures (reopen, request credit) are `post`-owned settings.
+  supplier_return_create: 'manage_master_data',
+  supplier_return_update: 'manage_master_data',
+  supplier_return_send: 'manage_master_data',
+  supplier_return_cancel: 'manage_master_data',
+  supplier_return_reverse: 'manage_master_data',
+  supplier_return_link_credit: 'manage_master_data',
+  supplier_return_close: 'manage_master_data',
+  supplier_return_reopen: 'manage_master_data',
+  supplier_bonus_agreement_set: 'manage_master_data',
+  supplier_return_get: 'read_master_data',
+  supplier_return_list: 'read_master_data',
+  // D236 Einkauf (slice E): the return paper, the same read right as supplier_return_get.
+  supplier_return_render: 'read_master_data',
+  supplier_return_returnable: 'read_master_data',
+  supplier_bonus_agreement_list: 'read_master_data',
 
   // --- I03, landed cost allocation (money path: J02 cost movements + one A02 entry) --------------
   // The three writes capitalise freight/duty onto inventory and post the GL reclassification. They
@@ -2517,6 +2809,18 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   landed_cost_allocate_preview: 'read_master_data',
   landed_cost_list: 'read_master_data',
   landed_cost_get: 'read_master_data',
+  // D236 Einkauf (slice LC): discarding a draft and filing the Veranlagungsverfügung are the voucher's
+  // own writes (the engine asserts the same capability); the sources read is the master-data read twin.
+  landed_cost_voucher_cancel: 'procurement.landed_cost',
+  landed_cost_set_evv: 'procurement.landed_cost',
+  landed_cost_sources: 'read_master_data',
+  // D236 Einkauf (slice C2): the margin flag decides the Vorsteuer of later purchase lines, so it gates on `post`
+  // (the engine asserts the same); the Veranlagungsverfügung on a receipt or bill is the landed-cost right's twin.
+  item_set_margin_scheme: 'post',
+  evv_file: 'procurement.landed_cost',
+  evv_get: 'read_master_data',
+  bezug_threshold_status: 'read_master_data',
+  migration_purchase_orders_plan: 'read_master_data',
   // --- I04, three-way match ---------------------------------------------------------------------
   // Recording a match clears a bill for payment, so `create` gates on the dedicated `purchasing.match`
   // capability. `override` is the ALL-OF form (the `contacts_merge` precedent): it asserts BOTH
@@ -2532,6 +2836,10 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   match_three_way_list: 'read_master_data',
   match_three_way_exceptions: 'read_master_data',
   match_status_for_bill: 'read_master_data',
+  // --- D236 Einkauf: match slice. The bill to order links are a purchasing read; drafting a bill from an
+  // order is the D02 control act (`manage_master_data`) AND A17's own bill write (`post`), the ALL-OF form.
+  po_bill_links: 'read_master_data',
+  po_bill_draft: ['manage_master_data', 'post'],
 
   // --- I05, supplier performance ----------------------------------------------------------------
   // Five PURE READS over the live I02 receipts and the D02 po_match trail. They gate on the same
@@ -2573,6 +2881,10 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   asset_depreciation_method_set_enabled: 'manage_master_data',
 
   // --- The ungated reads, each with the reason it is one ----------------------------------------
+  explain_permission: ungated(
+    'self_scoped_read',
+    'D213 (R10): it answers what the caller itself may do, from the same checks every door runs, so a caller can learn it holds nothing; it reads no workspace data beyond the caller\'s own permissions.',
+  ),
   whoami: ungated(
     'self_scoped_read',
     'A caller must be able to learn that it holds NOTHING. Gating this would mean a non-member could not be told it is a non-member, and the Studio could not render the denial it is about to receive.',
@@ -2596,7 +2908,12 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   env_status: 'landscape.read',
   env_current: 'landscape.read',
   env_switch: 'landscape.manage',
-  env_create: 'landscape.manage',
+  // D253 rebuild (D259): `env_create policy=copy` makes a copy too, so its level joins the override gate as env_copy's
+  // does (a raw copy, or a less protective masking override, is the owner's); every other policy is landscape.manage.
+  env_create: (input) =>
+    input.policy === 'copy' && (input.sanitize === undefined || input.sanitize === null || input.sanitize === 'raw' || asksLessProtectiveMasking(input))
+      ? 'landscape.retain_secrets'
+      : 'landscape.manage',
   env_reset: 'landscape.manage',
   env_delete: 'landscape.manage',
   // env_copy (Phase B) gates on `landscape.manage` like its siblings, EXCEPT the owner-only
@@ -2606,7 +2923,17 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // is NOT owner-gated; retaining the SECRET floor is. `env_create policy=copy` routes through
   // `env_create` above (`landscape.manage`); its own retain override is refused to non-owners by the
   // engine only, so create-with-retain is deliberately not offered over the wire (use copy after create).
-  env_copy: (input) => (input.retainSecrets === true ? 'landscape.retain_secrets' : 'landscape.manage'),
+  //
+  // D253 rebuild (D259, the owner's rule of 28.11.2026): THE COPY LEVEL JOINS THE OVERRIDE GATE. A raw copy (asked,
+  // or by omission, the D-ENV-4 default) carries the real books verbatim, and a masking override less protective
+  // than the strictest value lifts a human-only `copies.*` setting for one copy: both resolve to the same owner-only
+  // sub-gate as retaining the secrets, so a member who is not the owner asks the owner. A governed seat is refused
+  // in the engine whatever its capabilities (`copyLevelRefusal`, `resolveCopyMasking`): `seatFirstOwner` seats the
+  // local agent as owner, so this sub-gate alone could not tell it from the person.
+  env_copy: (input) =>
+    input.retainSecrets === true || input.sanitize === undefined || input.sanitize === null || input.sanitize === 'raw' || asksLessProtectiveMasking(input)
+      ? 'landscape.retain_secrets'
+      : 'landscape.manage',
 
   // --- D172, the workspace settings registry --------------------------------------------------------
   // Reading a setting is reading the workspace's configuration, the `get_company_profile` domain. A
@@ -2620,6 +2947,38 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   settings_history: 'read_master_data',
   settings_set: (input) => owningCapabilityFor(input.key),
   settings_reset: (input) => owningCapabilityFor(input.key),
+
+  // --- G23, form layouts and the configuration package (D230) ----------------------------------------
+  // Reading a form or a package is reading the workspace's configuration (the settings_list domain). A form
+  // change is a workspace setting (manage_settings). config_apply needs manage_settings here and each item's
+  // own capability in the engine (a setting's owningCapability, manage_custom_fields for a field def).
+  forms_list: 'read_master_data',
+  forms_get: 'read_master_data',
+  forms_history: 'read_master_data',
+  forms_set: 'manage_settings',
+  forms_reset: 'manage_settings',
+  config_export: 'read_master_data',
+  config_diff: 'read_master_data',
+  config_standards: 'read_master_data',
+  config_manifest: 'read_master_data',
+  config_upgrade_check: 'read_master_data',
+  config_apply: 'manage_settings',
+
+  // --- P00, the shop module (D229) -------------------------------------------------------------------------
+  // Connecting and disconnecting a channel is workspace configuration (manage_settings; not `post`, nothing
+  // here moves money). An item's shop data, the collections and the push are the item master's
+  // (manage_master_data); reads, the preview and the taxonomy lookup read master data.
+  shop_status: 'read_master_data',
+  shop_connect_shopify: 'manage_settings',
+  shop_disconnect: 'manage_settings',
+  shop_item_get: 'read_master_data',
+  shop_item_set: 'manage_master_data',
+  shop_taxonomy_search: 'read_master_data',
+  shop_collections_list: 'read_master_data',
+  shop_collection_upsert: 'manage_master_data',
+  shop_collection_delete: 'manage_master_data',
+  shop_push_preview: 'read_master_data',
+  shop_push: 'manage_master_data',
 
   // --- D178 point 7, the per-person preferences -----------------------------------------------------
   // A preference is the caller's OWN look or arrangement, so the only fact that matters is that the caller
@@ -2643,6 +3002,89 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   hausbuch_notes: 'read_master_data',
   hausbuch_note_set: 'manage_settings',
   hausbuch_note_archive: 'manage_settings',
+  // --- R01, the Kassenbuch (D243). Slice gates go between this banner and its end marker. -------------------------------------------------
+  list_money_accounts: 'read_books',
+  // The Kassenbuch is a read of the journal and a posting door: the cash rights (R06 spec §5, applied at integration).
+  cash_book: 'cash.read',
+  cash_negative_days: 'cash.read',
+  list_cash_reasons: 'cash.read',
+  cash_entry_from_beleg: 'cash.read',
+  parse_cash_book_file: 'cash.read',
+  cash_deposit_clearing: 'cash.read',
+  book_cash_entry: 'cash.enter',
+  import_cash_book: 'cash.enter',
+  set_cash_reason: 'manage_settings',
+  archive_cash_reason: 'manage_settings',
+  // D243 R06 (ka-multi-read-right): the register read answers to the cash read domain.
+  list_cash_registers: 'cash.read',
+  // (R01 end)
+
+  // --- R02, Kassensturz und Tagesabschluss (D243). Slice gates go between this banner and its end marker. -------------------------------------------------
+  // The count writes take `cash.count`, the close and the reopen `cash.close`, the reads `cash.read` (R06 spec §5).
+  // A close may post the inline count's difference: the engine answers that posting with `cash.close`.
+  cash_count_expected: 'cash.read',
+  record_cash_count: 'cash.count',
+  confirm_cash_count: 'cash.count',
+  reverse_cash_count: 'cash.count',
+  list_cash_counts: 'cash.read',
+  close_cash_day: 'cash.close',
+  reopen_cash_day: 'cash.close',
+  list_cash_days: 'cash.read',
+  cash_z_report: 'cash.read',
+  cash_count_protocol: 'cash.read',
+  cash_differences: 'cash.read',
+  cash_year_dossier: 'cash.read',
+  // (R02 end)
+
+  // --- R03, the Tagesumsatz (D243). Slice gates go between this banner and its end marker. -------------------------------------------------
+  // The takings post a journal entry under `cash.enter`; the reads take `cash.read` (R06 spec §5).
+  post_cash_takings: 'cash.enter',
+  preview_cash_takings: 'cash.read',
+  list_cash_takings: 'cash.read',
+  cash_takings_day_report: 'cash.read',
+  cash_card_check: 'cash.read',
+  cash_takings_vat_recon: 'cash.read',
+  cash_takings_from_z_report: 'cash.read',
+  // (R03 end)
+
+  // --- R04, the counter sale, receipts and returns (D243). Slice gates go between this banner and its end marker. -------------------------------------------------
+  // The money writes take `cash.enter` (R06 spec §5); the receipt writes and the reads take `cash.read`. The
+  // engine refuses every verb but pos_payment_receipt while pos.enabled is off.
+  pos_sale_post: 'cash.enter',
+  pos_refund_post: 'cash.enter',
+  pos_sale_void: 'cash.enter',
+  pos_fiscal_sign: 'cash.enter',
+  pos_receipt_reprint: 'cash.read',
+  pos_receipt_email: 'cash.read',
+  pos_payment_receipt: 'cash.read',
+  pos_sales_list: 'cash.read',
+  pos_sale_get: 'cash.read',
+  pos_day_voids: 'cash.read',
+  pos_day_receipts: 'cash.read',
+  // (R04 end)
+
+  // --- R05, vouchers (D243). Slice gates go between this banner and its end marker. -------------------------------------------------
+  sell_voucher: 'cash.enter',
+  list_voucher_sales: 'cash.read',
+  // (R05 end)
+
+  // --- R06, several Kassen, people and rights (D243). Slice gates go between this banner and its end marker. -------------------------------------------------
+  // Setting up a Kasse is the shape of the books: a Kasse IS a chart account (`create_account`'s right).
+  create_cash_register: 'manage_chart',
+  update_cash_register: 'manage_chart',
+  archive_cash_register: 'manage_chart',
+  unarchive_cash_register: 'manage_chart',
+  // Moving cash between Kassen is entering cash: a cashier does it without the general posting right. The
+  // engine posts through `withCashRight(ctx, 'cash.enter')`, so the in-engine `post` assert agrees.
+  transfer_cash: 'cash.enter',
+  list_cash_transfers: 'cash.read',
+  // (R06 end)
+
+  // --- R07, reports, procedure and agent (D243). Slice gates go between this banner and its end marker. -------------------------------------------------
+  // The Arbeitsanweisung reads the cash settings and the Kassen: the cash read domain.
+  cash_procedure: 'cash.read',
+  // (R07 end)
+
 
   // --- N04, Autopilot -------------------------------------------------------------------------------
   // A grant lets a rule book lines as the granter, so it needs the right those bookings need (`post`, the
@@ -2661,6 +3103,25 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   set_vorlage_schedule: ['post', 'read_sales'],
   clear_vorlage_schedule: 'post',
   vorlage_schedules: 'read_sales',
+  // D239 (area 09, B03; kept at the end so the line citations above stay put): the hours report and the budget
+  // alerts show amounts and margins, so they stay in B03's read domain. The cap check and the capacity list answer
+  // minutes only, for whoever records time (`time.read`). The two planning writes are project and team master
+  // data, the `time_project_rate_basis_set` precedent.
+  costing_time_report: 'costing.read',
+  costing_budget_alerts: 'costing.read',
+  costing_budget_cap_check: 'time.read',
+  costing_capacity_list: 'time.read',
+  costing_budget_plan_set: 'manage_master_data',
+  costing_capacity_set: 'manage_master_data',
+  // --- D236 Einkauf: supplier slice. Writes ride the D02 purchasing right, reads its read right. ---
+  supplier_price_rank_set: 'manage_master_data',
+  supplier_price_import: 'manage_master_data',
+  supplier_price_export: 'read_master_data',
+  po_export: 'read_master_data',
+  po_import: 'manage_master_data',
+  procurement_item_price_trend: 'read_master_data',
+  // --- The Einrichten hub (02.12.2026): the read is any member's, the `get_onboarding_progress` twin. ---
+  setup_status: 'read_master_data',
 };
 
 /**

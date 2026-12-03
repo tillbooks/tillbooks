@@ -51,6 +51,7 @@ import {
   buildSwicoS1,
   swicoEscape,
 } from '../../dist/core/sales/index.js';
+import { pinLegacyIssue } from '../fixtures/s1a-legacy-pin.mjs';
 
 const AT = '2026-07-16T00:00:00.000Z';
 
@@ -66,6 +67,7 @@ function setup() {
   const store = new SqliteStore({ clock });
   const deps = { store, clock, ids };
   const workspaceId = createWorkspace(deps, { name: 'Nomadik GmbH' }).workspaceId;
+  pinLegacyIssue(deps.store.db, workspaceId); // Verkauf S1a (D232): an existing book (U3), this suite is not about the preflight
   const ctx = makeContext(store, { workspaceId, actor: 'user_1', clock, ids });
   seedTaxCodes(ctx);
   store.db
@@ -268,15 +270,16 @@ test('D163: a draft with no due date is issued with the customer\'s terms, and /
   assert.match(strdBkgInf, /\/40\/0:30$/, strdBkgInf);
 });
 
-test('MINOR 3: no stored due date means no /40/ tag (an absent tag beats an invented condition)', () => {
-  // An invoice issued BEFORE D163 kept a NULL due date, and D163 does not rewrite issued documents.
-  // Such a row is emulated here by clearing the column after issue: the reader must still invent no
-  // condition for it.
+// Verkauf S1a (D232), inverted on purpose: the payload is built once at issue, so a column cleared afterwards no
+// longer reaches it. The issued /40/ stays what was issued.
+test('MINOR 3 (S1a): the /40/ tag is frozen at issue; clearing the stored due date afterwards changes nothing', () => {
   const { ctx, store } = setup();
   const id = issued(ctx, [[100000, 'UST81']]);
+  const before = payloadParts(ctx, id).strdBkgInf;
   store.db.prepare('UPDATE document SET due_date = NULL WHERE id = ?').run(id);
   const { strdBkgInf } = payloadParts(ctx, id);
-  assert.equal(/\/40\//.test(strdBkgInf), false, strdBkgInf);
+  assert.equal(strdBkgInf, before, strdBkgInf);
+  assert.match(strdBkgInf, /\/40\/0:30$/, strdBkgInf);
 });
 
 test('MINOR 3: a due date on or before the issue date emits no /40/ rather than a negative term', () => {

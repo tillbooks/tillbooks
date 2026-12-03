@@ -26,7 +26,8 @@ import {
   TABLE_COLUMN_FIELDS,
 } from '../../dist/core/settlement/index.js';
 import { getAction } from '../../dist/api/registry.js';
-import { secondWorkspace, assertClaimInvariantHolds } from '../banking/bank-inbox-support.mjs';
+import { assertClaimInvariantHolds } from '../banking/bank-inbox-support.mjs';
+import { secondWorkspace } from './support.mjs';
 import { writeXlsx, writeZip } from '../migration/zipWrite.mjs';
 import { handleRest } from '../../dist/api/rest.js';
 import { freshDeps, mintWorkspace } from '../api/support.mjs';

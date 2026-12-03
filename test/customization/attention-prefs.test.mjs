@@ -13,12 +13,17 @@ import { getAction } from '../../dist/api/registry.js';
 import { PREF_DEFS, prefDef, prefValueFits } from '../../dist/core/customization/index.js';
 import { freshDeps, mintWorkspace } from '../api/support.mjs';
 
-test('the attention area carries one preference, the filters, per person; the grouping is gone', () => {
+test('the attention area carries the filters and the row actions (D214), per person; the grouping is gone', () => {
   const attention = PREF_DEFS.filter((d) => d.area.id === 'attention');
   assert.deepEqual(
     attention.map((d) => d.key),
-    ['attention.filters'],
+    // D215 point 8: the Pendenzen line opens to the full Buchungszeile by default.
+    ['attention.filters', 'attention.row_actions', 'attention.open_line', 'attention.todo_actions', 'attention.todo_chevron', 'attention.gap_import'],
   );
+  const rowActions = prefDef('attention.row_actions');
+  assert.deepEqual(rowActions.schema, { type: 'enum', values: ['column', 'over_date', 'column_hover'] });
+  assert.equal(rowActions.default, 'column', 'D214 pick B: own column, dimmed at rest');
+  assert.equal(rowActions.scope, 'person');
   assert.equal(prefDef('attention.grouping'), undefined, 'one list, no sections to group (D201 point 4)');
   const d = prefDef('attention.filters');
   assert.equal(d.scope, 'person');
@@ -47,7 +52,16 @@ test('the verbs answer the filters for the calling person: set, read back, anoth
   assert.equal(listed.ok, true);
   assert.deepEqual(
     listed.prefs.filter((p) => p.area.id === 'attention').map((p) => [p.key, p.value, p.isDefault]),
-    [['attention.filters', { kinds: [], area: 'all', actor: 'all' }, true]],
+    [
+      ['attention.filters', { kinds: [], area: 'all', actor: 'all' }, true],
+      ['attention.row_actions', 'column', true],
+      ['attention.open_line', 'full', true],
+      ['attention.todo_actions', 'row', true],
+      // D216 P1: no chevron on a to-do row by default.
+      ['attention.todo_chevron', 'off', true],
+      // D216 P1: a missing statement is imported from its own row.
+      ['attention.gap_import', 'row', true],
+    ],
   );
 
   const chosen = { kinds: ['approve'], area: 'bank', actor: 'agent' };

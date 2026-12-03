@@ -466,9 +466,12 @@ test('issue books the Mahngebühr once: balanced entry, 1100 debit, reconciled A
   assert.equal(item.dunningLevel, 1);
   assert.equal(open.reconciled, true, `A16 must still tie to 1100: ${JSON.stringify(open, null, 2).slice(0, 400)}`);
 
-  // The Verzugszins note froze on the item: 108100 x 5% x 45/360, rounded once.
+  // D233 (US-A15.9): under the default `dunning.interest_from` (`first_reminder_deadline`) a level-1 letter
+  // shows no Verzugszins: the Mahnung itself puts the debtor in default (Art. 102 Abs. 1 OR). The frozen
+  // figure at level 2 is pinned in test/dunning/d233-p2-letter.test.mjs.
   const view = must(call(deps, 'get_dunning_run', { workspaceId, runId: run.runId }), 'get_dunning_run');
-  assert.equal(view.items[0].interestMinor, interestNoteMinor(108100, 500, 45));
+  assert.equal(view.items[0].interestMinor, null);
+  assert.equal(view.items[0].interestFrom, null);
 });
 
 test('reversing the fee takes it back out of A16, still reconciled (H-AUDIT; owned by dunning_fee_reverse since D169)', () => {

@@ -98,6 +98,11 @@ export const ACCOUNTING_ENTITY_KINDS: readonly string[] = [
   'bank_txn',
   'vendor_bill',
   'expense_claim',
+  // D241 (area 11, row an-use-files): an ACQUIRED asset. Its purchase invoice, photos and contracts are the
+  // evidence of the acquisition entry and of every later book value, so a file on an asset that has posted
+  // its acquisition (or its opening balance) is retained like a Beleg on that entry. A draft asset derives
+  // nothing (D63), exactly as a draft bill does.
+  'asset',
 ];
 
 export function isAccountingEntityKind(kind: unknown): boolean {
@@ -130,6 +135,10 @@ export const ACCOUNTING_DATE_COLUMNS: ReadonlyMap<string, string> = new Map([
   ['bank_txn', 'booking_date'],
   ['vendor_bill', 'bill_date'],
   ['expense_claim', 'approved_at'],
+  // D241: an asset counts from its acquisition date (the date its acquisition or opening entry posts under);
+  // `ACCOUNTING_DATE_ALSO` moves the anchor to its latest posted event, so a file linked to an asset still in
+  // use is kept ten years from the later year.
+  ['asset', 'acquisition_date'],
 ]);
 
 /**
@@ -147,6 +156,9 @@ export const ACCOUNTING_DATE_ALSO: ReadonlyMap<string, string> = new Map([
        JOIN journal_entry e ON e.workspace_id = c.workspace_id AND e.id = c.entry_id
       WHERE c.workspace_id = ? AND c.bank_txn_id = ? AND c.released_at IS NULL`,
   ],
+  // D241: an asset's Belege evidence every book value it carried, so the anchor is the later of its acquisition
+  // date and its latest sub-ledger event (a depreciation, a capitalisation, the disposal).
+  ['asset', 'SELECT MAX(t.date) AS d FROM asset_transaction t WHERE t.workspace_id = ? AND t.asset_id = ?'],
 ]);
 
 /**
@@ -188,6 +200,13 @@ export const ACCOUNTING_POSTED_CLAUSES: ReadonlyMap<string, string> = new Map([
   ['journal_entry', "status = 'posted'"],
   ['vendor_bill', 'entry_id IS NOT NULL'],
   ['expense_claim', 'posted_entry_id IS NOT NULL'],
+  // D241: an asset is posted evidence once its acquisition or its opening balance posted (an immutable
+  // `asset_transaction` row; a later reversal of it leaves the row, as a void leaves a bill's `entry_id`).
+  [
+    'asset',
+    `EXISTS (SELECT 1 FROM asset_transaction t
+              WHERE t.workspace_id = asset.workspace_id AND t.asset_id = asset.id AND t.type IN ('acquisition', 'opening'))`,
+  ],
   // D142: a bank line is posted evidence while its live decision booked or matched it (an ignore, and a
   // line reopened to open, are not). Correlated on the outer `bank_txn` row.
   [

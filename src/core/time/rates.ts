@@ -21,8 +21,11 @@ import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { baseCurrencyOf } from '../fx/rates.js';
 import { isCurrencyCode } from '../fx/rateMath.js';
-import { isRateCardScope, RATE_CARD_SCOPES } from './enums.js';
-import type { RateCardScope } from './enums.js';
+import { isRateCardScope, RATE_CARD_SCOPES, RATE_CARD_UNITS } from './enums.js';
+import type { RateCardScope, RateCardUnit } from './enums.js';
+import { getSetting } from '../settings/settings.js';
+import { workDayOf } from './day.js';
+import { guardItem } from './policy.js';
 
 export interface RateCardRow {
   id: string;
@@ -36,6 +39,8 @@ export interface RateCardRow {
   valid_to: string | null;
   created_at: string;
   updated_at: string;
+  /** D239 pj-rate-day: 'day' for a day rate; NULL reads as 'hour'. */
+  unit?: string | null;
 }
 
 export function mapRateCard(row: RateCardRow) {
@@ -49,6 +54,7 @@ export function mapRateCard(row: RateCardRow) {
     currency: row.currency,
     validFrom: row.valid_from,
     validTo: row.valid_to,
+    unit: (row.unit ?? 'hour') as RateCardUnit,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -75,6 +81,8 @@ export interface RateCardUpsertInput {
   costRateMinor?: number;
   currency?: string;
   validFrom?: string;
+  /** D239 pj-rate-day: 'hour' (default) or 'day'. */
+  unit?: string;
   idempotencyKey?: string;
 }
 
@@ -101,9 +109,18 @@ export function rateCardUpsert(ctx: WorkspaceContext, input: RateCardUpsertInput
   const currency = input.currency ?? baseCurrencyOf(ctx);
   if (!isCurrencyCode(currency)) return err('invalid_rate_card', { field: 'currency' });
 
+  if (input.unit !== undefined && !(RATE_CARD_UNITS as readonly string[]).includes(input.unit)) {
+    return err('invalid_rate_card', { field: 'unit', known: RATE_CARD_UNITS });
+  }
+  const unit = input.unit === 'day' ? 'day' : null;
   const scopeRef = scope === 'default' ? null : (input.scopeRef as string);
 
   const run = (): Result => {
+    // D239 pj-rate-activity: an activity card names a service item of this tenant.
+    if (scope === 'activity') {
+      const bad = guardItem(ctx, scopeRef as string);
+      if (bad !== null) return bad;
+    }
     // The version chain for this (scope, scopeRef): a CLOSED card overlapping the new validity is a
     // hard overlap; the OPEN predecessor is auto-closed at the new validFrom, which is the whole
     // upsert-as-versioning contract (US-B01.5). An open card starting ON or AFTER the new validFrom
@@ -135,10 +152,10 @@ export function rateCardUpsert(ctx: WorkspaceContext, input: RateCardUpsertInput
       }
       ctx.store.db
         .prepare(
-          `INSERT INTO rate_card (id, workspace_id, scope, scope_ref, rate_minor, cost_rate_minor, currency, valid_from, valid_to, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+          `INSERT INTO rate_card (id, workspace_id, scope, scope_ref, rate_minor, cost_rate_minor, currency, valid_from, valid_to, unit, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
         )
-        .run(id, ctx.workspaceId, scope, scopeRef, rateMinor, costRateMinor, currency, validFrom, now, now);
+        .run(id, ctx.workspaceId, scope, scopeRef, rateMinor, costRateMinor, currency, validFrom, unit, now, now);
       return ok({
         rateCard: mapRateCard(readCard(ctx, id) as RateCardRow),
         closedPredecessorId: openCard?.id ?? null,
@@ -216,12 +233,75 @@ export interface ResolvedRate {
   currency: string;
   sourceScope: RateCardScope;
   rateCardId: string;
+  /** D239 pj-rate-day: the card's unit; a day card's `rateMinor` above is already its hourly equivalent. */
+  unit: RateCardUnit;
+}
+
+/** D239 pj-rate-basis: the scope order `time.rate_precedence` names (default: client, project, activity, employee). */
+export function ratePrecedence(ctx: WorkspaceContext, projectId?: string): readonly RateCardScope[] {
+  const basis = projectRateBasis(ctx, projectId) ?? getSetting<string>(ctx, 'time.rate_precedence');
+  if (basis === 'activity_first') return ['activity', 'client', 'project', 'employee', 'default'];
+  if (basis === 'employee_first') return ['employee', 'client', 'project', 'activity', 'default'];
+  return RATE_CARD_SCOPES;
+}
+
+/** The values `time.rate_precedence` and a project's own basis take. */
+export const RATE_BASES = ['client_project_activity_employee', 'activity_first', 'employee_first'] as const;
+
+/** D239 pj-rate-basis, per project: the project's own basis, or null when it follows the workspace setting. */
+export function projectRateBasis(ctx: WorkspaceContext, projectId: string | undefined): string | null {
+  if (projectId === undefined) return null;
+  const row = ctx.store.db
+    .prepare('SELECT basis FROM time_project_rate_basis WHERE workspace_id = ? AND project_id = ?')
+    .get(ctx.workspaceId, projectId) as { basis: string } | undefined;
+  return row?.basis ?? null;
+}
+
+/**
+ * The `time_project_rate_basis_set` write: which rate wins on ONE project (`basis`), or `null` to follow the
+ * workspace setting again. An absolute setter: a second call with the same value changes nothing. Only entries
+ * captured (or re-pointed) afterwards resolve by it; a captured rate never moves (OP1).
+ */
+export function timeProjectRateBasisSet(
+  ctx: WorkspaceContext,
+  input: { projectId?: string; basis?: string | null; idempotencyKey?: string },
+): Result {
+  if (typeof input.projectId !== 'string' || input.projectId.length === 0) return err('invalid_input', { field: 'projectId' });
+  if (input.basis !== null && !(RATE_BASES as readonly (string | undefined)[]).includes(input.basis)) {
+    return err('invalid_input', { field: 'basis', known: RATE_BASES });
+  }
+  const run = (): Result => {
+    const project = ctx.store.db
+      .prepare('SELECT id FROM project WHERE workspace_id = ? AND id = ?')
+      .get(ctx.workspaceId, input.projectId) as { id: string } | undefined;
+    if (project === undefined) return err('project_not_found', { projectId: input.projectId });
+    const previous = projectRateBasis(ctx, project.id);
+    ctx.store.db.prepare('DELETE FROM time_project_rate_basis WHERE workspace_id = ? AND project_id = ?').run(ctx.workspaceId, project.id);
+    if (input.basis !== null) {
+      ctx.store.db
+        .prepare('INSERT INTO time_project_rate_basis (workspace_id, project_id, basis, updated_at, updated_by) VALUES (?, ?, ?, ?, ?)')
+        .run(ctx.workspaceId, project.id, input.basis, ctx.clock.now(), ctx.actor);
+    }
+    return ok({ projectId: project.id, basis: input.basis ?? null, previousBasis: previous });
+  };
+  if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
+    return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'time_project_rate_basis_set', run);
+  }
+  return run();
+}
+
+/** The hourly equivalent of a card's rate: a day rate over `time.minutes_per_day` (default 480), rounded once. */
+function hourly(ctx: WorkspaceContext, minor: number, unit: RateCardUnit): number {
+  if (unit !== 'day') return minor;
+  return Math.round((minor * 60) / getSetting<number>(ctx, 'time.minutes_per_day'));
 }
 
 export interface ResolveRateInput {
   userId?: string;
   projectId?: string;
   contactId?: string;
+  /** D239 pj-rate-activity: the entry's activity (a D00 service item). */
+  itemId?: string;
   /** ISO day; defaults to the injected clock's today. */
   at?: string;
 }
@@ -240,9 +320,9 @@ export interface ResolveRateInput {
  */
 export function resolveRate(ctx: WorkspaceContext, input: ResolveRateInput): Result {
   if (input.at !== undefined && !isIsoDay(input.at)) return err('invalid_input', { field: 'at' });
-  const found = findRate(ctx, input, input.at ?? ctx.clock.now().slice(0, 10));
+  const found = findRate(ctx, input, input.at ?? workDayOf(ctx, ctx.clock.now()));
   // NEVER a 0 or null rate: the structured refusal is the contract (US-B01.5, P9).
-  if (found === null) return err('no_rate_defined', { at: input.at ?? ctx.clock.now().slice(0, 10) });
+  if (found === null) return err('no_rate_defined', { at: input.at ?? workDayOf(ctx, ctx.clock.now()) });
   return ok({ resolved: found });
 }
 
@@ -255,11 +335,12 @@ export function findRate(ctx: WorkspaceContext, input: ResolveRateInput, at: str
   const refFor: Record<RateCardScope, string | null | undefined> = {
     client: input.contactId,
     project: input.projectId,
+    activity: input.itemId,
     employee: input.userId,
     default: null,
   };
 
-  for (const scope of RATE_CARD_SCOPES) {
+  for (const scope of ratePrecedence(ctx, input.projectId)) {
     const ref = refFor[scope];
     if (scope !== 'default' && (typeof ref !== 'string' || ref.length === 0)) continue;
     const row = ctx.store.db
@@ -273,12 +354,17 @@ export function findRate(ctx: WorkspaceContext, input: ResolveRateInput, at: str
       | RateCardRow
       | undefined;
     if (row !== undefined) {
+      const unit: RateCardUnit = row.unit === 'day' ? 'day' : 'hour';
+      // D239 pj-rate-overhead: the cost of an hour carries `time.cost_overhead_percent` (default 0), once.
+      const overhead = getSetting<number>(ctx, 'time.cost_overhead_percent');
+      const cost = row.cost_rate_minor === null ? null : hourly(ctx, row.cost_rate_minor, unit);
       return {
-        rateMinor: row.rate_minor,
-        costRateMinor: row.cost_rate_minor,
+        rateMinor: hourly(ctx, row.rate_minor, unit),
+        costRateMinor: cost === null ? null : Math.round((cost * (100 + overhead)) / 100),
         currency: row.currency,
         sourceScope: scope,
         rateCardId: row.id,
+        unit,
       };
     }
   }
@@ -288,7 +374,7 @@ export function findRate(ctx: WorkspaceContext, input: ResolveRateInput, at: str
 /** The `time_resolve_rate` read verb: `resolveRate` with the resolution named for the wire. */
 export function timeResolveRate(ctx: WorkspaceContext, input: ResolveRateInput): Result {
   if (input.at !== undefined && !isIsoDay(input.at)) return err('invalid_input', { field: 'at' });
-  const at = input.at ?? ctx.clock.now().slice(0, 10);
+  const at = input.at ?? workDayOf(ctx, ctx.clock.now());
   const found = findRate(ctx, input, at);
   if (found === null) return err('no_rate_defined', { at });
   return ok({ rate: found, at });

@@ -108,6 +108,9 @@ export const CAP = {
   manageVatConfig: 'manage_vat_config',
   manageChart: 'manage_chart',
   manageMasterData: 'manage_master_data',
+  // D239 (B00 pj-perm-projects, pj-perm-reopen): the project master's own rights.
+  projectsManage: 'projects.manage',
+  projectsReopen: 'projects.reopen',
   // C00's elevated right (F5 retrofit): merge and anonymise require this AND `manageMasterData`,
   // mirroring the engine's ALL-OF declaration.
   contactsMerge: 'contacts.merge',
@@ -255,6 +258,13 @@ export const CAP = {
   // property of the environment's guard tier, not of the actor. The engine's `env_*` gates decide.
   landscapeRead: 'landscape.read',
   landscapeManage: 'landscape.manage',
+  // D243 R06, the Kasse's rights. `cashRead` gates the Kasse surface's reads (the padlock state);
+  // `cashEnter` the cash lines, takings, counter sales and transfers; `cashCount` the count; `cashClose`
+  // the day close. Setting up a Kasse rides `manageChart` (a Kasse is a chart account). The engine decides.
+  cashRead: 'cash.read',
+  cashEnter: 'cash.enter',
+  cashCount: 'cash.count',
+  cashClose: 'cash.close',
 } as const;
 
 /**
@@ -421,6 +431,12 @@ export const ENTITY_KINDS = [
   // saved views over the payroll hand-off history, held equal to the engine registry by the Files
   // drift test.
   'payroll_handoff',
+  // Q01 and Q02 (D242), with their rows in the engine's `entities.ts`: the wage file, a net-pay run, a salary advance and a
+  // filed slip, held equal to the engine registry by the Files drift test.
+  'payroll_wage_file',
+  'payroll_net_pay_run',
+  'payroll_advance',
+  'payroll_slip',
   // A32, with its row in the engine's `entities.ts` (editCapability 'issue'): custom fields and saved
   // views over an eBill delivery record, by the same route the Files drift test holds this union equal
   // to the engine registry.

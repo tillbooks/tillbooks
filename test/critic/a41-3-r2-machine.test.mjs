@@ -67,7 +67,7 @@ test('M3: an agent moves a person-assigned receipt off its line and commits it i
   assert.equal(moved.error, 'receipt_assigned', JSON.stringify(moved));
   const commit = handleRest(
     'capture_commit',
-    { workspaceId: t.workspaceId, captureId: r.captureId, target: { kind: 'vendor_bill', vendorId: vendor, billDate: '2026-04-01', expenseAccountId: t.acc('6570') }, idempotencyKey: 'm3-c' },
+    { workspaceId: t.workspaceId, captureId: r.captureId, target: { taxCode: 'none', kind: 'vendor_bill', vendorId: vendor, billDate: '2026-04-01', expenseAccountId: t.acc('6570') }, idempotencyKey: 'm3-c' },
     { ...t.deps, actor: 'agent' },
   ).body;
   assert.deepEqual(

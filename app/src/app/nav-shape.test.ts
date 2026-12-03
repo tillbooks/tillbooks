@@ -97,13 +97,14 @@ describe('the tree and the registry stay in sync (the guard that replaces the ol
       expect(routable.has(surface?.path ?? '')).toBe(true);
       expect(treeLeafIds(NAV_TREE)).not.toContain(id);
     }
-    // D210: the first-run door, Suche, Agent, Aufgaben, /vat and the fifteen Einstellungen pages.
+    // D210: the first-run door, Suche, Agent, Aufgaben, /vat and the Einstellungen pages (G23 added Formulare
+    // and Konfiguration).
     expect([...OFF_RAIL].sort()).toEqual(
       [
         'first-run', 'search', 'agent', 'tasks', 'vat',
         'settings-home', 'setup', 'operations', 'my-settings', 'hausbuch', 'members', 'customization',
         'automations', 'extensions', 'writing-style', 'document-templates', 'dispatch', 'migration',
-        'environments', 'onboarding',
+        'environments', 'onboarding', 'forms', 'configuration', 'opening-balance',
       ].sort(),
     );
   });
@@ -203,7 +204,7 @@ describe('the resolved rail', () => {
       'overview-cluster', 'bank', 'sales', 'purchasing', 'accounting', 'master-data', 'projects',
     ]);
     expect(NAV_RAIL[0]!.labelKey).toBeNull();
-    expect(NAV_RAIL[0]!.items.map((n) => n.navId)).toEqual(['overview', 'attention']);
+    expect(NAV_RAIL[0]!.items.map((n) => n.navId)).toEqual(['overview', 'attention', 'einrichten']);
   });
 });
 
@@ -275,7 +276,7 @@ describe('the A2 regrouping (D118): folding the taxonomy', () => {
   it('keeps the daily doors top-level (a headerless cluster), not folded into a group', () => {
     const queueGroup = NAV_RAIL.find((g) => g.items.some((n) => (n as NavItem).path === '/attention'));
     expect(queueGroup?.labelKey).toBeNull();
-    expect(queueGroup?.items.map((n) => n.navId)).toEqual(['overview', 'attention']);
+    expect(queueGroup?.items.map((n) => n.navId)).toEqual(['overview', 'attention', 'einrichten']);
   });
 });
 

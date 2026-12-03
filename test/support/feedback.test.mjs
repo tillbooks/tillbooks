@@ -23,6 +23,9 @@ import {
   readConfig,
   JOURNAL_CAP,
   MAILTO_MAX,
+  buildIssueUrl,
+  FEEDBACK_REPO,
+  ISSUE_URL_MAX,
 } from '../../dist/core/support/index.js';
 
 const AT = '2026-07-25T10:00:00.000Z';
@@ -263,6 +266,73 @@ test('a short message is not truncated and the URI names the fixed recipient', (
   const result = previewFeedback(deps, REPORT);
   assert.equal(result.truncated, false);
   assert.ok(result.mailto.startsWith('mailto:hello@tillbooks.ch?'));
+});
+
+// --- D217, the GitHub hand-off ---------------------------------------------------------------------
+
+test('each kind opens its own issue form on the fixed public repo, with the words in its field', () => {
+  assert.equal(FEEDBACK_REPO, 'https://github.com/tillbooks/tillbooks');
+  const cases = [
+    ['bug', 'bug_report.yml', 'what-happened', '[bug]'],
+    ['idea', 'feature_request.yml', 'problem', '[feature]'],
+    ['question', 'question.yml', 'question', '[question]'],
+  ];
+  for (const [kind, template, field, prefix] of cases) {
+    const { issueUrl, truncated } = buildIssueUrl({ kind, subject: 'Grüezi', message: 'Zeile fehlt', env: ENV });
+    const url = new URL(issueUrl);
+    assert.equal(`${url.origin}${url.pathname}`, `${FEEDBACK_REPO}/issues/new`);
+    assert.equal(url.searchParams.get('template'), template);
+    assert.equal(url.searchParams.get(field), 'Zeile fehlt');
+    assert.equal(url.searchParams.get('title'), `${prefix} Grüezi`);
+    assert.equal(truncated, false);
+    // The version and platform are form fields of the bug report only.
+    assert.equal(url.searchParams.get('version'), kind === 'bug' ? '0.0.0' : null);
+  }
+});
+
+test('a bug issue carries version, os and node from the environment, and drops what is unknown', () => {
+  const { issueUrl } = buildIssueUrl({ kind: 'bug', subject: 's', message: 'm', env: ENV });
+  const url = new URL(issueUrl);
+  assert.equal(url.searchParams.get('os'), 'darwin 25.5.0');
+  assert.equal(url.searchParams.get('node'), 'v22.0.0');
+  const browser = new URL(
+    buildIssueUrl({ kind: 'bug', subject: 's', message: 'm', env: { ...ENV, version: 'unknown', runtime: 'browser' } }).issueUrl,
+  );
+  assert.equal(browser.searchParams.has('version'), false, 'an unknown version is left for the person to fill');
+  assert.equal(browser.searchParams.has('node'), false);
+});
+
+test('a full-length de-CH message travels whole, where the mailto had to cut it', () => {
+  const message = 'Grüezi, die Rückmeldung über die Buchhaltung. '.repeat(120).slice(0, 4000);
+  const { issueUrl, truncated } = buildIssueUrl({ kind: 'bug', subject: 'Posting fails', message, env: ENV });
+  assert.ok(issueUrl.length <= ISSUE_URL_MAX, `issue URL was ${issueUrl.length}, budget ${ISSUE_URL_MAX}`);
+  assert.equal(truncated, false);
+  assert.equal(new URL(issueUrl).searchParams.get('what-happened'), message);
+});
+
+test('the worst case, every character an umlaut, fits the issue budget and says it was cut', () => {
+  const message = 'ü'.repeat(4000);
+  const { issueUrl, truncated } = buildIssueUrl({ kind: 'bug', subject: 'Ä'.repeat(200), message, env: ENV });
+  assert.ok(issueUrl.length <= ISSUE_URL_MAX, `issue URL was ${issueUrl.length}, budget ${ISSUE_URL_MAX}`);
+  assert.equal(truncated, true);
+  assert.match(new URL(issueUrl).searchParams.get('what-happened'), /Copy report in TILL\.$/);
+});
+
+test('preview and prepare return the issue URL beside the mailto, and no diagnostics travel in it', () => {
+  const { deps } = setup();
+  setDiagnostics(deps, { capture: true });
+  recordDiagnostic(deps, { kind: 'unhandled_exception', at: AT, error: throwing(), surface: '/journal' });
+  const preview = previewFeedback(deps, { ...REPORT, includeDiagnostics: true });
+  assert.equal(preview.ok, true);
+  assert.ok(preview.report.includes('postEntry'), 'the report itself carries the shared details');
+  assert.ok(preview.issueUrl.startsWith(`${FEEDBACK_REPO}/issues/new?template=bug_report.yml`));
+  assert.equal(preview.issueTruncated, false);
+  assert.ok(!decodeURIComponent(preview.issueUrl).includes('postEntry'), 'details never travel in a URL (G08 §4)');
+  const prepared = prepareFeedback(deps, { ...REPORT, idempotencyKey: 'gh-1' });
+  assert.equal(prepared.ok, true);
+  assert.equal(prepared.issueUrl, previewFeedback(deps, REPORT).issueUrl);
+  const again = prepareFeedback(deps, { ...REPORT, idempotencyKey: 'gh-1' });
+  assert.equal(again.issueUrl, prepared.issueUrl, 'the idempotent replay answers the same link');
 });
 
 test('preview writes nothing at all', () => {

@@ -29,6 +29,9 @@ import { registerRuntime } from '../../dist/core/voice/index.js';
 import { freshDeps, mintWorkspace, manualPost, recordingRelay } from './support.mjs';
 import { makeMaildirStore, rfc822 } from '../mail/fixtures.mjs';
 import { stubAdapter, stubManifest, outboundCorpus } from '../voice/fixtures.mjs';
+import { shopifyDouble, STORE as SHOP_STORE, CLIENT_ID as SHOP_CLIENT_ID, CLIENT_SECRET as SHOP_CLIENT_SECRET } from '../shop/shopify-double.mjs';
+import { redeemShopPaste } from '../../dist/core/shop/verbs.js';
+import { makeContext } from '../../dist/core/context.js';
 
 /** A real BAZG "Devisenkurse (Verkauf)" payload, captured verbatim. See `test/fx/bazg-feed.test.mjs`. */
 const BAZG_DAILY_PAYLOAD = readFileSync(
@@ -63,6 +66,14 @@ export function scenarioTmp(prefix) {
  * `call` helper that dispatches through the registry with `workspaceId` already bound. Every
  * scenario gets its own, so no scenario can be influenced by another's writes.
  */
+/**
+ * D237 (kr-ven-iban-approve): an IBAN set by a governed seat is only a proposal and a run refuses it, so the
+ * scenarios that need a payable supplier set the IBAN as a PERSON (the Studio seat), the way a person would.
+ */
+function personCall(fx, name, input) {
+  return getAction(name).run({ ...fx.deps, actor: 'studio' }, { workspaceId: fx.workspaceId, ...input });
+}
+
 export function fixture() {
   const deps = freshDeps();
   // G08 writes files, not rows. Point it at a temp directory so the gate never touches the
@@ -189,7 +200,8 @@ function seedEmployee(fx, prefix, withContact = true) {
     ? fx.call('create_contact', { partyRole: 'vendor', name: 'Mitarbeiter Muster', idempotencyKey: `${prefix}-ct` }).contact.id
     : undefined;
   return fx.call('hr_employee_upsert', {
-    employee: { firstName: 'Alex', lastName: 'Muster', employmentPct: 80, startsOn: '2026-01-01', ...(contactId ? { contactId } : {}) },
+    // D240: the claimant is a linked login (`claimant`), so four-eyes can tell the approver apart.
+    employee: { firstName: 'Alex', lastName: 'Muster', ahvNr: '756.1234.5678.97', employmentPct: 80, startsOn: '2026-01-01', actorRef: 'claimant', ...(contactId ? { contactId } : {}) },
     idempotencyKey: `${prefix}-emp`,
   }).employeeId;
 }
@@ -286,6 +298,29 @@ function seedCapture(fx, prefix) {
   }).captureId;
 }
 
+
+/**
+ * P00 (D229): a world with the shop module on, a person's seat, and the synthetic Shopify double behind the real
+ * host port (no network). `connected: true` also connects the double's store the way a person does.
+ */
+function shopWorld(fx, prefix, { connected = false } = {}) {
+  const double = shopifyDouble();
+  fx.deps.shopChannel = double.port;
+  fx.deps.actor = 'studio';
+  fx.call('vat_seed_defaults', {});
+  fx.call('settings_set', { key: 'shop.enabled', value: 'on', idempotencyKey: `${prefix}-on` });
+  fx.call('settings_set', { key: 'shop.push.allowed', value: 'on', idempotencyKey: `${prefix}-push` });
+  const itemId = fx.call('create_item', { name: 'Tasse Steingut', defaultUnitPriceMinor: 1850, defaultTaxCode: 'UST81', idempotencyKey: `${prefix}-item` }).item.id;
+  let channelId = null;
+  if (connected) {
+    const minted = fx.call('shop_connect_shopify', { storeDomain: SHOP_STORE, idempotencyKey: `${prefix}-mint` });
+    const ctx = makeContext(fx.deps.store, { workspaceId: fx.workspaceId, actor: 'studio', clock: fx.deps.clock, ids: fx.deps.ids, shopChannel: double.port });
+    redeemShopPaste(ctx, minted.pasteToken, { clientId: SHOP_CLIENT_ID, clientSecret: SHOP_CLIENT_SECRET });
+    channelId = fx.call('shop_connect_shopify', { storeDomain: SHOP_STORE, pasteToken: minted.pasteToken, idempotencyKey: `${prefix}-conn` }).channel.id;
+  }
+  return { double, itemId, channelId };
+}
+
 export const SCENARIOS = {
   // --- M02, the §I sync/publish contract (the two owner publish dials) --------------------------
   // Both are absolute-state toggles carrying an idempotencyKey (spec §5): they route through
@@ -343,7 +378,9 @@ export const SCENARIOS = {
   // strictly above the target (down-only), both use the fast in-process `minimal` seed (schema only, no
   // workspaces), and neither is `main` or the active tier, so the happy path executes without touching
   // the real ledger. sanitize=raw (the default), so the secret floor still runs over an empty payload.
+  // D258: a raw copy is a person's (an agent seat is refused raw_copy_needs_person), so as the Studio seat.
   env_copy: (fx) => {
+    fx.deps.actor = 'studio';
     fx.call('env_create', { name: 'conf-copy-src', policy: 'synthetic', seed: 'minimal', tierRank: 250, confirmed: true, idempotencyKey: 'n00-copy-src' });
     fx.call('env_create', { name: 'conf-copy-tgt', policy: 'synthetic', seed: 'minimal', tierRank: 40, confirmed: true, idempotencyKey: 'n00-copy-tgt' });
     return { workspaceId: fx.workspaceId, source: 'conf-copy-src', target: 'conf-copy-tgt', scope: 'instance', sanitize: 'raw', confirmed: true, idempotencyKey: 'n00-copy-1' };
@@ -837,6 +874,42 @@ export const SCENARIOS = {
     return { workspaceId: fx.workspaceId, dealId: d.dealId, idempotencyKey: 'dlq-1' };
   },
 
+  // D235 W3 (US-C01.11): archive, unarchive and copy a deal seeded through its own verbs.
+  deals_archive: (fx) => {
+    const c = fx.call('create_contact', { partyRole: 'customer', name: 'Archiv AG', idempotencyKey: 'dlar-seed' });
+    const d = fx.call('deals_create', { contactId: c.contact.id, title: 'Alter Deal', valueMinor: 10000, idempotencyKey: 'dlar-deal' });
+    return { workspaceId: fx.workspaceId, dealId: d.dealId, idempotencyKey: 'dlar-1' };
+  },
+
+  deals_unarchive: (fx) => {
+    const c = fx.call('create_contact', { partyRole: 'customer', name: 'Zurück AG', idempotencyKey: 'dlun-seed' });
+    const d = fx.call('deals_create', { contactId: c.contact.id, title: 'Wieder da', valueMinor: 10000, idempotencyKey: 'dlun-deal' });
+    fx.call('deals_archive', { dealId: d.dealId, idempotencyKey: 'dlun-arch' });
+    return { workspaceId: fx.workspaceId, dealId: d.dealId, idempotencyKey: 'dlun-1' };
+  },
+
+  deals_duplicate: (fx) => {
+    const c = fx.call('create_contact', { partyRole: 'customer', name: 'Kopie AG', idempotencyKey: 'dldu-seed' });
+    const d = fx.call('deals_create', { contactId: c.contact.id, title: 'Vorlage', valueMinor: 25000, idempotencyKey: 'dldu-deal' });
+    return { workspaceId: fx.workspaceId, dealId: d.dealId, idempotencyKey: 'dldu-1' };
+  },
+
+  // D235 W5 (US-C01.11, .19): delete and merge, each switched on by its own setting first (default off).
+  deals_delete: (fx) => {
+    fx.call('settings_set', { key: 'deals.allow_delete', value: 'on', idempotencyKey: 'dldel-set' });
+    const c = fx.call('create_contact', { partyRole: 'customer', name: 'Irrtum AG', idempotencyKey: 'dldel-seed' });
+    const d = fx.call('deals_create', { contactId: c.contact.id, title: 'Versehen', valueMinor: 1000, idempotencyKey: 'dldel-deal' });
+    return { workspaceId: fx.workspaceId, dealId: d.dealId, idempotencyKey: 'dldel-1' };
+  },
+
+  deals_merge: (fx) => {
+    fx.call('settings_set', { key: 'deals.allow_merge', value: 'on', idempotencyKey: 'dlmg-set' });
+    const c = fx.call('create_contact', { partyRole: 'customer', name: 'Doppel AG', idempotencyKey: 'dlmg-seed' });
+    const a = fx.call('deals_create', { contactId: c.contact.id, title: 'Umbau', valueMinor: 30000, idempotencyKey: 'dlmg-a' });
+    const b = fx.call('deals_create', { contactId: c.contact.id, title: 'Umbau (doppelt)', valueMinor: 30000, idempotencyKey: 'dlmg-b' });
+    return { workspaceId: fx.workspaceId, survivorId: a.dealId, mergedId: b.dealId, reason: 'doppelt erfasst', idempotencyKey: 'dlmg-1' };
+  },
+
   // --- C02, quotes / proposals -----------------------------------------------------------------
   // Each write seeds its own contact and, where the verb needs a prior state, the quote (and its
   // send/accept) through the real verbs, so the double-call test proves H-IDEMPOTENT on the actual
@@ -964,6 +1037,81 @@ export const SCENARIOS = {
     return { workspaceId: fx.workspaceId, deliveryNoteId: n.deliveryNote.id, idempotencyKey: 'dnr-1' };
   },
 
+  // D235 W1: the order correction and delivery reversal verbs.
+  sales_order_update: (fx) => {
+    const c = fx.call('create_contact', { partyRole: 'customer', name: 'Korrektur AG', idempotencyKey: 'sou-contact' });
+    const o = fx.call('sales_order_create', { contactId: c.contact.id, lines: [{ description: 'Beratung', quantityMilli: 1000, unitPriceMinor: 9000 }], idempotencyKey: 'sou-order' });
+    return { workspaceId: fx.workspaceId, salesOrderId: o.salesOrder.id, customerReference: 'PO-4711', notes: 'Rampe 2', idempotencyKey: 'sou-1' };
+  },
+
+  sales_order_close_remainder: (fx) => {
+    const s = stockSeed(fx, 'socr');
+    const o = fx.call('sales_order_create', { lines: [{ itemId: s.itemId, quantityMilli: 3000, unitPriceMinor: 5000 }], idempotencyKey: 'socr-order' });
+    fx.call('sales_order_confirm', { salesOrderId: o.salesOrder.id, idempotencyKey: 'socr-confirm' });
+    const n = fx.call('delivery_note_create', { salesOrderId: o.salesOrder.id, locationId: s.locationId, lines: [{ soLineId: o.lines[0].id, qty: 1000 }], idempotencyKey: 'socr-note' });
+    fx.call('delivery_note_issue', { deliveryNoteId: n.deliveryNote.id, idempotencyKey: 'socr-issue' });
+    return { workspaceId: fx.workspaceId, salesOrderId: o.salesOrder.id, reason: 'Lieferengpass', idempotencyKey: 'socr-1' };
+  },
+
+  // D235 W4 (US-D03.35): hold and release, under sales_orders.allow_hold = on.
+  sales_order_hold: (fx) => {
+    // A money key a person sets (human_only): the scenario's own seat is the agent.
+    getAction('settings_set').run({ ...fx.deps, actor: 'user_conformance' }, { workspaceId: fx.workspaceId, key: 'sales_orders.allow_hold', value: 'on', idempotencyKey: 'soh-set' });
+    const o = fx.call('sales_order_create', { lines: [{ description: 'Beratung', quantityMilli: 1000, unitPriceMinor: 9000 }], idempotencyKey: 'soh-order' });
+    return { workspaceId: fx.workspaceId, salesOrderId: o.salesOrder.id, reason: 'Kunde prüft die Bonität', idempotencyKey: 'soh-1' };
+  },
+
+  delivery_note_notify: (fx) => {
+    getAction('settings_set').run({ ...fx.deps, actor: 'user_conformance' }, { workspaceId: fx.workspaceId, key: 'delivery_notes.notify_customer', value: 'on', idempotencyKey: 'dnn-set' });
+    const s = stockSeed(fx, 'dnn');
+    const c = fx.call('create_contact', { partyRole: 'customer', name: 'Paket AG', email: 'lager@paket.example', idempotencyKey: 'dnn-contact' });
+    const o = fx.call('sales_order_create', { contactId: c.contact.id, lines: [{ itemId: s.itemId, quantityMilli: 1000, unitPriceMinor: 5000 }], idempotencyKey: 'dnn-order' });
+    fx.call('sales_order_confirm', { salesOrderId: o.salesOrder.id, idempotencyKey: 'dnn-confirm' });
+    const n = fx.call('delivery_note_create', { salesOrderId: o.salesOrder.id, locationId: s.locationId, carrier: 'Post', trackingNumber: '99.00.1', idempotencyKey: 'dnn-note' });
+    fx.call('delivery_note_issue', { deliveryNoteId: n.deliveryNote.id, idempotencyKey: 'dnn-issue' });
+    fx.deps.emailRelay = recordingRelay();
+    return { workspaceId: fx.workspaceId, deliveryNoteId: n.deliveryNote.id, confirmed: true, idempotencyKey: 'dnn-1' };
+  },
+
+  sales_order_release: (fx) => {
+    // A money key a person sets (human_only): the scenario's own seat is the agent.
+    getAction('settings_set').run({ ...fx.deps, actor: 'user_conformance' }, { workspaceId: fx.workspaceId, key: 'sales_orders.allow_hold', value: 'on', idempotencyKey: 'sor-set' });
+    const o = fx.call('sales_order_create', { lines: [{ description: 'Beratung', quantityMilli: 1000, unitPriceMinor: 9000 }], idempotencyKey: 'sor-order' });
+    fx.call('sales_order_hold', { salesOrderId: o.salesOrder.id, reason: 'Kunde prüft die Bonität', idempotencyKey: 'sor-hold' });
+    return { workspaceId: fx.workspaceId, salesOrderId: o.salesOrder.id, reason: 'Zahlung eingegangen', idempotencyKey: 'sor-1' };
+  },
+
+  delivery_note_reverse: (fx) => {
+    const s = stockSeed(fx, 'dnrv');
+    const o = fx.call('sales_order_create', { lines: [{ itemId: s.itemId, quantityMilli: 2000, unitPriceMinor: 5000 }], idempotencyKey: 'dnrv-order' });
+    fx.call('sales_order_confirm', { salesOrderId: o.salesOrder.id, idempotencyKey: 'dnrv-confirm' });
+    const n = fx.call('delivery_note_create', { salesOrderId: o.salesOrder.id, locationId: s.locationId, idempotencyKey: 'dnrv-note' });
+    fx.call('delivery_note_issue', { deliveryNoteId: n.deliveryNote.id, idempotencyKey: 'dnrv-issue' });
+    return { workspaceId: fx.workspaceId, deliveryNoteId: n.deliveryNote.id, reason: 'Nicht abgeholt', idempotencyKey: 'dnrv-1' };
+  },
+
+  sales_order_duplicate: (fx) => {
+    const c = fx.call('create_contact', { partyRole: 'customer', name: 'Kopie AG', idempotencyKey: 'sodu-contact' });
+    const o = fx.call('sales_order_create', { contactId: c.contact.id, lines: [{ description: 'Beratung', quantityMilli: 1000, unitPriceMinor: 9000 }], idempotencyKey: 'sodu-order' });
+    return { workspaceId: fx.workspaceId, salesOrderId: o.salesOrder.id, idempotencyKey: 'sodu-1' };
+  },
+
+  // D235 W2 (US-D03.30): the Auftragsbestätigung, filed once per content and mailed through Verkauf's send.
+  sales_order_render: (fx) => {
+    const c = fx.call('create_contact', { partyRole: 'customer', name: 'Bestätigung AG', idempotencyKey: 'sore-contact' });
+    const o = fx.call('sales_order_create', { contactId: c.contact.id, lines: [{ description: 'Beratung', quantityMilli: 1000, unitPriceMinor: 9000 }], idempotencyKey: 'sore-order' });
+    fx.call('sales_order_confirm', { salesOrderId: o.salesOrder.id, idempotencyKey: 'sore-confirm' });
+    return { workspaceId: fx.workspaceId, salesOrderId: o.salesOrder.id, idempotencyKey: 'sore-1' };
+  },
+
+  sales_order_send: (fx) => {
+    const c = fx.call('create_contact', { partyRole: 'customer', name: 'Versand Auftrag AG', email: 'einkauf@versand-auftrag.example', idempotencyKey: 'sose-contact' });
+    const o = fx.call('sales_order_create', { contactId: c.contact.id, lines: [{ description: 'Beratung', quantityMilli: 1000, unitPriceMinor: 9000 }], idempotencyKey: 'sose-order' });
+    fx.call('sales_order_confirm', { salesOrderId: o.salesOrder.id, idempotencyKey: 'sose-confirm' });
+    fx.deps.emailRelay = recordingRelay();
+    return { workspaceId: fx.workspaceId, salesOrderId: o.salesOrder.id, confirmed: true, idempotencyKey: 'sose-1' };
+  },
+
   // --- D02, purchasing (PO -> goods receipt -> 3-way match, supplier prices) -------------------
   // Each write seeds its own world through D02's (and C00/D00/D01/A17's) own verbs. The gate's double
   // call proves the money-path invariants: a receipt mints ONE stock movement (not two on retry), and
@@ -1040,6 +1188,17 @@ export const SCENARIOS = {
     return { workspaceId: fx.workspaceId, matchId: match.match.id, reason: 'Falsche Bestellung zugeordnet', idempotencyKey: 'twr-1' };
   },
 
+  // D236 Einkauf, match slice (ek-use-bill-from-po): draft the A17 bill from a fully received order. The double
+  // call proves the replay drafts no second bill.
+  po_bill_draft: (fx) => {
+    const s = purchasingSeed(fx, 'pbd');
+    const po = fx.call('po_upsert', { supplierContactId: s.vendorId, lines: [{ itemId: s.itemId, qty: 4, unitPriceRappen: 2500 }], idempotencyKey: 'pbd-po' });
+    fx.call('po_send', { poId: po.poId, idempotencyKey: 'pbd-send' });
+    const line = fx.call('po_get', { poId: po.poId }).lines[0].id;
+    fx.call('receipt_record', { poId: po.poId, locationId: s.locationId, lines: [{ poLineId: line, qty: 4 }], idempotencyKey: 'pbd-recv' });
+    return { workspaceId: fx.workspaceId, poId: po.poId, billDate: '2026-03-06', expenseAccountId: fx.accId('6500'), idempotencyKey: 'pbd-1' };
+  },
+
   po_close_short: (fx) => {
     const s = purchasingSeed(fx, 'pcs');
     const po = fx.call('po_upsert', { supplierContactId: s.vendorId, lines: [{ itemId: s.itemId, qty: 8, unitPriceRappen: 10000 }], idempotencyKey: 'pcs-po' });
@@ -1063,6 +1222,33 @@ export const SCENARIOS = {
   supplier_price_upsert: (fx) => {
     const s = purchasingSeed(fx, 'spu');
     return { workspaceId: fx.workspaceId, supplierContactId: s.vendorId, itemId: s.itemId, priceRappen: 9500, currency: 'CHF', validFrom: '2026-01-01', leadTimeDays: 7, idempotencyKey: 'spu-1' };
+  },
+
+  // D236 Einkauf (supplier slice). The double call proves each is idempotent: one ranking, one set of price rows,
+  // one set of draft orders. Both imports switch their setting on first (off by default).
+  supplier_price_rank_set: (fx) => {
+    const s = purchasingSeed(fx, 'sprs');
+    return { workspaceId: fx.workspaceId, itemId: s.itemId, supplierContactIds: [s.vendorId], idempotencyKey: 'sprs-1' };
+  },
+  supplier_price_import: (fx) => {
+    const s = purchasingSeed(fx, 'spi');
+    fx.call('settings_set', { key: 'purchasing.price_import', value: 'on', idempotencyKey: 'spi-on' });
+    return {
+      workspaceId: fx.workspaceId,
+      csv: `Lieferant;Artikel;Preis;Gültig ab\r\n${s.vendorId};${s.itemId};95,00;2026-01-01\r\n`,
+      mode: 'apply',
+      idempotencyKey: 'spi-1',
+    };
+  },
+  po_import: (fx) => {
+    const s = purchasingSeed(fx, 'poi');
+    fx.call('settings_set', { key: 'purchasing.po_import', value: 'on', idempotencyKey: 'poi-on' });
+    return {
+      workspaceId: fx.workspaceId,
+      csv: `Bestellung;Lieferant;Artikel;Menge;Preis\r\nA-1;${s.vendorId};${s.itemId};4;95,00\r\n`,
+      mode: 'apply',
+      idempotencyKey: 'poi-1',
+    };
   },
 
   // --- I01, Advanced Purchase Order (OP14 versioning + amendment) -------------------------------
@@ -1098,6 +1284,85 @@ export const SCENARIOS = {
     const w = startedAmendment(fx, 'par');
     fx.call('po_amendment_submit', { amendmentId: w.amendmentId, idempotencyKey: 'par-submit' });
     return { workspaceId: fx.workspaceId, amendmentId: w.amendmentId, reason: 'Budget überschritten', actor: 'Genehmiger', idempotencyKey: 'par-1' };
+  },
+
+  // --- D236 Einkauf, slice PO: the new purchase-order writes. Each seeds through D02's own verbs; the double call
+  // proves each is idempotent on rows (one confirmation, one copy, one delete, one approval, one overdue report).
+  po_confirm_record: (fx) => {
+    const w = amendablePo(fx, 'pcr');
+    return { workspaceId: fx.workspaceId, poId: w.poId, supplierReference: 'AB-4711', confirmedDeliveryOn: '2026-08-15', actor: 'Einkäuferin', idempotencyKey: 'pcr-1' };
+  },
+
+  po_reopen: (fx) => {
+    const w = amendablePo(fx, 'pro');
+    fx.call('po_close_short', { poId: w.poId, idempotencyKey: 'pro-close' });
+    fx.call('settings_set', { key: 'purchasing.allow_reopen', value: true, idempotencyKey: 'pro-set' });
+    return { workspaceId: fx.workspaceId, poId: w.poId, reason: 'Nachlieferung angekündigt', actor: 'Einkäuferin', idempotencyKey: 'pro-1' };
+  },
+
+  po_delete: (fx) => {
+    const s = purchasingSeed(fx, 'pdl');
+    const po = fx.call('po_upsert', { supplierContactId: s.vendorId, lines: [{ itemId: s.itemId, qty: 1, unitPriceRappen: 10000 }], idempotencyKey: 'pdl-po' });
+    fx.call('settings_set', { key: 'purchasing.allow_delete_draft', value: true, idempotencyKey: 'pdl-set' });
+    return { workspaceId: fx.workspaceId, poId: po.poId, actor: 'Einkäuferin', idempotencyKey: 'pdl-1' };
+  },
+
+  po_duplicate: (fx) => {
+    const s = purchasingSeed(fx, 'pdu');
+    const po = fx.call('po_upsert', { supplierContactId: s.vendorId, lines: [{ itemId: s.itemId, qty: 2, unitPriceRappen: 10000 }], idempotencyKey: 'pdu-po' });
+    return { workspaceId: fx.workspaceId, poId: po.poId, actor: 'Einkäuferin', idempotencyKey: 'pdu-1' };
+  },
+
+  po_submit: (fx) => {
+    const s = purchasingSeed(fx, 'psb');
+    // A human-only money key: written as the owner's stored row (an agent's settings_set would only propose it).
+    fx.deps.store.db
+      .prepare("INSERT INTO workspace_setting (workspace_id, key, value_json, updated_at, updated_by) VALUES (?, 'purchasing.approval_threshold_rappen', '10000', '2026-07-16T00:00:00.000Z', 'owner')")
+      .run(fx.workspaceId);
+    const po = fx.call('po_upsert', { supplierContactId: s.vendorId, lines: [{ itemId: s.itemId, qty: 2, unitPriceRappen: 10000 }], idempotencyKey: 'psb-po' });
+    return { workspaceId: fx.workspaceId, poId: po.poId, actor: 'Einkäuferin', idempotencyKey: 'psb-1' };
+  },
+
+  po_approve: (fx) => {
+    const s = purchasingSeed(fx, 'pap');
+    // A human-only money key: written as the owner's stored row (an agent's settings_set would only propose it).
+    fx.deps.store.db
+      .prepare("INSERT INTO workspace_setting (workspace_id, key, value_json, updated_at, updated_by) VALUES (?, 'purchasing.approval_threshold_rappen', '10000', '2026-07-16T00:00:00.000Z', 'owner')")
+      .run(fx.workspaceId);
+    const po = fx.call('po_upsert', { supplierContactId: s.vendorId, lines: [{ itemId: s.itemId, qty: 2, unitPriceRappen: 10000 }], idempotencyKey: 'pap-po' });
+    fx.call('po_submit', { poId: po.poId, idempotencyKey: 'pap-sub' });
+    return { workspaceId: fx.workspaceId, poId: po.poId, actor: 'Genehmiger', idempotencyKey: 'pap-1' };
+  },
+
+  po_overdue_scan: (fx) => {
+    const s = purchasingSeed(fx, 'pov');
+    const po = fx.call('po_upsert', { supplierContactId: s.vendorId, expectedOn: '2026-01-05', lines: [{ itemId: s.itemId, qty: 2, unitPriceRappen: 10000 }], idempotencyKey: 'pov-po' });
+    fx.call('po_send', { poId: po.poId, idempotencyKey: 'pov-send' });
+    fx.call('settings_set', { key: 'purchasing.overdue_event', value: true, idempotencyKey: 'pov-set' });
+    return { workspaceId: fx.workspaceId, actor: 'Einkäuferin', idempotencyKey: 'pov-1' };
+  },
+
+  // --- D236 Einkauf (W3PO): a drop-ship draft from a confirmed sales order. The double call proves one draft.
+  po_draft_from_sales_order: (fx) => {
+    const s = purchasingSeed(fx, 'pdso');
+    // A human-only money key: written as the owner's stored row (an agent's settings_set would only propose it).
+    fx.deps.store.db
+      .prepare("INSERT INTO workspace_setting (workspace_id, key, value_json, updated_at, updated_by) VALUES (?, 'purchasing.dropship', 'true', '2026-07-16T00:00:00.000Z', 'owner')")
+      .run(fx.workspaceId);
+    const c = fx.call('create_contact', { partyRole: 'customer', name: 'Strecke AG', idempotencyKey: 'pdso-cust' });
+    const o = fx.call('sales_order_create', { contactId: c.contact.id, lines: [{ itemId: s.itemId, quantityMilli: 3000, unitPriceMinor: 15000 }], idempotencyKey: 'pdso-so' });
+    fx.call('sales_order_confirm', { salesOrderId: o.salesOrder.id, idempotencyKey: 'pdso-conf' });
+    return { workspaceId: fx.workspaceId, salesOrderId: o.salesOrder.id, supplierContactId: s.vendorId, actor: 'Einkäuferin', idempotencyKey: 'pdso-1' };
+  },
+
+  // --- D236 Einkauf (slice D), ek-send-mail: the sent order mailed to the supplier. The double call proves one mail.
+  po_mail: (fx) => {
+    const s = purchasingSeed(fx, 'pml');
+    const v = fx.call('create_contact', { partyRole: 'vendor', name: 'Mail Lieferant AG', email: 'bestellung@lieferant.example', idempotencyKey: 'pml-supplier' });
+    const po = fx.call('po_upsert', { supplierContactId: v.contact.id, lines: [{ itemId: s.itemId, qty: 2, unitPriceRappen: 10000 }], idempotencyKey: 'pml-po' });
+    fx.call('po_send', { poId: po.poId, idempotencyKey: 'pml-send' });
+    fx.deps.emailRelay = recordingRelay();
+    return { workspaceId: fx.workspaceId, poId: po.poId, confirmed: true, actor: 'Einkäuferin', idempotencyKey: 'pml-1' };
   },
 
   pipelines_upsert: (fx) => ({
@@ -1155,6 +1420,23 @@ export const SCENARIOS = {
     name: 'Beratung',
     idempotencyKey: 'icu-1',
   }),
+
+  // D00 S4a: a set of two seeded items. Every item carries the same code (or none, when the book charges no VAT),
+  // so the Art. 19 test passes; the double call replays the memo and writes no second component row.
+  item_components_set: (fx) => {
+    const set = fx.call('create_item', { name: 'Gartenpaket', defaultUnitPriceMinor: 30000, idempotencyKey: 'ics-set' });
+    const a = fx.call('create_item', { name: 'Planung', defaultUnitPriceMinor: 20000, idempotencyKey: 'ics-a' });
+    const b = fx.call('create_item', { name: 'Pflanzen', defaultUnitPriceMinor: 10000, idempotencyKey: 'ics-b' });
+    return {
+      workspaceId: fx.workspaceId,
+      itemId: set.item.id,
+      components: [
+        { itemId: a.item.id, quantityMilli: 1000 },
+        { itemId: b.item.id, quantityMilli: 2000 },
+      ],
+      idempotencyKey: 'ics-1',
+    };
+  },
 
   item_categories_delete: (fx) => {
     const cat = fx.call('item_categories_upsert', { name: 'Weg', idempotencyKey: 'icd-seed' });
@@ -1214,6 +1496,47 @@ export const SCENARIOS = {
       idempotencyKey: 'pld-price',
     });
     return { workspaceId: fx.workspaceId, priceListId: list.priceList.id, idempotencyKey: 'pld-1' };
+  },
+
+  // D00 S5a: the bulk set. The dry run answers the digest the commit must carry; the double call replays the act
+  // under its key (one item_bulk_act row, the items moved once).
+  items_bulk_update: (fx) => {
+    // As a person: until the catalog dial (S6) the engine refuses every governed seat (human_only).
+    fx.deps.actor = 'studio';
+    const cat = fx.call('item_categories_upsert', { name: 'Sammel', idempotencyKey: 'ibu-cat' });
+    const a = fx.call('create_item', { name: 'Bulk A', defaultUnitPriceMinor: 1000, idempotencyKey: 'ibu-a' });
+    const b = fx.call('create_item', { name: 'Bulk B', defaultUnitPriceMinor: 2000, idempotencyKey: 'ibu-b' });
+    const input = { itemIds: [a.item.id, b.item.id], set: { categoryId: cat.category.id } };
+    const dry = fx.call('items_bulk_update', { ...input, dryRun: true });
+    return { workspaceId: fx.workspaceId, ...input, digest: dry.digest, idempotencyKey: 'ibu-1' };
+  },
+
+  // D00 S6: the agent upsert (one created, one updated by Artikelnummer) and the import (preview, then commit by id).
+  // As a person: the engine's catalog writer check refuses a governed seat at ask.
+  items_upsert: (fx) => {
+    fx.deps.actor = 'studio';
+    fx.call('create_item', { name: 'Stuhl', defaultUnitPriceMinor: 45000, sku: 'ST-1', idempotencyKey: 'iu-seed' });
+    return {
+      workspaceId: fx.workspaceId,
+      items: [
+        { sku: 'ST-1', defaultUnitPriceMinor: 47000 },
+        { sku: 'TI-1', name: 'Tisch', defaultUnitPriceMinor: 129000 },
+      ],
+      idempotencyKey: 'iu-1',
+    };
+  },
+
+  items_import_preview: (fx) => {
+    fx.deps.actor = 'studio';
+    fx.call('create_item', { name: 'Lampe', defaultUnitPriceMinor: 9900, sku: 'LA-1', idempotencyKey: 'iip-seed' });
+    return { workspaceId: fx.workspaceId, csv: 'Artikelnummer;Bezeichnung;Verkaufspreis\nLA-1;Lampe;1\'480.00\nKI-1;Kissen;29.90\n', idempotencyKey: 'iip-1' };
+  },
+
+  items_import_commit: (fx) => {
+    fx.deps.actor = 'studio';
+    fx.call('create_item', { name: 'Regal', defaultUnitPriceMinor: 30000, sku: 'RE-1', idempotencyKey: 'iic-seed' });
+    const preview = fx.call('items_import_preview', { csv: 'Artikelnummer;Bezeichnung;Verkaufspreis\nRE-1;Regal;320.00\nHO-1;Hocker;89.00\n', idempotencyKey: 'iic-prev' });
+    return { workspaceId: fx.workspaceId, previewId: preview.previewId, idempotencyKey: 'iic-1' };
   },
 
   // --- B00, projects master --------------------------------------------------------------------
@@ -1296,6 +1619,73 @@ export const SCENARIOS = {
       idempotencyKey: 'ppd-phase',
     });
     return { workspaceId: fx.workspaceId, phaseId: ph.phase.id, doneAt: '2026-10-02', idempotencyKey: 'ppd-1' };
+  },
+
+  // --- D239 (area 09, B00): the project record's new writes ----------------------------------------
+
+  project_reopen: (fx) => {
+    const c = fx.call('create_contact', { partyRole: 'customer', name: 'Wieder AG', idempotencyKey: 'pro-seed' });
+    const p = fx.call('project_create', { name: 'Wieder offen', contactId: c.contact.id, idempotencyKey: 'pro-proj' });
+    fx.call('project_set_status', { projectId: p.project.id, status: 'active', idempotencyKey: 'pro-act' });
+    fx.call('project_set_status', { projectId: p.project.id, status: 'closed', idempotencyKey: 'pro-close' });
+    return { workspaceId: fx.workspaceId, projectId: p.project.id, reason: 'Nacharbeit vereinbart', idempotencyKey: 'pro-1' };
+  },
+
+  project_duplicate: (fx) => {
+    const c = fx.call('create_contact', { partyRole: 'customer', name: 'Kopie AG', idempotencyKey: 'pdu-seed' });
+    const p = fx.call('project_create', { name: 'Vorbild', contactId: c.contact.id, budgetHours: 7.5, idempotencyKey: 'pdu-proj' });
+    fx.call('project_phase_add', { projectId: p.project.id, name: 'Konzept', idempotencyKey: 'pdu-phase' });
+    return { workspaceId: fx.workspaceId, projectId: p.project.id, idempotencyKey: 'pdu-1' };
+  },
+
+  project_from_quote: (fx) => {
+    fx.call('settings_set', { key: 'projects.from_quote', value: 'on', idempotencyKey: 'pfq-set' });
+    const c = fx.call('create_contact', { partyRole: 'customer', name: 'Offerte AG', idempotencyKey: 'pfq-contact' });
+    const doc = fx.call('create_document', { type: 'quote', contactId: c.contact.id, lines: [{ unitPriceMinor: 120000 }], idempotencyKey: 'pfq-create' });
+    fx.call('transition_document', { documentId: doc.document.id, to: 'issued', idempotencyKey: 'pfq-issue' });
+    fx.call('transition_document', { documentId: doc.document.id, to: 'sent', idempotencyKey: 'pfq-send' });
+    fx.call('transition_document', { documentId: doc.document.id, to: 'accepted', idempotencyKey: 'pfq-accept' });
+    return { workspaceId: fx.workspaceId, documentId: doc.document.id, idempotencyKey: 'pfq-1' };
+  },
+
+  project_phase_delete: (fx) => {
+    const c = fx.call('create_contact', { partyRole: 'customer', name: 'Phase weg AG', idempotencyKey: 'ppx-seed' });
+    const p = fx.call('project_create', { name: 'Schlank', contactId: c.contact.id, idempotencyKey: 'ppx-proj' });
+    const ph = fx.call('project_phase_add', { projectId: p.project.id, name: 'Überflüssig', idempotencyKey: 'ppx-phase' });
+    return { workspaceId: fx.workspaceId, phaseId: ph.phase.id, idempotencyKey: 'ppx-1' };
+  },
+
+  project_phase_reorder: (fx) => {
+    const c = fx.call('create_contact', { partyRole: 'customer', name: 'Reihe AG', idempotencyKey: 'ppr-seed' });
+    const p = fx.call('project_create', { name: 'Reihenfolge', contactId: c.contact.id, idempotencyKey: 'ppr-proj' });
+    const a = fx.call('project_phase_add', { projectId: p.project.id, name: 'Erst', idempotencyKey: 'ppr-a' });
+    const b = fx.call('project_phase_add', { projectId: p.project.id, name: 'Dann', idempotencyKey: 'ppr-b' });
+    return { workspaceId: fx.workspaceId, projectId: p.project.id, phaseIds: [b.phase.id, a.phase.id], idempotencyKey: 'ppr-1' };
+  },
+
+  project_member_set: (fx) => {
+    const c = fx.call('create_contact', { partyRole: 'customer', name: 'Team AG', idempotencyKey: 'pms-seed' });
+    const p = fx.call('project_create', { name: 'Teamarbeit', contactId: c.contact.id, idempotencyKey: 'pms-proj' });
+    // A seated member, so the replaced list is not empty: an empty list mutated is the same list, and the
+    // idempotency sweep could not tell a changed argument from a replay.
+    fx.call('invite_member', { email: 'team@beispiel.ch', role: 'bookkeeper', idempotencyKey: 'pms-inv' });
+    const members = fx.call('list_members', {}).members;
+    const user = members.find((m) => m.email === 'team@beispiel.ch') ?? members[members.length - 1];
+    return { workspaceId: fx.workspaceId, projectId: p.project.id, userIds: [user.userId], idempotencyKey: 'pms-1' };
+  },
+
+  project_activity_set: (fx) => {
+    const c = fx.call('create_contact', { partyRole: 'customer', name: 'Tätig AG', idempotencyKey: 'pas-seed' });
+    const p = fx.call('project_create', { name: 'Tätigkeiten', contactId: c.contact.id, idempotencyKey: 'pas-proj' });
+    const i = fx.call('create_item', { name: 'Beratung', defaultUnitPriceMinor: 15000, idempotencyKey: 'pas-item' });
+    return { workspaceId: fx.workspaceId, projectId: p.project.id, activities: [{ itemId: i.item.id, billable: true }], idempotencyKey: 'pas-1' };
+  },
+
+  project_import_commit: (fx) => {
+    fx.call('create_contact', { partyRole: 'customer', name: 'Import AG', idempotencyKey: 'pic-seed' });
+    const csv = 'Nummer;Name;Kunde;Budget;Stunden\nIM-1;Dachsanierung;Import AG;12000.00;7,5\n';
+    const preview = fx.call('project_import_preview', { csv });
+    return { workspaceId: fx.workspaceId, csv, expectPreviewSha256: preview.previewSha256, idempotencyKey: 'pic-1' };
   },
 
   // --- B01, time tracking ----------------------------------------------------------------------
@@ -1407,6 +1797,38 @@ export const SCENARIOS = {
     return { workspaceId: fx.workspaceId, period: '2026-07', idempotencyKey: 'tlk-1' };
   },
 
+  // D239 pj-appr-reject: a submitted entry goes back to open with its reason.
+  time_reject: (fx) => {
+    const c = fx.call('create_contact', { partyRole: 'customer', name: 'Rückgabe AG', idempotencyKey: 'trj-seed' });
+    const p = fx.call('project_create', { name: 'Rückgebbar', contactId: c.contact.id, idempotencyKey: 'trj-proj' });
+    fx.call('rate_card_upsert', { scope: 'default', rateMinor: 15000, validFrom: '2026-01-01', idempotencyKey: 'trj-rate' });
+    fx.call('time_log', { userId: 'user-g', projectId: p.project.id, startedAt: '2026-07-07T08:00:00.000Z', minutes: 30, idempotencyKey: 'trj-log' });
+    const s = fx.call('time_submit', { period: '2026-07', idempotencyKey: 'trj-submit' });
+    return { workspaceId: fx.workspaceId, entryIds: s.entryIds, reason: 'Projekt falsch gewählt', idempotencyKey: 'trj-1' };
+  },
+
+  // D239 pj-appr-reopen: with time.reopen_approval on, an approved entry goes back to open with a reason.
+  time_reopen: (fx) => {
+    const c = fx.call('create_contact', { partyRole: 'customer', name: 'Wiedereröffnung AG', idempotencyKey: 'tro-seed' });
+    const p = fx.call('project_create', { name: 'Wieder offen', contactId: c.contact.id, idempotencyKey: 'tro-proj' });
+    fx.call('rate_card_upsert', { scope: 'default', rateMinor: 15000, validFrom: '2026-01-01', idempotencyKey: 'tro-rate' });
+    fx.call('time_log', { userId: 'user-g', projectId: p.project.id, startedAt: '2026-07-08T08:00:00.000Z', minutes: 30, idempotencyKey: 'tro-log' });
+    const s = fx.call('time_submit', { period: '2026-07', idempotencyKey: 'tro-submit' });
+    fx.call('time_approve', { entryIds: s.entryIds, idempotencyKey: 'tro-approve' });
+    fx.call('settings_set', { key: 'time.reopen_approval', value: 'on', idempotencyKey: 'tro-setting' });
+    return { workspaceId: fx.workspaceId, entryIds: s.entryIds, reason: 'Freigabe zu früh erteilt', idempotencyKey: 'tro-1' };
+  },
+
+  // D239 pj-io-import-time: a synthetic two-line CSV, previewed, then committed under the preview's hash.
+  time_import_commit: (fx) => {
+    const c = fx.call('create_contact', { partyRole: 'customer', name: 'Atelier Feldmann GmbH', idempotencyKey: 'tic-seed' });
+    fx.call('project_create', { name: 'Umbau Atelier', code: 'P-IMP', contactId: c.contact.id, idempotencyKey: 'tic-proj' });
+    fx.call('rate_card_upsert', { scope: 'default', rateMinor: 15000, validFrom: '2026-01-01', idempotencyKey: 'tic-rate' });
+    const csv = 'Datum;Projekt;Dauer;Notiz\n06.07.2026;P-IMP;1,5;Planung\n07.07.2026;P-IMP;0:45;Besprechung\n';
+    const preview = fx.call('time_import_preview', { csv, userId: 'user-g' });
+    return { workspaceId: fx.workspaceId, csv, userId: 'user-g', expectPreviewSha256: preview.previewSha256, idempotencyKey: 'tic-1' };
+  },
+
   rate_card_upsert: (fx) => ({
     workspaceId: fx.workspaceId,
     scope: 'default',
@@ -1415,6 +1837,31 @@ export const SCENARIOS = {
     validFrom: '2026-01-01',
     idempotencyKey: 'rcu-1',
   }),
+
+  // D239 (area 09, B03): one project's budget decisions (a monthly budget split per person) and one person's
+  // weekly capacity. Absolute setters with a key: the double call replays.
+  costing_budget_plan_set: (fx) => {
+    const c = fx.call('create_contact', { partyRole: 'customer', name: 'Budgetplan AG', idempotencyKey: 'cbps-seed' });
+    const p = fx.call('project_create', { name: 'Budgetplan', contactId: c.contact.id, budgetHours: 20, idempotencyKey: 'cbps-proj' });
+    return {
+      workspaceId: fx.workspaceId,
+      projectId: p.project.id,
+      period: 'month',
+      splitBy: 'person',
+      alertBp: 9000,
+      splits: [{ ref: 'user-a', budgetHours: 7.5 }],
+      idempotencyKey: 'cbps-1',
+    };
+  },
+
+  costing_capacity_set: (fx) => ({ workspaceId: fx.workspaceId, userId: 'user-cap', weeklyHours: 33.6, idempotencyKey: 'ccs-1' }),
+
+  // D239 pj-rate-basis: one project resolves activity cards first.
+  time_project_rate_basis_set: (fx) => {
+    const c = fx.call('create_contact', { partyRole: 'customer', name: 'Satzwahl AG', idempotencyKey: 'tprb-seed' });
+    const p = fx.call('project_create', { name: 'Satzwahl', contactId: c.contact.id, idempotencyKey: 'tprb-proj' });
+    return { workspaceId: fx.workspaceId, projectId: p.project.id, basis: 'activity_first', idempotencyKey: 'tprb-1' };
+  },
 
   rate_card_end: (fx) => {
     const card = fx.call('rate_card_upsert', { scope: 'default', rateMinor: 15000, validFrom: '2026-01-01', idempotencyKey: 'rce-seed' });
@@ -1447,6 +1894,47 @@ export const SCENARIOS = {
     return { workspaceId: fx.workspaceId, invoiceId: inv.invoiceId, idempotencyKey: 'brt-1' };
   },
 
+  // D239 (area 09): the credit-note give-back, the fixed fee and the milestone fee. Each seeds its own world; a
+  // replay of the same key returns the first result (one release, one fee draft).
+  billing_release_credited_time: (fx) => {
+    const c = fx.call('create_contact', { partyRole: 'customer', name: 'Gutschrift Zeit AG', idempotencyKey: 'brc-contact' });
+    const p = fx.call('project_create', { name: 'Gutgeschrieben', contactId: c.contact.id, idempotencyKey: 'brc-proj' });
+    fx.call('rate_card_upsert', { scope: 'default', rateMinor: 15000, validFrom: '2026-01-01', idempotencyKey: 'brc-rate' });
+    fx.call('time_log', { userId: 'user-f', projectId: p.project.id, startedAt: '2026-07-07T08:00:00.000Z', minutes: 60, idempotencyKey: 'brc-log' });
+    const s = fx.call('time_submit', { period: '2026-07', idempotencyKey: 'brc-submit' });
+    const a = fx.call('time_approve', { entryIds: s.entryIds, idempotencyKey: 'brc-approve' });
+    const inv = fx.call('billing_generate_invoice', { contactId: c.contact.id, timeEntryIds: a.approvedEntryIds, idempotencyKey: 'brc-gen' });
+    fx.call('issue_invoice', { invoiceId: inv.invoiceId, idempotencyKey: 'brc-issue' });
+    const cn = fx.call('create_credit_note', { fromInvoiceId: inv.invoiceId, idempotencyKey: 'brc-cn' });
+    const cnId = cn.creditNote?.id ?? cn.document?.id;
+    fx.call('issue_credit_note', { creditNoteId: cnId, idempotencyKey: 'brc-icn' });
+    return { workspaceId: fx.workspaceId, creditNoteId: cnId, idempotencyKey: 'brc-1' };
+  },
+
+  billing_generate_fixed_fee: (fx) => {
+    const c = fx.call('create_contact', { partyRole: 'customer', name: 'Pauschal Zeit AG', idempotencyKey: 'bff-contact' });
+    const p = fx.call('project_create', { name: 'Pauschalprojekt', contactId: c.contact.id, idempotencyKey: 'bff-proj' });
+    for (const ddl of ['ALTER TABLE project ADD COLUMN billing_method TEXT', 'ALTER TABLE project ADD COLUMN fixed_fee_minor INTEGER']) {
+      try { fx.deps.store.db.exec(ddl); } catch { /* B00 carries the column */ }
+    }
+    fx.deps.store.db.prepare("UPDATE project SET billing_method = 'fixed', fixed_fee_minor = 300000 WHERE id = ?").run(p.project.id);
+    return { workspaceId: fx.workspaceId, projectId: p.project.id, idempotencyKey: 'bff-1' };
+  },
+
+  billing_generate_milestone: (fx) => {
+    const c = fx.call('create_contact', { partyRole: 'customer', name: 'Meilenstein Zeit AG', idempotencyKey: 'bgm-contact' });
+    const p = fx.call('project_create', { name: 'Meilensteinprojekt', contactId: c.contact.id, idempotencyKey: 'bgm-proj' });
+    try { fx.deps.store.db.exec('ALTER TABLE project_phase ADD COLUMN fee_minor INTEGER'); } catch { /* B00 carries the column */ }
+    const ph = fx.call('project_phase_add', { projectId: p.project.id, name: 'Entwurf', milestoneOn: '2026-07-10', idempotencyKey: 'bgm-phase' });
+    const phaseId = ph.phase?.id ?? ph.phaseId;
+    fx.deps.store.db.prepare('UPDATE project_phase SET fee_minor = 90000 WHERE id = ?').run(phaseId);
+    fx.call('project_phase_done', { phaseId, idempotencyKey: 'bgm-done' });
+    fx.deps.store.db
+      .prepare("INSERT INTO workspace_setting (workspace_id, key, value_json, updated_at, updated_by) VALUES (?, 'billing.milestone_fees', '\"on\"', '2026-07-16T09:00:00.000Z', 'user_1')")
+      .run(fx.workspaceId);
+    return { workspaceId: fx.workspaceId, phaseId, idempotencyKey: 'bgm-1' };
+  },
+
   // --- B04, retainers & mandates ---------------------------------------------------------------
   // Each scenario seeds its own world through the real verbs (a C00 contact, a B00 project, a default
   // rate card, then June time logged/submitted/approved), because generation reads only ended-period
@@ -1464,6 +1952,17 @@ export const SCENARIOS = {
       capRappen: 400000,
       rollover: true,
       startsOn: '2026-01-01',
+      // D234 W0 (US-B04.6): the Mandat's own VAT code; `none` is the not-taxable choice.
+      taxCode: 'none',
+      // D234 W1: the record members W1 adds, at their default or a plain value.
+      feeTiming: 'arrears',
+      overuse: 'bill',
+      rolloverMaxMinutes: 120,
+      capMode: 'coverage',
+      noticeDays: 30,
+      name: 'Treuhandmandat Mandat AG',
+      feeText: 'Buchhaltung, {Periode}',
+      dueDays: 30,
       idempotencyKey: 'rc-1',
     };
   },
@@ -1479,7 +1978,16 @@ export const SCENARIOS = {
       startsOn: '2026-01-01',
       idempotencyKey: 'rmu-ret',
     });
-    return { workspaceId: fx.workspaceId, retainerId: r.retainer.id, patch: { feeRappen: 300000, rollover: true }, idempotencyKey: 'rmu-1' };
+    // D234 W0 (US-B04.11): January to June are closed and unbilled at the fixture clock, so a coverage
+    // change needs the audited override; the double-call replays it without a second audit row.
+    return {
+      workspaceId: fx.workspaceId,
+      retainerId: r.retainer.id,
+      patch: { feeRappen: 300000, rollover: true },
+      applyToPending: true,
+      reason: 'Neuer Vertrag ab Januar',
+      idempotencyKey: 'rmu-1',
+    };
   },
 
   retainer_close: (fx) => {
@@ -1495,7 +2003,8 @@ export const SCENARIOS = {
       startsOn: '2026-07-01',
       idempotencyKey: 'rcl-ret',
     });
-    return { workspaceId: fx.workspaceId, retainerId: r.retainer.id, idempotencyKey: 'rcl-1' };
+    // D234 W1 (US-B04.20): an agreed last day at the year end keeps it active until then.
+    return { workspaceId: fx.workspaceId, retainerId: r.retainer.id, endsOn: '2026-12-31', idempotencyKey: 'rcl-1' };
   },
 
   retainer_generate_invoice: (fx) => {
@@ -1665,6 +2174,19 @@ export const SCENARIOS = {
     return { workspaceId: fx.workspaceId, documentId: doc.document.id, toType: 'order', idempotencyKey: 'cd-1' };
   },
 
+  // A10 US-A10.18 (S5a): a duplicate is a new draft; the twice-called gate proves the replay under the
+  // same key returns the first duplicate and writes no second row.
+  duplicate_document: (fx) => {
+    const c = fx.call('create_contact', { partyRole: 'customer', name: 'Kopie AG', idempotencyKey: 'dd-contact' });
+    const doc = fx.call('create_document', {
+      type: 'invoice',
+      contactId: c.contact.id,
+      lines: [{ description: 'Wartung', unitPriceMinor: 15000 }],
+      idempotencyKey: 'dd-seed',
+    });
+    return { workspaceId: fx.workspaceId, documentId: doc.document.id, idempotencyKey: 'dd-1' };
+  },
+
   // A11: issue_invoice POSTS, so its scenario seeds a fully configured workspace (VAT + creditor) and a
   // customer + an invoice draft, then issues. The twice-called gate then proves the invoice entry is
   // posted exactly once (§H-IDEMPOTENT on ROWS): the replay returns the same number and touches nothing.
@@ -1822,6 +2344,16 @@ export const SCENARIOS = {
       interval: 'monthly',
       anchorDate: '2026-08-01',
       idempotencyKey: 'crs-1',
+      // D234 W2 (US-A12.7, US-A12.17): the timing, every N periods, the day in the month.
+      billingTiming: 'arrears',
+      intervalCount: 2,
+      monthlyRule: 'last_day',
+      // D234 W4 (US-A12.24): the contract terms, shown and reminded, never enforced.
+      noticeDays: 30,
+      minimumTermEnd: '2027-07-31',
+      renewalMonths: 12,
+      // D234 W5 (US-A12.38): periods one invoice bills ahead (used while recurring.prebill is on).
+      prebillPeriods: 2,
     };
   },
 
@@ -1837,7 +2369,7 @@ export const SCENARIOS = {
     return {
       workspaceId: fx.workspaceId,
       scheduleId: created.schedule.id,
-      patch: { name: 'Retainer, angepasst', notes: 'Zweite Fassung' },
+      patch: { name: 'Retainer, angepasst', notes: 'Zweite Fassung', noticeDays: 60, prebillPeriods: 3 },
     };
   },
 
@@ -1875,7 +2407,8 @@ export const SCENARIOS = {
       anchorDate: '2026-08-01',
       idempotencyKey: 'ers-seed',
     });
-    return { workspaceId: fx.workspaceId, scheduleId: created.schedule.id };
+    // D234 W4 (US-A12.24): the end reason, a seeded code.
+    return { workspaceId: fx.workspaceId, scheduleId: created.schedule.id, reason: 'not_needed' };
   },
 
   // A TICK WITH A REAL DUE SCHEDULE, the run_due_automations shape: the anchor sits on the fixture
@@ -1890,7 +2423,45 @@ export const SCENARIOS = {
       anchorDate: '2026-07-16',
       idempotencyKey: 'rdr-seed',
     });
-    return { workspaceId: fx.workspaceId, asOf: '2026-07-16T09:00:00.000Z' };
+    // D234 W2 (US-A12.20): until today, confirmed (one period, below the warning anyway).
+    return { workspaceId: fx.workspaceId, asOf: '2026-07-16T09:00:00.000Z', until: '2026-07-16', confirm: true };
+  },
+
+  // D234 W2 (US-A12.19): skip one future period with a reason; keyed, so the replay answers the same.
+  skip_recurring_period: (fx) => {
+    const c = fx.call('create_contact', { partyRole: 'customer', name: 'Skip Serie AG', idempotencyKey: 'srp-contact' });
+    const created = fx.call('create_recurring_schedule', {
+      contactId: c.contact.id,
+      lines: [{ description: 'Gartenpflege', unitPriceMinor: 42000 }],
+      interval: 'monthly',
+      anchorDate: '2026-08-01',
+      idempotencyKey: 'srp-seed',
+    });
+    return { workspaceId: fx.workspaceId, scheduleId: created.schedule.id, period: '2026-09-01', reason: 'Betriebsferien', idempotencyKey: 'srp-1' };
+  },
+
+  // D234 W3 (US-A12.16): copy a Serie for the same customer (keyed), and delete a Serie that never ran.
+  duplicate_recurring_schedule: (fx) => {
+    const c = fx.call('create_contact', { partyRole: 'customer', name: 'Kopie Serie AG', idempotencyKey: 'drs-contact' });
+    const created = fx.call('create_recurring_schedule', {
+      contactId: c.contact.id,
+      lines: [{ description: 'Gartenpflege', unitPriceMinor: 42000 }],
+      interval: 'monthly',
+      anchorDate: '2026-08-01',
+      idempotencyKey: 'drs-seed',
+    });
+    return { workspaceId: fx.workspaceId, scheduleId: created.schedule.id, anchorDate: '2026-09-01', idempotencyKey: 'drs-1' };
+  },
+  delete_recurring_schedule: (fx) => {
+    const c = fx.call('create_contact', { partyRole: 'customer', name: 'Probe Serie AG', idempotencyKey: 'dls-contact' });
+    const created = fx.call('create_recurring_schedule', {
+      contactId: c.contact.id,
+      lines: [{ description: 'Gartenpflege', unitPriceMinor: 42000 }],
+      interval: 'monthly',
+      anchorDate: '2026-08-01',
+      idempotencyKey: 'dls-seed',
+    });
+    return { workspaceId: fx.workspaceId, scheduleId: created.schedule.id, idempotencyKey: 'dls-1' };
   },
 
   // --- A13, credit notes -----------------------------------------------------------------------
@@ -2477,6 +3048,7 @@ export const SCENARIOS = {
     idempotencyKey: 'sstm-1',
   }),
   import_settlement: (fx) => {
+    pinImportBooks(fx, 'ist');
     fx.call('set_settlement_template', {
       system: 'Musterplattform',
       processor: 'Beispielzahl',
@@ -2499,9 +3071,10 @@ export const SCENARIOS = {
     };
   },
 
-  // D198, the settlement feed. The source is a PERSON's act (human-only), so it runs as the Studio seat; the
-  // token lands in the in-memory store the scenario wires, never in a row. The pull fetches an invented feed
-  // and books it through import_settlement: the double call proves a re-pull books nothing twice.
+  // D198, the settlement feed. The source is a PERSON's act (human-only), so it runs as the Studio seat (the
+  // owner). D213 R2: the token is named by REFERENCE (an invented 1Password path), never carried: the save keeps
+  // the reference and reads no vault, and the double call proves the replay writes nothing new. The pull
+  // scenario below still saves a literal token, the person's other path.
   set_settlement_source: (fx) => {
     fx.deps.actor = 'studio';
     fx.deps.settlementFeed = memorySettlementFeed(settlementFeedDoc());
@@ -2511,13 +3084,46 @@ export const SCENARIOS = {
       processor: 'Beispielzahl',
       baseUrl: 'https://plattform.example',
       fromDate: '2026-03-01',
-      feedToken: 'conformance_token_0123456789',
+      feedTokenRef: 'op://Beispieltresor/Musterplattform Feed/token',
       idempotencyKey: 'sss-1',
     };
   },
   pull_settlement: (fx) => {
+    pinImportBooks(fx, 'pls');
     seedSettlementFeed(fx, 'pls');
     return { workspaceId: fx.workspaceId, system: 'Musterplattform', processor: 'Beispielzahl', from: '2026-03-01', to: '2026-03-31', idempotencyKey: 'pls-1' };
+  },
+
+  // D216 W3: a payout of 0.00 booked with all its parts. The invented sale and fee are observed by an import that
+  // leaves them to their payout (the default breakdown), and the payout's plan is read for its digest. The double
+  // call proves the replay books nothing twice.
+  book_settlement_payout: (fx) => {
+    const clearing = settlementClearing(fx, 'bsp');
+    const kinds = (action) => ({ sale: action === 'book' ? { action, accountId: fx.accId('3400'), taxCode: null } : { action }, processing_fee: action === 'book' ? { action, accountId: fx.accId('6900'), taxCode: null } : { action } });
+    // Under the default (breakdown) the import observes the events and books none of them (with_payout).
+    fx.call('set_settlement_template', { system: 'Musterplattform', processor: 'Beispielzahl', clearingAccountId: clearing, kinds: kinds('book'), idempotencyKey: 'bsp-tpl-1' });
+    fx.call('import_settlement', {
+      settlement: {
+        schema: 'till-settlement/v1',
+        source: { system: 'Musterplattform', processor: 'Beispielzahl' },
+        events: [
+          { id: 'bsp-sale-1', kind: 'sale', day: '2026-03-02', currency: 'CHF', amount: '5.00', net: '5.00', vat: null, refs: { payoutId: 'bsp-po-1' } },
+          { id: 'bsp-fee-1', kind: 'processing_fee', day: '2026-03-02', currency: 'CHF', amount: '-5.00', net: '-5.00', vat: null, refs: { payoutId: 'bsp-po-1' } },
+          { id: 'bsp-payout-1', kind: 'bank_payout', day: '2026-03-03', currency: 'CHF', amount: '0.00', net: '0.00', vat: null, refs: { payoutId: 'bsp-po-1' } },
+        ],
+      },
+      idempotencyKey: 'bsp-imp',
+    });
+    const open = fx.call('settlement_open_payouts', {});
+    const plan = open.payouts?.find((p) => p.payoutEventId === 'bsp-payout-1')?.plan;
+    return {
+      workspaceId: fx.workspaceId,
+      system: 'Musterplattform',
+      processor: 'Beispielzahl',
+      payoutEventId: 'bsp-payout-1',
+      planSha256: plan?.planSha256 ?? '0'.repeat(64),
+      idempotencyKey: 'bsp-1',
+    };
   },
 
   // D198 re-cut R6: a PERSON's resolution of an observed event (human-only, so the Studio seat). The pull
@@ -3403,6 +4009,180 @@ export const SCENARIOS = {
     };
   },
 
+  // --- D237, area 07 Kreditoren und Zahlungen: the bill corrections ---------------------------------
+  // The draft edit, the reference and the hold change no ledger row; the double call proves one row
+  // stays one row. The migrated write-off, the reclass and the VAT correction each POST one entry, so a
+  // re-run instead of a replay would book it twice: 2000 (write-off) or the expense and 1170 (the two
+  // corrections) would move by double the amount.
+  update_vendor_bill_draft: (fx) => {
+    const draft = fx.call('create_vendor_bill', vendorBillInput(fx, 'uvbd'));
+    return { workspaceId: fx.workspaceId, vendorBillId: draft.vendorBillId, dueDate: '2026-04-15', idempotencyKey: 'uvbd-1' };
+  },
+
+  update_vendor_bill_reference: (fx) => {
+    const posted = fx.call('record_expense', vendorBillInput(fx, 'uvbr'));
+    return { workspaceId: fx.workspaceId, vendorBillId: posted.vendorBillId, vendorReference: 'LG-uvbr-0043', idempotencyKey: 'uvbr-1' };
+  },
+
+  set_vendor_bill_hold: (fx) => {
+    const posted = fx.call('record_expense', vendorBillInput(fx, 'svbh'));
+    return { workspaceId: fx.workspaceId, vendorBillId: posted.vendorBillId, hold: true, reason: 'Ware fehlt', idempotencyKey: 'svbh-1' };
+  },
+
+  write_off_migrated_vendor_bill: (fx) => {
+    fx.call('vat_seed_defaults', {});
+    fx.call('set_vat_method', { vatMethod: 'effektiv', vatAccounting: 'soll' });
+    const vendor = fx.call('create_contact', { partyRole: 'vendor', name: 'Altlieferant AG', idempotencyKey: 'womv-vendor' });
+    // A real minted id (the restore re-mints ids it recognises, so a hand-written one would stay behind).
+    const id = fx.deps.ids.next('vbill');
+    fx.deps.store.db
+      .prepare(
+        `INSERT INTO vendor_bill (id, workspace_id, contact_id, bill_date, due_date, currency, amount_is_gross, net_minor, tax_code,
+           tax_amount_minor, gross_minor, payable_minor, expense_account_id, status, base_net_minor, base_tax_minor, base_gross_minor,
+           base_payable_minor, created_at, posted_at, origin, vendor_reference)
+         VALUES (?, ?, ?, '2025-12-15', '2026-01-14', 'CHF', 1, 50000, 'none', 0, 50000, 50000, ?, 'posted', 50000, 0, 50000, 50000,
+           '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 'migrated', 'ALT-77')`,
+      )
+      .run(id, fx.workspaceId, vendor.contact.id, fx.accId('6500'));
+    return { workspaceId: fx.workspaceId, vendorBillId: id, offsetAccountId: fx.accId('2979'), reason: 'Irrtümlich übernommen', date: '2026-03-05', idempotencyKey: 'womv-1' };
+  },
+
+  // --- D237 (US-A17.20): the recurring supplier bill ---------------------------------------------------------
+  // A series of rent from January drafts its due months on the first run; a re-run instead of a replay would find
+  // each period already written (the UNIQUE period row), so it still writes nothing twice.
+  create_bill_series: (fx) => {
+    const vendor = billSeriesVendor(fx, 'cbs');
+    return { workspaceId: fx.workspaceId, vendorId: vendor, title: 'Miete Büro', amountMinor: 250000, taxCode: 'none', expenseAccountId: fx.accId('6000'), cadence: 'monthly', startDate: '2026-01-01', idempotencyKey: 'cbs-1' };
+  },
+
+  pause_bill_series: (fx) => {
+    const series = billSeriesReady(fx, 'pbs');
+    return { workspaceId: fx.workspaceId, billSeriesId: series, pause: true, idempotencyKey: 'pbs-1' };
+  },
+
+  run_due_bill_series: (fx) => {
+    billSeriesReady(fx, 'rdbs');
+    return { workspaceId: fx.workspaceId, idempotencyKey: 'rdbs-1' };
+  },
+
+  resolve_bill_series_missed: (fx) => {
+    const series = billSeriesReady(fx, 'rbsm');
+    fx.deps.store.db.prepare("UPDATE bill_series SET status = 'active', paused_from = '2026-02-01', resumed_on = '2026-05-01' WHERE id = ?").run(series);
+    return { workspaceId: fx.workspaceId, billSeriesId: series, decision: 'skip', idempotencyKey: 'rbsm-1' };
+  },
+
+  // A45: Einkauf's seam stores the order line a bill line belongs to; the double call leaves one link.
+  link_bill_line: (fx) => {
+    const s = purchasingSeed(fx, 'lbl');
+    const po = fx.call('po_upsert', { supplierContactId: s.vendorId, lines: [{ itemId: s.itemId, qty: 2, unitPriceRappen: 10000 }], idempotencyKey: 'lbl-po' });
+    const poLine = fx.call('po_get', { poId: po.poId }).lines[0].id;
+    fx.call('vat_seed_defaults', {});
+    const bill = fx.call('create_vendor_bill', { vendorId: s.vendorId, billDate: '2026-03-01', lines: [{ text: 'Ware', amountMinor: 21620, taxCode: 'none', accountId: fx.accId('4000') }], idempotencyKey: 'lbl-bill' });
+    const lineId = fx.call('get_vendor_bill', { vendorBillId: bill.vendorBillId }).lines[0].id;
+    return { workspaceId: fx.workspaceId, lineId, poLineId: poLine, idempotencyKey: 'lbl-1' };
+  },
+
+  // Two rows, two drafts; a re-run instead of a replay is still one set (the second run skips both by number).
+  import_vendor_bills: (fx) => {
+    fx.call('vat_seed_defaults', {});
+    fx.call('set_vat_method', { vatMethod: 'effektiv', vatAccounting: 'soll' });
+    fx.call('create_contact', { partyRole: 'vendor', name: 'Import Lieferant AG', idempotencyKey: 'ivb-vendor' });
+    const csv = 'supplier,invoice_number,bill_date,due_date,amount,tax_code,account\nImport Lieferant AG,IM-1,2026-03-01,2026-03-31,1081.00,VST-M,6500\nImport Lieferant AG,IM-2,2026-03-02,,540.50,VST-M,6500\n';
+    return { workspaceId: fx.workspaceId, csv, idempotencyKey: 'ivb-1' };
+  },
+
+  // A second person approves (the Studio seat, the person-only precedent): one posting, the replay none.
+  approve_vendor_bill: (fx) => {
+    const draft = fx.call('create_vendor_bill', vendorBillInput(fx, 'apvb'));
+    fx.deps.actor = 'studio';
+    return { workspaceId: fx.workspaceId, vendorBillId: draft.vendorBillId, idempotencyKey: 'apvb-1' };
+  },
+
+  // D237 (kr-line-retention): a posted bill withholding 50.00 on 2980; the release is one entry and one new bill, and a
+  // re-run instead of a replay is already_released.
+  release_bill_retention: (fx) => {
+    fx.call('create_account', { number: '2980', name: 'Garantierückbehalte Kreditoren', type: 'liability', idempotencyKey: 'acc-2980' });
+    personCall(fx, 'settings_set', { key: 'bills.retention_account', value: '2980', idempotencyKey: 'rbr-set' });
+    const posted = fx.call('record_expense', { ...vendorBillInput(fx, 'rbr'), retentionMinor: 5000 });
+    return { workspaceId: fx.workspaceId, vendorBillId: posted.vendorBillId, date: '2026-03-10', dueDate: '2027-03-31', idempotencyKey: 'rbr-1' };
+  },
+
+  reject_vendor_bill: (fx) => {
+    const draft = fx.call('create_vendor_bill', vendorBillInput(fx, 'rjvb'));
+    return { workspaceId: fx.workspaceId, vendorBillId: draft.vendorBillId, reason: 'Betrag stimmt nicht mit der Bestellung', idempotencyKey: 'rjvb-1' };
+  },
+
+  reclassify_vendor_bill: (fx) => {
+    const posted = fx.call('record_expense', vendorBillInput(fx, 'rcvb'));
+    return { workspaceId: fx.workspaceId, vendorBillId: posted.vendorBillId, expenseAccountId: fx.accId('6570'), date: '2026-03-10', idempotencyKey: 'rcvb-1' };
+  },
+
+  correct_vendor_bill_vat: (fx) => {
+    const posted = fx.call('record_expense', vendorBillInput(fx, 'cvbv'));
+    return { workspaceId: fx.workspaceId, vendorBillId: posted.vendorBillId, taxCode: 'VST-M26', date: '2026-03-10', reason: 'Reduzierter Satz', idempotencyKey: 'cvbv-1' };
+  },
+
+  // --- A47 (D237), the Anzahlung to a supplier ---------------------------------------------------------
+  // Each write posts ONE entry, so a re-run instead of a replay would move 1190 twice. The shipped chart has no
+  // 1190 (A39 D178 point 1), so each world adds it the way a book does.
+  create_supplier_prepayment: (fx) => {
+    prepaymentAccount(fx);
+    const vendor = fx.call('create_contact', { partyRole: 'vendor', name: 'Anzahlung Lieferant AG', idempotencyKey: 'csp-vendor' });
+    return { workspaceId: fx.workspaceId, vendorId: vendor.contact.id, amountMinor: 50000, date: '2026-03-02', bankAccountId: fx.accId('1020'), idempotencyKey: 'csp-1' };
+  },
+
+  apply_supplier_prepayment: (fx) => {
+    prepaymentAccount(fx);
+    const { billId, vendorId } = payableBillReady(fx, 'asp');
+    const pre = fx.call('create_supplier_prepayment', { vendorId, amountMinor: 50000, date: '2026-03-02', bankAccountId: fx.accId('1020'), idempotencyKey: 'asp-pre' });
+    return { workspaceId: fx.workspaceId, supplierPrepaymentId: pre.supplierPrepaymentId, vendorBillId: billId, amountMinor: 50000, date: '2026-03-03', idempotencyKey: 'asp-1' };
+  },
+
+  refund_supplier_prepayment: (fx) => {
+    prepaymentAccount(fx);
+    const vendor = fx.call('create_contact', { partyRole: 'vendor', name: 'Rückzahlung Lieferant AG', idempotencyKey: 'rsp-vendor' });
+    const pre = fx.call('create_supplier_prepayment', { vendorId: vendor.contact.id, amountMinor: 50000, date: '2026-03-02', bankAccountId: fx.accId('1020'), idempotencyKey: 'rsp-pre' });
+    return { workspaceId: fx.workspaceId, supplierPrepaymentId: pre.supplierPrepaymentId, amountMinor: 20000, bankAccountId: fx.accId('1020'), date: '2026-03-04', idempotencyKey: 'rsp-1' };
+  },
+
+  void_supplier_prepayment: (fx) => {
+    prepaymentAccount(fx);
+    const vendor = fx.call('create_contact', { partyRole: 'vendor', name: 'Storno Lieferant AG', idempotencyKey: 'vsp-vendor' });
+    const pre = fx.call('create_supplier_prepayment', { vendorId: vendor.contact.id, amountMinor: 50000, date: '2026-03-02', bankAccountId: fx.accId('1020'), idempotencyKey: 'vsp-pre' });
+    return { workspaceId: fx.workspaceId, supplierPrepaymentId: pre.supplierPrepaymentId, date: '2026-03-05', idempotencyKey: 'vsp-1' };
+  },
+
+  // --- A49 (D237), the supplier credit note ----------------------------------------------------------
+  // The draft writes one row; post, refund and void each post ONE entry, so a re-run instead of a replay
+  // would move 2000 twice; the set-off writes one application row per bill and no entry.
+  create_vendor_credit: (fx) => {
+    const posted = fx.call('record_expense', vendorBillInput(fx, 'cvc'));
+    return { workspaceId: fx.workspaceId, correctsBillId: posted.vendorBillId, creditDate: '2026-03-05', amountMinor: 10810, vendorReference: 'GS-cvc-1', idempotencyKey: 'cvc-1' };
+  },
+
+  post_vendor_credit: (fx) => {
+    const credit = creditDraft(fx, 'pvc');
+    return { workspaceId: fx.workspaceId, vendorCreditId: credit.vendorCreditId, idempotencyKey: 'pvc-1' };
+  },
+
+  apply_vendor_credit: (fx) => {
+    const credit = creditDraft(fx, 'avc');
+    fx.call('post_vendor_credit', { vendorCreditId: credit.vendorCreditId, idempotencyKey: 'avc-post' });
+    return { workspaceId: fx.workspaceId, vendorCreditId: credit.vendorCreditId, applications: [{ vendorBillId: credit.billId, amountMinor: 10810 }], date: '2026-03-06', idempotencyKey: 'avc-1' };
+  },
+
+  refund_vendor_credit: (fx) => {
+    const credit = creditDraft(fx, 'rvc');
+    fx.call('post_vendor_credit', { vendorCreditId: credit.vendorCreditId, idempotencyKey: 'rvc-post' });
+    return { workspaceId: fx.workspaceId, vendorCreditId: credit.vendorCreditId, amountMinor: 10810, bankAccountId: fx.accId('1020'), date: '2026-03-07', idempotencyKey: 'rvc-1' };
+  },
+
+  void_vendor_credit: (fx) => {
+    const credit = creditDraft(fx, 'vvc');
+    fx.call('post_vendor_credit', { vendorCreditId: credit.vendorCreditId, idempotencyKey: 'vvc-post' });
+    return { workspaceId: fx.workspaceId, vendorCreditId: credit.vendorCreditId, date: '2026-03-08', reason: 'Doppelt erfasst', idempotencyKey: 'vvc-1' };
+  },
+
   // --- A31, document capture ---------------------------------------------------------------------
   // The queue that feeds A17/E02 drafts. The gate's double call proves each write is idempotent on
   // ROWS: intake dedupes on content hash and replays its key (one capture, one file, one field set);
@@ -3439,7 +4219,7 @@ export const SCENARIOS = {
     return {
       workspaceId: fx.workspaceId,
       captureId,
-      target: { kind: 'vendor_bill', vendorId: vendor.contact.id, billDate: '2026-03-01', expenseAccountId: fx.accId('6500') },
+      target: { taxCode: 'none', kind: 'vendor_bill', vendorId: vendor.contact.id, billDate: '2026-03-01', expenseAccountId: fx.accId('6500') },
       idempotencyKey: 'cap-cmt-1',
     };
   },
@@ -3473,6 +4253,22 @@ export const SCENARIOS = {
     idempotencyKey: 'wjp-conf-1',
   }),
 
+  // --- Q04, Lohnstammdaten (D242) ------------------------------------------------------------------
+  // Two writes, neither posts. The profile write appends ONE payroll_profile version and the double call
+  // replays its memo (one row). The absence detail needs payroll.absence_pay=on, set first, then ONE row.
+  payroll_profile_set: (fx) => ({
+    workspaceId: fx.workspaceId,
+    employeeId: seedEmployee(fx, 'pps', false),
+    profile: { residenceCanton: 'ZH', workCanton: 'ZH', workplace: 'Atelier' },
+    idempotencyKey: 'pps-1',
+  }),
+  payroll_absence_detail_set: (fx) => {
+    const employeeId = seedEmployee(fx, 'pad', false);
+    const absenceId = fx.call('hr_absence_record', { employeeId, kind: 'accident', fromDate: '2026-07-01', toDate: '2026-07-03', idempotencyKey: 'pad-ab' }).absenceId;
+    fx.call('settings_set', { key: 'payroll.absence_pay', value: 'on', idempotencyKey: 'pad-set' });
+    return { workspaceId: fx.workspaceId, absenceId, continuedPayPct: 80, incapacityPct: 100, idempotencyKey: 'pad-1' };
+  },
+
   // D171 (MONEY PATH: the owned A02 mirror): a synthetic wage journal is posted, and the double call
   // proves the reverse on ROWS: one mirror, the memo replayed, nothing written twice.
   wage_journal_reverse: (fx) => {
@@ -3487,6 +4283,140 @@ export const SCENARIOS = {
       idempotencyKey: 'wjr-post',
     });
     return { workspaceId: fx.workspaceId, wageJournalPostId: posted.wageJournalPostId, reason: 'Falsche Lohnperiode', idempotencyKey: 'wjr-1' };
+  },
+
+  // Q01 (D242): the provider wage file, stored and linked to its gated record; the double call proves one
+  // stored file and one record on ROWS.
+  wage_file_upload: (fx) => ({
+    workspaceId: fx.workspaceId,
+    contentBase64: Buffer.from('account_number,debit_rappen,credit_rappen\n5000,100,0\n2260,0,100\n', 'utf8').toString('base64'),
+    filename: 'lohn.csv',
+    idempotencyKey: 'wfu-1',
+  }),
+
+  // Q01 (D242, MONEY PATH): an Ausgleichskasse bill against 2270 (seeded in a new book), confirmed; the double
+  // call proves one entry and one payroll_settlements row.
+  payroll_settlement_post: (fx) => ({
+    workspaceId: fx.workspaceId,
+    kind: 'insurer_bill',
+    insurer: 'ak',
+    entryDate: '2026-07-05',
+    contributionsMinor: 120000,
+    allowancesMinor: 43000,
+    adminCostMinor: 2500,
+    payableMinor: 79500,
+    confirm: true,
+    idempotencyKey: 'pst-conf-1',
+  }),
+
+  // Q03 (D242, MONEY PATH): a 13th-salary accrual, the setting turned on first; the double call proves one A38
+  // pair and one payroll_accruals row.
+  payroll_accrual_post: (fx) => {
+    fx.call('settings_set', { key: 'payroll.accrue_13th', value: 'on', idempotencyKey: 'pac-set' });
+    return { workspaceId: fx.workspaceId, kind: 'thirteenth', month: '2026-07', basisMinor: 600000, confirm: true, idempotencyKey: 'pac-conf-1' };
+  },
+
+  // --- Q05, payroll reports and import (D242) ----------------------------------------------------------
+  // Four writes, none posts. A saved mapping is one row (the double call replays it); its archive moves one
+  // flag once; a declared AHV wage is ONE append-only row per call (a replay must not add a second); the
+  // bexio import creates the file's synthetic people once through E02's upsert (a replay creates nobody).
+  payroll_mapping_save: (fx) => ({
+    workspaceId: fx.workspaceId,
+    name: 'Lohnprogramm Beispiel',
+    provider: 'Beispiel Lohn',
+    columnMap: { account_number: 'Konto', debit_rappen: 'Soll', credit_rappen: 'Haben', description: 'Text' },
+    idempotencyKey: 'pms-1',
+  }),
+
+  payroll_mapping_archive: (fx) => {
+    const saved = fx.call('payroll_mapping_save', {
+      name: 'Lohnprogramm Alt',
+      columnMap: { account_number: 'Kto', debit_rappen: 'S', credit_rappen: 'H' },
+      idempotencyKey: 'pma-save',
+    });
+    return { workspaceId: fx.workspaceId, mappingId: saved.mappingId, idempotencyKey: 'pma-1' };
+  },
+
+  payroll_ahv_declared_set: (fx) => ({
+    workspaceId: fx.workspaceId,
+    year: 2026,
+    amountRappen: 6000000,
+    note: 'Lohnbescheinigung Ausgleichskasse',
+    idempotencyKey: 'pads-1',
+  }),
+
+  payroll_bexio_employees_import: (fx) => {
+    fx.call('settings_set', { key: 'migration.bexio_payroll', value: 'on', idempotencyKey: 'pbx-on' });
+    const csv = 'first_name;last_name;personal_number;email\nLena;Beispiel;17;lena@example.ch\nJon;Muster;18;jon@example.ch\n';
+    const up = fx.call('files_upload', {
+      contentBase64: Buffer.from(csv, 'utf8').toString('base64'),
+      mime: 'text/csv',
+      filename: 'bexio-mitarbeitende.csv',
+      title: 'bexio Mitarbeitende',
+      idempotencyKey: 'pbx-up',
+    });
+    return { workspaceId: fx.workspaceId, fileRef: up.file.id, startsOn: '2026-01-01', employmentPct: 80, confirm: true, idempotencyKey: 'pbx-1' };
+  },
+
+  // --- Q02, Nettolöhne auszahlen (D242, MONEY PATH) ---------------------------------------------
+  // Four writes. The payout profile is a versioned row (the double call replays: one version). The
+  // net-pay run is the money assertion: confirm:true writes ONE run, its items, ONE pain.001 file and
+  // ONE A02 entry (Debit 2260 / Credit 1020), and the double call replays the memo and writes nothing
+  // twice. The advance posts Debit 1140 / Credit 1020 once. The slip store files one E00 file once.
+  // SYNTHETIC: invented people and mod-97 IBANs on the published clearing number 00762.
+  payroll_payout_profile_set: (fx) => ({
+    workspaceId: fx.workspaceId,
+    employeeId: seedEmployee(fx, 'ppps', false),
+    iban: 'CH8600762000000100001',
+    personnelRef: 'P-0001',
+    garnishment: { payeeName: 'Betreibungsamt Musterstadt', iban: 'CH2400762000000900009', amountMinor: 50000, reference: 'Betreibung 26-1' },
+    idempotencyKey: 'ppps-1',
+  }),
+
+  payroll_net_pay: (fx) => {
+    const employeeId = seedEmployee(fx, 'pnp', false);
+    fx.call('payroll_payout_profile_set', { employeeId, iban: 'CH8600762000000100001', idempotencyKey: 'pnp-prof' });
+    // A money setting is human-only (the agent proposes it), so the fixture sets it as a person.
+    getAction('settings_set').run({ ...fx.deps, actor: 'user_conformance' }, { workspaceId: fx.workspaceId, key: 'payroll.pay_net', value: 'on', idempotencyKey: 'pnp-on' });
+    return {
+      workspaceId: fx.workspaceId,
+      runMonth: '2026-06',
+      bankAccountId: bankAccount(fx, 'pnp'),
+      lines: [{ employeeId, netMinor: 512345, iban: 'CH8600762000000100001' }],
+      controlTotalMinor: 512345,
+      confirm: true,
+      idempotencyKey: 'pnp-1',
+    };
+  },
+
+  payroll_advance_post: (fx) => {
+    const employeeId = seedEmployee(fx, 'pap', false);
+    fx.call('payroll_payout_profile_set', { employeeId, iban: 'CH8600762000000100001', idempotencyKey: 'pap-prof' });
+    fx.call('create_account', { number: '1140', name: 'Vorschüsse und Darlehen', type: 'asset', idempotencyKey: 'pap-1140' });
+    // A money setting is human-only (the agent proposes it), so the fixture sets it as a person.
+    getAction('settings_set').run({ ...fx.deps, actor: 'user_conformance' }, { workspaceId: fx.workspaceId, key: 'payroll.advances', value: 'on', idempotencyKey: 'pap-on' });
+    return {
+      workspaceId: fx.workspaceId,
+      employeeId,
+      amountMinor: 100000,
+      date: '2026-06-10',
+      bankAccountId: bankAccount(fx, 'pap'),
+      confirm: true,
+      idempotencyKey: 'pap-1',
+    };
+  },
+
+  payroll_slip_file: (fx) => {
+    const employeeId = seedEmployee(fx, 'psf', false);
+    fx.call('settings_set', { key: 'payroll.store_slips', value: 'on', idempotencyKey: 'psf-on' });
+    return {
+      workspaceId: fx.workspaceId,
+      employeeId,
+      kind: 'lohnausweis',
+      period: '2025',
+      contentBase64: Buffer.from('%PDF-1.4 synthetic Lohnausweis').toString('base64'),
+      idempotencyKey: 'psf-1',
+    };
   },
 
   // --- A18, creditor payments (pain.001) ---------------------------------------------------------
@@ -3512,7 +4442,7 @@ export const SCENARIOS = {
   create_payment_batch: (fx) => {
     const { billId, vendorId } = payableBillReady(fx, 'cpb');
     const bankAccountId = bankAccount(fx, 'cpb');
-    fx.call('set_creditor_bank_profile', {
+    personCall(fx, 'set_creditor_bank_profile', {
       workspaceId: fx.workspaceId,
       vendorId,
       iban: 'CH93 0076 2011 6238 5295 7',
@@ -3522,7 +4452,7 @@ export const SCENARIOS = {
       workspaceId: fx.workspaceId,
       bankAccountId,
       itemIds: [billId],
-      executionDate: '2026-03-20',
+      executionDate: '2027-01-11',
       idempotencyKey: 'cpb-1',
     };
   },
@@ -3551,6 +4481,49 @@ export const SCENARIOS = {
   discard_payment_batch: (fx) => {
     const { batchId } = batchReady(fx, 'dpb');
     return { workspaceId: fx.workspaceId, batchId, idempotencyKey: 'dpb-1' };
+  },
+
+  // --- D237: the supplier's IBAN, its payment options, and taking a bill out of a run -----------------
+  // A person confirms a waiting IBAN (a governed seat is refused person_only, which the gate's own seat
+  // is not); the double call leaves one history row. Removing an item discards the run and writes the
+  // rest into a new one: a re-run instead of a replay would write a third run.
+  confirm_creditor_iban: (fx) => {
+    // A person-only verb: the scenario runs it as the Studio seat (the precedent of the other person verbs).
+    fx.deps.actor = 'studio';
+    fx.call('settings_set', { key: 'vendors.iban_change_confirm', value: 'confirm', idempotencyKey: 'cci-set' });
+    const vendor = fx.call('create_contact', { partyRole: 'vendor', name: 'Wechsel Lieferant AG', idempotencyKey: 'cci-vendor' });
+    personCall(fx, 'set_creditor_bank_profile', { vendorId: vendor.contact.id, iban: 'CH93 0076 2011 6238 5295 7', idempotencyKey: 'cci-cbp1' });
+    personCall(fx, 'set_creditor_bank_profile', { vendorId: vendor.contact.id, iban: 'CH56 0483 5012 3456 7800 9', idempotencyKey: 'cci-cbp2' });
+    return { workspaceId: fx.workspaceId, vendorId: vendor.contact.id, confirm: true, iban: 'CH56 0483 5012 3456 7800 9', idempotencyKey: 'cci-1' };
+  },
+
+  set_creditor_payment_options: (fx) => {
+    const vendor = fx.call('create_contact', { partyRole: 'vendor', name: 'Lastschrift Lieferant AG', idempotencyKey: 'scpo-vendor' });
+    personCall(fx, 'set_creditor_bank_profile', { vendorId: vendor.contact.id, iban: 'CH93 0076 2011 6238 5295 7', idempotencyKey: 'scpo-cbp' });
+    return { workspaceId: fx.workspaceId, vendorId: vendor.contact.id, directDebit: true, idempotencyKey: 'scpo-1' };
+  },
+
+  // A rejected transfer of a generated run: the run is rewritten without it; a re-run instead of a replay would
+  // rewrite it twice (and the second import is refused already_imported by the report's own MsgId).
+  import_pain002: (fx) => {
+    const { batchId } = batchReady(fx, 'ip2');
+    fx.call('generate_pain001', { batchId, idempotencyKey: 'ip2-gen' });
+    const row = fx.deps.store.db.prepare('SELECT msg_id FROM payment_batch WHERE id = ?').get(batchId);
+    const item = fx.deps.store.db.prepare('SELECT end_to_end_id FROM payment_batch_item WHERE batch_id = ?').get(batchId);
+    const xml = pain002Xml(row.msg_id, [[item.end_to_end_id, 'RJCT', 'AC04']]);
+    return { workspaceId: fx.workspaceId, xml, idempotencyKey: 'ip2-1' };
+  },
+
+  // A person releases (the Studio seat, the person-only precedent); the double call leaves one release.
+  release_payment_batch: (fx) => {
+    const { batchId } = batchReady(fx, 'rlpb');
+    fx.deps.actor = 'studio';
+    return { workspaceId: fx.workspaceId, batchId, idempotencyKey: 'rlpb-1' };
+  },
+
+  remove_payment_batch_item: (fx) => {
+    const { batchId, billId } = batchReady(fx, 'rpbi');
+    return { workspaceId: fx.workspaceId, batchId, vendorBillId: billId, idempotencyKey: 'rpbi-1' };
   },
 
   // --- A40, payment timing ---------------------------------------------------------------------
@@ -3599,18 +4572,81 @@ export const SCENARIOS = {
     return { workspaceId: fx.workspaceId, key: 'checklists.attention_window_days', reason: 'zurück zum Standard', idempotencyKey: 'sres-1' };
   },
 
+  // --- G23, form layouts and the configuration package (D230) --------------------------------------
+  // The item form: the set CHANGES a layout the setup really stored first (stock hidden), so its double call
+  // proves a replay writes no second history row; the reset removes a really-stored layout. The apply carries a
+  // setting and a form layout, previewed first (its digest is the preview's), so its double call proves the
+  // replay writes no second apply-log row and no second history row.
+  forms_set: (fx) => {
+    fx.call('forms_set', { entityKind: 'item', layout: { hidden: ['stock'] }, idempotencyKey: 'fms-seed' });
+    return { workspaceId: fx.workspaceId, entityKind: 'item', layout: { hidden: ['category', 'stock'], required: ['sku'], prefill: { unit: 'hour' } }, idempotencyKey: 'fms-1' };
+  },
+  forms_reset: (fx) => {
+    fx.call('forms_set', { entityKind: 'item', layout: { required: ['unit'] }, idempotencyKey: 'fmr-seed' });
+    return { workspaceId: fx.workspaceId, entityKind: 'item', idempotencyKey: 'fmr-1' };
+  },
+  config_apply: (fx) => {
+    // Person only (D230 principle 1): the fixture's agent seat is refused, so the scenario runs as the Studio seat.
+    fx.deps.actor = 'studio';
+    const pkg = {
+      format: 'till.config',
+      formatVersion: 1,
+      layers: { settings: { 'checklists.attention_window_days': 21 }, forms: { item: { order: [], hidden: ['stock'], required: [], prefill: { kind: 'service' } } }, fields: {}, plugins: [] },
+    };
+    const preview = fx.call('config_diff', { package: pkg });
+    return { workspaceId: fx.workspaceId, package: pkg, expectPreviewSha256: preview.previewSha256, idempotencyKey: 'cfa-1' };
+  },
+
+  // --- P00, the shop module (D229) ---------------------------------------------------------------
+  // The module is on and a person's seat calls (connect and push are human-only); the synthetic Shopify double
+  // stands behind the real host port. Connect without a token mints the one-time paste link; disconnect, the
+  // item data, the collections and a real push run against a connected store, so each double call proves the
+  // replay writes no second row and sends nothing twice.
+  shop_connect_shopify: (fx) => {
+    shopWorld(fx, 'shc');
+    return { workspaceId: fx.workspaceId, storeDomain: SHOP_STORE, idempotencyKey: 'shc-1' };
+  },
+  shop_disconnect: (fx) => {
+    const { channelId } = shopWorld(fx, 'shd', { connected: true });
+    return { workspaceId: fx.workspaceId, channelId, idempotencyKey: 'shd-1' };
+  },
+  shop_item_set: (fx) => {
+    const { itemId } = shopWorld(fx, 'shi');
+    return { workspaceId: fx.workspaceId, itemId, patch: { handle: 'tasse', texts: { de: { seoTitle: 'Tasse', body: '<p>Steingut</p>' } } }, idempotencyKey: 'shi-1' };
+  },
+  shop_collection_upsert: (fx) => {
+    shopWorld(fx, 'shu');
+    const view = fx.call('create_saved_view', { entityKind: 'item', name: 'Tassen', filters: { query: 'Tasse' }, idempotencyKey: 'shu-v' });
+    const savedViewId = view.savedView.viewId;
+    return { workspaceId: fx.workspaceId, collection: { title: { de: 'Tassen' }, handle: 'tassen', savedViewId }, idempotencyKey: 'shu-1' };
+  },
+  shop_collection_delete: (fx) => {
+    shopWorld(fx, 'shx');
+    const view = fx.call('create_saved_view', { entityKind: 'item', name: 'Tassen', filters: { query: 'Tasse' }, idempotencyKey: 'shx-v' });
+    const savedViewId = view.savedView.viewId;
+    const c = fx.call('shop_collection_upsert', { collection: { title: { de: 'Tassen' }, handle: 'tassen', savedViewId }, idempotencyKey: 'shx-c' });
+    return { workspaceId: fx.workspaceId, collectionId: c.collection.id, idempotencyKey: 'shx-1' };
+  },
+  shop_push: (fx) => {
+    const { itemId, channelId } = shopWorld(fx, 'shp', { connected: true });
+    fx.call('shop_item_set', { itemId, patch: { listedOn: ['gid://shopify/Publication/1'] }, idempotencyKey: 'shp-s' });
+    const preview = fx.call('shop_push_preview', { channelId });
+    return { workspaceId: fx.workspaceId, channelId, expectPreviewSha256: preview.previewSha256, reason: 'Erster Katalog', idempotencyKey: 'shp-1' };
+  },
+
   // --- G00, per-person preferences (D178 point 7) ----------------------------------------------
   // The appearance area, person scope, keyed by the calling seat. The set changes a value the setup
   // really stored first, so its double call proves a second identical set writes nothing (both writes
   // are key-exempt absolute setters); the reset clears a whole area holding a stored value, so its
   // double call proves a replay removes nothing twice.
   prefs_set: (fx) => {
-    fx.call('prefs_set', { key: 'appearance.theme', value: 'light' });
-    return { workspaceId: fx.workspaceId, key: 'appearance.theme', value: 'dark' };
+    fx.call('prefs_set', { key: 'appearance.theme', value: 'light', forPerson: 'studio' });
+    // D213 (R5): the agent seat arranges the person it names, never a row of its own.
+    return { workspaceId: fx.workspaceId, key: 'appearance.theme', value: 'dark', forPerson: 'studio' };
   },
   prefs_reset: (fx) => {
-    fx.call('prefs_set', { key: 'appearance.density', value: 'kompakt' });
-    return { workspaceId: fx.workspaceId, area: 'appearance' };
+    fx.call('prefs_set', { key: 'appearance.density', value: 'kompakt', forPerson: 'studio' });
+    return { workspaceId: fx.workspaceId, area: 'appearance', forPerson: 'studio' };
   },
 
   // --- N00, the Hausbuch (D183) -------------------------------------------------------------------
@@ -3626,6 +4662,201 @@ export const SCENARIOS = {
     const seeded = fx.call('hausbuch_note_set', { text: 'Bezugsteuer wird nicht deklariert.', scope: { kind: 'topic', ref: 'MWST' }, idempotencyKey: 'hba-seed' });
     return { workspaceId: fx.workspaceId, id: seeded.note.id, idempotencyKey: 'hba-1' };
   },
+
+  // --- R01, the Kassenbuch (D243). Write scenarios between this banner and its end marker. -------------------------------------------------
+  // A cash Einnahme on the implicit Kasse (stored by this first write) against 3200, without VAT, with its party:
+  // the double call proves a replay books no second entry and no second sidecar row.
+  book_cash_entry: (fx) => ({
+    workspaceId: fx.workspaceId,
+    direction: 'in',
+    amountMinor: 4500,
+    date: '2026-03-02',
+    counterAccountId: fx.accId('3200'),
+    party: 'Laufkundschaft',
+    text: 'Barverkauf Postkarten',
+    idempotencyKey: 'cbe-1',
+  }),
+  // A seeded Grund changed in place (a stored reason after the first write), and one archived.
+  set_cash_reason: (fx) => ({ workspaceId: fx.workspaceId, code: 'porto', name: 'Porto und Versand', direction: 'out', counterAccountNumber: '6500', idempotencyKey: 'csr-1' }),
+  archive_cash_reason: (fx) => ({ workspaceId: fx.workspaceId, code: 'porto', idempotencyKey: 'car-1' }),
+  // A one-row CSV cash book (a cash withdrawal from the bank, Grund by name): each row one entry under its own key.
+  import_cash_book: (fx) => ({ workspaceId: fx.workspaceId, content: 'RGF0dW07VGV4dDtFaW5uYWhtZTtBdXNnYWJlO0dydW5kO1BhcnRlaQowMi4wMy4yMDI2O0JhcmdlbGQgYWIgQmFuazsyMDAuMDA7O0JhcmdlbGRiZXp1ZyBCYW5rO0JlaXNwaWVsYmFuayBBRwo=', filename: 'kassenbuch.csv', idempotencyKey: 'icb-1' }),
+  // (R01 end)
+
+  // --- R02, Kassensturz und Tagesabschluss (D243). Write scenarios between this banner and its end marker. -------------------------------------------------
+  // A person's acts (cash.agent_counts = human_only), so the Studio seat. The Kasse is funded with an invented
+  // 500.00 and counted 7.50 short, so the count posts its difference entry: the double call proves a replay
+  // writes no second count and no second entry. The close takes its count inline and posts a 2.00 shortfall; the
+  // reopen undoes a really closed day; the confirmation comes from a second person.
+  record_cash_count: (fx) => {
+    fx.deps.actor = 'studio';
+    fx.call('post_entry', { date: '2026-07-15', source: 'manual', lines: [{ account: fx.accId('1000'), debit: 50_000 }, { account: fx.accId('1020'), credit: 50_000 }], idempotencyKey: 'rcc-fund' });
+    return { workspaceId: fx.workspaceId, day: '2026-07-15', denominations: { 20000: 2, 5000: 1, 2000: 2, 50: 5 }, idempotencyKey: 'rcc-1' };
+  },
+  confirm_cash_count: (fx) => {
+    fx.deps.actor = 'studio';
+    const c = fx.call('record_cash_count', { day: '2026-07-15', countedMinor: 0, idempotencyKey: 'ccc-count' });
+    fx.deps.actor = 'owner';
+    return { workspaceId: fx.workspaceId, countId: c.count.id, idempotencyKey: 'ccc-1' };
+  },
+  reverse_cash_count: (fx) => {
+    fx.deps.actor = 'studio';
+    fx.call('post_entry', { date: '2026-07-15', source: 'manual', lines: [{ account: fx.accId('1000'), debit: 10_000 }, { account: fx.accId('1020'), credit: 10_000 }], idempotencyKey: 'rvc-fund' });
+    const c = fx.call('record_cash_count', { day: '2026-07-15', countedMinor: 9_500, idempotencyKey: 'rvc-count' });
+    return { workspaceId: fx.workspaceId, countId: c.count.id, reason: 'Falsch gezählt (erfunden)', idempotencyKey: 'rvc-1' };
+  },
+  close_cash_day: (fx) => {
+    fx.deps.actor = 'studio';
+    fx.call('post_entry', { date: '2026-07-15', source: 'manual', lines: [{ account: fx.accId('1000'), debit: 10_000 }, { account: fx.accId('1020'), credit: 10_000 }], idempotencyKey: 'ccd-fund' });
+    return { workspaceId: fx.workspaceId, day: '2026-07-15', countedMinor: 9_800, idempotencyKey: 'ccd-1' };
+  },
+  reopen_cash_day: (fx) => {
+    fx.deps.actor = 'studio';
+    fx.call('close_cash_day', { day: '2026-07-15', countedMinor: 0, idempotencyKey: 'rcd-close' });
+    return { workspaceId: fx.workspaceId, day: '2026-07-15', reason: 'Ein Beleg fehlte (erfunden)', idempotencyKey: 'rcd-1' };
+  },
+  // (R02 end)
+
+  // --- R03, the Tagesumsatz (D243). Write scenarios between this banner and its end marker. -------------------------------------------------
+  // One day of an invented bakery: 8.1 % and 2.6 % gross, paid in cash, by card and by TWINT. The double call proves
+  // the memo replays the one entry and writes no second takings row; the reversal rule reverses its entry.
+  post_cash_takings: (fx) => ({
+    workspaceId: fx.workspaceId,
+    day: '2026-03-02',
+    lines: [
+      { rate: 8.1, grossMinor: 10810 },
+      { rate: 2.6, grossMinor: 5130 },
+    ],
+    tenders: [
+      { tender: 'cash', amountMinor: 8940 },
+      { tender: 'card', amountMinor: 5000 },
+      { tender: 'twint', amountMinor: 2000 },
+    ],
+    text: 'Tagesumsatz Bäckerei Musterlinde',
+    idempotencyKey: 'takings-1',
+  }),
+  // (R03 end)
+
+  // --- R04, the counter sale, receipts and returns (D243). Write scenarios between this banner and its end marker. -------------------------------------------------
+  // A Kasse switched on by a person (pos.enabled is human-only), VAT seeded, and a real two-rate sale with change,
+  // so every scenario drives the posting path: one balanced entry, a frozen receipt, a gapless number.
+  pos_sale_post: (fx) => {
+    fx.deps.actor = 'studio';
+    fx.call('vat_seed_defaults', {});
+    fx.call('set_vat_method', { vatMethod: 'effektiv', vatAccounting: 'soll' });
+    fx.call('settings_set', { key: 'pos.enabled', value: 'on', idempotencyKey: 'pos-on' });
+    return {
+      workspaceId: fx.workspaceId,
+      lines: [
+        { description: 'Schneidebrett Eiche', quantity: 2, unitPriceMinor: 4500 },
+        { description: 'Bienenhonig 500 g', unitPriceMinor: 1290, taxCode: 'UST26' },
+      ],
+      tenders: [{ tender: 'card', amountMinor: 5000 }, { tender: 'cash', amountMinor: 6000 }],
+      idempotencyKey: 'pos-sale-1',
+    };
+  },
+  pos_refund_post: (fx) => {
+    fx.deps.actor = 'studio';
+    fx.call('vat_seed_defaults', {});
+    fx.call('set_vat_method', { vatMethod: 'effektiv', vatAccounting: 'soll' });
+    fx.call('settings_set', { key: 'pos.enabled', value: 'on', idempotencyKey: 'pos-on' });
+    const sold = fx.call('pos_sale_post', { lines: [{ description: 'Schneidebrett Eiche', quantity: 2, unitPriceMinor: 4500 }], tenders: [{ tender: 'cash', amountMinor: 9000 }], idempotencyKey: 'pos-rf-seed' });
+    return { workspaceId: fx.workspaceId, saleId: sold.sale.saleId, lines: [{ saleLineId: sold.sale.lines[0].lineId, quantity: 1 }], idempotencyKey: 'pos-rf-1' };
+  },
+  pos_sale_void: (fx) => {
+    fx.deps.actor = 'studio';
+    fx.call('vat_seed_defaults', {});
+    fx.call('set_vat_method', { vatMethod: 'effektiv', vatAccounting: 'soll' });
+    fx.call('settings_set', { key: 'pos.enabled', value: 'on', idempotencyKey: 'pos-on' });
+    const sold = fx.call('pos_sale_post', { lines: [{ description: 'Holzlöffel-Set', unitPriceMinor: 3600 }], tenders: [{ tender: 'cash', amountMinor: 4000 }], idempotencyKey: 'pos-v-seed' });
+    return { workspaceId: fx.workspaceId, saleId: sold.sale.saleId, reason: 'falsch getippt', idempotencyKey: 'pos-v-1' };
+  },
+  pos_receipt_reprint: (fx) => {
+    fx.deps.actor = 'studio';
+    fx.call('settings_set', { key: 'pos.enabled', value: 'on', idempotencyKey: 'pos-on' });
+    const sold = fx.call('pos_sale_post', { lines: [{ description: 'Holzkelle', unitPriceMinor: 1800 }], tenders: [{ tender: 'cash', amountMinor: 2000 }], idempotencyKey: 'pos-rp-seed' });
+    return { workspaceId: fx.workspaceId, saleId: sold.sale.saleId, idempotencyKey: 'pos-rp-1' };
+  },
+  // The seam without a relay answers needs_email_transport and records the attempt; the relay double sends.
+  pos_receipt_email: (fx) => {
+    fx.deps.actor = 'studio';
+    fx.deps.emailRelay = { send: () => ({ ok: true }) };
+    fx.call('settings_set', { key: 'pos.enabled', value: 'on', idempotencyKey: 'pos-on' });
+    fx.call('settings_set', { key: 'pos.receipt_email', value: 'on', idempotencyKey: 'pos-mail-on' });
+    const sold = fx.call('pos_sale_post', { lines: [{ description: 'Holzkelle', unitPriceMinor: 1800 }], tenders: [{ tender: 'cash', amountMinor: 1800 }], idempotencyKey: 'pos-em-seed' });
+    return { workspaceId: fx.workspaceId, saleId: sold.sale.saleId, email: 'kundin@beispiel.example', idempotencyKey: 'pos-em-1' };
+  },
+  pos_fiscal_sign: (fx) => {
+    fx.deps.actor = 'studio';
+    fx.call('settings_set', { key: 'pos.enabled', value: 'on', idempotencyKey: 'pos-on' });
+    const sold = fx.call('pos_sale_post', { lines: [{ description: 'Holzkelle', unitPriceMinor: 1800 }], tenders: [{ tender: 'cash', amountMinor: 1800 }], idempotencyKey: 'pos-fs-seed' });
+    return { workspaceId: fx.workspaceId, saleId: sold.sale.saleId, fiscalReceiptId: 'SIG-0001', signature: 'c2lnbmF0dXI=', idempotencyKey: 'pos-fs-1' };
+  },
+  // A cash payment of an issued invoice: the Quittung is frozen once (the counter sale need not be on).
+  pos_payment_receipt: (fx) => {
+    fx.deps.actor = 'studio';
+    fx.call('vat_seed_defaults', {});
+    fx.call('set_vat_method', { vatMethod: 'effektiv', vatAccounting: 'soll' });
+    const c = fx.call('create_contact', { partyRole: 'customer', name: 'Anna Beispiel', idempotencyKey: 'pos-pr-c' });
+    const doc = fx.call('create_document', { type: 'invoice', contactId: c.contact.id, lines: [{ description: 'Drechselkurs', quantityMilli: 1000, unitPriceMinor: 10000, taxCode: 'UST81' }], idempotencyKey: 'pos-pr-doc' });
+    fx.call('issue_invoice', { invoiceId: doc.document.id, idempotencyKey: 'pos-pr-issue' });
+    const pay = fx.call('record_payment', { direction: 'incoming', date: '2026-07-16', amountMinor: 10810, bankAccountId: fx.accId('1000'), allocations: [{ documentId: doc.document.id, amountMinor: 10810 }], intent: 'post_payment', idempotencyKey: 'pos-pr-pay' });
+    return { workspaceId: fx.workspaceId, paymentId: pay.paymentId ?? pay.payment.id, idempotencyKey: 'pos-pr-1' };
+  },
+  // (R04 end)
+
+  // --- R05, vouchers (D243). Write scenarios between this banner and its end marker. -------------------------------------------------
+  // A value voucher sold for cash: Kasse to 2030 (created on first use), no VAT.
+  sell_voucher: (fx) => {
+    const actor = fx.deps.actor;
+    fx.deps.actor = 'studio';
+    fx.call('settings_set', { key: 'vouchers.enabled', value: 'on', reason: 'conformance', idempotencyKey: 'vou-on' });
+    fx.deps.actor = actor;
+    return { workspaceId: fx.workspaceId, day: '2026-03-02', number: 'G-0001', amountMinor: 5000, kind: 'value', tender: 'cash', idempotencyKey: 'voucher-1' };
+  },
+  // (R05 end)
+
+  // --- R06, several Kassen, people and rights (D243). Write scenarios between this banner and its end marker. -------------------------------------------------
+  // Each scenario switches the book to several Kassen (cash.registers=several, D243 k2's alternative) and
+  // drives the real path: the create materialises the default Kasse on 1000 and creates 1001; the change,
+  // the archive and the return act on a really-stored second Kasse; the transfer books one balanced entry
+  // from the default Kasse (funded by a real sale on 1000) into a Tresor.
+  create_cash_register: (fx) => {
+    fx.call('settings_set', { key: 'cash.registers', value: 'several', idempotencyKey: 'ccr-set' });
+    return { workspaceId: fx.workspaceId, name: 'Markt', idempotencyKey: 'ccr-1' };
+  },
+  update_cash_register: (fx) => {
+    fx.call('settings_set', { key: 'cash.registers', value: 'several', idempotencyKey: 'ucr-set' });
+    const made = fx.call('create_cash_register', { name: 'Markt', idempotencyKey: 'ucr-seed' });
+    return { workspaceId: fx.workspaceId, registerId: made.registerId, name: 'Markt Bärenplatz', floatMinor: 20000, idempotencyKey: 'ucr-1' };
+  },
+  archive_cash_register: (fx) => {
+    fx.call('settings_set', { key: 'cash.registers', value: 'several', idempotencyKey: 'acr-set' });
+    const made = fx.call('create_cash_register', { name: 'Markt', idempotencyKey: 'acr-seed' });
+    return { workspaceId: fx.workspaceId, registerId: made.registerId, idempotencyKey: 'acr-1' };
+  },
+  unarchive_cash_register: (fx) => {
+    fx.call('settings_set', { key: 'cash.registers', value: 'several', idempotencyKey: 'xcr-set' });
+    const made = fx.call('create_cash_register', { name: 'Markt', idempotencyKey: 'xcr-seed' });
+    fx.call('archive_cash_register', { registerId: made.registerId, idempotencyKey: 'xcr-arch' });
+    return { workspaceId: fx.workspaceId, registerId: made.registerId, idempotencyKey: 'xcr-1' };
+  },
+  transfer_cash: (fx) => {
+    fx.call('settings_set', { key: 'cash.registers', value: 'several', idempotencyKey: 'tc-set' });
+    fx.call('post_entry', {
+      date: '2026-03-02',
+      description: 'Barverkauf',
+      source: 'manual',
+      lines: [{ account: fx.accId('1000'), debit: 50000 }, { account: fx.accId('3200'), credit: 50000 }],
+      idempotencyKey: 'tc-fund',
+    });
+    const safe = fx.call('create_cash_register', { name: 'Tresor', kind: 'safe', idempotencyKey: 'tc-safe' });
+    return { workspaceId: fx.workspaceId, fromRegisterId: 'default', toRegisterId: safe.registerId, amountMinor: 30000, date: '2026-03-02', idempotencyKey: 'tc-1' };
+  },
+  // (R06 end)
+
+  // --- R07, reports, procedure and agent (D243). Write scenarios between this banner and its end marker. -------------------------------------------------
+  // (R07 end)
 
   // --- A33, EBICS bank channel -----------------------------------------------------------------
   // No EBICS transport is wired in the conformance context, so every A33 write returns its honest
@@ -4734,16 +5965,63 @@ export const SCENARIOS = {
     fx.call('expense_line_upsert', { claimId, line: { expenseDate: '2026-06-15', category: 'travel', amountMinor: 4000 }, idempotencyKey: 'ecs-l' });
     return { workspaceId: fx.workspaceId, claimId, idempotencyKey: 'ecs-1' };
   },
-  expense_claim_approve: (fx) => ({ workspaceId: fx.workspaceId, claimId: seedSubmittedClaim(fx, 'eca').claimId, confirm: true, idempotencyKey: 'eca-1' }),
+  // D240 (e7): a person approves, never the agent seat, so these scenarios run as the Studio person.
+  expense_claim_approve: (fx) => {
+    const { claimId } = seedSubmittedClaim(fx, 'eca');
+    fx.deps.actor = 'studio';
+    return { workspaceId: fx.workspaceId, claimId, confirm: true, idempotencyKey: 'eca-1' };
+  },
+  expense_claim_cancel: (fx) => {
+    const employeeId = seedEmployee(fx, 'ecx', false);
+    const claimId = fx.call('expense_claim_create', { employeeId, title: 'Doppelt', idempotencyKey: 'ecx-c' }).claimId;
+    return { workspaceId: fx.workspaceId, claimId, idempotencyKey: 'ecx-1' };
+  },
+  expense_line_delete: (fx) => {
+    const employeeId = seedEmployee(fx, 'eld', false);
+    const claimId = fx.call('expense_claim_create', { employeeId, title: 'Reise', idempotencyKey: 'eld-c' }).claimId;
+    const lineId = fx.call('expense_line_upsert', { claimId, line: { expenseDate: '2026-06-15', category: 'travel', amountMinor: 4000 }, idempotencyKey: 'eld-l' }).lineId;
+    return { workspaceId: fx.workspaceId, claimId, lineId, idempotencyKey: 'eld-1' };
+  },
+  expense_line_split: (fx) => {
+    const employeeId = seedEmployee(fx, 'els', false);
+    const claimId = fx.call('expense_claim_create', { employeeId, title: 'Hotel', idempotencyKey: 'els-c' }).claimId;
+    const lineId = fx.call('expense_line_upsert', { claimId, line: { expenseDate: '2026-06-15', category: 'travel', amountMinor: 4000 }, idempotencyKey: 'els-l' }).lineId;
+    return { workspaceId: fx.workspaceId, claimId, lineId, splitAmountMinor: 1500, category: 'meals', idempotencyKey: 'els-1' };
+  },
+  expense_claim_duplicate: (fx) => ({ workspaceId: fx.workspaceId, claimId: seedSubmittedClaim(fx, 'ecd').claimId, idempotencyKey: 'ecd-1' }),
+  expense_category_upsert: (fx) => ({ workspaceId: fx.workspaceId, category: { id: 'parking', label: 'Parkieren', accountNumber: '6200' }, idempotencyKey: 'ecu-1' }),
+  expense_claim_return: (fx) => ({ workspaceId: fx.workspaceId, claimId: seedSubmittedClaim(fx, 'ecn').claimId, reason: 'Quittung fehlt', idempotencyKey: 'ecn-1' }),
   expense_claim_reject: (fx) => ({ workspaceId: fx.workspaceId, claimId: seedSubmittedClaim(fx, 'ecj').claimId, reason: 'Beleg fehlt', idempotencyKey: 'ecj-1' }),
   expense_claim_reimburse: (fx) => {
     const { claimId } = seedSubmittedClaim(fx, 'ecr');
+    fx.deps.actor = 'studio';
     fx.call('expense_claim_approve', { claimId, confirm: true, idempotencyKey: 'ecr-ap' });
     return { workspaceId: fx.workspaceId, claimId, bankAccountId: fx.accId('1020'), confirm: true, idempotencyKey: 'ecr-1' };
+  },
+  // D240: the archive, the end of an open absence, an advance (behind spesen.advances) and the bulk approve
+  // (behind spesen.bulk_approve), each double-called on ROWS like its siblings. The person runs the money ones.
+  hr_employee_archive: (fx) => ({ workspaceId: fx.workspaceId, employeeId: seedEmployee(fx, 'hea', false), idempotencyKey: 'hea-1' }),
+  hr_absence_end: (fx) => {
+    const employeeId = seedEmployee(fx, 'hae', false);
+    const absenceId = fx.call('hr_absence_record', { employeeId, kind: 'sick', fromDate: '2026-07-01', idempotencyKey: 'hae-ab' }).absenceId;
+    return { workspaceId: fx.workspaceId, absenceId, toDate: '2026-07-20', idempotencyKey: 'hae-1' };
+  },
+  expense_advance_pay: (fx) => {
+    fx.deps.actor = 'studio';
+    fx.call('settings_set', { key: 'spesen.advances', value: 'on', idempotencyKey: 'eap-set' });
+    const employeeId = seedEmployee(fx, 'eap');
+    return { workspaceId: fx.workspaceId, employeeId, amountMinor: 20000, bankAccountId: fx.accId('1020'), confirm: true, idempotencyKey: 'eap-1' };
+  },
+  expense_claim_approve_many: (fx) => {
+    const { claimId } = seedSubmittedClaim(fx, 'eam');
+    fx.deps.actor = 'studio';
+    fx.call('settings_set', { key: 'spesen.bulk_approve', value: 'on', idempotencyKey: 'eam-set' });
+    return { workspaceId: fx.workspaceId, claimIds: [claimId], confirm: true, idempotencyKey: 'eam-1' };
   },
   // D168: the double call proves the reverse on ROWS: one mirror, one status move, the memo replayed.
   expense_claim_reverse: (fx) => {
     const { claimId } = seedSubmittedClaim(fx, 'ecv');
+    fx.deps.actor = 'studio';
     fx.call('expense_claim_approve', { claimId, confirm: true, idempotencyKey: 'ecv-ap' });
     return { workspaceId: fx.workspaceId, claimId, reason: 'Doppelt erfasst', idempotencyKey: 'ecv-1' };
   },
@@ -5041,6 +6319,77 @@ export const SCENARIOS = {
       idempotencyKey: 'as-open-1',
     };
   },
+  // D241 an-io-import (MONEY PATH): a committed import of two synthetic rows creates two assets and posts
+  // two balanced opening journals through asset_opening_balance. The gate's double call proves
+  // §H-IDEMPOTENT on ROWS: the replay answers the first result, posts no third journal, adds no asset.
+  asset_import: (fx) => {
+    fx.call('asset_category_create', {
+      code: 'IMPORT',
+      name: 'Übernommene Maschinen',
+      depreciationMethod: 'straight_line',
+      usefulLifeMonths: 60,
+      glAssetAccountId: fx.accId('1500'),
+      glAccumDeprAccountId: fx.accId('1510'),
+      glDeprExpenseAccountId: fx.accId('6800'),
+      idempotencyKey: 'as-imp-cat',
+    });
+    return {
+      workspaceId: fx.workspaceId,
+      rows: [
+        { number: 'ALT-1', name: 'Drehbank', categoryCode: 'IMPORT', acquisitionDate: '2021-03-01', costRappen: 4_800_000, accumulatedDeprRappen: 2_400_000 },
+        { number: 'ALT-2', name: 'Bohrwerk', categoryCode: 'IMPORT', acquisitionDate: '2022-05-01', costRappen: 1_200_000, accumulatedDeprRappen: 300_000 },
+      ],
+      cutoverDate: '2026-01-01',
+      offsetAccountId: fx.accId('2979'),
+      commit: true,
+      idempotencyKey: 'as-imp-1',
+    };
+  },
+
+  // --- D241, area 11 Anlagen (MONEY PATH) ---------------------------------------------------------
+  // A bill line booked onto 1500 becomes an asset WITHOUT a second entry: the gate's double call proves
+  // §H-IDEMPOTENT on ROWS (one asset, one adopted acquisition row, no journal posted by the verb).
+  asset_capitalise_from_bill: (fx) => {
+    const cat = fx.call('asset_category_create', {
+      code: 'MACH-BILL',
+      name: 'Maschinen',
+      depreciationMethod: 'straight_line',
+      usefulLifeMonths: 60,
+      glAssetAccountId: fx.accId('1500'),
+      glAccumDeprAccountId: fx.accId('1510'),
+      glDeprExpenseAccountId: fx.accId('6800'),
+      idempotencyKey: 'as-bill-cat',
+    });
+    const bill = fx.call('create_vendor_bill', { ...vendorBillInput(fx, 'asb'), expenseAccountId: fx.accId('1500') });
+    fx.call('post_vendor_bill', { vendorBillId: bill.vendorBillId, idempotencyKey: 'asb-post' });
+    return { workspaceId: fx.workspaceId, billId: bill.vendorBillId, categoryId: cat.category.id, name: 'Fräse aus Rechnung', idempotencyKey: 'as-bill-1' };
+  },
+  // Off by default (assets.draft_from_bill): the one audited case passes override. Posts nothing.
+  asset_drafts_from_bills: (fx) => ({ workspaceId: fx.workspaceId, override: true, idempotencyKey: 'as-drafts-1' }),
+  // An extra depreciation (stille Reserven) on an acquired asset: one balanced entry, one row, replayed once.
+  asset_extra_depreciation: (fx) => {
+    const id = acquiredAsset(fx, 'xd');
+    return { workspaceId: fx.workspaceId, assetId: id, date: '2026-03-31', amountRappen: 100000, kind: 'extra', reason: 'Stille Reserven', override: true, idempotencyKey: 'as-xd-1' };
+  },
+  // D241 an-stamm-split: off by default, the one audited case passes override; one entry, two rows, replayed once.
+  asset_split: (fx) => {
+    const id = acquiredAsset(fx, 'spl');
+    return { workspaceId: fx.workspaceId, assetId: id, date: '2026-03-31', costRappen: 360000, reason: 'Teilverkauf vorbereitet', override: true, idempotencyKey: 'as-spl-1' };
+  },
+  // D241 an-ch-private-use: a flagged van, the setting on; the post books one entry, a replay none.
+  asset_private_share_post: (fx) => {
+    privateShareVan(fx, 'psp');
+    return { workspaceId: fx.workspaceId, period: '2026-04', idempotencyKey: 'as-psp-1' };
+  },
+  asset_private_share_reverse: (fx) => {
+    privateShareVan(fx, 'psr');
+    const posted = fx.call('asset_private_share_post', { period: '2026-05', idempotencyKey: 'as-psr-post' });
+    return { workspaceId: fx.workspaceId, postId: posted.post.id, reason: 'Falscher Satz', idempotencyKey: 'as-psr-1' };
+  },
+  asset_method_change: (fx) => {
+    const id = acquiredAsset(fx, 'mc');
+    return { workspaceId: fx.workspaceId, assetId: id, effectivePeriod: '2026-04', usefulLifeMonths: 72, reason: 'Länger genutzt', override: true, idempotencyKey: 'as-mc-1' };
+  },
 
   // --- H05, Asset Transfer & Location (NON-POSTING) --------------------------------------------
   // A transfer and a location write both post NOTHING, so the gate's double call proves §H-IDEMPOTENT
@@ -5137,6 +6486,13 @@ export const SCENARIOS = {
     const draft = fx.call('asset_depreciation_run_create', { period: '2026-02', idempotencyKey: 'run-r-draft' });
     fx.call('asset_depreciation_run_post', { runId: draft.run.id, idempotencyKey: 'run-r-post' });
     return { workspaceId: fx.workspaceId, runId: draft.run.id, reason: 'Falscher Satz', idempotencyKey: 'run-r-1' };
+  },
+  // D241 an-run-auto: under assets.auto_run the last ended month (2026-06 at the pinned clock) is drafted
+  // through asset_depreciation_run_create and nothing is posted; the double call proves one draft, not two.
+  asset_depreciation_run_prepare: (fx) => {
+    depreciableAssetSeed(fx, 'run-prep');
+    fx.call('settings_set', { key: 'assets.auto_run', value: true, reason: 'Lauf vorbereiten', idempotencyKey: 'run-prep-on' });
+    return { workspaceId: fx.workspaceId, idempotencyKey: 'run-prep-1' };
   },
 
   // --- H06, Asset Disposal (MONEY PATH: the terminal disposal journal) --------------------------
@@ -5310,6 +6666,32 @@ export const SCENARIOS = {
       idempotencyKey: 'rqcl-conv',
     });
     return { workspaceId: fx.workspaceId, requisitionId: seeded.id, idempotencyKey: 'rqcl-1' };
+  },
+  // --- D236 Einkauf (REQ): reorder and requests for quotation (D02 drafts, no money path) --------------
+  // Each seeds a stock item below its reorder point with a supplier price (`reorderSeed`), or a draft PO with
+  // a second supplier and purchasing.alternatives on (`rfqSeed`). The gate's double call proves no second
+  // draft, alternative or cancellation is minted.
+  po_draft_from_candidates: (fx) => {
+    const s = reorderSeed(fx, 'pdc');
+    return { workspaceId: fx.workspaceId, supplierContactId: s.vendor, idempotencyKey: 'pdc-1' };
+  },
+  reorder_policy_set: (fx) => {
+    const s = reorderSeed(fx, 'rps');
+    return { workspaceId: fx.workspaceId, itemId: s.item, maxQty: 30, orderMultiple: 6, idempotencyKey: 'rps-1' };
+  },
+  procurement_run_due: (fx) => {
+    reorderSeed(fx, 'prd');
+    einkaufSetting(fx, 'purchasing.reorder_auto', 'draft', 'prd-set');
+    return { workspaceId: fx.workspaceId };
+  },
+  po_alternative_create: (fx) => {
+    const s = rfqSeed(fx, 'pac');
+    return { workspaceId: fx.workspaceId, poId: s.poId, supplierContactId: s.other, idempotencyKey: 'pac-1' };
+  },
+  po_alternative_choose: (fx) => {
+    const s = rfqSeed(fx, 'pch');
+    fx.call('po_alternative_create', { poId: s.poId, supplierContactId: s.other, idempotencyKey: 'pch-alt' });
+    return { workspaceId: fx.workspaceId, poId: s.poId, idempotencyKey: 'pch-1' };
   },
   // --- J00, warehouses & locations (Wave 13, inventory root, plain master data, no money path) ---
   warehouse_create: (fx) => ({
@@ -5700,12 +7082,59 @@ export const SCENARIOS = {
     return { workspaceId: fx.workspaceId, grId: d.grId, reason: 'Lieferung storniert', idempotencyKey: 'grx-1' };
   },
 
-  goods_receipt_set_config: (fx) => ({
-    workspaceId: fx.workspaceId,
-    allowOverReceipt: true,
-    overReceiptPct: 5,
-    idempotencyKey: 'grcfg-1',
-  }),
+  // --- D236 Einkauf (A55 supplier returns): each write seeds a posted receipt through I02's own verbs. The double
+  // call proves the money-path invariants on ROWS: a replayed send moves the goods out ONCE and gives the quantity
+  // back to the order once, a replayed reverse writes no second compensation.
+  supplier_return_create: (fx) => {
+    const gr = postedReceipt(fx, 'src', 5);
+    const grLineId = fx.call('goods_receipt_get', { grId: gr.grId }).goodsReceipt.lines[0].id;
+    return { workspaceId: fx.workspaceId, grId: gr.grId, returnDate: '2026-03-04', reasonCode: 'defective', lines: [{ grLineId, qty: 2 }], idempotencyKey: 'src-1' };
+  },
+  supplier_return_update: (fx) => {
+    const d = supplierReturnDraft(fx, 'sru');
+    return { workspaceId: fx.workspaceId, returnId: d.returnId, note: 'Kiste 2', lines: [{ grLineId: d.grLineId, qty: 1 }], idempotencyKey: 'sru-1' };
+  },
+  supplier_return_send: (fx) => {
+    const d = supplierReturnDraft(fx, 'srs');
+    return { workspaceId: fx.workspaceId, returnId: d.returnId, idempotencyKey: 'srs-1' };
+  },
+  supplier_return_cancel: (fx) => {
+    const d = supplierReturnDraft(fx, 'srx');
+    return { workspaceId: fx.workspaceId, returnId: d.returnId, reason: 'doch behalten', idempotencyKey: 'srx-1' };
+  },
+  supplier_return_reverse: (fx) => {
+    const d = sentSupplierReturn(fx, 'srr');
+    return { workspaceId: fx.workspaceId, returnId: d.returnId, reason: 'Lieferant nimmt nicht zurück', idempotencyKey: 'srr-1' };
+  },
+  supplier_return_link_credit: (fx) => {
+    const d = sentSupplierReturn(fx, 'srl');
+    return { workspaceId: fx.workspaceId, returnId: d.returnId, creditRef: 'GS-2026-17', amountMinor: 5000, idempotencyKey: 'srl-1' };
+  },
+  supplier_return_close: (fx) => {
+    const d = sentSupplierReturn(fx, 'srz');
+    return { workspaceId: fx.workspaceId, returnId: d.returnId, reason: 'Lieferant lehnt ab', idempotencyKey: 'srz-1' };
+  },
+  supplier_return_reopen: (fx) => {
+    const d = sentSupplierReturn(fx, 'sro');
+    fx.call('supplier_return_close', { returnId: d.returnId, idempotencyKey: 'sro-close' });
+    return { workspaceId: fx.workspaceId, returnId: d.returnId, reason: 'Gutschrift kommt doch', idempotencyKey: 'sro-1' };
+  },
+  supplier_bonus_agreement_set: (fx) => {
+    const s = purchasingSeed(fx, 'sba');
+    return { workspaceId: fx.workspaceId, supplierContactId: s.vendorId, year: 2026, rateBp: 200, thresholdRappen: 1000000, idempotencyKey: 'sba-1' };
+  },
+
+  // D236 (ek-gr-over): a facade over the human-only settings goods_receipts.over_receipt / .over_receipt_pct, so
+  // the scenario runs as the Studio seat (an agent seat gets human_only, the settings_set rule).
+  goods_receipt_set_config: (fx) => {
+    fx.deps.actor = 'studio';
+    return {
+      workspaceId: fx.workspaceId,
+      allowOverReceipt: true,
+      overReceiptPct: 5,
+      idempotencyKey: 'grcfg-1',
+    };
+  },
   // --- J03, advanced valuation methods (the valuation basis behind a balance-sheet figure) --------
   // The three policy writes. None posts a journal entry: J03 produces the number and J06 books it.
   // Each scenario drives the real path rather than a thin one, because rules 8 and 10 to 12 are
@@ -5768,6 +7197,26 @@ export const SCENARIOS = {
     const v = allocatedVoucher(fx, 'lcrv');
     return { workspaceId: fx.workspaceId, voucherId: v.voucherId, reason: 'Falsche Zuordnung', idempotencyKey: 'lcrv-1' };
   },
+  // D236 Einkauf (slice LC): discard a draft; file the Veranlagungsverfügung on a voucher.
+  landed_cost_voucher_cancel: (fx) => {
+    const v = draftVoucher(fx, 'lcvx');
+    return { workspaceId: fx.workspaceId, voucherId: v.voucherId, reason: 'doppelt erfasst', idempotencyKey: 'lcvx-1' };
+  },
+  landed_cost_set_evv: (fx) => {
+    const v = draftVoucher(fx, 'lcev');
+    return { workspaceId: fx.workspaceId, voucherId: v.voucherId, evvNumber: '26CHIM000000001', idempotencyKey: 'lcev-1' };
+  },
+  // --- D236 Einkauf (slice C2): the margin flag and the Veranlagungsverfügung on a receipt ---------------------
+  item_set_margin_scheme: (fx) => {
+    const item = fx.call('create_item', { name: 'Standuhr 1890', defaultUnitPriceMinor: 300000, idempotencyKey: 'ims-item' });
+    // A money key a person sets (human_only): the scenario's own seat is the agent.
+    getAction('settings_set').run({ ...fx.deps, actor: 'user_conformance' }, { workspaceId: fx.workspaceId, key: 'purchasing.margin_scheme', value: true, idempotencyKey: 'ims-set' });
+    return { workspaceId: fx.workspaceId, itemId: item.item.id, marginScheme: true, idempotencyKey: 'ims-1' };
+  },
+  evv_file: (fx) => {
+    const gr = postedReceipt(fx, 'evvf', 4);
+    return { workspaceId: fx.workspaceId, entityKind: 'goods_receipt', entityId: gr.grId, evvNumber: '26CHIM000000009', idempotencyKey: 'evvf-1' };
+  },
 
   // --- J06, valuation run & GL link (MONEY PATH, OP11: sub-ledger valuation posted to the GL) ------
   // Each write seeds its own world through J02's own verb (a real receipt), so the gate's double call
@@ -5821,6 +7270,21 @@ function postedReceipt(fx, prefix, qty) {
     idempotencyKey: `${prefix}-line`,
   });
   fx.call('goods_receipt_post', { grId: d.grId, idempotencyKey: `${prefix}-post` });
+  return d;
+}
+
+/** A55: a DRAFT supplier return of 2 units against a posted receipt of 5. Returns { returnId, grId, grLineId }. */
+function supplierReturnDraft(fx, prefix) {
+  const gr = postedReceipt(fx, prefix, 5);
+  const grLineId = fx.call('goods_receipt_get', { grId: gr.grId }).goodsReceipt.lines[0].id;
+  const r = fx.call('supplier_return_create', { grId: gr.grId, returnDate: '2026-03-04', lines: [{ grLineId, qty: 2 }], idempotencyKey: `${prefix}-rc` });
+  return { returnId: r.supplierReturn.id, grId: gr.grId, grLineId };
+}
+
+/** A55: a SENT supplier return (the goods are out, the quantity back on the order). */
+function sentSupplierReturn(fx, prefix) {
+  const d = supplierReturnDraft(fx, prefix);
+  fx.call('supplier_return_send', { returnId: d.returnId, idempotencyKey: `${prefix}-rs` });
   return d;
 }
 
@@ -5916,6 +7380,30 @@ function maintenanceAssetSeed(fx, prefix) {
 /** D161.2: the agent seat raised the seeded requisition, so a person approves it. */
 function approveRequisitionAsPerson(fx, requisitionId, idempotencyKey) {
   return getAction('requisition_approve').run({ ...fx.deps, actor: 'studio' }, { workspaceId: fx.workspaceId, requisitionId, idempotencyKey });
+}
+
+/** D236 Einkauf (REQ): a stock item with nothing on hand below its point 10, with a supplier price. */
+function reorderSeed(fx, key) {
+  const vendor = fx.call('create_contact', { partyRole: 'vendor', name: `Teile ${key} AG`, idempotencyKey: `${key}-v` }).contact.id;
+  const item = fx.call('create_item', { name: `Kette ${key}`, defaultUnitPriceMinor: 4900, idempotencyKey: `${key}-i` }).item.id;
+  // D236 ek-use-vat-required: the explicit `none`, so a registered world fills the line code (see purchasingSeed).
+  fx.deps.store.db.prepare("UPDATE item SET track_stock = 1, cost_price_minor = 2000, reorder_point_qty = 10, default_tax_code = 'none' WHERE workspace_id = ? AND id = ?").run(fx.workspaceId, item);
+  fx.call('supplier_price_upsert', { supplierContactId: vendor, itemId: item, priceRappen: 2500, validFrom: '2026-01-01', idempotencyKey: `${key}-sp` });
+  return { vendor, item };
+}
+
+/** D236 Einkauf (REQ): a workspace setting, set by a person (the fixture's own seat is the agent). */
+function einkaufSetting(fx, key, value, idempotencyKey) {
+  return getAction('settings_set').run({ ...fx.deps, actor: 'studio' }, { workspaceId: fx.workspaceId, key, value, reason: 'Konformität', idempotencyKey });
+}
+
+/** D236 Einkauf (REQ): a draft PO from one supplier, a second supplier to ask, purchasing.alternatives on. */
+function rfqSeed(fx, key) {
+  const s = reorderSeed(fx, key);
+  const other = fx.call('create_contact', { partyRole: 'vendor', name: `Andere ${key} GmbH`, idempotencyKey: `${key}-v2` }).contact.id;
+  const poId = fx.call('po_upsert', { supplierContactId: s.vendor, lines: [{ itemId: s.item, qty: 5 }], idempotencyKey: `${key}-po` }).poId;
+  einkaufSetting(fx, 'purchasing.alternatives', true, `${key}-set`);
+  return { poId, other };
 }
 
 function requisitionSeed(fx, prefix) {
@@ -6015,6 +7503,34 @@ function storedFile(fx, seed) {
  * `needs_vendor`, because booking a purchase against a party that is only a customer is the mirror of
  * the 1100 reconciliation defect the wave critic found on the sales side.
  */
+/** D241: an acquired asset (CHF 12'000 over 60 months), for the correction scenarios. */
+function acquiredAsset(fx, seed) {
+  const cat = fx.call('asset_category_create', {
+    code: `MACH-${seed.toUpperCase()}`,
+    name: 'Maschinen',
+    depreciationMethod: 'straight_line',
+    usefulLifeMonths: 60,
+    glAssetAccountId: fx.accId('1500'),
+    glAccumDeprAccountId: fx.accId('1510'),
+    glDeprExpenseAccountId: fx.accId('6800'),
+    idempotencyKey: `as-${seed}-cat`,
+  });
+  const asset = fx.call('asset_create', { categoryId: cat.category.id, name: `Maschine ${seed}`, acquisitionDate: '2026-02-10', acquisitionCostRappen: 1200000, idempotencyKey: `as-${seed}-seed` });
+  fx.call('asset_acquire', { assetId: asset.asset.id, date: '2026-02-10', acquisitionCostRappen: 1200000, creditAccountId: fx.accId('1020'), idempotencyKey: `as-${seed}-acq` });
+  return asset.asset.id;
+}
+
+function privateShareVan(fx, seed) {
+  fx.call('settings_set', { key: 'assets.private_use', value: true, reason: 'Konformität', idempotencyKey: `${seed}-pu-on` });
+  const cat = fx.call('asset_category_create', {
+    code: `FZG-${seed.toUpperCase()}`, name: 'Fahrzeuge', depreciationMethod: 'straight_line', usefulLifeMonths: 60,
+    glAssetAccountId: fx.accId('1530'), glAccumDeprAccountId: fx.accId('1539'), glDeprExpenseAccountId: fx.accId('6800'), idempotencyKey: `as-${seed}-cat`,
+  });
+  const van = fx.call('asset_create', { categoryId: cat.category.id, name: `Lieferwagen ${seed}`, acquisitionDate: '2026-03-15', acquisitionCostRappen: 4000000, privateShareBp: 90, idempotencyKey: `as-${seed}-van` });
+  fx.call('asset_acquire', { assetId: van.asset.id, date: '2026-03-15', acquisitionCostRappen: 4000000, creditAccountId: fx.accId('1020'), idempotencyKey: `as-${seed}-acq` });
+  return van.asset.id;
+}
+
 function vendorBillInput(fx, seed) {
   fx.call('vat_seed_defaults', {});
   fx.call('set_vat_method', { vatMethod: 'effektiv', vatAccounting: 'soll' });
@@ -6102,12 +7618,18 @@ function movementReadSeed(fx, seed) {
 /**
  * D02: a vendor contact, a stock-tracked item (with a cost price for the receipt's unit cost) and a
  * stock location. The purchasing seam D02's write scenarios build on.
+ *
+ * D236 ek-use-vat-required: in a VAT-registered book every order line carries a code chosen on purpose, and
+ * the shared restore world is registered by the time the purchasing scenarios run. The item carries the
+ * explicit `none` (keine MWST), which `resolvePoLineTaxCode` fills onto its order lines without a tax_code
+ * row, so the same scenarios run in a registered world and in a fresh, unregistered fixture (which fills
+ * nothing and stores no code, as before).
  */
 function purchasingSeed(fx, seed) {
   const vendor = fx.call('create_contact', { partyRole: 'vendor', name: 'Lieferant GmbH', idempotencyKey: `${seed}-vendor` });
   const item = fx.call('create_item', { name: 'Rohstoff', defaultUnitPriceMinor: 12000, idempotencyKey: `${seed}-item` });
   fx.deps.store.db
-    .prepare('UPDATE item SET track_stock = 1, cost_price_minor = ? WHERE workspace_id = ? AND id = ?')
+    .prepare("UPDATE item SET track_stock = 1, cost_price_minor = ?, default_tax_code = 'none' WHERE workspace_id = ? AND id = ?")
     .run(9000, fx.workspaceId, item.item.id);
   const loc = fx.call('stock_location_upsert', { name: 'Wareneingang', idempotencyKey: `${seed}-loc` });
   return { vendorId: vendor.contact.id, itemId: item.item.id, locationId: loc.location.id };
@@ -6392,6 +7914,18 @@ function seedSettlementFeed(fx, seed) {
   });
 }
 
+/**
+ * D216 W3: the import's scenarios drive the import's booking path, so they pin `settlement.book_with_bank_line` to
+ * `transfer_only` (today's import, every event booked). The product default `breakdown` leaves every event to its
+ * payout's booking (`book_settlement_payout`, `book_bank_line`), driven by its own scenario. Human-only: a person sets it.
+ */
+function pinImportBooks(fx, seed) {
+  const actor = fx.deps.actor;
+  fx.deps.actor = 'studio';
+  fx.call('settings_set', { key: 'settlement.book_with_bank_line', value: 'transfer_only', reason: 'conformance', idempotencyKey: `${seed}-pin` });
+  fx.deps.actor = actor;
+}
+
 function settlementClearing(fx, seed) {
   const made = fx.call('create_account', { number: '1095', name: 'Durchlaufkonto Plattform', type: 'asset', idempotencyKey: `${seed}-1095` });
   return made.accountId;
@@ -6408,6 +7942,37 @@ function bankAccount(fx, seed) {
   return created.bankAccountId;
 }
 
+/** A47: the account a prepayment made is booked to (bank.anzahlung_supplier_account), absent from the seed. */
+function prepaymentAccount(fx) {
+  fx.call('create_account', { number: '1190', name: 'Geleistete Anzahlungen', type: 'asset', idempotencyKey: 'acc-1190' });
+}
+
+/** D237: a vendor for a recurring bill, and a monthly rent series of it from January (none drafted yet). */
+function billSeriesVendor(fx, seed) {
+  fx.call('vat_seed_defaults', {});
+  fx.call('set_vat_method', { vatMethod: 'effektiv', vatAccounting: 'soll' });
+  return fx.call('create_contact', { partyRole: 'vendor', name: 'Vermieterin Synthetica AG', idempotencyKey: `${seed}-vendor` }).contact.id;
+}
+function billSeriesReady(fx, seed) {
+  const vendor = billSeriesVendor(fx, seed);
+  return fx.call('create_bill_series', { vendorId: vendor, title: 'Miete Büro', amountMinor: 250000, taxCode: 'none', expenseAccountId: fx.accId('6000'), cadence: 'monthly', startDate: '2026-01-01', idempotencyKey: `${seed}-series` }).billSeriesId;
+}
+
+/** A49: a posted bill and a draft credit of a tenth of it (CHF 108.10, Vorsteuer 8.10) that corrects it. */
+function creditDraft(fx, seed) {
+  const posted = fx.call('record_expense', vendorBillInput(fx, seed));
+  const credit = fx.call('create_vendor_credit', { correctsBillId: posted.vendorBillId, creditDate: '2026-03-05', amountMinor: 10810, idempotencyKey: `${seed}-credit` });
+  return { vendorCreditId: credit.vendorCreditId, billId: posted.vendorBillId };
+}
+
+/** D237: a synthetic pain.002.001.10 status report naming a run's MsgId and its transfers' EndToEndIds. */
+export function pain002Xml(originalMsgId, txs, groupStatus = 'PART') {
+  const tx = txs
+    .map(([e2e, status, reason]) => `<TxInfAndSts><OrgnlEndToEndId>${e2e}</OrgnlEndToEndId><TxSts>${status}</TxSts>${reason ? `<StsRsnInf><Rsn><Cd>${reason}</Cd></Rsn></StsRsnInf>` : ''}</TxInfAndSts>`)
+    .join('');
+  return `<?xml version="1.0" encoding="UTF-8"?><Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.002.001.10"><CstmrPmtStsRpt><GrpHdr><MsgId>STS-${originalMsgId}-${txs.length}</MsgId><CreDtTm>2026-03-21T08:00:00</CreDtTm></GrpHdr><OrgnlGrpInfAndSts><OrgnlMsgId>${originalMsgId}</OrgnlMsgId><OrgnlMsgNmId>pain.001.001.09</OrgnlMsgNmId><GrpSts>${groupStatus}</GrpSts></OrgnlGrpInfAndSts><OrgnlPmtInfAndSts><OrgnlPmtInfId>x</OrgnlPmtInfId>${tx}</OrgnlPmtInfAndSts></CstmrPmtStsRpt></Document>`;
+}
+
 /** A18's shared world: one POSTED open vendor bill, ready to batch. */
 function payableBillReady(fx, seed) {
   const posted = fx.call('record_expense', vendorBillInput(fx, seed));
@@ -6418,7 +7983,7 @@ function payableBillReady(fx, seed) {
 function batchReady(fx, seed) {
   const { billId, vendorId } = payableBillReady(fx, seed);
   const bankAccountId = bankAccount(fx, seed);
-  fx.call('set_creditor_bank_profile', {
+  personCall(fx, 'set_creditor_bank_profile', {
     vendorId,
     iban: 'CH93 0076 2011 6238 5295 7',
     idempotencyKey: `${seed}-cbp`,
@@ -6426,7 +7991,7 @@ function batchReady(fx, seed) {
   const created = fx.call('create_payment_batch', {
     bankAccountId,
     itemIds: [billId],
-    executionDate: '2026-03-20',
+    executionDate: '2027-01-11',
     idempotencyKey: `${seed}-batch`,
   });
   return { batchId: created.batchId, bankAccountId, billId, vendorId };
@@ -6439,7 +8004,7 @@ function batchReady(fx, seed) {
 function liquidityWorld(fx, seed) {
   const { billId, vendorId } = payableBillReady(fx, seed);
   const bankAccountId = bankAccount(fx, seed);
-  fx.call('set_creditor_bank_profile', { vendorId, iban: 'CH93 0076 2011 6238 5295 7', idempotencyKey: `${seed}-cbp` });
+  personCall(fx, 'set_creditor_bank_profile', { vendorId, iban: 'CH93 0076 2011 6238 5295 7', idempotencyKey: `${seed}-cbp` });
   fx.call('post_entry', {
     date: '2026-07-01',
     source: 'manual',
@@ -6652,7 +8217,37 @@ export const READ_SCENARIOS = {
     fx.call('save_draft', { date: '2026-02-04', lines, idempotencyKey: 'jnp-draft' });
     return { workspaceId: fx.workspaceId };
   },
+  // --- A10 US-A10.15, list_number_ranges: the Nummernkreise read on a book that continued its quote series from
+  // 347 (a person's settings_set, the key is human-only) and issued one. The read previews the next number of
+  // every series; the snapshot proves it consumes none (no counter row written or moved).
+  list_number_ranges: (fx) => {
+    const c = fx.call('create_contact', { partyRole: 'customer', name: 'Nummern AG', idempotencyKey: 'lnr-contact' });
+    personCall(fx, 'settings_set', { key: 'documents.number_start.quote', value: 347, reason: 'Fortsetzung', idempotencyKey: 'lnr-start' });
+    const q = fx.call('create_document', { type: 'quote', contactId: c.contact.id, lines: [{ description: 'Angebot', unitPriceMinor: 10000 }], idempotencyKey: 'lnr-doc' });
+    fx.call('transition_document', { documentId: q.document.id, to: 'issued', idempotencyKey: 'lnr-issue' });
+    return { workspaceId: fx.workspaceId };
+  },
   // --- A40, payment timing: three pure reads over a really-proposed plan ------------------------
+  // --- Q05 (D242): the payroll year reads a posted wage journal, an employee and a declared AHV wage; the
+  // mapping list reads a saved mapping. Both are SELECTs; the snapshot proves each writes nothing.
+  payroll_year: (fx) => {
+    seedEmployee(fx, 'pyr');
+    fx.call('wage_journal_post', {
+      lines: [
+        { accountNumber: '5000', debitMinor: 500000, description: 'Bruttolohn' },
+        { accountNumber: '2260', creditMinor: 500000, description: 'Nettolohn' },
+      ],
+      entryDate: '2026-03-25',
+      confirm: true,
+      idempotencyKey: 'pyr-post',
+    });
+    fx.call('payroll_ahv_declared_set', { year: 2026, amountRappen: 500000, idempotencyKey: 'pyr-ahv' });
+    return { workspaceId: fx.workspaceId, year: 2026 };
+  },
+  list_payroll_mappings: (fx) => {
+    fx.call('payroll_mapping_save', { name: 'Lohnprogramm Liste', columnMap: { account_number: 'Konto', debit_rappen: 'Soll', credit_rappen: 'Haben' }, idempotencyKey: 'lpm-save' });
+    return { workspaceId: fx.workspaceId };
+  },
   // The forecast recomputes every flow on each call and stores nothing (P5); the plan reads are
   // SELECTs over payment_plan / payment_plan_line. The snapshot proves each writes nothing.
   liquidity_forecast: (fx) => {
@@ -6684,14 +8279,28 @@ export const READ_SCENARIOS = {
     fx.call('settings_set', { key: 'checklists.attention_window_days', value: 7, idempotencyKey: 'shi-seed' });
     return { workspaceId: fx.workspaceId, key: 'checklists.attention_window_days' };
   },
+  // --- G23 (D230): pure reads over a really-customized form and setting ------------------------------
+  forms_get: (fx) => {
+    fx.call('forms_set', { entityKind: 'item', layout: { hidden: ['stock'] }, idempotencyKey: 'fmg-seed' });
+    return { workspaceId: fx.workspaceId, entityKind: 'item' };
+  },
+  config_export: (fx) => {
+    fx.call('settings_set', { key: 'checklists.attention_window_days', value: 7, idempotencyKey: 'cfe-seed' });
+    return { workspaceId: fx.workspaceId };
+  },
+  config_diff: (fx) => ({
+    workspaceId: fx.workspaceId,
+    package: { format: 'till.config', formatVersion: 1, layers: { settings: { 'checklists.attention_window_days': 30 } } },
+  }),
+
   // --- G00, per-person preferences (D178 point 7): two pure reads over a really-stored value ------
   prefs_list: (fx) => {
-    fx.call('prefs_set', { key: 'appearance.density', value: 'kompakt' });
-    return { workspaceId: fx.workspaceId, area: 'appearance' };
+    fx.call('prefs_set', { key: 'appearance.density', value: 'kompakt', forPerson: 'studio' });
+    return { workspaceId: fx.workspaceId, area: 'appearance', forPerson: 'studio' };
   },
   prefs_get: (fx) => {
-    fx.call('prefs_set', { key: 'appearance.theme', value: 'dark' });
-    return { workspaceId: fx.workspaceId, key: 'appearance.theme' };
+    fx.call('prefs_set', { key: 'appearance.theme', value: 'dark', forPerson: 'studio' });
+    return { workspaceId: fx.workspaceId, key: 'appearance.theme', forPerson: 'studio' };
   },
   // --- N02 (D183): the Belegeingang status over a book with a capture waiting; a pure read --------
   belegeingang_status: (fx) => {
@@ -7397,6 +9006,38 @@ export const READ_SCENARIOS = {
     };
   },
 
+  // --- A04, the opening-balance step (02.12.2026): the post's plan and the balance-list reader ------
+  // `preview_opening_balances` runs the post's own checks and shows the one entry, so "it changed
+  // nothing" is its contract. Driven twice: once on a set that ties out, and once on a set with a
+  // difference booked to 9100, which resolves the clarification account and builds the extra line.
+  // `test/opening/opening-step.test.mjs` holds what the wire cannot: that the previewed lines EQUAL the
+  // posted legs.
+  preview_opening_balances: (fx) => {
+    openingBalanceAccount(fx, 'pob');
+    const lines = [
+      { account: fx.accId('1020'), debitMinor: 1250000 },
+      { account: fx.accId('2800'), creditMinor: 1250000 },
+    ];
+    return [
+      { workspaceId: fx.workspaceId, lines, asOf: '2026-01-01', reference: 'Inventar per 01.01.2026' },
+      {
+        workspaceId: fx.workspaceId,
+        lines: [...lines, { account: fx.accId('1100'), debitMinor: 5000 }],
+        asOf: '2026-01-01',
+        differenceAccount: '9100',
+      },
+    ];
+  },
+  // The file reader stores nothing (the bytes arrive in the call and leave with the answer), and that is
+  // what the snapshot holds. Both shapes: a signed Saldenliste as text, and the same list as base64.
+  read_opening_import_file: (fx) => {
+    const csv = "Konto;Bezeichnung;Saldo\n1020;Bank;12'500.00\n2800;Eigenkapital;-12'500.00\n";
+    return [
+      { workspaceId: fx.workspaceId, content: csv },
+      { workspaceId: fx.workspaceId, contentBase64: Buffer.from(csv, 'utf8').toString('base64') },
+    ];
+  },
+
   // --- D00, the effective-price resolver (the capability's agent-primary read) --------------------
   // This is the read a downstream document line calls to learn what to charge, and the answer is then
   // SNAPSHOTTED onto that line and issued as an invoice. So a wrong answer here is undetectable
@@ -7412,6 +9053,11 @@ export const READ_SCENARIOS = {
   // holding a price that is genuinely in force at `at`, so the row asserts the CONTACT tier answers
   // rather than the base price silently standing in for it. `at` is explicit, because the point is
   // the comparison and not what today happens to be.
+  // D00 US-D00.9 (Artikel U1): the per-item figures over an item that exists, for one item and a period.
+  item_sales_summary: (fx) => {
+    const item = fx.call('create_item', { name: 'Leuchte Aare', defaultUnitPriceMinor: 148000, idempotencyKey: 'iss-item' });
+    return { workspaceId: fx.workspaceId, itemId: item.item.id, period: 'all', asOf: '2026-07-16' };
+  },
   price_resolve: (fx) => {
     const contact = fx.call('create_contact', { partyRole: 'customer', name: 'Preis AG', idempotencyKey: 'pr-contact' });
     const item = fx.call('create_item', { name: 'Widget', defaultUnitPriceMinor: 5000, idempotencyKey: 'pr-item' });
@@ -7509,6 +9155,34 @@ export const READ_SCENARIOS = {
     return { workspaceId: fx.workspaceId, projectId: s.projectId, component: 'time' };
   },
 
+  // D239 (area 09): the hours report (by person, with capacity), the reached budget thresholds over a project
+  // past its alert share, the cap check and the capacity list, each over the costing world; pure SELECTs.
+  costing_time_report: (fx) => {
+    costingSeed(fx, 'ctr');
+    return [
+      { workspaceId: fx.workspaceId, from: '2026-07-01', to: '2026-07-31', groupBy: 'person', withCapacity: true },
+      { workspaceId: fx.workspaceId, from: '2026-07-01', to: '2026-07-31', groupBy: 'customer' },
+    ];
+  },
+
+  costing_budget_alerts: (fx) => {
+    const s = costingSeed(fx, 'cbal');
+    fx.call('costing_budget_plan_set', { projectId: s.projectId, alertBp: 100, idempotencyKey: 'cbal-plan' });
+    return { workspaceId: fx.workspaceId, asOf: '2026-07-31' };
+  },
+
+  costing_budget_cap_check: (fx) => {
+    const s = costingSeed(fx, 'cbcc');
+    fx.call('costing_budget_plan_set', { projectId: s.projectId, cap: 'warn', idempotencyKey: 'cbcc-plan' });
+    return { workspaceId: fx.workspaceId, projectId: s.projectId, addMinutes: 3000 };
+  },
+
+  costing_capacity_list: (fx) => {
+    costingSeed(fx, 'ccl');
+    fx.call('costing_capacity_set', { userId: 'user-g', weeklyHours: 33.6, idempotencyKey: 'ccl-cap' });
+    return { workspaceId: fx.workspaceId };
+  },
+
   // --- F00, dashboards & KPIs --------------------------------------------------------------------
   // The whole capability is two reads (pure P5), so this opt-in IS its conformance story, the B03
   // reasoning one capability over. `costingSeed` gives the wall real figures on four tiles at once
@@ -7524,6 +9198,19 @@ export const READ_SCENARIOS = {
   dashboard_tile: (fx) => {
     costingSeed(fx, 'dtl');
     return { workspaceId: fx.workspaceId, tile: 'ar_aging', from: '2026-01-01', to: '2026-12-31' };
+  },
+
+  // D211: the area figures over the costing world (an issued invoice, logged time, a project), for the
+  // three areas that world gives a figure: Verkauf (the open items), Projekte (margin, utilisation) and
+  // Buchhaltung (the result, the MWST). Driven between one snapshot and the next, so the fan-out into
+  // tiles, queues and COUNT helpers is proven to move not one row.
+  area_figures: (fx) => {
+    costingSeed(fx, 'afg');
+    return [
+      { workspaceId: fx.workspaceId, area: 'sales', asOf: '2026-07-16' },
+      { workspaceId: fx.workspaceId, area: 'projects', asOf: '2026-07-16' },
+      { workspaceId: fx.workspaceId, area: 'accounting', asOf: '2026-07-16' },
+    ];
   },
 
   // D178 point 13: the charts' series. A real Bankkonto on 1020 and two entries through it (a payment
@@ -7771,6 +9458,56 @@ export const READ_SCENARIOS = {
     reportsAssetSeed(fx, 'eol');
     return { workspaceId: fx.workspaceId, withinMonths: 60 };
   },
+  // D241, area 11 Anlagen: the Swiss report set over a real acquired asset. The four optional reports are
+  // switched on first (each off by default), so the read answers real figures rather than report_disabled.
+  asset_schedule_report: (fx) => {
+    reportsAssetSeed(fx, 'spg', { dispose: true });
+    return { workspaceId: fx.workspaceId, year: '2026', includeAssets: true };
+  },
+  asset_tax_schedule_report: (fx) => {
+    reportsAssetSeed(fx, 'tsr');
+    fx.call('settings_set', { key: 'assets.tax_schedule_report', value: true, idempotencyKey: 'tsr-on' });
+    return { workspaceId: fx.workspaceId, year: '2026' };
+  },
+  asset_tax_allowable_report: (fx) => {
+    reportsAssetSeed(fx, 'tar');
+    fx.call('settings_set', { key: 'assets.tax_allowable_report', value: true, idempotencyKey: 'tar-on' });
+    return { workspaceId: fx.workspaceId, year: '2026' };
+  },
+  asset_anhang_report: (fx) => {
+    reportsAssetSeed(fx, 'anh');
+    fx.call('settings_set', { key: 'assets.anhang_report', value: true, idempotencyKey: 'anh-on' });
+    return { workspaceId: fx.workspaceId, asOf: '2026-06-30' };
+  },
+  asset_insurance_list: (fx) => {
+    reportsAssetSeed(fx, 'ins');
+    fx.call('settings_set', { key: 'assets.insurance_list', value: true, idempotencyKey: 'ins-on' });
+    return { workspaceId: fx.workspaceId };
+  },
+  asset_report_export: (fx) => {
+    reportsAssetSeed(fx, 'exp');
+    return { workspaceId: fx.workspaceId, report: 'schedule', format: 'csv', params: { year: '2026' } };
+  },
+  // The import's read twin runs the real create and opening inside a transaction it always rolls back:
+  // the whole-database snapshot is what proves that a check of a valid file keeps nothing at all.
+  asset_import_check: (fx) => {
+    fx.call('asset_category_create', {
+      code: 'IMPCHK',
+      name: 'Übernommene Geräte',
+      depreciationMethod: 'straight_line',
+      usefulLifeMonths: 60,
+      glAssetAccountId: fx.accId('1500'),
+      glAccumDeprAccountId: fx.accId('1510'),
+      glDeprExpenseAccountId: fx.accId('6800'),
+      idempotencyKey: 'as-impchk-cat',
+    });
+    return {
+      workspaceId: fx.workspaceId,
+      csv: "Nummer;Bezeichnung;Kategorie;Anschaffungsdatum;Anschaffungswert;Kumulierte Abschreibung\r\nALT-9;Hobel;IMPCHK;01.03.2021;CHF 12'000.00;6'000.00\r\n",
+      cutoverDate: '2026-01-01',
+      offsetAccountId: fx.accId('2979'),
+    };
+  },
 
   // --- G15, the attention hub (pure reads composing the module work queues; own no table) ----------
   // The empty-workspace path is enough to prove non-mutation: both verbs read the providers (which
@@ -7864,6 +9601,21 @@ export const READ_SCENARIOS = {
   vat_annual_reconciliation: (fx) => {
     seedSettledQuarter(fx, 'var-read', false);
     return { workspaceId: fx.workspaceId, year: '2026' };
+  },
+
+  // The Einrichten hub (02.12.2026): `setup_status` derives every step from the books and the setup settings on
+  // each read and stores nothing. Over a book with a contact, a person's answers and a step set aside, the three
+  // shapes (default, every step, one area) are proven inert and identical twice.
+  setup_status: (fx) => {
+    fx.call('create_contact', { partyRole: 'customer', name: 'Atelier Feldmann GmbH', idempotencyKey: 'sst-ct' });
+    fx.call('settings_set', { key: 'setup.sells', value: 'services', idempotencyKey: 'sst-sells' });
+    fx.call('settings_set', { key: 'setup.channels', value: 'invoice,till', idempotencyKey: 'sst-ch' });
+    fx.call('settings_set', { key: 'setup.skipped_steps', value: 'F4', idempotencyKey: 'sst-skip' });
+    return [
+      { workspaceId: fx.workspaceId },
+      { workspaceId: fx.workspaceId, show: 'all' },
+      { workspaceId: fx.workspaceId, area: 'verkauf' },
+    ];
   },
 };
 
@@ -8129,8 +9881,23 @@ function seedForecastWorld(fx, prefix) {
  * D202 adds `settings_history` (+1, ONE HUNDRED AND FORTY-FIVE): the history of a really-changed setting, proven inert.
  * D203 adds two (+2, ONE HUNDRED AND FORTY-SEVEN): `turnover_summary` and `settlement_periods` over a pulled feed;
  * both pure SELECTs over the ledger and the settlement record, proven inert.
+ * D211 adds `area_figures` (+1, ONE HUNDRED AND FORTY-NINE): three areas over the costing world, the tiles,
+ * queues and COUNT helpers it fans into proven inert by the snapshot.
+ * D239 (B03) adds four (+4, ONE HUNDRED AND FIFTY-SEVEN): `costing_time_report` (by person with capacity, and by
+ * customer), `costing_budget_alerts` over a project past its alert share, `costing_budget_cap_check` and
+ * `costing_capacity_list`, each over the costing world; pure SELECTs, proven inert.
+ * D241 adds seven (+7, ONE HUNDRED AND SIXTY-FOUR with D239's four): the Anlagespiegel, the four optional Swiss asset reports with
+ * their settings switched on, the export and the import check, each over a real acquired asset, proven inert
+ * (the import check runs the real create and opening inside a transaction it always rolls back).
+ * D242 adds two (+2, ONE HUNDRED AND SIXTY-SIX): area 12's payroll reads, proven inert.
+ * The Einrichten hub adds `setup_status` (+1, ONE HUNDRED AND SIXTY-SEVEN): three shapes over a book with a
+ * contact, answers and a step set aside, proven inert.
+ * A04's opening-balance step adds two: `preview_opening_balances` (a set that ties out and one with a difference
+ * booked to 9100) and `read_opening_import_file` (text and base64), proven inert.
+ * A10 adds `list_number_ranges`. Together with the hub's one, the integration of 02.12.2026 drives ONE HUNDRED
+ * AND SEVENTY.
  */
-export const READ_SCENARIO_FLOOR = 148;
+export const READ_SCENARIO_FLOOR = 170;
 
 /**
  * THE ONE BLESSED READ-VERB WRITER (D96), and nothing else.
@@ -8197,7 +9964,7 @@ export const IDEMPOTENCY_KEY_EXEMPT = Object.freeze({
     'Sets one Steuerperiode conversion basis to an absolute value, and re-asserting the same basis writes nothing at all (that no-op is what keeps a retry safe after the period has locked).',
   set_creditor_profile: 'Overwrites the one creditor row with the values given. No accumulation.',
   prefs_set:
-    'Sets one of the calling seat\'s own preferences to an absolute value (D178 point 7, G00 spec §10.3). A replay re-asserts the same value and writes nothing, because a set to the value in force is a no-op; a per-workspace key memo would also let one actor replay another actor\'s key and read its answer.',
+    'Sets one of a person\'s own preferences (the caller\'s, or the person an agent names with forPerson, D213) to an absolute value (D178 point 7, G00 spec §10.3). A replay re-asserts the same value and writes nothing, because a set to the value in force is a no-op; a per-workspace key memo would also let one actor replay another actor\'s key and read its answer.',
   prefs_reset:
     'Asserts the absolute state "this key (or area) holds no stored value of the calling seat" (D178 point 7). A replay finds nothing stored and removes nothing, so there is nothing a key could double.',
   set_ebill_config: 'Upserts the one eBill config row per workspace to an absolute biller_pid. A replay re-asserts the same value; nothing accumulates (A32 section 4).',
@@ -8262,6 +10029,8 @@ export const IDEMPOTENCY_KEY_EXEMPT = Object.freeze({
     'Asserts the absolute state "this drafted action is rejected", addressed by actionId. A second reject of a rejected row settles to the same answer and an executed row refuses, so there is nothing an accumulation could accumulate (A26 section 4).',
   stock_stocktake_count:
     "Sets one stocktake line's counted_qty to an absolute value, addressed by (session, item, location). A replay re-asserts the same count and writes the same value, so there is nothing an accumulation could accumulate; the count is not a ledger object and mints nothing until commit (D01 section 2, US-D01.6).",
+  procurement_run_due:
+    'SELF-KEYED, the retainer_run_due exemption in mechanism (D236 Einkauf). A reorder draft is claimed once per supplier and day in reorder_auto_run, and a backorder requisition once per sales-order line by the requisition_source_once unique index, so a second tick finds every draft and requisition already made and writes nothing, whatever key the caller passed. An idempotencyKey would key the TICK, which is not the thing that must not repeat.',
   retainer_run_due:
     'SELF-KEYED, the run_due_recurring exemption in mechanism (B04 section 4). Every period it bills derives its idempotency from the (retainer_id, period_key, fee) uniqueness guard, so a second tick over the same days finds each period already invoiced and generates nothing, whatever key the caller passed. An idempotencyKey would key the TICK, which is not the thing that must not repeat.',
 });

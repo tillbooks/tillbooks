@@ -53,6 +53,7 @@ import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { Field } from '../../components/Field';
 import { Select } from '../../components/Select';
 import './InventoryMovements.css';
+import { parseStockQty } from '../../lib/stockInput';
 
 // The friendly single-leg movement types the Record drawer offers. `transfer_in` / `transfer_out` are
 // only produced by the Transfer drawer, so they are not selectable here.
@@ -169,6 +170,8 @@ const emptyMove = (): MoveDraft => ({
 interface TransferDraft {
   fromLocationId: string;
   toLocationId: string;
+  /** lg-tr-lot: the lot a lot-tracked item's transfer moves ('' for none). */
+  lotId: string;
   qty: string;
   effectiveDate: string;
   description: string;
@@ -176,6 +179,7 @@ interface TransferDraft {
 const emptyTransfer = (): TransferDraft => ({
   fromLocationId: '',
   toLocationId: '',
+  lotId: '',
   qty: '',
   effectiveDate: new Date().toISOString().slice(0, 10),
   description: '',
@@ -223,6 +227,11 @@ export function InventoryMovements() {
     [params, setParams],
   );
   const [movements, setMovements] = useState<Movement[]>([]);
+  // lg-tr-lot: the open item's lots (J01 lot_list), so a lot item can be transferred; empty shows no field.
+  const [itemLots, setItemLots] = useState<{ id: string; number: string }[]>([]);
+  // lg-mv-history: the ledger read is paged (200 rows); the total says whether more exist.
+  const [movementTotal, setMovementTotal] = useState(0);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [onHand, setOnHand] = useState<number>(0);
   const [allowNegative, setAllowNegative] = useState<boolean>(false);
   const [loading, setLoading] = useState(true);
@@ -275,6 +284,12 @@ export function InventoryMovements() {
   // Every list read is numbered; only the latest may answer, so a read from the workspace just left
   // (or one a refresh overtook) never lands on screen.
   const listSeq = useRef(0);
+  // lg-mv-double: one idempotency key per open drawer (a retry of the same booking replays it), and one
+  // write in flight at a time, so a double click books once. A new key is minted when a drawer opens.
+  const moveKey = useRef(newKey());
+  const transferKey = useRef(newKey());
+  const inFlight = useRef(false);
+  const [saving, setSaving] = useState(false);
   const loadBase = useCallback(async () => {
     if (workspaceId === null) {
       setLoading(false);
@@ -321,6 +336,7 @@ export function InventoryMovements() {
       ]);
       if (mine !== detailSeq.current || liveWorkspace.current !== workspaceId) return;
       setMovements(isErr(listRes.body) ? [] : parseMovements(listRes.body));
+      setMovementTotal(isErr(listRes.body) ? 0 : Number((listRes.body as { total?: unknown }).total ?? 0));
       setOnHand(isErr(balRes.body) ? 0 : ((balRes.body as { qtyOnHand?: number }).qtyOnHand ?? 0));
       setDetailLoading(false);
     },
@@ -341,6 +357,19 @@ export function InventoryMovements() {
     }
   }, [selected, loadDetail]);
 
+  // lg-mv-history: the next page of the open item's ledger, appended (the history no longer stops at 200).
+  const loadMore = async () => {
+    if (selected === null || workspaceId === null || loadingMore) return;
+    const seq = detailSeq.current;
+    setLoadingMore(true);
+    const res = await client.call('inventory_movement_list', { workspaceId, itemId: selected.id, limit: 200, offset: movements.length });
+    setLoadingMore(false);
+    if (seq !== detailSeq.current || liveWorkspace.current !== workspaceId || isErr(res.body)) return;
+    const page = parseMovements(res.body);
+    setMovements((prev) => [...prev, ...page.filter((m) => !prev.some((p) => p.id === m.id))]);
+    setMovementTotal(Number((res.body as { total?: unknown }).total ?? 0));
+  };
+
   const refresh = useCallback(async () => {
     await loadBase();
     if (liveWorkspace.current !== workspaceId) return; // the answer belongs to the workspace just left
@@ -348,10 +377,23 @@ export function InventoryMovements() {
     if (liveWorkspace.current !== workspaceId) return; // the answer belongs to the workspace just left
   }, [loadBase, loadDetail, selected]);
 
-  const submitMove = useCallback(async () => {
+  const submitMove = async () => {
+    if (selected === null || workspaceId === null || inFlight.current) return;
+    inFlight.current = true;
+    setSaving(true);
+    try {
+      await submitMoveOnce();
+    } finally {
+      inFlight.current = false;
+      setSaving(false);
+    }
+  };
+
+  const submitMoveOnce = async () => {
     if (selected === null || workspaceId === null) return;
     setWriteError(null);
-    const n = Number.parseInt(moveDraft.qty, 10);
+    // lg-mv-input: whole units; "1,5" is refused, never booked as 1.
+    const n = parseStockQty(moveDraft.qty, { signed: true }) ?? Number.NaN;
     if (!Number.isInteger(n) || n === 0) {
       setWriteError({ error: 'invalid_qty' } as Err);
       return;
@@ -368,23 +410,36 @@ export function InventoryMovements() {
       lotId: moveDraft.lotId.trim() === '' ? undefined : moveDraft.lotId.trim(),
       serialId: moveDraft.serialId.trim() === '' ? undefined : moveDraft.serialId.trim(),
       description: moveDraft.description.trim() === '' ? undefined : moveDraft.description.trim(),
-      idempotencyKey: newKey(),
+      idempotencyKey: moveKey.current,
     });
     if (liveWorkspace.current !== workspaceId) return; // the answer belongs to the workspace just left
     if (isErr(response.body)) {
       setWriteError(response.body);
       return;
     }
+    moveKey.current = newKey();
     setMoveDrawer(false);
     setMoveDraft(emptyMove());
     await refresh();
-    if (liveWorkspace.current !== workspaceId) return; // the answer belongs to the workspace just left
-  }, [client, workspaceId, selected, moveDraft, refresh]);
+  };
 
-  const submitTransfer = useCallback(async () => {
+  const submitTransfer = async () => {
+    if (selected === null || workspaceId === null || inFlight.current) return;
+    inFlight.current = true;
+    setSaving(true);
+    try {
+      await submitTransferOnce();
+    } finally {
+      inFlight.current = false;
+      setSaving(false);
+    }
+  };
+
+  const submitTransferOnce = async () => {
     if (selected === null || workspaceId === null) return;
     setWriteError(null);
-    const n = Number.parseInt(transferDraft.qty, 10);
+    // lg-mv-input: whole units; "1,5" is refused, never moved as 1.
+    const n = parseStockQty(transferDraft.qty) ?? Number.NaN;
     if (!Number.isInteger(n) || n <= 0) {
       setWriteError({ error: 'invalid_qty' } as Err);
       return;
@@ -397,18 +452,19 @@ export function InventoryMovements() {
       qty: n,
       effectiveDate: transferDraft.effectiveDate,
       description: transferDraft.description.trim() === '' ? undefined : transferDraft.description.trim(),
-      idempotencyKey: newKey(),
+      lotId: transferDraft.lotId === '' ? undefined : transferDraft.lotId,
+      idempotencyKey: transferKey.current,
     });
     if (liveWorkspace.current !== workspaceId) return; // the answer belongs to the workspace just left
     if (isErr(response.body)) {
       setWriteError(response.body);
       return;
     }
+    transferKey.current = newKey();
     setTransferDrawer(false);
     setTransferDraft(emptyTransfer());
     await refresh();
-    if (liveWorkspace.current !== workspaceId) return; // the answer belongs to the workspace just left
-  }, [client, workspaceId, selected, transferDraft, refresh]);
+  };
 
   const toggleNegative = useCallback(async () => {
     if (workspaceId === null) return;
@@ -473,6 +529,21 @@ export function InventoryMovements() {
         onClick={() => {
           setWriteError(null);
           setTransferDraft({ ...emptyTransfer(), fromLocationId: locations[0]?.id ?? '', toLocationId: locations[1]?.id ?? '' });
+          transferKey.current = newKey();
+          setItemLots([]);
+          if (selected !== null && workspaceId !== null) {
+            const itemId = selected.id;
+            void client.call('lot_list', { workspaceId, itemId }).then((res) => {
+              const rows = isErr(res.body) ? [] : ((res.body as { lots?: unknown }).lots ?? []);
+              setItemLots(
+                Array.isArray(rows)
+                  ? rows
+                      .filter((r): r is Record<string, unknown> => r !== null && typeof r === 'object')
+                      .map((r) => ({ id: String(r.id ?? ''), number: String(r.number ?? '') }))
+                  : [],
+              );
+            });
+          }
           setTransferDrawer(true);
         }}
       >
@@ -485,6 +556,7 @@ export function InventoryMovements() {
         onClick={() => {
           setWriteError(null);
           setMoveDraft({ ...emptyMove(), locationId: locations[0]?.id ?? '' });
+          moveKey.current = newKey();
           setMoveDrawer(true);
         }}
       >
@@ -509,7 +581,7 @@ export function InventoryMovements() {
       {showSkeleton ? (
         <DataTable columns={columns} rows={[]} rowKey={(m) => m.id} loading skeletonRows={4} />
       ) : items.length === 0 ? (
-        <EmptyState title={t('invMovements.empty.title')} hint={t('invMovements.empty.hint')} />
+        <EmptyState title={t('invMovements.empty.title')} hint={t('invMovements.empty.hint')} action={{ to: '/items', label: t('stock.empty_cta') }} />
       ) : (
         <DataTable
           columns={itemColumns}
@@ -542,8 +614,30 @@ export function InventoryMovements() {
                     caption={t('invMovements.detailLabel')}
                     loading={detailLoading}
                     skeletonRows={3}
-                    emptyState={<EmptyState title={t('invMovements.noMovements')} />}
+                    emptyState={
+                      <EmptyState
+                        title={t('invMovements.noMovements')}
+                        action={
+                          canWrite && locations.length > 0
+                            ? {
+                                label: t('invMovements.record'),
+                                onClick: () => {
+                                  setWriteError(null);
+                                  setMoveDraft({ ...emptyMove(), locationId: locations[0]?.id ?? '' });
+                                  moveKey.current = newKey();
+                                  setMoveDrawer(true);
+                                },
+                              }
+                            : { to: '/inventory', label: t('invRun.toStock') }
+                        }
+                      />
+                    }
                   />
+                  {!detailLoading && movements.length < movementTotal && (
+                    <button type="button" className="btn" disabled={loadingMore} onClick={() => void loadMore()}>
+                      {t('invMovements.loadMore')}
+                    </button>
+                  )}
                 </div>
               ),
           }}
@@ -561,7 +655,7 @@ export function InventoryMovements() {
               <button type="button" className="btn btn--secondary" onClick={() => setMoveDrawer(false)}>
                 {t('invMovements.cancel')}
               </button>
-              <button type="button" className="btn btn--primary" onClick={() => void submitMove()} disabled={!canWrite}>
+              <button type="button" className="btn btn--primary" onClick={() => void submitMove()} disabled={!canWrite || saving}>
                 {t('invMovements.save')}
               </button>
             </>
@@ -620,7 +714,7 @@ export function InventoryMovements() {
               <button type="button" className="btn btn--secondary" onClick={() => setTransferDrawer(false)}>
                 {t('invMovements.cancel')}
               </button>
-              <button type="button" className="btn btn--primary" onClick={() => void submitTransfer()} disabled={!canWrite}>
+              <button type="button" className="btn btn--primary" onClick={() => void submitTransfer()} disabled={!canWrite || saving}>
                 {t('invMovements.save')}
               </button>
             </>
@@ -646,6 +740,17 @@ export function InventoryMovements() {
               ariaLabel={t('invMovements.form.to')}
             />
           </Field>
+          {itemLots.length > 0 && (
+            <Field label={t('invMovements.form.lot')}>
+              <Select
+                id="im-tlot"
+                value={transferDraft.lotId}
+                onChange={(value) => setTransferDraft({ ...transferDraft, lotId: value })}
+                options={[{ value: '', label: t('invMovements.form.optional') }, ...itemLots.map((l) => ({ value: l.id, label: l.number }))]}
+                ariaLabel={t('invMovements.form.lot')}
+              />
+            </Field>
+          )}
           <Field label={t('invMovements.form.qty')}>
             <input id="im-tqty" className="field" type="number" min="1" value={transferDraft.qty} onChange={(e) => setTransferDraft({ ...transferDraft, qty: e.target.value })} />
           </Field>

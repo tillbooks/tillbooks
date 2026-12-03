@@ -64,7 +64,7 @@ describe('the settlement template editor', () => {
       system: 'kurswerk',
       processor: 'zahlfix',
       clearingAccountId: 'acc_4',
-      kinds: { sale: { action: 'book', accountId: 'acc_31', taxCode: 'UST81' }, bank_payout: { action: 'skip' }, other: { action: 'attention' } },
+      kinds: { sale: { action: 'book', accountId: 'acc_33', taxCode: 'UST81' }, bank_payout: { action: 'skip' }, other: { action: 'attention' } },
     });
     expect('refund' in (saved?.input['kinds'] as Record<string, unknown>)).toBe(false);
     expect(await screen.findByText('Gespeichert')).toBeInTheDocument();

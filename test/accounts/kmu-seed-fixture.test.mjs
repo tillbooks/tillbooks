@@ -60,8 +60,9 @@ test('the year-close carry accounts 2979 and 2970 are both equity (A03 depends o
 test('every seed account follows the KMU number-range type rule', () => {
   // 1xxx asset; 2xxx liability EXCEPT the equity block (2800/2850/2970/2979); 3xxx income;
   // 4xxx-6xxx expense; 8xxx the betriebsfremder / ausserordentlicher class, of which the seed ships
-  // only the expense account 8900 (A38, D129 Q4), so the class is pinned as expense here. This is
-  // the mapping A08 statements and the year-close read.
+  // the expense account 8900 (A38, D129 Q4) and the Ertrag 8514 (D241, the gain on a disposal of a
+  // fixed asset), so the class is pinned per number here. This is the mapping A08 statements and the
+  // year-close read.
   const equityBlock = new Set(['2800', '2850', '2970', '2979']);
   for (const a of KMU_CORE_SEED) {
     const lead = a.number[0];
@@ -70,7 +71,7 @@ test('every seed account follows the KMU number-range type rule', () => {
     else if (lead === '2') expected = equityBlock.has(a.number) ? 'equity' : 'liability';
     else if (lead === '3') expected = 'income';
     else if (lead === '4' || lead === '5' || lead === '6') expected = 'expense';
-    else if (lead === '8') expected = 'expense';
+    else if (lead === '8') expected = a.number === '8514' ? 'income' : 'expense';
     assert.equal(a.type, expected, `account ${a.number} (${a.name}) type`);
   }
 });
@@ -104,6 +105,9 @@ const EXPECTED_LABELS = {
   // Übrige kurzfristige Verbindlichkeiten (OR 959a II.1.c); TILL's own wording. E02 employee-payable
   // (D95): 2270 is the canonical social-insurance current account, so this takes the free 2260 slot.
   '2260': ['Verbindlichkeiten gegenüber Personal', 'Dettes envers le personnel', 'Debiti verso il personale', 'Payables to employees'],
+  // Q01 (D242) lo-use-accounts: the payroll liabilities.
+  '2270': ['Sozialversicherungen und Vorsorgeeinrichtungen', 'Assurances sociales et institutions de prévoyance', 'Assicurazioni sociali e istituti di previdenza', 'Social insurance and pension funds'],
+  '2279': ['Quellensteuer', 'Impôt à la source', 'Imposta alla fonte', 'Withholding tax on wages'],
   // OR 959a II.1.d
   '2300': ['Passive Rechnungsabgrenzung', 'Passifs de régularisation', 'Ratei e risconti passivi', 'Deferred income and accrued expenses'],
   // A38 (D129 Q4): the short-term provisions, TILL's own wording (OR 959a has no heading for them;
@@ -141,6 +145,11 @@ const EXPECTED_LABELS = {
   '4906': ['Kursdifferenzen auf Verbindlichkeiten', 'Différences de change sur dettes', 'Differenze di cambio su debiti', 'Exchange rate differences on payables'],
   '5000': ['Löhne und Gehälter', 'Salaires et traitements', 'Salari e stipendi', 'Wages and salaries'],
   '5700': ['Sozialversicherungsbeiträge Arbeitgeber', "Cotisations sociales de l'employeur", 'Contributi sociali del datore di lavoro', 'Employer social security contributions'],
+  // Q01 (D242) lo-use-accounts: the employer contributions one by one.
+  '5710': ['FAK-Beiträge', "Cotisations à la caisse d'allocations familiales", 'Contributi alla cassa di compensazione per assegni familiari', 'Family compensation fund contributions'],
+  '5720': ['Vorsorgeeinrichtungen', 'Institutions de prévoyance', 'Istituti di previdenza', 'Pension fund contributions'],
+  '5730': ['Unfallversicherung', 'Assurance-accidents', 'Assicurazione contro gli infortuni', 'Accident insurance'],
+  '5740': ['Krankentaggeldversicherung', "Assurance d'indemnités journalières en cas de maladie", "Assicurazione d'indennità giornaliera di malattia", 'Sickness daily allowance insurance'],
   '5800': ['Übrige Personalkosten', 'Autres frais de personnel', 'Altri costi del personale', 'Other personnel costs'],
   '6000': ['Miete und Nebenkosten Geschäftsräume', 'Loyer et charges des locaux commerciaux', 'Affitto e spese accessorie dei locali commerciali', 'Rent and utilities for business premises'],
   '6100': ['Unterhalt und Reparaturen an Anlagen', 'Entretien et réparations des installations', 'Manutenzione e riparazioni degli impianti', 'Maintenance and repairs of equipment'],
@@ -163,6 +172,19 @@ const EXPECTED_LABELS = {
   '6949': ['Währungsverluste', 'Pertes de change', 'Perdite di cambio', 'Currency losses'],
   // A38 (D129 Q4): the direct taxes the Steuerrückstellung is charged to; the one 8xxx account.
   '8900': ['Direkte Steuern', 'Impôts directs', 'Imposte dirette', 'Direct taxes'],
+  // D241 an-ch-accounts: the fixed-asset groups with their Wertberichtigung (contra) accounts, and the
+  // disposal gain. Clean-room wording; 1700 is the statutory heading of OR 959a Abs. 1 Ziff. 2 lit. d.
+  '1509': ['Wertberichtigung Maschinen und Produktionsanlagen', 'Correction de valeur machines et installations de production', 'Rettifica di valore macchine e impianti di produzione', 'Accumulated depreciation, machinery and production equipment'],
+  '1519': ['Wertberichtigung Betriebseinrichtungen und Mobiliar', "Correction de valeur installations d'exploitation et mobilier", 'Rettifica di valore installazioni aziendali e mobilio', 'Accumulated depreciation, fixtures and furniture'],
+  '1529': ['Wertberichtigung Informatik- und Kommunikationsanlagen', 'Correction de valeur équipements informatiques et de communication', 'Rettifica di valore apparecchiature informatiche e di comunicazione', 'Accumulated depreciation, IT and communication equipment'],
+  '1539': ['Wertberichtigung Fahrzeuge', 'Correction de valeur véhicules', 'Rettifica di valore veicoli', 'Accumulated depreciation, vehicles'],
+  '1549': ['Wertberichtigung Werkzeuge und Geräte', 'Correction de valeur outillage et appareils', 'Rettifica di valore utensili e apparecchi', 'Accumulated depreciation, tools and equipment'],
+  '1600': ['Geschäftsliegenschaften', "Immeubles d'exploitation", 'Immobili aziendali', 'Business premises'],
+  '1609': ['Wertberichtigung Geschäftsliegenschaften', "Correction de valeur immeubles d'exploitation", 'Rettifica di valore immobili aziendali', 'Accumulated depreciation, business premises'],
+  '1540': ['Werkzeuge und Geräte', 'Outillage et appareils', 'Utensili e apparecchi', 'Tools and equipment'],
+  '1700': ['Immaterielle Werte', 'Valeurs immatérielles', 'Valori immateriali', 'Intangible assets'],
+  '1709': ['Wertberichtigung immaterielle Werte', 'Correction de valeur valeurs immatérielles', 'Rettifica di valore valori immateriali', 'Accumulated amortisation, intangible assets'],
+  '8514': ['Gewinn aus Veräusserung von Anlagevermögen', "Bénéfice sur la vente d'immobilisations", 'Utile dalla vendita di immobilizzazioni', 'Gain on disposal of fixed assets'],
 };
 
 test('every seed account carries its clean-room label in all four languages', () => {

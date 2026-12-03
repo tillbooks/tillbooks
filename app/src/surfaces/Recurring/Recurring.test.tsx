@@ -28,7 +28,7 @@ import { WorkspaceProvider } from '../../app/workspace';
 import { CapabilitiesProvider } from '../../lib/CapabilitiesProvider';
 import { neverSettles, watchReads } from '../../test-transport';
 import { allowConsole } from '../../test-console';
-import Recurring from './index';
+import { Recurring } from './Recurring';
 import { parsePriceMinor, parseQuantityMilli } from './RecurringEditor';
 import de from './messages.de-CH.json';
 import en from './messages.en.json';
@@ -336,6 +336,22 @@ describe('Recurring, creating a schedule', () => {
     expect(await screen.findByText(de.recurring.error.needs_customer)).toBeInTheDocument();
     // The editor stays open for the correction.
     expect(screen.getByRole('button', { name: de.recurring.form.save })).toBeInTheDocument();
+  });
+
+  it('marks the line a VAT-registered book refuses for its missing code (D234 W0, US-A12.5)', async () => {
+    const user = userEvent.setup();
+    renderRecurring({
+      ...baseCanned(),
+      list_recurring_schedules: ok({ schedules: [] }),
+      create_recurring_schedule: reject('invalid_input', { field: 'lines[1].taxCode', reason: 'tax_code_required' }),
+    });
+    await user.click(await screen.findByRole('button', { name: de.recurring.new }));
+    await user.type(screen.getByLabelText(de.recurring.form.linePrice), '100');
+    await user.clear(screen.getByLabelText(de.recurring.form.anchorDate));
+    await user.type(screen.getByLabelText(de.recurring.form.anchorDate), '2026-08-01');
+    await user.click(screen.getByRole('button', { name: de.recurring.form.save }));
+    expect(await screen.findByText(de.recurring.error.lineTaxCode)).toBeInTheDocument();
+    expect(screen.queryByText(de.recurring.error.invalid_input)).toBeNull();
   });
 
   it('offers the A06 tax-code picker per position and sends the chosen code (critic C15)', async () => {

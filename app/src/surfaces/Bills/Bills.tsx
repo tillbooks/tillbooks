@@ -43,7 +43,11 @@
  * head and drawer CSS is deleted; what remains is genuinely surface-specific: the reconciliation band,
  * the open-total line, the overdue note beside the shared `Status` word and the two-select filter
  * toolbar. The row itself opens the bill (K-21) and its one overflow holds the pay verb. D187 Listen A: status and vendor are
- * `FilterBar` facets that drive the server-side read; the search narrows the loaded rows in the browser. The transport error keeps its own surface copy above the table rather than
+ * `FilterBar` facets that drive the server-side read, and so is the search (kr-list-search: the engine
+ * matches every bill before its ceiling with `q` and says `truncated` when the answer was cut). The
+ * "Betrag ab" floor (`minAmountMinor`) and the G00 saved views ride the same read (kr-list-views); the
+ * tabs partition and the sort orders the answered rows (kr-list-tabs, kr-list-sort); and the aging line
+ * above the list is the engine's `bucketTotals` (kr-list-aging). The transport error keeps its own surface copy above the table rather than
  * DataTable's error slot, so a failed read never renders as an empty ledger.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -56,36 +60,60 @@ import { useCan, CAP } from '../../lib/capabilities';
 import { useT, useTRich, formatMoney, formatDate } from '../../i18n';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
-import { DataTable, type DataTableColumn } from '../../components/DataTable';
+import { DataTable, type DataTableColumn, type SortState } from '../../components/DataTable';
 import { FilterBar, type FilterFacet } from '../../components/FilterBar';
-import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied } from '../../components/states';
+import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, refusalText } from '../../components/states';
 import { AlertGlyph } from '../../components/states/glyphs';
 import { IconButton } from '../../components/IconButton';
-import type { OverflowMenuItem } from '../../components/OverflowMenu';
-import { Status, type StatusKind } from '../../components/Status';
+import { Status } from '../../components/Status';
+import { Select } from '../../components/Select';
+import { PageViewMenu } from '../../components/PageViewMenu';
+import { usePref } from '../../lib/prefs';
+import { SavedViewPicker, type SavedViewDto } from '../Customization/SavedViewPicker';
 import { BillEditor } from './BillEditor';
+import { BillPanel } from './BillPanel';
+import { BillSigns, billStatusKind } from './BillSigns';
+import { BillsSide, SIDE_PAGE } from './BillsSide';
+import { VendorCredits } from './VendorCredits';
+import { Prepayments } from './Prepayments';
+import { KreditorenReports } from './KreditorenReports';
+import { BillsExport, BillsImport } from './BillsIO';
 import { COMMIT_TARGET_CLASS, useCommitAck } from '../../lib/motion';
-import { VENDOR_BILL_STATUSES, parseBill, parseBills, type BillsView, type VendorBill } from './model';
+import {
+  BILLS_TABS,
+  MIN_AMOUNT_FLOORS,
+  SORTABLE_COLUMNS,
+  VENDOR_BILL_STATUSES,
+  agingBands,
+  bandCounts,
+  inTab,
+  parseBill,
+  parseBills,
+  sortBills,
+  tabCounts,
+  type BillSortKey,
+  type BillsTab,
+  type BillsView,
+  type VendorBill,
+} from './model';
+import type { Err } from '../../lib/client';
 import './Bills.css';
 
+/** How long the search waits after the last keystroke before it asks the engine (kr-list-search). */
+export const SEARCH_DEBOUNCE_MS = 250;
+
 /**
- * The Status kind for a bill's display word (K-22). The glyph carries the state; the word is the
- * engine's `displayStatus`, translated. An open bill past its due date is the one that needs attention.
+ * D237 round 2: the views beside the bill tabs, in the same tab row: the supplier credit notes (A49), the
+ * Anzahlungen (A47) and the Kreditoren reports. Each is its own list with row detail (layout A).
  */
-function statusKind(displayStatus: string, overdue: boolean): StatusKind {
-  if (overdue) return 'warn';
-  switch (displayStatus) {
-    case 'paid':
-      return 'success';
-    case 'void':
-      return 'inactive';
-    case 'posted':
-    case 'partly_paid':
-      return 'pending';
-    default:
-      return 'neutral';
-  }
-}
+export const OTHER_VIEWS = ['credits', 'prepayments', 'reports'] as const;
+type OtherView = (typeof OTHER_VIEWS)[number];
+
+/** The G00 entity kind the Kreditoren saved views are stored under (`list_vendor_bills.savedViewId`). */
+const VIEW_KIND = 'vendor_bill';
+
+/** The person view keys of the Kreditoren page gear (UI pass 25.11.2026, area 7). */
+export const PAYABLES_VIEW_KEYS = ['payables.page_layout', 'payables.columns', 'payables.aging'] as const;
 
 export function Bills() {
   const t = useT();
@@ -102,9 +130,38 @@ export function Bills() {
    * open while `whoami` is unresolved; the engine's gate is the one that decides.
    */
   const canPay = useCan(CAP.pay);
+  /**
+   * kr-list-gate: every A17 capture verb gates on `post`, so "Rechnung erfassen" is pre-disabled for
+   * an actor without it, the way the editor's own write buttons are, never opened and then refused.
+   * Fail-open while `whoami` is unresolved; the engine's gate decides.
+   */
+  const canPost = useCan(CAP.post);
+
+  /**
+   * UI pass 25.11.2026 (area 7): the person's view of the page (the gear). `list` is the owner's pick A, a bill
+   * opens below its row; `side` is C, the list beside the chosen bill and its original. The columns and the aging
+   * tiles are person choices too. None of them changes what the engine is asked.
+   */
+  const [layoutPref] = usePref<string>('payables.page_layout');
+  const [columnsPref] = usePref<string>('payables.columns');
+  const [agingPref] = usePref<string>('payables.aging');
+  const side = layoutPref === 'side';
+  const wideColumns = columnsPref === 'all';
+  /** The row open below its line (A) or the bill shown beside the list (C), held with its workspace. */
+  const [openRow, setOpenRowState] = useState<{ workspaceId: string | null; id: string } | null>(null);
+  const [sideLimit, setSideLimit] = useState(SIDE_PAGE);
 
   const statusParam = params.get('status');
   const vendorParam = params.get('vendor');
+  // kr-list-views: the gross floor ("Betrag ab"), in minor units (`list_vendor_bills.minAmountMinor`).
+  const minAmountRaw = params.get('minAmount');
+  const minAmountParam = minAmountRaw !== null && /^\d+$/.test(minAmountRaw) ? minAmountRaw : null;
+  // kr-list-tabs: the list tab (`?tab=`), absent for "Alle", the list as it always was.
+  const tabRaw = params.get('tab');
+  const tabParam: BillsTab | null = (BILLS_TABS as readonly string[]).includes(tabRaw ?? '') ? (tabRaw as BillsTab) : null;
+  const otherView: OtherView | null = (OTHER_VIEWS as readonly string[]).includes(tabRaw ?? '') ? (tabRaw as OtherView) : null;
+  // A49: the bill a credit note is being recorded for (`?creditFor=`), set by "Gutschrift erfassen".
+  const creditFor = params.get('creditFor');
   const billParam = params.get('bill');
   const creating = params.get('new') === '1';
 
@@ -136,6 +193,30 @@ export function Bills() {
   const justSavedId = justSaved !== null && justSaved.workspaceId === workspaceId ? justSaved.id : null;
   useCommitAck(justSavedId, view);
   const [search, setSearch] = useState('');
+  /**
+   * kr-list-search: the search is the ENGINE's (`list_vendor_bills.q`), over every bill in the
+   * workspace rather than the rows already loaded, asked once the typing pauses. `query` is the text
+   * the last read was asked with.
+   */
+  const [query, setQuery] = useState('');
+  useEffect(() => {
+    const handle = setTimeout(() => setQuery(search.trim()), SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(handle);
+  }, [search]);
+  // kr-list-sort: the order of the answered rows; null is the engine's own order (newest first).
+  const [sort, setSort] = useState<SortState | null>(null);
+  /**
+   * kr-list-views: the chosen G00 saved view, held WITH its workspace (a view id names a view of one
+   * workspace only), and the views `list_saved_views` offers. The save form is open while `viewName`
+   * is a string.
+   */
+  const [chosenView, setChosenView] = useState<{ workspaceId: string; id: string } | null>(null);
+  const savedViewId = chosenView !== null && chosenView.workspaceId === workspaceId ? chosenView.id : null;
+  const [views, setViews] = useState<{ workspaceId: string; list: SavedViewDto[] } | null>(null);
+  const viewList = views !== null && views.workspaceId === workspaceId ? views.list : [];
+  const [viewName, setViewName] = useState<string | null>(null);
+  const [viewBusy, setViewBusy] = useState(false);
+  const [viewError, setViewError] = useState<Err | null>(null);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
   const [denied, setDenied] = useState(false);
@@ -155,6 +236,9 @@ export function Bills() {
       workspaceId,
       ...(statusParam === null ? {} : { status: statusParam }),
       ...(vendorParam === null ? {} : { vendorId: vendorParam }),
+      ...(minAmountParam === null ? {} : { minAmountMinor: Number(minAmountParam) }),
+      ...(query === '' ? {} : { q: query }),
+      ...(savedViewId === null ? {} : { savedViewId }),
     });
     if (seq !== readSeq.current) return;
     if (isErr(response.body)) {
@@ -168,11 +252,86 @@ export function Bills() {
     if (parsed === null) setFailed(true);
     setHeld({ workspaceId, view: parsed });
     setLoading(false);
-  }, [client, workspaceId, statusParam, vendorParam]);
+  }, [client, workspaceId, statusParam, vendorParam, minAmountParam, query, savedViewId]);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  /** The saved views of this workspace (G00). A failed read offers none; the list itself still works. */
+  const viewsSeq = useRef(0);
+  const loadViews = useCallback(async () => {
+    const seq = ++viewsSeq.current;
+    if (workspaceId === null) return;
+    const response = await client.call('list_saved_views', { workspaceId, entityKind: VIEW_KIND });
+    if (seq !== viewsSeq.current) return;
+    const raw = isErr(response.body) ? [] : (response.body as { savedViews?: unknown }).savedViews;
+    setViews({ workspaceId, list: Array.isArray(raw) ? (raw as SavedViewDto[]) : [] });
+  }, [client, workspaceId]);
+
+  useEffect(() => {
+    void loadViews();
+  }, [loadViews]);
+
+  /**
+   * Save what the list shows now as a named view: the filters and the search, exactly the keys
+   * `list_vendor_bills` reads back from it (`status`, `vendorId`, `minAmountMinor`, `q`), and the
+   * order as the view's own `sort`. One key per act (D153).
+   */
+  const saveView = useCallback(async () => {
+    if (workspaceId === null || viewName === null || viewName.trim() === '') return;
+    setViewBusy(true);
+    setViewError(null);
+    const response = await client.call('create_saved_view', {
+      workspaceId,
+      entityKind: VIEW_KIND,
+      name: viewName.trim(),
+      filters: {
+        ...(statusParam === null ? {} : { status: statusParam }),
+        ...(vendorParam === null ? {} : { vendorId: vendorParam }),
+        ...(minAmountParam === null ? {} : { minAmountMinor: Number(minAmountParam) }),
+        ...(query === '' ? {} : { q: query }),
+      },
+      ...(sort === null ? {} : { sort: [{ field: sort.key, direction: sort.direction }] }),
+      idempotencyKey: crypto.randomUUID(),
+    });
+    setViewBusy(false);
+    if (isErr(response.body)) {
+      setViewError(response.body);
+      return;
+    }
+    const created = (response.body as { savedView?: { viewId?: unknown } }).savedView;
+    setViewName(null);
+    await loadViews();
+    if (typeof created?.viewId === 'string') {
+      // The new view now carries the filters, so they leave the URL and the view alone narrows the list.
+      setChosenView({ workspaceId, id: created.viewId });
+      const next = new URLSearchParams(params);
+      for (const key of ['status', 'vendor', 'minAmount']) next.delete(key);
+      setParams(next, { replace: false });
+      setSearch('');
+      setQuery('');
+    }
+  }, [client, workspaceId, viewName, statusParam, vendorParam, minAmountParam, query, sort, loadViews, params, setParams]);
+
+  /** Delete the chosen view (G00 `delete_saved_view`); the list falls back to no view. */
+  const deleteView = useCallback(async () => {
+    if (workspaceId === null || savedViewId === null) return;
+    setViewBusy(true);
+    setViewError(null);
+    const response = await client.call('delete_saved_view', {
+      workspaceId,
+      viewId: savedViewId,
+      idempotencyKey: crypto.randomUUID(),
+    });
+    setViewBusy(false);
+    if (isErr(response.body)) {
+      setViewError(response.body);
+      return;
+    }
+    setChosenView(null);
+    await loadViews();
+  }, [client, workspaceId, savedViewId, loadViews]);
 
   const setParam = useCallback(
     (key: string, value: string | null) => {
@@ -193,11 +352,29 @@ export function Bills() {
   useEffect(() => {
     if (shownWorkspace.current === workspaceId) return;
     shownWorkspace.current = workspaceId;
-    if (!params.has('bill') && !params.has('new')) return;
+    // D153: the search, the sort and an open save form belong to the workspace just left.
+    setSearch('');
+    setQuery('');
+    setSort(null);
+    setViewName(null);
+    setViewError(null);
+    if (!params.has('bill') && !params.has('new') && !params.has('creditFor')) return;
     const next = new URLSearchParams(params);
-    for (const key of ['new', 'bill']) next.delete(key);
+    for (const key of ['new', 'bill', 'creditFor']) next.delete(key);
     setParams(next, { replace: true });
   }, [workspaceId, params, setParams]);
+
+  /** "Gutschrift erfassen" from a bill: the Gutschriften view with the form open on that bill. */
+  const openCreditFor = useCallback(
+    (billId: string) => {
+      const next = new URLSearchParams(params);
+      for (const key of ['new', 'bill']) next.delete(key);
+      next.set('tab', 'credits');
+      next.set('creditFor', billId);
+      setParams(next, { replace: false });
+    },
+    [params, setParams],
+  );
 
   const closeDrawer = useCallback(() => {
     const next = new URLSearchParams(params);
@@ -245,15 +422,30 @@ export function Bills() {
       (billParam !== null && byId !== null && byId.workspaceId === workspaceId && byId.bill.id === billParam ? byId.bill : null),
     [inList, billParam, byId, workspaceId],
   );
+  const openRowId = openRow !== null && openRow.workspaceId === workspaceId ? openRow.id : null;
+  const setOpenRow = (id: string | null) => setOpenRowState(id === null ? null : { workspaceId, id });
   if (workspaceId === null) return <NoWorkspaceState />;
   if (denied) return <PermissionDenied body={t('bills.error.permissionDenied.read')} />;
 
   const settled = !loading && !failed && view !== null;
-  const needle = search.trim().toLowerCase();
-  const filterActive = statusParam !== null || vendorParam !== null || needle !== '';
-  const shown = (view?.bills ?? []).filter(
-    (bill) => needle === '' || `${bill.vendorReference ?? ''} ${bill.vendorName ?? ''}`.toLowerCase().includes(needle),
-  );
+  const filterActive =
+    statusParam !== null ||
+    tabParam !== null ||
+    vendorParam !== null ||
+    minAmountParam !== null ||
+    query !== '' ||
+    savedViewId !== null;
+  // The rows are the engine's answer to the search and the filters; the tab partitions that answer and
+  // the sort orders it. Nothing is searched or filtered by text here.
+  const answered = view?.bills ?? [];
+  const counts = tabCounts(answered);
+  const inThisTab = answered.filter((bill) => inTab(bill, tabParam));
+  const shown =
+    sort !== null && SORTABLE_COLUMNS.includes(sort.key) ? sortBills(inThisTab, sort.key as BillSortKey, sort.direction) : inThisTab;
+  const bands = view === null ? [] : agingBands(view);
+  // kr-list-search: an empty search says "Keine Treffer", not the filter sentence.
+  const searchOnly = query !== '' && statusParam === null && vendorParam === null && minAmountParam === null && tabParam === null && savedViewId === null;
+  const baseCurrency = view?.baseCurrency ?? 'CHF';
   const facets: FilterFacet[] = [
     {
       key: 'status',
@@ -269,36 +461,41 @@ export function Bills() {
       value: vendorParam,
       onChange: (value) => setParam('vendor', value),
     },
+    {
+      // kr-list-views: "Betrag ab CHF 5'000", the floor a saved view such as "offen über CHF 5'000" keeps.
+      key: 'minAmount',
+      label: t('bills.filter.minAmount'),
+      options: MIN_AMOUNT_FLOORS.map((floor) => ({
+        value: String(floor),
+        label: t('bills.filter.minAmountOption', { amount: formatMoney(floor, baseCurrency) }),
+      })),
+      value: minAmountParam,
+      onChange: (value) => setParam('minAmount', value),
+    },
   ];
+  const chosenViewDto = viewList.find((v) => v.viewId === savedViewId) ?? null;
+
 
   /**
-   * The list columns. Text left-aligns; every money column is `numeric`, so DataTable right-aligns it,
-   * gives it the shared tabular `.t-num` class and keeps the figure on one line (K-18). EVERY FIGURE IS
-   * THE ENGINE'S, printed verbatim from the row (`grossMinor`, `openMinor`) with its own sign: an open
-   * payable reads positive (K-39), and only a figure the engine sends below zero carries a minus. The
-   * row's OWN currency is used, never converted in the browser.
+   * The list columns of layout A, the mockup's: Nr., Lieferant, Zustand, Datum, Fällig, the signs, Offen. With
+   * `payables.columns` = `all` the expense account, the supplier reference and the gross amount join. Text
+   * left-aligns; every money column is `numeric` (right-aligned, tabular, one line, K-18). EVERY FIGURE IS THE
+   * ENGINE'S, printed verbatim from the row with its own sign (K-39), in the row's OWN currency.
    */
   const columns: DataTableColumn<VendorBill>[] = [
     {
-      key: 'reference',
-      header: t('bills.column.reference'),
-      // The leading cell names the row; the row itself opens the drawer (K-21), so the cell holds no
-      // button of its own. ONE line (D152): a long reference ends in an ellipsis, the whole of it in
-      // the title, so a row is one line tall and ten of them fit the first screen.
-      width: '24%',
-      render: (bill) => {
-        const reference = bill.vendorReference ?? t('bills.noReference');
-        return (
-          <span className="bills-clip" title={reference}>
-            {reference}
-          </span>
-        );
-      },
+      key: 'number',
+      header: t('bills.column.number'),
+      // D237 (kr-head-own-number): the bill's own voucher number, once posted; a draft shows none.
+      render: (bill) => <span className="bills-nowrap">{bill.entryNumber ?? ''}</span>,
     },
     {
       key: 'vendor',
       header: t('bills.vendor'),
-      width: '22%',
+      // The supplier names the row: a draft has no number yet, so the number cannot be the row header.
+      rowHeader: true,
+      width: '26%',
+      sortable: true,
       render: (bill) => {
         const name = bill.vendorName ?? t('bills.unknownVendor');
         return (
@@ -309,206 +506,421 @@ export function Bills() {
       },
     },
     {
+      key: 'status',
+      header: t('bills.column.status'),
+      // The engine's word (K-22); overdue turns it to warn, and the sign beside the amount says by how much.
+      render: (bill) => <Status kind={billStatusKind(bill)} label={t(`bills.status.${bill.displayStatus}`)} />,
+    },
+    {
       key: 'billDate',
-      // "Datum" under the list head (the drawer keeps "Rechnungsdatum"): the long head alone held the
-      // column 25px wider than its dates, width the Nummer needs more.
       header: t('bills.column.billDate'),
+      sortable: true,
       render: (bill) => <span className="bills-nowrap">{formatDate(bill.billDate)}</span>,
     },
     {
       key: 'dueDate',
       header: t('bills.dueDate'),
+      sortable: true,
       render: (bill) => (
         <span className="bills-nowrap">{bill.dueDate === null ? t('bills.noDueDate') : formatDate(bill.dueDate)}</span>
       ),
     },
+    ...(wideColumns
+      ? ([
+          {
+            key: 'account',
+            header: t('bills.column.account'),
+            render: (bill) => {
+              const account = [bill.expenseAccountNumber, bill.expenseAccountName].filter((x) => x !== null && x !== '').join(' ');
+              return (
+                <span className="bills-clip" title={account}>
+                  {bill.expenseAccountNumber ?? ''}
+                </span>
+              );
+            },
+          },
+          {
+            key: 'reference',
+            header: t('bills.column.vendorReference'),
+            render: (bill) => {
+              const reference = bill.vendorReference ?? '';
+              return (
+                <span className="bills-clip" title={reference}>
+                  {reference}
+                </span>
+              );
+            },
+          },
+          {
+            key: 'gross',
+            header: t('bills.column.gross'),
+            numeric: true,
+            sortable: true,
+            render: (bill) => formatMoney(bill.grossMinor, bill.currency),
+          },
+        ] satisfies DataTableColumn<VendorBill>[])
+      : []),
     {
-      key: 'gross',
-      header: t('bills.column.gross'),
-      numeric: true,
-      render: (bill) => formatMoney(bill.grossMinor, bill.currency),
+      key: 'signs',
+      header: t('bills.column.signs'),
+      headerHidden: true,
+      render: (bill) => <BillSigns bill={bill} />,
     },
     {
       key: 'open',
       header: t('bills.column.open'),
       numeric: true,
-      render: (bill) => (bill.status === 'posted' ? formatMoney(bill.openMinor, bill.currency) : ''),
-    },
-    {
-      key: 'status',
-      header: t('bills.column.status'),
-      render: (bill) => {
-        const overdue = bill.overdue && bill.openMinor > 0;
-        return (
-          <span className="bills-status">
-            <Status
-              kind={statusKind(bill.displayStatus, overdue)}
-              label={t(`bills.status.${bill.displayStatus}`)}
-            />
-            {overdue && (
-              <span className="bills-overdue">{t('bills.overdueDays', { n: bill.daysOverdue })}</span>
-            )}
-          </span>
-        );
-      },
+      // A draft owes its gross once posted; a voided bill owes nothing and shows nothing.
+      render: (bill) =>
+        bill.status === 'posted'
+          ? formatMoney(bill.openMinor, bill.currency)
+          : bill.status === 'draft'
+            ? <span className="bills-dim">{formatMoney(bill.grossMinor, bill.currency)}</span>
+            : '',
     },
   ];
+  const rowName = (bill: VendorBill) => bill.vendorReference ?? t('bills.noReference');
+  const openNew = () => setParam('new', '1');
+
+  /** The panel of one bill, the same under its row (A) and beside the list (C). */
+  const panelProps = {
+    workspaceId,
+    baseCurrency,
+    canPost,
+    canPay,
+    onEdit: (bill: VendorBill) => setParam('bill', bill.id),
+    onPay: openPay,
+    onCredit: openCreditFor,
+    onChanged: (billId: string) => {
+      setJustSaved({ workspaceId, id: billId });
+      setById(null);
+      void load();
+    },
+  };
+
+  /** The empty answer, in its three honest forms: no hit, nothing under the filter, no bill at all. */
+  const emptyState = searchOnly ? (
+    <EmptyState
+      title={t('bills.empty.noHits')}
+      filtered={{
+        onClear: () => {
+          setSearch('');
+          setQuery('');
+        },
+        clearLabel: t('bills.empty.filtered.action'),
+      }}
+    />
+  ) : filterActive ? (
+    <EmptyState
+      title={t('bills.empty.filtered.title')}
+      hint={t('bills.empty.filtered.hint')}
+      filtered={{
+        onClear: () => {
+          setSearch('');
+          setQuery('');
+          setChosenView(null);
+          setParams(new URLSearchParams());
+        },
+        clearLabel: t('bills.empty.filtered.action'),
+      }}
+    />
+  ) : (
+    <EmptyState
+      title={t('bills.empty.title')}
+      hint={t('bills.empty.hint')}
+      // kr-list-gate: without `post` the capture is not offered here either.
+      {...(canPost ? { action: { label: t('bills.new'), onClick: openNew } } : {})}
+    />
+  );
 
   /**
-   * Every verb besides opening sits behind the row's one overflow (K-21). "Zahlung erfassen" appears
-   * only on a row that HAS an open amount: a settled or voided bill offering a pay action is a control
-   * whose only outcome is a rejection. It is pre-disabled for an actor without `pay`, never offered and
-   * then refused (A24, spec §6). A row with nothing to offer renders no trigger at all.
+   * kr-list-aging, as the mockup's five tiles: each band a word, the engine's figure and how many bills it holds
+   * (a count of the answered rows, never a sum). Hidden by `payables.aging` = `hide`.
    */
-  const rowActions = (bill: VendorBill): OverflowMenuItem[] => {
-    const payable = bill.status === 'posted' && bill.openMinor > 0;
-    if (!payable) return [];
-    return [
-      {
-        key: 'pay',
-        label: canPay ? t('bills.pay') : t('bills.payDenied'),
-        onSelect: () => openPay(bill),
-        disabled: !canPay,
-      },
-    ];
-  };
-  const rowName = (bill: VendorBill) => bill.vendorReference ?? t('bills.noReference');
+  const counted = bandCounts(answered, bands);
+  const agingTiles =
+    settled && bands.length > 0 && agingPref !== 'hide' ? (
+      <dl className="bills-aging" aria-label={t('bills.aging.label')}>
+        {bands.map((band) => (
+          <div key={band.key} className="bills-aging-band" data-band={band.key}>
+            <dt>{t(band.label.key, band.label.params)}</dt>
+            <dd className="t-money">{formatMoney(band.minor, view.baseCurrency)}</dd>
+            <dd className="bills-aging-count">{(counted[band.key] ?? 0) === 1 ? t('bills.aging.countOne') : t('bills.aging.count', { n: counted[band.key] ?? 0 })}</dd>
+          </div>
+        ))}
+      </dl>
+    ) : null;
+
+  /** The view of the list (the mockup's "Offen, Überfällig, Gesperrt, Entwürfe, Alle"), the old tabs as one select. */
+  const viewSelect = (
+    <Select
+      ariaLabel={t('bills.tabs.label')}
+      value={tabParam ?? 'all'}
+      options={(['all', ...BILLS_TABS] as const).map((id) => ({
+        value: id,
+        label: settled ? t('bills.tabs.withCount', { label: t(`bills.tabs.${id}`), n: counts[id] }) : t(`bills.tabs.${id}`),
+      }))}
+      onChange={(id) => {
+        const next = new URLSearchParams(params);
+        if (id === 'all') next.delete('tab');
+        else next.set('tab', id);
+        setParams(next, { replace: false });
+        setOpenRow(null);
+      }}
+    />
+  );
 
   return (
-    <section className="bills" aria-labelledby="bills-title">
+    <section className={side ? 'bills bills--side' : 'bills'} aria-labelledby="bills-title">
       <SurfaceHeader
         title={t('bills.title')}
         titleId="bills-title"
-        count={settled ? shown.length : undefined}
+        count={settled && otherView === null ? shown.length : undefined}
         help={<SurfaceHelp surface="Bills" />}
         actions={
-          <button type="button" className="btn btn--primary" onClick={() => setParam('new', '1')}>
-            {t('bills.new')}
-          </button>
+          <>
+            <BillsImport workspaceId={workspaceId} canPost={canPost} onImported={() => void load()} />
+            <BillsExport workspaceId={workspaceId} />
+            <IconButton
+              icon="trend"
+              small
+              name={t('bills.tabs.reports')}
+              context=""
+              aria-pressed={otherView === 'reports'}
+              onClick={() => setParam('tab', otherView === 'reports' ? null : 'reports')}
+            />
+            <PageViewMenu keys={PAYABLES_VIEW_KEYS} allHref="/my-settings?area=payables" />
+            <button
+              type="button"
+              className="btn btn--primary"
+              // kr-list-gate: pre-disabled without `post`, its reason on hover.
+              disabled={!canPost}
+              title={!canPost ? t('bills.needsPostRight') : undefined}
+              onClick={openNew}
+            >
+              {t('bills.new')}
+            </button>
+          </>
         }
       />
 
       {/*
-        The header total is the BASE-currency open figure, labelled as such, because that is the figure
-        the reconciliation is about. It stays a surface-specific line (not the SurfaceHeader subtitle)
-        so its three honest states survive: a skeleton while loading, the verbatim engine figure when
-        settled, and NOTHING during an error rather than a plausible `CHF 0.00`.
+        The header total is the BASE-currency open figure, labelled as such, because that is the figure the
+        reconciliation is about: a skeleton while loading, the verbatim engine figure when settled, and NOTHING
+        during an error rather than a plausible `CHF 0.00`. The reconciliation line shows only over the whole
+        workspace (`filtered`), one line, its sentence behind the (i) (D152).
       */}
-      <div className="bills-summary">
-        {loading ? (
-          <p className="bills-total bills-total--pending" aria-hidden="true">
-            <span className="bills-total-skeleton" />
-          </p>
-        ) : settled ? (
-          <p className="bills-total">
-            {tRich('bills.headerTotal', {
-              total: <span className="t-money">{formatMoney(view.baseTotalOpenMinor, view.baseCurrency)}</span>,
-            })}
-          </p>
-        ) : null}
-
-        {/*
-          THE RECONCILIATION IS ONLY MEANINGFUL OVER THE WHOLE WORKSPACE, so the line is suppressed on a
-          filtered list: comparing a subset to the ledger would report a false mismatch on every filter.
-          The engine says which figure its mark is about with `filtered`, and this reads it.
-
-          ONE LINE beside the total it is about (D152, the /open-items pattern): the fact and the signed
-          difference stay on the working surface, and the sentence with both figures and what it means
-          sits behind the (i), the shared Tooltip on an icon button, named through `aria-describedby`.
-        */}
-        {settled && !view.reconciled && !view.filtered && (
-          <p className="bills-mismatch" role="status">
-            <AlertGlyph className="bills-mismatch-glyph" size={16} />
-            <span className="bills-mismatch-title">
-              {tRich('bills.reconciliation.short', {
-                difference: <span className="t-money">{formatMoney(view.reconciliationDifferenceMinor, view.baseCurrency)}</span>,
+      {otherView === null && (
+        <div className="bills-summary">
+          {loading ? (
+            <p className="bills-total bills-total--pending" aria-hidden="true">
+              <span className="bills-total-skeleton" />
+            </p>
+          ) : settled ? (
+            <p className="bills-total">
+              {tRich('bills.headerTotal', {
+                total: <span className="t-money">{formatMoney(view.baseTotalOpenMinor, view.baseCurrency)}</span>,
               })}
-            </span>
-            <IconButton
-              icon="info"
-              small
-              placement="bottom"
-              name={t('bills.reconciliation.info')}
-              context={
-                <span className="bills-mismatch-explain">
-                  {tRich('bills.reconciliation.mismatch', {
-                    difference: (
-                      <span className="t-money">{formatMoney(view.reconciliationDifferenceMinor, view.baseCurrency)}</span>
-                    ),
-                    list: <span className="t-money">{formatMoney(view.workspaceBaseTotalOpenMinor, view.baseCurrency)}</span>,
-                    ledger: <span className="t-money">{formatMoney(view.payablesBalanceMinor, view.baseCurrency)}</span>,
-                  })}{' '}
-                  {t('bills.reconciliation.hint')}
-                </span>
-              }
+            </p>
+          ) : null}
+
+          {settled && !view.reconciled && !view.filtered && (
+            <p className="bills-mismatch" role="status">
+              <AlertGlyph className="bills-mismatch-glyph" size={16} />
+              <span className="bills-mismatch-title">
+                {tRich('bills.reconciliation.short', {
+                  difference: <span className="t-money">{formatMoney(view.reconciliationDifferenceMinor, view.baseCurrency)}</span>,
+                })}
+              </span>
+              <IconButton
+                icon="info"
+                small
+                placement="bottom"
+                name={t('bills.reconciliation.info')}
+                context={
+                  <span className="bills-mismatch-explain">
+                    {tRich('bills.reconciliation.mismatch', {
+                      difference: (
+                        <span className="t-money">{formatMoney(view.reconciliationDifferenceMinor, view.baseCurrency)}</span>
+                      ),
+                      list: <span className="t-money">{formatMoney(view.workspaceBaseTotalOpenMinor, view.baseCurrency)}</span>,
+                      ledger: <span className="t-money">{formatMoney(view.payablesBalanceMinor, view.baseCurrency)}</span>,
+                    })}{' '}
+                    {t('bills.reconciliation.hint')}
+                  </span>
+                }
+              />
+            </p>
+          )}
+        </div>
+      )}
+
+      {otherView === 'credits' || otherView === 'prepayments' ? (
+        // The mockup's "Gutschriften und Anzahlungen": both lists on one view, each with its own rows and acts.
+        <div className="bills-credits">
+          <h2 className="bills-subhead">{t('bills.tabs.credits')}</h2>
+          <VendorCredits
+            workspaceId={workspaceId}
+            creditFor={creditFor}
+            onCreditForDone={() => setParam('creditFor', null)}
+            onBillsChanged={() => void load()}
+          />
+          <h2 className="bills-subhead">{t('bills.tabs.prepayments')}</h2>
+          <Prepayments workspaceId={workspaceId} onBillsChanged={() => void load()} />
+        </div>
+      ) : otherView === 'reports' ? (
+        <KreditorenReports workspaceId={workspaceId} />
+      ) : (
+        <>
+          {!side && agingTiles}
+
+          <FilterBar
+            searchValue={search}
+            onSearchChange={setSearch}
+            searchLabel={t('bills.search')}
+            searchPlaceholder={t('bills.search')}
+            facets={facets}
+          >
+            {viewSelect}
+            {/*
+              kr-list-views (G00): pick a saved view, save what the list shows now, delete the chosen one.
+              Icons with their words on hover; the save form opens in place, one field and one button.
+            */}
+            <div className="bills-views">
+              {viewList.length > 0 && (
+                <SavedViewPicker
+                  views={viewList}
+                  selected={savedViewId}
+                  label={t('bills.views.label')}
+                  defaultOptionLabel={t('bills.views.default')}
+                  personalGroupLabel={t('bills.views.personal')}
+                  sharedGroupLabel={t('bills.views.shared')}
+                  onSelect={(id) => {
+                    setViewError(null);
+                    setChosenView(id === null || workspaceId === null ? null : { workspaceId, id });
+                    // The view's own order comes with it (the engine stores it; the browser orders the rows).
+                    const stored = viewList.find((v) => v.viewId === id)?.sort[0] as { field?: unknown; direction?: unknown } | undefined;
+                    setSort(
+                      typeof stored?.field === 'string' && SORTABLE_COLUMNS.includes(stored.field)
+                        ? { key: stored.field, direction: stored.direction === 'desc' ? 'desc' : 'asc' }
+                        : null,
+                    );
+                  }}
+                />
+              )}
+              {viewName === null ? (
+                <IconButton
+                  icon="add"
+                  small
+                  name={t('bills.views.save')}
+                  context={t('bills.views.saveContext')}
+                  onClick={() => setViewName('')}
+                />
+              ) : (
+                <form
+                  className="bills-view-form"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void saveView();
+                  }}
+                >
+                  <input
+                    className="field"
+                    aria-label={t('bills.views.name')}
+                    placeholder={t('bills.views.name')}
+                    value={viewName}
+                    autoFocus
+                    onChange={(event) => setViewName(event.target.value)}
+                  />
+                  <button type="submit" className="btn btn--secondary btn--sm" disabled={viewBusy || viewName.trim() === ''}>
+                    {t('bills.views.saveAction')}
+                  </button>
+                  <IconButton
+                    icon="close"
+                    small
+                    name={t('bills.views.cancel')}
+                    context={t('bills.views.saveContext')}
+                    onClick={() => setViewName(null)}
+                  />
+                </form>
+              )}
+              {chosenViewDto !== null && !chosenViewDto.shared && (
+                <IconButton
+                  icon="remove"
+                  small
+                  name={t('bills.views.delete')}
+                  context={chosenViewDto.name}
+                  disabled={viewBusy}
+                  onClick={() => void deleteView()}
+                />
+              )}
+            </div>
+          </FilterBar>
+
+          {viewError !== null && <ErrorBanner error={viewError} message={refusalText(t, viewError)} />}
+
+          {/* kr-list-search: the read is cut at the engine's ceiling, and the cut is said. */}
+          {settled && view.truncated && (
+            <p className="bills-truncated" role="status">
+              {t('bills.truncated', { n: view.ceiling })}
+            </p>
+          )}
+
+          {/*
+            The transport error stays a SURFACE-level banner (its own copy and retry) above the list, so a failed
+            read never falls through to the empty state and mislabels a failure as an empty ledger.
+          */}
+          {failed && <ErrorBanner message={t('bills.error.transport')} onRetry={() => void load()} />}
+
+          {!failed && side && (
+            <BillsSide
+              bills={shown}
+              loading={loading}
+              selectedId={openRowId}
+              onSelect={setOpenRow}
+              limit={sideLimit}
+              onMore={() => setSideLimit((n) => n + SIDE_PAGE)}
+              empty={emptyState}
+              idle={agingTiles}
+              panel={panelProps}
             />
-          </p>
-        )}
-      </div>
+          )}
 
-      <FilterBar
-        searchValue={search}
-        onSearchChange={setSearch}
-        searchLabel={t('bills.search')}
-        searchPlaceholder={t('bills.search')}
-        facets={facets}
-      />
-
-      {/*
-        The transport error stays a SURFACE-level banner (its own copy and retry), rendered above the
-        table area rather than through DataTable's error slot, so the failed read never falls through
-        to DataTable's empty state ("no bills yet") and mislabels a failure as an empty ledger. On a
-        failure the table is not mounted, matching the shipped behaviour.
-      */}
-      {failed && <ErrorBanner message={t('bills.error.transport')} onRetry={() => void load()} />}
-
-      {!failed && (
-        <DataTable
-          columns={columns}
-          rows={shown}
-          rowKey={(bill) => bill.id}
-          caption={t('bills.list.caption')}
-          onRowClick={(bill) => setParam('bill', bill.id)}
-          rowLabel={(bill) => t('bills.rowOpen', { row: rowName(bill) })}
-          rowActions={rowActions}
-          rowActionsLabel={(bill) => t('bills.rowActionsFor', { row: rowName(bill) })}
-          loading={loading}
-          skeletonRows={6}
-          // A voided bill is DIMMED, not struck through: the row and its reversing entry both survive
-          // on purpose (OR 957a). The class joins the base row class; DataTable ships no state CSS.
-          rowClassName={(bill) =>
-            [bill.status === 'void' ? 'bills-row--void' : '', bill.id === justSavedId ? COMMIT_TARGET_CLASS : '']
-              .filter(Boolean)
-              .join(' ') || undefined
-          }
-          emptyState={
-            filterActive ? (
-              <EmptyState
-                title={t('bills.empty.filtered.title')}
-                hint={t('bills.empty.filtered.hint')}
-                filtered={{
-                  onClear: () => {
-                    setSearch('');
-                    setParams(new URLSearchParams());
-                  },
-                  clearLabel: t('bills.empty.filtered.action'),
-                }}
-              />
-            ) : (
-              <EmptyState
-                title={t('bills.empty.title')}
-                hint={t('bills.empty.hint')}
-                action={{ label: t('bills.new'), onClick: () => setParam('new', '1') }}
-              />
-            )
-          }
-        />
+          {!failed && !side && (
+            <DataTable
+              columns={columns}
+              rows={shown}
+              rowKey={(bill) => bill.id}
+              caption={t('bills.list.caption')}
+              rowLabel={(bill) => t('bills.rowOpen', { row: rowName(bill) })}
+              // The owner's pick A: the row opens below itself, the bill's panel in it.
+              expand={{
+                render: (bill) => <BillPanel bill={bill} {...panelProps} />,
+                label: (bill) => t('bills.rowName', { row: rowName(bill) }),
+                openKey: openRowId,
+                onOpenChange: setOpenRow,
+              }}
+              loading={loading}
+              skeletonRows={6}
+              // kr-list-sort: the order of the answered rows; the header only says which way.
+              sort={sort}
+              onSortChange={setSort}
+              // A voided bill is DIMMED, not struck through: the row and its reversing entry both survive (OR 957a).
+              rowClassName={(bill) =>
+                [bill.status === 'void' ? 'bills-row--void' : '', bill.id === justSavedId ? COMMIT_TARGET_CLASS : '']
+                  .filter(Boolean)
+                  .join(' ') || undefined
+              }
+              emptyState={emptyState}
+            />
+          )}
+        </>
       )}
 
       {(creating || selected !== null) && (
         <BillEditor
-          // Keyed by the workspace and the bill: a switch or another bill is a fresh drawer, so no
-          // typed value, inferred default, idempotency key or in-flight answer outlives its context.
+          // Keyed by the workspace and the bill: a switch or another bill is a fresh drawer, so no typed value,
+          // inferred default, idempotency key or in-flight answer outlives its context.
           key={`${workspaceId}:${selected?.id ?? 'new'}`}
           bill={selected}
           onClose={closeDrawer}
@@ -516,15 +928,21 @@ export function Bills() {
             setJustSaved(billId === undefined ? null : { workspaceId, id: billId });
             void load();
           }}
-          // A capture that already landed (its answer lost) is opened, never captured twice: the list is
-          // re-read so the bill is in it, and the filters are dropped so a filter cannot hide it.
+          // A capture that already landed (its answer lost) is opened, never captured twice: the list is re-read
+          // so the bill is in it, and the filters are dropped so a filter cannot hide it.
           onOpenBill={(billId) => {
             setParams(new URLSearchParams({ bill: billId }), { replace: false });
             void load();
           }}
+          // D237 round 2: a saved draft or a correction keeps the drawer open; the list and a bill read by id are
+          // read again, so the drawer shows the bill as the engine now holds it.
+          onChanged={() => {
+            setById(null);
+            void load();
+          }}
+          onCreateCredit={openCreditFor}
         />
       )}
-
     </section>
   );
 }

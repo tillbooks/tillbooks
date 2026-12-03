@@ -177,7 +177,10 @@
       "payment_terms": "Zahlungskonditionen",
       "bank_accounts": "Bankkonten",
       "documents": "Belege",
-      "gl_history": "Buchungshistorie"
+      "gl_history": "Buchungshistorie",
+      "inventory": "Lagerbestand",
+      "fixed_assets": "Anlagen",
+      "payroll_master": "Mitarbeitende und Lohnstammdaten"
     },
     "intake": {
       "stepsLabel": "Schritte der Datenübernahme",
@@ -499,7 +502,9 @@
       "vatBalanceAtCutover": "MWST-Position am Stichtag",
       "rowCount": "Zeilenzahl",
       "documentIntegrity": "Belege unverändert",
-      "sourceAsAt": "Exportdatum gegen Übernahmestichtag"
+      "sourceAsAt": "Exportdatum gegen Übernahmestichtag",
+      "stockControl": "Lagerbestand gegen Vorratskonto",
+      "assetControl": "Anlagenverzeichnis gegen Anlagekonten"
     },
     "declared": "Angegeben",
     "computed": "Berechnet",

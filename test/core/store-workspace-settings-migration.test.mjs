@@ -38,6 +38,7 @@ import Database from 'better-sqlite3';
 import { SqliteStore } from '../../dist/core/store/sqlite-store.js';
 import { SCHEMA_GENERATION } from '../../dist/core/store/schema.js';
 import { DATA_MIGRATIONS, D167_INPUT_CODES } from '../../dist/core/store/migrations.js';
+import { assertOnlyU3Pins } from './u3-pins-support.mjs';
 import { newerGenerationRefusal } from '../../dist/core/store/generation.js';
 import { postEntry } from '../../dist/core/ledger/index.js';
 import { setBankStandard } from '../../dist/core/banking/index.js';
@@ -219,8 +220,9 @@ test('(a) a live generation-10 book runs 11, 12, 13 and every later step in orde
         const expected = table === 'tax_code' ? n + D167_INPUT_CODES.length : n;
         assert.equal(after[table], expected, `${table}: no row lost or invented`);
       }
-      assert.equal(after.workspace_setting, 0, 'no setting is invented: every key reads its default');
-      assert.equal(after.workspace_setting_change, 0);
+      // No setting is invented: every key reads its default, except the U3 pins (D232 generations 21 and 22)
+      // that keep a moved money default at the value the workspace ran on, matched value for value.
+      assertOnlyU3Pins(db, 10, 'migrated from 10');
       assert.equal(db.prepare('SELECT payment_terms_days AS d FROM contact WHERE workspace_id = ? AND name = ?').get(ws, 'Bergsicht Beratung AG').d, terms, 'a contact keeps its own terms');
       store.close();
     });

@@ -23,7 +23,7 @@
  * badge). Each slot renders `null` when it has no occupant and degrades inside its own boundary.
  */
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 
 import { useT } from '../i18n';
 import { ThemeToggle } from '../components/ThemeToggle';
@@ -32,19 +32,24 @@ import { WorkspaceSwitcher } from '../components/WorkspaceSwitcher';
 import { useFeedback } from '../components/FeedbackProvider';
 import { Tooltip, TooltipPortalContext } from '../components/Tooltip';
 import { IconButton } from '../components/IconButton';
+import { VOCABULARY } from '../components/icons';
 import { CapabilitiesProvider } from '../lib/CapabilitiesProvider';
 import { DemoBanner } from '../surfaces/Onboarding';
 import { SearchPalette } from '../surfaces/Search';
 import { NavIcon } from './nav-icons';
-import { MenuCustomiseEntry, MenuSection } from './NavTree';
+import { MenuCustomiseEntry, MenuSection, RouteCount } from './NavTree';
+import { PageViewMenu } from '../components/PageViewMenu';
+import { surfaceByNavId } from './nav';
 import { FavouritesRail } from './FavouritesRail';
 import { IconRail } from './IconRail';
 import { RailResizer } from './RailResizer';
-import { RAIL_ICON_WIDTH, RailStateProvider, useRail, useRailPrefs } from './nav-prefs';
+import { RAIL_ICON_WIDTH, RAIL_WORDS_WIDTH, RailStateProvider, useRail, useRailPrefs } from './nav-prefs';
 import { KeyboardProvider, useFocusTrap, useKeyboard } from './keyboard';
 import { ShortcutSheet } from './ShortcutSheet';
-import { NotificationBell, SlotBoundary } from './chrome';
+import { AttentionBadge, NotificationBell, SlotBoundary } from './chrome';
 import { RailStatusMenu } from './RailStatusMenu';
+import { CardFinish } from './finish';
+import { usePref, type PrefValue } from '../lib/prefs';
 import { ReleaseToast } from '../components/WhatsNew';
 import { IdentityChip, IdentityGate, ServedShellGate } from './identity';
 import { TenantRouteReset, WorkspaceResolver, useWorkspaceId } from './workspace';
@@ -262,12 +267,192 @@ function useRailFit(ref: { current: HTMLDivElement | null }, narrow: boolean): v
   }, [ref, narrow]);
 }
 
+/** D216 M1: Suchen on the collapsed strip, one glyph that opens the palette (Cmd K), its words on hover. */
+function StripSearch({ words = false }: { words?: boolean }) {
+  const t = useT();
+  const { openPalette } = useKeyboard();
+  // D222: on the worded rail Suchen carries its word under its glyph like every other item.
+  if (words) {
+    return (
+      <button type="button" className="rail-icon-btn rail-strip-search" aria-label={t('palette.trigger')} aria-keyshortcuts="Meta+K Control+K" onClick={() => openPalette()}>
+        <span className="rail-icon-cell">
+          <NavIcon name="search" className="rail-icon" />
+        </span>
+        <span className="rail-icon-word" aria-hidden="true">
+          {t('palette.trigger')}
+        </span>
+      </button>
+    );
+  }
+  return <IconButton icon="search" context={t('palette.trigger')} small className="rail-icon-btn rail-strip-search" aria-keyshortcuts="Meta+K Control+K" onClick={() => openPalette()} />;
+}
+
+/** The two Einstellungen routes (D216 E3: one shell for both). */
+export function isSettingsPath(pathname: string): boolean {
+  const p = pathname.replace(/\/+$/, '');
+  return p === '/settings' || p.startsWith('/settings/') || p === '/my-settings';
+}
+
+/**
+ * D220 point 2 (owner's pick B): while the settings are docked beside the menu, the menu folds to its icons on a
+ * screen narrower than 1920px, so the rows keep their width. True below that width (false in jsdom).
+ */
+function useBelowWide(): boolean {
+  const [below, setBelow] = useState(false);
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 1919px)');
+    const update = (): void => setBelow(mq.matches);
+    update();
+    mq.addEventListener?.('change', update);
+    return () => mq.removeEventListener?.('change', update);
+  }, []);
+  return below;
+}
+
+const SettingsGlyph = VOCABULARY.settings.glyph;
+
+/**
+ * D220 point 1 (owner, round 5): Einstellungen is the last menu row, below Stammdaten, with the gear in the footer as
+ * before (`settings.menu_entry = row`, the default; `gear` keeps D210's gear-only menu). Lit while a settings page
+ * is open, in the same pill as every page of the menu.
+ */
+function SettingsMenuRow({ onNavigate }: { onNavigate: () => void }) {
+  const t = useT();
+  const [entry] = usePref<string>('settings.menu_entry');
+  const { pathname } = useLocation();
+  if (entry === 'gear') return null;
+  return (
+    <div className="rail-settings-row">
+      <Link
+        to="/settings"
+        className="rail-link rail-settings-link"
+        aria-current={isSettingsPath(pathname) ? 'page' : undefined}
+        onClick={onNavigate}
+      >
+        <SettingsGlyph size={16} className="rail-icon" />
+        <span className="rail-label">{t('nav.settingsRow')}</span>
+      </Link>
+    </div>
+  );
+}
+
+/** D220 point 1 on the icon strip: the same row as one gear after the groups, lit on a settings page. */
+/** D222 point 7: the menu's own view settings, a menu below the icon in the menu head (the page-gear pattern), with
+ *  "Reihenfolge ändern" (the menu editor) in its foot and the full set in Meine Einstellungen › Menü. */
+const NAV_VIEW_KEYS = ['nav.group_cue', 'nav.favourites_view', 'nav.counts', 'nav.folded_count', 'nav.icon_words', 'nav.peek_style', 'nav.section_headers'] as const;
+const EditGlyph = VOCABULARY.edit.glyph;
+function RailViewMenu() {
+  const t = useT();
+  const { setCustomising } = useRail();
+  return (
+    <PageViewMenu
+      keys={NAV_VIEW_KEYS}
+      allHref="/my-settings?area=nav"
+      align="left"
+      icon="customize"
+      name={t('nav.view.open')}
+      extra={(close) => (
+        <button
+          type="button"
+          className="btn btn--ghost btn--sm"
+          onClick={() => {
+            close();
+            setCustomising(true);
+          }}
+        >
+          <EditGlyph size={16} />
+          {t('nav.view.order')}
+        </button>
+      )}
+    />
+  );
+}
+
+const PHONE_BAR_DEFAULT = ['overview', 'attention', 'bank-inbox'] as const;
+
+/** D222 point 6: the bar at the bottom of the phone (`nav.phone = bar`, the default): three pages with their
+ *  counts (`nav.phone_bar`, an unknown page falls back to the default three), Suchen, and Menü for the drawer. */
+function PhoneBar({ drawerOpen, onMenu, onNavigate }: { drawerOpen: boolean; onMenu: () => void; onNavigate: () => void }) {
+  const t = useT();
+  const navigate = useNavigate();
+  const { pathname } = useLocation();
+  const { openPalette } = useKeyboard();
+  const [pages] = usePref<PrefValue>('nav.phone_bar');
+  const chosen = Array.isArray(pages) && pages.length === 3 && pages.every((id) => typeof id === 'string' && surfaceByNavId(id) !== undefined) ? (pages as string[]) : [...PHONE_BAR_DEFAULT];
+  return (
+    <nav className="phone-bar" aria-label={t('nav.phoneBar.label')}>
+      {chosen.map((navId) => {
+        const surface = surfaceByNavId(navId);
+        if (surface === undefined) return null;
+        const here = pathname === surface.path || pathname.startsWith(`${surface.path}/`);
+        return (
+          <a
+            key={navId}
+            href={surface.path}
+            className="phone-bar-item"
+            aria-current={here ? 'page' : undefined}
+            onClick={(event) => {
+              if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+              event.preventDefault();
+              navigate(surface.path);
+              onNavigate();
+            }}
+          >
+            <span className="phone-bar-icon">
+              <NavIcon name={surface.icon ?? 'overview'} />
+              {surface.path === '/attention' ? <AttentionBadge /> : <RouteCount path={surface.path} />}
+            </span>
+            <span className="phone-bar-word">{t(surface.labelKey)}</span>
+          </a>
+        );
+      })}
+      <button type="button" className="phone-bar-item" onClick={() => openPalette()}>
+        <span className="phone-bar-icon">
+          <NavIcon name="search" />
+        </span>
+        <span className="phone-bar-word">{t('palette.trigger')}</span>
+      </button>
+      <button type="button" className="phone-bar-item" aria-expanded={drawerOpen} aria-controls="studio-rail" onClick={onMenu}>
+        <span className="phone-bar-icon">
+          <NavIcon name="menu" />
+        </span>
+        <span className="phone-bar-word">{t('nav.phoneBar.menu')}</span>
+      </button>
+    </nav>
+  );
+}
+
+function SettingsStripEntry() {
+  const t = useT();
+  const navigate = useNavigate();
+  const [entry] = usePref<string>('settings.menu_entry');
+  const { pathname } = useLocation();
+  if (entry === 'gear') return null;
+  const here = isSettingsPath(pathname);
+  return (
+    <>
+      <div className="rail-icons-sep" aria-hidden="true" />
+      <div className="rail-icon-entry rail-settings-strip">
+        <IconButton
+          icon="settings"
+          name={t('nav.settingsRow')}
+          context=""
+          className={here ? 'rail-icon-btn rail-icon-btn--active' : 'rail-icon-btn'}
+          aria-current={here ? 'page' : undefined}
+          onClick={() => navigate('/settings')}
+        />
+      </div>
+    </>
+  );
+}
+
 /** D210: the footer gear into the Einstellungen page (it links every settings page by area). */
 function SettingsEntry() {
   const t = useT();
   const navigate = useNavigate();
   const { pathname } = useLocation();
-  const here = pathname === '/settings' || pathname.startsWith('/settings/');
+  const here = isSettingsPath(pathname);
   return (
     <IconButton
       icon="settings"
@@ -296,6 +481,8 @@ function RailNavBody({ onNavigate }: { onNavigate: () => void }) {
       <FavouritesRail onNavigate={onNavigate} />
       {/* A1 + D178: the Menü section, the personal tree (or its editor) under a folding header. */}
       <MenuSection onNavigate={onNavigate} />
+      {/* D220 point 1: Einstellungen, the last row after Stammdaten. */}
+      <SettingsMenuRow onNavigate={onNavigate} />
     </div>
   );
 }
@@ -340,13 +527,29 @@ function Frame() {
   // column: no expand, no splitter, no live rows, until a door creates or restores a workspace.
   const { pathname } = useLocation();
   const preWorkspace = useWorkspaceId() === null && pathname === '/first-run';
-  const iconMode = (collapsed || preWorkspace) && !isNarrow;
+  // D220 point 2: on a settings page with the settings docked beside the menu (`settings.screen_model = docked`, the
+  // default), the menu folds to its icons below 1920px wide; its toggle unfolds it again for this visit.
+  const [screenModel] = usePref<string>('settings.screen_model');
+  const belowWide = useBelowWide();
+  const onSettings = isSettingsPath(pathname);
+  const [unfoldSettings, setUnfoldSettings] = useState(false);
+  useEffect(() => {
+    if (!onSettings) setUnfoldSettings(false);
+  }, [onSettings]);
+  const settingsFold = onSettings && screenModel !== 'areas_left' && belowWide && !collapsed && !unfoldSettings;
+  const iconMode = (collapsed || preWorkspace || settingsFold) && !isNarrow;
   // D187, the owner's option B: a pointer that RESTS on the collapsed strip (PEEK_DELAY_MS) slides the
   // whole menu open over the page, labels and groups, and it folds back when the pointer leaves. The
   // page under it never moves: a 56px spacer keeps the strip's place while the rail floats. Only a
   // mouse or a pen peeks; a keyboard keeps the strip's own flyouts, so focus never lands in a tree that
   // is swapped under it. Not before a ledger exists (the strip is locked then) and never on a phone.
-  const canPeek = collapsed && !preWorkspace && !isNarrow;
+  // D222 point 5 (`nav.peek_style = groups`, the default): a pointer on a group of the folded rail shows that group's
+  // pages beside it (the strip's own flyouts) and the whole menu never floats; `pinned` and `strip` keep D216 and D214.
+  const [peekStylePref] = usePref<string>('nav.peek_style');
+  const peekGroups = peekStylePref !== 'pinned' && peekStylePref !== 'strip';
+  // `click`: a group's pages open beside the rail on a click only, never under a passing pointer.
+  const peekClick = peekStylePref === 'click';
+  const canPeek = collapsed && !preWorkspace && !isNarrow && !peekGroups;
   const [peek, setPeek] = useState(false);
   const peekTimer = useRef<number | undefined>(undefined);
   useEffect(() => {
@@ -354,8 +557,33 @@ function Frame() {
   }, [canPeek]);
   useEffect(() => () => window.clearTimeout(peekTimer.current), []);
   const peeking = canPeek && peek;
-  const showIcons = iconMode && !peeking;
-  const railWidthPx = showIcons ? RAIL_ICON_WIDTH : width;
+  // D214 M1 (owner, 20.11.2026): the collapsed rail opens IN PLACE. While it peeks it stays the icon strip (the
+  // same rows, order, heights and divider, no 36px head and no search before them) and only a label column
+  // slides in with the width. The pinned expanded menu is unchanged.
+  // D216 M1 (`nav.peek_style = pinned`, the default): opened under a resting pointer, the collapsed menu is the pinned
+  // menu floating over the page (title, Suchen, the same rows and footer); `strip` keeps D214's strip opening in place.
+  const peekPinned = peekStylePref === 'pinned';
+  // D222: the folded rail carries each icon's word under it (`nav.icon_words`), 80px instead of 56.
+  const [iconWordsPref] = usePref<string>('nav.icon_words');
+  const iconWords = iconWordsPref !== 'off';
+  const iconWidth = iconWords ? RAIL_WORDS_WIDTH : RAIL_ICON_WIDTH;
+  // D222 point 6: the phone bar (`nav.phone = bar`, the default) replaces the hamburger below 768px.
+  const [phonePref] = usePref<string>('nav.phone');
+  const phoneBar = isNarrow && phonePref !== 'drawer';
+  const showIcons = iconMode && !(peeking && peekPinned);
+  const railWidthPx = iconMode && !peeking ? iconWidth : width;
+  // D214 M2 (pick A, amends D210 point 8): the light/dark glyph in the footer of both menu states
+  // (`nav.theme_toggle = footer`, the default); `status_menu` keeps D210's expanded footer without it.
+  const [themeTogglePref] = usePref<string>('nav.theme_toggle');
+  const themeInFooter = themeTogglePref !== 'status_menu';
+  // D215 point 12: the collapsed menu opened under a resting pointer folds its footer into one row (the default).
+  const [peekFooterPref] = usePref<string>('nav.peek_footer');
+  const peekFooterRow = peekFooterPref !== 'column';
+  // D216 M1 (owner, 20.11.2026): the footer on two lines, the icons on one row and the company name in full on its
+  // own line at the very bottom, the same in the pinned, hover-open and collapsed menu (`nav.footer_layout =
+  // stacked`, the default); `row` keeps D204's one-row footer with the name ending in an ellipsis.
+  const [footerLayoutPref] = usePref<string>('nav.footer_layout');
+  const stackedFooter = footerLayoutPref !== 'row';
   // Inline width drives BOTH modes on desktop; on a narrow viewport the drawer's CSS width wins, so
   // no inline width is set there.
   const railStyle = isNarrow ? undefined : { width: `${railWidthPx}px`, flexBasis: `${railWidthPx}px` };
@@ -363,18 +591,96 @@ function Frame() {
     'rail',
     drawerOpen ? 'rail--open' : '',
     showIcons ? 'rail--icon' : '',
+    showIcons && iconWords && !peeking ? 'rail--words' : '',
     // While collapsed on a desktop the rail floats over a fixed 56px spacer, open or not, so its width
     // can slide both ways without ever moving the page.
     canPeek ? 'rail--floating' : '',
-    peeking ? 'rail--peek' : '',
+    peeking ? (peekPinned ? 'rail--peek' : 'rail--peek rail--labelled') : '',
     resizing ? 'rail--resizing' : '',
   ]
     .filter(Boolean)
     .join(' ');
 
+  // K-01 (D137), amended by D201 and D204: the footer is ONE row. D215 point 12: the same row is the footer of the
+  // collapsed menu while it is open under a resting pointer (`nav.peek_footer = row`, the default).
+  const stackedFooterEl = (
+    <TooltipPortalContext.Provider value={true}>
+    <div className="rail-footer rail-footer--stacked">
+      {/* D216 M1, line 1: the icon buttons, left to right as in the strip: the build status, identity and bell
+          (silent locally), feedback, light or dark, Menü anpassen, Einstellungen. */}
+      <div className="rail-footer-icons">
+        <SlotBoundary slot="environment">
+          <RailStatusMenu />
+        </SlotBoundary>
+        <SlotBoundary slot="identity">
+          <CapabilitiesProvider>
+            <IdentityChip iconOnly />
+          </CapabilitiesProvider>
+        </SlotBoundary>
+        <SlotBoundary slot="bell">
+          <NotificationBell />
+        </SlotBoundary>
+        {feedback !== null && <FeedbackEntry onOpen={() => feedback.open({ kind: 'idea' })} />}
+        {themeInFooter && <ThemeToggle />}
+        {/* D222: «Menü anpassen» moved into the menu head's view menu («Reihenfolge ändern»). */}
+        <SettingsEntry />
+      </div>
+      {/* D216 M1, line 2: the company name in full, wrapping rather than cut; a switcher with 2+ workspaces. */}
+      <WorkspaceSwitcher />
+    </div>
+    </TooltipPortalContext.Provider>
+  );
+
+  const rowFooter = stackedFooter ? stackedFooterEl : (
+    <TooltipPortalContext.Provider value={true}>
+    <div className="rail-footer">
+      {/* D24 variant A, calm (D204): the company is plain text, a switcher only with 2+ workspaces.
+          Renders nothing while no workspace is selected. */}
+      <WorkspaceSwitcher />
+      {/* D126 / E07: the environment pill, its dot the egress state (glyph plus words, never
+          colour alone). Its own slot boundary; with no landscape it shows the egress word. */}
+      <SlotBoundary slot="environment">
+        <RailStatusMenu />
+      </SlotBoundary>
+      {/* M01: the signed-in-identity chip (spec §6, the G15 slot), icon-only in the one row. Its
+          own CapabilitiesProvider, because it renders OUTSIDE <main>'s provider, and it reads the same `whoami` through the sanctioned single source. Silent
+          in local mode: a laptop user has no login and must not be shown a fake one. */}
+      <SlotBoundary slot="identity">
+        <CapabilitiesProvider>
+          <IdentityChip iconOnly />
+        </CapabilitiesProvider>
+      </SlotBoundary>
+      {/* G06 bell: a reserved slot, silent until G06 wires a reader. */}
+      <SlotBoundary slot="bell">
+        <NotificationBell />
+      </SlotBoundary>
+      {feedback !== null && (
+        /* A quiet icon control. It NEVER spends the accent (an accent down here would spend it
+           on every screen at once). */
+        <FeedbackEntry onOpen={() => feedback.open({ kind: 'idea' })} />
+      )}
+      {/* D214 M2: light or dark beside feedback and the gear, as on the collapsed strip; the status menu
+          keeps its "Dunkles Design" checkbox too. */}
+      {themeInFooter && <ThemeToggle />}
+      {/* "Menü anpassen" while the Menü has no header to carry it (no favourites yet). */}
+      <MenuCustomiseEntry />
+      {/* D210: the Einstellungen are one gear, never a group of rows: `/settings` links every page.
+          Light or dark moved into the status dot's menu beside the density (owner, 18.11.2026), so
+          the company's name keeps its room. */}
+      <SettingsEntry />
+    </div>
+    </TooltipPortalContext.Provider>
+  );
+
   return (
     <RailStateProvider>
-    <div className={drawerOpen ? 'frame frame--drawer-open' : 'frame'}>
+    {/* D214 round 2: the person's card edge, card radius and row hover, stamped on the root like the density. */}
+    <CardFinish />
+    <div
+      className={['frame', drawerOpen ? 'frame--drawer-open' : '', phoneBar ? 'frame--phone-bar' : ''].filter(Boolean).join(' ')}
+      // D216 X1: the rail's width for what centres on the content column (the update notice).
+      style={{ ['--rail-w' as string]: isNarrow ? '0px' : `${iconMode ? iconWidth : width}px` }}
+    >
       {/* US-G16.10: reset a record-scoped route to its list root on a workspace switch. Renders nothing. */}
       <TenantRouteReset />
       {/* F-05: a `#id` on a client-side navigation scrolls its target into view. Renders nothing. */}
@@ -440,13 +746,32 @@ function Frame() {
             <div className="rail-head rail-head--icon">
               {!preWorkspace && (
                 <TooltipPortalContext.Provider value={true}>
-                  <RailToggle collapsed onToggle={() => setCollapsed(false)} />
+                  <RailToggle collapsed onToggle={() => (settingsFold ? setUnfoldSettings(true) : setCollapsed(false))} />
                 </TooltipPortalContext.Provider>
               )}
             </div>
+            {/* D216 M1: the strip's Suchen, the palette's glyph where the expanded menu has its field. */}
+            {!preWorkspace && (
+              <TooltipPortalContext.Provider value={true}>
+                <StripSearch words={iconWords && !peeking} />
+              </TooltipPortalContext.Provider>
+            )}
             {/* K-05: inert before the first workspace; the icons stay as the product's outline. */}
             <div className="rail-nav" inert={preWorkspace} data-pre-workspace={preWorkspace ? '' : undefined}>
-              <IconRail onNavigate={() => setDrawerOpen(false)} hoverFlyouts={!canPeek} />
+              {/* D214 M1: peeking, the same strip with its labels; a group's flyout then opens on hover too. */}
+              <IconRail
+                onNavigate={() => setDrawerOpen(false)}
+                hoverFlyouts={!peekClick && (!canPeek || peeking)}
+                labels={peeking}
+                words={iconWords && !peeking}
+                tail={
+                  preWorkspace ? undefined : (
+                    <TooltipPortalContext.Provider value={true}>
+                      <SettingsStripEntry />
+                    </TooltipPortalContext.Provider>
+                  )
+                }
+              />
             </div>
             {/* D187: the locked strip says why it does not react, on hover, instead of nothing. It sits
                 outside the inert column so the pointer can reach it; a screen reader hears the same
@@ -459,7 +784,12 @@ function Frame() {
                 <span className="visually-hidden">{t('nav.locked')}</span>
               </div>
             )}
-            <div className="rail-footer rail-footer--icon">
+            {/* D215 point 12: opened under a resting pointer, the strip's footer folds into the pinned menu's one row
+                (`nav.peek_footer = row`); `column` keeps its stacked icons. */}
+            {peeking && peekFooterRow ? (
+              rowFooter
+            ) : (
+            <div className={stackedFooter ? 'rail-footer rail-footer--icon rail-footer--strip' : 'rail-footer rail-footer--icon'}>
               {/* M01: the signed-in-identity chip, its own CapabilitiesProvider because it renders
                   outside <main>'s provider. Icon-only here; silent in local mode. */}
               <SlotBoundary slot="identity">
@@ -467,15 +797,21 @@ function Frame() {
                   <IdentityChip iconOnly />
                 </CapabilitiesProvider>
               </SlotBoundary>
-              <DensityToggle />
+              {/* D216 M1: the strip stacks the same icons as the two-line footer's first row (the density lives in the
+                  status menu); `nav.footer_layout = row` keeps D204's strip with its density glyph. */}
+              {!stackedFooter && <DensityToggle />}
               <TooltipPortalContext.Provider value={true}>
                 <SlotBoundary slot="environment">
                   <RailStatusMenu dotOnly />
                 </SlotBoundary>
                 {feedback !== null && <FeedbackEntry onOpen={() => feedback.open({ kind: 'idea' })} />}
                 <ThemeToggle />
+                {stackedFooter && !preWorkspace && (
+                  <SettingsEntry />
+                )}
               </TooltipPortalContext.Provider>
             </div>
+            )}
           </>
         ) : (
           <>
@@ -486,6 +822,9 @@ function Frame() {
             <div className="rail-head">
               <div className="rail-head-row">
                 <p className="rail-title">{t('app.title')}</p>
+                <TooltipPortalContext.Provider value={true}>
+                  <RailViewMenu />
+                </TooltipPortalContext.Provider>
                 {!isNarrow && (
                   <TooltipPortalContext.Provider value={true}>
                     {/* While the collapsed rail peeks open, the toggle offers to keep it open. */}
@@ -503,44 +842,11 @@ function Frame() {
                 menu holds the environment switch, "Umgebungen verwalten" and the density switch; the
                 feedback and theme icon buttons follow it, each naming itself on hover and focus (D204). The rail
                 clips, so their tooltips open in the overlay layer. Nothing here spends the accent. */}
-            <TooltipPortalContext.Provider value={true}>
-            <div className="rail-footer">
-              {/* D24 variant A, calm (D204): the company is plain text, a switcher only with 2+ workspaces.
-                  Renders nothing while no workspace is selected. */}
-              <WorkspaceSwitcher />
-              {/* D126 / E07: the environment pill, its dot the egress state (glyph plus words, never
-                  colour alone). Its own slot boundary; with no landscape it shows the egress word. */}
-              <SlotBoundary slot="environment">
-                <RailStatusMenu />
-              </SlotBoundary>
-              {/* M01: the signed-in-identity chip (spec §6, the G15 slot), icon-only in the one row. Its
-                  own CapabilitiesProvider, because it renders OUTSIDE <main>'s provider, and it reads the same `whoami` through the sanctioned single source. Silent
-                  in local mode: a laptop user has no login and must not be shown a fake one. */}
-              <SlotBoundary slot="identity">
-                <CapabilitiesProvider>
-                  <IdentityChip iconOnly />
-                </CapabilitiesProvider>
-              </SlotBoundary>
-              {/* G06 bell: a reserved slot, silent until G06 wires a reader. */}
-              <SlotBoundary slot="bell">
-                <NotificationBell />
-              </SlotBoundary>
-              {feedback !== null && (
-                /* A quiet icon control. It NEVER spends the accent (an accent down here would spend it
-                   on every screen at once). */
-                <FeedbackEntry onOpen={() => feedback.open({ kind: 'idea' })} />
-              )}
-              {/* "Menü anpassen" while the Menü has no header to carry it (no favourites yet). */}
-              <MenuCustomiseEntry />
-              {/* D210: the Einstellungen are one gear, never a group of rows: `/settings` links every page.
-                  Light or dark moved into the status dot's menu beside the density (owner, 18.11.2026), so
-                  the company's name keeps its room. */}
-              <SettingsEntry />
-            </div>
-            </TooltipPortalContext.Provider>
+            {rowFooter}
           </>
         )}
       </nav>
+      {phoneBar && <PhoneBar drawerOpen={drawerOpen} onMenu={() => setDrawerOpen((v) => !v)} onNavigate={() => setDrawerOpen(false)} />}
       {/* D187: while the collapsed rail floats, this keeps the strip's 56px so the page never moves. */}
       {canPeek && <div className="rail-peek-spacer" aria-hidden="true" />}
       {/* A4: the hand-rolled window splitter (D2: no resize library). A desktop affordance, so it is

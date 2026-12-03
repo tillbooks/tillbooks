@@ -93,6 +93,11 @@
   --t-shadow-overlay: 0 6px 18px rgba(31, 27, 22, 0.14);
   --t-scrim: rgba(31, 27, 22, 0.4);
 
+  /* D214 round 2 (owner, 20.11.2026): a card lifts off the page by ONE soft edge, a 1px-2px shadow plus a
+     hairline ring, never a stack. The ring is part of the shadow so a card keeps no border to colour; the
+     focus cue still turns its transparent border brass. `appearance.card_depth = flat` sets it to none. */
+  --t-shadow-card: 0 1px 2px rgba(31, 27, 22, 0.08), 0 0 0 1px rgba(31, 27, 22, 0.06);
+
   /* Chart series (D178 point 13): money in and money out, the one categorical pair the charts use.
      Validated with the dataviz six checks on both surfaces (CVD dE 26.8 light, 23.5 dark; contrast
      3:1 or more). Data ink only: a label beside a mark stays in the text tokens. */
@@ -139,6 +144,11 @@
   --t-shadow-overlay: 0 8px 22px rgba(0, 0, 0, 0.5);
   --t-scrim: rgba(0, 0, 0, 0.5);
 
+  /* D214: the card edge on walnut. The shadow alone barely reads on a dark ground, so the ring carries it.
+     D216 X3 (owner, 20.11.2026): the 5% paper ring vanished on the page ground, so the ring is the decorative
+     hairline itself (--t-border), the same edge a panel has; still one ring, never a stacked box. */
+  --t-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 0 0 1px var(--t-border);
+
   --t-chart-in: #4a86cc;
   --t-chart-out: #b88a26;
 }
@@ -161,6 +171,13 @@
   --t-radius-md: 10px;
   --t-radius-lg: 14px;
   --t-radius-full: 9999px;
+  /* D214 round 2: a CARD rounds by its own token (`appearance.card_radius`: large 14px, the default, medium
+     10px, small 6px); fields and buttons keep --t-radius-md, so a card and a control never read as one. */
+  --t-radius-card: var(--t-radius-lg);
+  /* D214: a hovered row is ONE continuous tint that reaches this far past the row's text, with this radius
+     (`appearance.row_hover`: inset by default, full gives 0 and 0). */
+  --t-row-hover-bleed: 8px;
+  --t-row-hover-radius: var(--t-radius-sm);
 
   /* The stacking order, as tokens (UI polish round 2, K-28, D137). Before this the Studio carried 15
      z-index values, six of them for overlays (40/50/60/1000/1100/3000), and Cmd+K mounted the palette
@@ -305,6 +322,25 @@
   --t-font-table: 13px;
   --t-row-h: 32px;
   --t-cell-pad-x: 8px;
+}
+
+/* D214 round 2: the person's card finish, stamped on the root like the density (`app/src/app/finish.tsx`).
+   `:root[...]` outranks the theme blocks, so a flat card stays flat in dark too. */
+:root[data-card-depth='flat'] {
+  --t-shadow-card: none;
+}
+
+:root[data-card-radius='medium'] {
+  --t-radius-card: var(--t-radius-md);
+}
+
+:root[data-card-radius='small'] {
+  --t-radius-card: var(--t-radius-sm);
+}
+
+:root[data-row-hover='full'] {
+  --t-row-hover-bleed: 0px;
+  --t-row-hover-radius: 0px;
 }
 
 /* Every money figure, account number, and date column. Money that shifts as it

@@ -15,7 +15,8 @@
       "transport": "Die Anforderungen konnten nicht geladen werden."
     },
     "list": {
-      "caption": "Anforderungen mit Status, Antragsteller, Bedarfsdatum, Dringlichkeit und geschätztem Wert"
+      "caption": "Anforderungen mit Status, Antragsteller, Bedarfsdatum, Dringlichkeit und geschätztem Wert",
+      "columns": "Spalten"
     },
     "col": {
       "number": "Nummer",
@@ -24,7 +25,9 @@
       "neededBy": "Benötigt bis",
       "urgency": "Dringlichkeit",
       "total": "Geschätzt",
-      "actions": "Aktionen"
+      "actions": "Aktionen",
+      "description": "Beschreibung",
+      "lines": "Positionen"
     },
     "requesterTooltip": "Kennung: {id}",
     "status": {
@@ -65,7 +68,15 @@
       "createAs": "Erstellen als",
       "createDraft": "Entwurf",
       "createSent": "Versendet",
-      "convertQty": "Umzuwandelnde Menge"
+      "convertQty": "Umzuwandelnde Menge",
+      "requester": "Anfordernde Person",
+      "me": "Ich",
+      "project": "Projekt",
+      "currency": "Währung",
+      "uom": "Einheit",
+      "taxCode": "MWST-Code",
+      "taxCodePick": "MWST-Code wählen",
+      "noVat": "Keine MWST"
     },
     "detail": {
       "title": "Anforderung",
@@ -74,6 +85,7 @@
       "lineTotal": "Positionstotal",
       "timeline": "Freigabeverlauf",
       "noEvents": "Noch keine Entscheide.",
+      "ownFields": "Eigene Felder",
       "conversions": "Bestellungen",
       "po": "Bestellung"
     },
@@ -93,11 +105,105 @@
     },
     "convert": {
       "title": "In Bestellung umwandeln",
-      "help": "Wähle die zu bestellende Menge je Position und bestätige den Lieferanten."
+      "help": "Wähle die zu bestellende Menge je Position und bestätige den Lieferanten.",
+      "split": "Bestellen bei",
+      "splitOne": "Einem Lieferanten",
+      "splitEach": "Je Position beim bevorzugten",
+      "fallbackSupplier": "Lieferant für Positionen ohne bevorzugten"
     },
     "moreActions": "Weitere Aktionen für {number}",
     "search": "Anforderungen suchen",
-    "openOnly": "Nur offene"
+    "openOnly": "Nur offene",
+    "edit": "Anforderung bearbeiten",
+    "editContext": "{number} bearbeiten",
+    "savedView": "Ansicht",
+    "savedViewDefault": "Alle Anforderungen",
+    "savedViewPersonal": "Meine Ansichten",
+    "savedViewShared": "Geteilte Ansichten",
+    "tab": {
+      "label": "Anforderungen, Freigaben und Nachbestellen",
+      "list": "Anforderungen",
+      "inbox": "Meine Freigaben",
+      "inboxCount": "Meine Freigaben ({n})",
+      "reorder": "Nachbestellen",
+      "rfq": "Anfragen"
+    },
+    "inbox": {
+      "caption": "Anforderungen, die auf deine Freigabe warten",
+      "empty": "Nichts wartet auf deine Freigabe.",
+      "emptyCta": "Alle Anforderungen"
+    },
+    "poStatus": {
+      "draft": "Entwurf",
+      "sent": "Versendet",
+      "received": "Erhalten",
+      "closed": "Abgeschlossen",
+      "cancelled": "Storniert"
+    },
+    "reorder": {
+      "col": {
+        "item": "Artikel",
+        "onHand": "An Lager",
+        "incoming": "Bestellt",
+        "point": "Meldebestand",
+        "qty": "Vorschlag",
+        "price": "Betrag"
+      },
+      "order": "Bestellung anlegen",
+      "hide": "{item} 30 Tage ausblenden",
+      "empty": "Nichts nachzubestellen.",
+      "failed": "Die Liste «Nachbestellen» konnte nicht geladen werden.",
+      "drafted": "Bestellentwurf für {supplier} angelegt.",
+      "caption": "Nachzubestellen bei {supplier}",
+      "noSupplier": "Ohne Lieferant",
+      "policy": "Einkauf für {item} einstellen",
+      "max": "Höchstbestand",
+      "multiple": "Bestellvielfaches",
+      "buyOnOrder": "Einkauf",
+      "fromStock": "Ab Lager",
+      "perOrder": "Pro Auftrag",
+      "emptyCta": "Meldebestände festlegen"
+    },
+    "errors": {
+      "qty_not_convertible": "Eine Bestellung nimmt nur ganze Einheiten. Runde die Menge auf eine ganze Zahl, oder lass in den Einstellungen aufrunden.",
+      "not_an_approver": "Du bist nicht als freigebende Person eingetragen.",
+      "self_approval": "Eine eigene Anforderung darfst du nicht selbst freigeben. Jemand anders muss sie freigeben.",
+      "over_conversion": "Die Menge ist grösser als das, was noch offen ist.",
+      "missing_supplier": "Wähle einen Lieferanten, oder bestelle je Position beim bevorzugten Lieferanten.",
+      "has_conversions": "Aus dieser Anforderung wurde schon bestellt. Schliesse sie ab, statt sie zu stornieren.",
+      "invalid_transition": "Dieser Schritt ist im aktuellen Status nicht möglich.",
+      "invalid_qty": "Gib eine Menge über null ein.",
+      "invalid_line": "Die Anforderung braucht mindestens eine Position mit Menge.",
+      "description_required": "Eine Position ohne Artikel braucht eine Beschreibung.",
+      "invalid_reference": "Ein gewählter Artikel, Lieferant, ein Projekt oder eine Kostenstelle existiert nicht mehr.",
+      "invalid_input": "Eine Angabe fehlt, zum Beispiel das Datum «Benötigt bis».",
+      "invalid_urgency": "Diese Dringlichkeit gibt es nicht.",
+      "invalid_amount": "Der geschätzte Preis darf nicht negativ sein.",
+      "not_found": "Diese Anforderung gibt es nicht mehr.",
+      "nothing_to_reorder": "Für diesen Lieferanten ist nichts mehr nachzubestellen.",
+      "max_below_point": "Der Höchstbestand liegt unter dem Meldebestand.",
+      "inner_write_not_own": "Die Bestellung konnte nicht sicher angelegt werden. Versuche es noch einmal.",
+      "alternatives_off": "Mehrere Lieferanten anfragen ist in den Einstellungen ausgeschaltet.",
+      "supplier_already_asked": "Dieser Lieferant ist schon angefragt.",
+      "alternatives_closed": "Diese Anfrage ist schon abgeschlossen.",
+      "no_alternatives": "Zu diesem Entwurf gibt es keine weiteren Anfragen.",
+      "tax_code_required": "Position {lineNo} braucht einen MWST-Code. Wähle ihn und bestelle noch einmal.",
+      "tax_code_wrong_direction": "Position {lineNo}: Das ist ein Verkaufscode. Wähle einen Vorsteuer-Code oder «Keine MWST»."
+    },
+    "rfq": {
+      "failed": "Die Anfragen konnten nicht geladen werden.",
+      "ask": "Weiteren Lieferanten anfragen",
+      "draft": "Bestellentwurf",
+      "supplier": "Lieferant",
+      "empty": "Keine offenen Anfragen.",
+      "caption": "Preise je Position in CHF",
+      "line": "Position",
+      "cheapest": "am günstigsten",
+      "total": "Total",
+      "orderHere": "Hier bestellen",
+      "cheapestPerLine": "Je Position am günstigsten bestellen",
+      "emptyCta": "Anfrage starten"
+    }
   },
   "help": {
     "Requisitions": {
@@ -105,6 +211,31 @@
       "body": "Interner Bedarf beginnt hier als Anforderung: was gebraucht wird, bis wann, wie dringend, mit geschätztem Wert. Eine Anforderung durchläuft Einreichen, Freigeben oder Zurückweisen und lässt sich am Ende in eine Bestellung überführen; die Freigabegeschichte bleibt am Vorgang sichtbar. Gebucht wird nichts und nach aussen geht nichts: Die Schätzung ist eine Planungsgrösse, kein Buchungsbetrag.",
       "concepts": [],
       "docsPath": "introduction"
+    }
+  },
+  "attention": {
+    "area": {
+      "purchasing": "Einkauf"
+    },
+    "queue": {
+      "requisitionApprovals": "Freigaben",
+      "reorderDue": "Nachbestellen"
+    },
+    "queueLabel": {
+      "requisition_approvals": "Freigaben",
+      "reorder_due": "Nachbestellen"
+    },
+    "item": {
+      "requisitionApproval": {
+        "title": "{number} wartet auf deine Freigabe"
+      },
+      "reorderDue": {
+        "title": "{item}: {onHand} an Lager, Meldebestand {point}"
+      }
+    },
+    "option": {
+      "requisitionApprove": "Freigeben",
+      "requisitionOpen": "Öffnen"
     }
   }
 }

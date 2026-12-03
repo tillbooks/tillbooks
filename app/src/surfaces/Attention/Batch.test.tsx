@@ -129,7 +129,8 @@ describe('the selection: never pre-ticked, the person ticks', () => {
       { attention_list: ok(groupedOf(rows)), list_drafted_actions: ok(DRAFTED) },
       { whoami: { actor: 'member:me', provisioned: true, isMember: true, memberId: 'm', userId: 'me', role: 'owner', capabilities: ['manage_agent_dial'] } },
     );
-    await screen.findByText('Geändert');
+    // D216 Z7: the changed mark is one glyph before the date, its words to a reader.
+    await screen.findByRole('img', { name: /^Geändert\./ });
     expect(boxes().map((b) => b.closest('.pl')?.getAttribute('data-action-id')).sort()).toEqual(['a1', 'a2', 'a4']);
     await tickAllSections();
     // Freigeben counts only the unchanged bank decision; Ablehnen every ticked row.

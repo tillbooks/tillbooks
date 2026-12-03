@@ -9,6 +9,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
 import { startHttpServer } from '../../dist/api/serve.js';
+import { ESSENTIALS_TOOLS } from '../../dist/api/mcp.js';
 
 test('till serve: hosts /mcp over HTTP and answers tools/list + a read verb', async () => {
   // An ephemeral in-memory ledger on a loopback port: nothing leaves 127.0.0.1.
@@ -19,14 +20,16 @@ test('till serve: hosts /mcp over HTTP and answers tools/list + a read verb', as
   try {
     await client.connect(new StreamableHTTPClientTransport(new URL(`${handle.url}/mcp`)));
 
-    // tools/list over the wire advertises the registry, including the A11 verbs.
+    // tools/list over the wire: a client without the Studio key is an agent, so it meets the essentials
+    // (D257 item 5, `agent.http_tools` defaults to `essentials`), the A11 issue verb among them.
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name);
+    assert.deepEqual([...names].sort(), [...ESSENTIALS_TOOLS].sort(), 'an agent on till serve lists the essentials');
     assert.ok(names.includes('issue_invoice'), 'issue_invoice advertised over HTTP');
-    assert.ok(names.includes('send_invoice'), 'send_invoice advertised over HTTP');
-    assert.ok(names.includes('create_workspace'));
+    assert.ok(!names.includes('create_workspace'), 'create_workspace is outside the essentials');
 
-    // A write then a read verb, driven entirely over HTTP: mint a workspace, then list documents.
+    // A write then a read verb, driven entirely over HTTP: mint a workspace (a verb the list does not name, so
+    // an unlisted verb still answers a direct call), then list documents.
     const created = JSON.parse(
       (await client.callTool({ name: 'create_workspace', arguments: { name: 'Serve GmbH', idempotencyKey: 'ws-1' } })).content[0].text,
     );

@@ -199,7 +199,7 @@ export function attentionSummary(
 
   // An actor holding no read capability of any provider: the padlock case. `total` is null, not 0.
   if (visible.length === 0) {
-    return ok({ computedAt, visibleQueues: 0, total: null, incomplete: false, queues: [], top: [], failed: [] });
+    return ok({ computedAt, visibleQueues: 0, total: null, incomplete: false, queues: [], routes: [], top: [], failed: [] });
   }
 
   const rank = rankOf(providers);
@@ -218,6 +218,7 @@ export function attentionSummary(
       topUrgency: topUrgencyOf(r.items),
     }));
   const total = queues.reduce((sum, q) => sum + q.count, 0);
+  const routes = routeCounts(reads.filter((r) => r.count > 0));
 
   const allItems = reads.flatMap((r) => r.items);
   const top = collapseSameEntity(rankItems(allItems, rank), rank).slice(0, topLimit);
@@ -228,9 +229,21 @@ export function attentionSummary(
     total,
     incomplete: failed.length > 0,
     queues,
+    routes,
     top,
     failed,
   });
+}
+
+/**
+ * D222: what waits per owning page, summed here so the Studio never sums (D211 point 3). One entry per
+ * `deepLinkRoute` that has something waiting, in the order its first queue registers; the entries add up
+ * to `total` because they are built from the same answered, non-empty queues.
+ */
+function routeCounts(reads: readonly { provider: QueueProvider; count: number }[]): { route: string; count: number }[] {
+  const byRoute = new Map<string, number>();
+  for (const r of reads) byRoute.set(r.provider.deepLinkRoute, (byRoute.get(r.provider.deepLinkRoute) ?? 0) + r.count);
+  return [...byRoute].map(([route, count]) => ({ route, count }));
 }
 
 export interface AttentionListInput {

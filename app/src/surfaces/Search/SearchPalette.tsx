@@ -66,7 +66,7 @@ import { MIN_QUERY_LENGTH } from './Search';
 import { matchConcepts } from '../../lib/guidance';
 import { ConceptPanel } from '../../components/ConceptPanel';
 import { useI18n } from '../../i18n';
-import { searchSettings, useSettingsIndex, type SettingsIndexEntry } from '../../lib/settings-index';
+import { searchSettings, useSearchOptions, useSettingsIndex, type SettingsIndexEntry } from '../../lib/settings-index';
 import './Search.css';
 
 const DEBOUNCE_MS = 150;
@@ -148,6 +148,8 @@ export function SearchPalette() {
   const [conceptOpen, setConceptOpen] = useState<string | null>(null);
   // D202 point 3: the Einstellungen's own index, read only while the palette is open.
   const settingsIndex = useSettingsIndex(paletteOpen ? workspaceId : null, locale);
+  // D216 W1: the one matcher, with the person's typo tolerance.
+  const { typos: settingsTypos } = useSearchOptions();
 
   const [q, setQ] = useState('');
   const [hits, setHits] = useState<SearchHit[]>([]);
@@ -403,9 +405,10 @@ export function SearchPalette() {
         openOpenItems,
         openConcept,
         settingsIndex,
+        settingsTypos,
         openSetting,
       }),
-    [query, browse, hits, openByContact, location.pathname, workspaceId, locale, t, denialOf, activateNav, activateVerb, openHit, openOpenItems, openConcept, settingsIndex, openSetting],
+    [query, browse, hits, openByContact, location.pathname, workspaceId, locale, t, denialOf, activateNav, activateVerb, openHit, openOpenItems, openConcept, settingsIndex, settingsTypos, openSetting],
   );
 
   // The command/record/concept rows, before the ask lane. `nothing` is judged on THESE alone, so the
@@ -682,7 +685,7 @@ export function SearchPalette() {
         )}
 
         <div className="palette-foot">
-          <span className="palette-legend">{running ? t('palette.running') : t('palette.legend')}</span>
+          <span className="palette-legend" data-running={running || undefined}>{running ? t('palette.running') : t('palette.legend')}</span>
           {activeRow?.verb !== undefined && <code className="palette-verb-token">{activeRow.verb}</code>}
           {/* K-04: the way from the omnibox to the full results page, which has no field of its own. */}
           {canShowAll && (
@@ -719,6 +722,8 @@ interface BuildArgs {
   openOpenItems: (customerId: string) => void;
   openConcept: (key: string) => void;
   settingsIndex: readonly SettingsIndexEntry[];
+  /** D216 W1: `search.typo_tolerance`. */
+  settingsTypos: boolean;
   openSetting: (route: string) => void;
 }
 
@@ -728,7 +733,7 @@ interface BuildArgs {
  * Disabled verb rows are sorted last within their section (US-G16.6).
  */
 function buildSections(args: BuildArgs): Section[] {
-  const { query, browse, hits, openByContact, currentPath, workspaceId, locale, t, denialOf, activateNav, activateVerb, openHit, openOpenItems, openConcept, settingsIndex, openSetting } = args;
+  const { query, browse, hits, openByContact, currentPath, workspaceId, locale, t, denialOf, activateNav, activateVerb, openHit, openOpenItems, openConcept, settingsIndex, settingsTypos, openSetting } = args;
 
   const navRow = (cmd: NavCommand): Row => ({
     key: `nav:${cmd.path}`,
@@ -795,16 +800,18 @@ function buildSections(args: BuildArgs): Section[] {
 
     // D202 point 3: the settings, from the same index the Einstellungen search reads ("bank" offers the Bank
     // page above and the bank settings here). A row names the area, the setting and the value in force.
-    const settingHits = searchSettings(settingsIndex, query).filter((h) => h.entry.kind === 'setting');
+    // D216 W1: the person's own preferences join (Meine Einstellungen · Wo die Details stehen: Automatisch).
+    const settingHits = searchSettings(settingsIndex, query, { typos: settingsTypos }).filter((h) => h.entry.kind === 'setting');
     if (settingHits.length > 0) {
-      const settingRows: Row[] = settingHits.map(({ entry, score }) => ({
+      const settingRows: Row[] = settingHits.map(({ entry, score, bonus }) => ({
         key: `setting:${entry.id}`,
         label: `${entry.areaLabel} · ${entry.label}: ${entry.current}`,
-        score,
+        // D216 W1: a query spelled out whole leads its section; a hundredth keeps the palette's tiers as they were.
+        score: score + bonus / 100,
         runnable: false,
         kindLabel: t('palette.kind.open'),
         disabled: false,
-        glyph: <NavIcon name="setup" size={16} />,
+        glyph: <NavIcon name={entry.scope === 'person' ? 'personal' : 'setup'} size={16} />,
         activate: () => openSetting(entry.route),
       }));
       sections.push({ id: 'settings', labelKey: SECTION_LABEL.settings, rows: order(settingRows), overflow: Math.max(0, settingRows.length - SECTION_ROW_CAP) });

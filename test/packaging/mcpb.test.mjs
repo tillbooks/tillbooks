@@ -37,6 +37,9 @@ test('the manifest declares TILL_DB_PATH and TILL_SUPPORT_DIR as user-config env
   assert.equal(manifest.server.mcp_config.env.TILL_SUPPORT_DIR, '${user_config.support_dir}');
   assert.ok('db_path' in manifest.user_config);
   assert.ok('support_dir' in manifest.user_config);
+  // D213 (R7): the tool profile is a user-config field whose default is essentials.
+  assert.equal(manifest.server.mcp_config.env.TILL_MCP_PROFILE, '${user_config.tool_profile}');
+  assert.equal(manifest.user_config.tool_profile.default, 'essentials');
   // No secrets in the manifest (spec §4): nothing is marked sensitive.
   for (const cfg of Object.values(manifest.user_config)) {
     assert.notEqual(cfg.sensitive, true);

@@ -338,3 +338,283 @@
   justify-content: flex-end;
   gap: var(--t-space-1);
 }
+
+/* ---- D228 point 8 (Artikel U1): the list's own page and the item page. Tokens only. ---- */
+
+.items--page {
+  max-width: none;
+}
+
+/* The fold of an item's variants: the count beside the name, the chevron turns when open. */
+.item-fold {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  color: var(--t-text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.item-fold__glyph--open {
+  transform: rotate(90deg);
+}
+
+.item-warn {
+  display: inline-flex;
+}
+
+/* The selection bar: the count, then the acts as icons with their words on hover. */
+.item-bulk {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  padding: var(--t-space-1) var(--t-space-2);
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-soft);
+}
+
+.item-colchips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-0-5);
+}
+
+.item-colchip[aria-pressed='true'] {
+  background: var(--t-accent-soft);
+}
+
+/* The item page: the save bar, the crumb, the head, two columns that become one on a phone. */
+.item-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+}
+
+.item-savebar {
+  position: sticky;
+  top: 0;
+  z-index: var(--t-z-sticky);
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  padding: var(--t-space-1) var(--t-space-2);
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-card);
+}
+
+.item-savebar__what {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--t-text-dim);
+}
+
+.item-crumb {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  min-width: 0;
+  color: var(--t-text-dim);
+}
+
+.item-crumb__cat {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.item-crumb__space {
+  flex: 1;
+}
+
+.item-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-1);
+}
+
+.item-head__title {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  min-width: 0;
+}
+
+.item-head__name {
+  margin: 0;
+  min-width: 0;
+  font-size: var(--t-font-xl);
+  line-height: var(--t-lh-xl);
+  overflow-wrap: anywhere;
+}
+
+.item-head__fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--t-space-1) var(--t-space-2);
+}
+
+.item-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: var(--t-space-2);
+  align-items: start;
+}
+
+.item-col {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+  min-width: 0;
+}
+
+.item-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-3);
+  padding: var(--t-space-2) var(--t-space-3);
+  border-radius: var(--t-radius-card);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-card);
+}
+
+.item-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-1);
+  min-width: 0;
+}
+
+.item-group__head {
+  margin: 0;
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+
+.item-textarea {
+  width: 100%;
+  resize: vertical;
+}
+
+.item-fact {
+  display: flex;
+  gap: var(--t-space-2);
+  margin: 0;
+  color: var(--t-text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.item-figs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--t-space-1);
+  margin: 0;
+}
+
+.item-fig {
+  display: flex;
+  flex-direction: column-reverse;
+  min-width: 0;
+}
+
+.item-fig dt {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+}
+
+.item-fig dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.item-timeline,
+.item-stock,
+.item-variants {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-0-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.item-stock li,
+.item-variants li {
+  display: flex;
+  gap: var(--t-space-1);
+  justify-content: space-between;
+  min-width: 0;
+}
+
+.item-timeline__day {
+  color: var(--t-text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.item-custom,
+.item-readonly {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-1) var(--t-space-3);
+  margin: 0;
+}
+
+.item-custom dt,
+.item-readonly dt {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+}
+
+.item-custom dd,
+.item-readonly dd {
+  margin: 0;
+}
+
+/* Phone (390): one column, the side cards after the form. */
+@media (max-width: 48rem) {
+  .item-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .item-savebar {
+    flex-wrap: wrap;
+  }
+}
+
+/* D00 S5a/S6: the bulk set dialog's dry run, its refusal line, and the import preview list. Tokens only. */
+.item-bulk-dry {
+  display: grid;
+  grid-template-columns: auto auto;
+  gap: var(--t-space-1) var(--t-space-3);
+  margin: var(--t-space-3) 0 0;
+}
+.item-bulk-dry dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.item-bulk-error {
+  color: var(--t-danger);
+  margin: var(--t-space-2) 0 0;
+}
+.item-import-head {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-2);
+}
+.item-import-rows {
+  list-style: none;
+  margin: var(--t-space-3) 0 0;
+  padding: 0;
+  max-height: 40vh;
+  overflow: auto;
+}
+.item-import-rows li[data-kind='refused'] {
+  color: var(--t-danger);
+}

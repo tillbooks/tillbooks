@@ -388,7 +388,7 @@ test('[FINDING F7] an automation rule on payment_batch.created sees runs drafted
   const afterA40 = runs();
   // Control: the same rule DOES fire when A18's own door creates a run, so the rule is live.
   const other = w.bill(v, '2026-07-07', '2026-08-06', 200_000, 'b2');
-  const direct = w.call('create_payment_batch', { bankAccountId: w.bankAccountId, itemIds: [other], executionDate: '2026-08-05', idempotencyKey: 'direct' });
+  const direct = w.call('create_payment_batch', { bankAccountId: w.bankAccountId, itemIds: [other], executionDate: '2027-01-11', idempotencyKey: 'direct' });
   assert.equal(direct.ok, true, JSON.stringify(direct));
   assert.ok(runs() > afterA40, 'control: the rule fires on create_payment_batch');
   assert.ok(afterA40 >= 1, 'a payment run was created through A40 and the payment_batch.created rule never fired');

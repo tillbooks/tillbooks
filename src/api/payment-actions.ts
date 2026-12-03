@@ -78,10 +78,24 @@ export function paymentActions(h: PaymentActionHelpers): ActionDef[] {
         paymentAmountMinor: INT,
         skontoMinor: INT,
         writeOffMinor: INT,
+        // US-A14.13: the fee the payer's bank deducted (Bankspesen), settled like a write-off.
+        feeMinor: INT,
+        // D249: cash received on a written-off amount (a recovery); it re-declares the VAT the write-off released.
+        recoveryMinor: INT,
+        // D249 per-call overrides (D172), each with writeOffReason: 'none' books the correction without VAT;
+        // 'declare' (a recovery) re-declares a 'none' write-off; writeOffNetAccountId books the net on a class-3 account.
+        writeOffVat: STR,
+        writeOffNetAccountId: STR,
+        writeOffReason: STR,
       },
       required: ['amountMinor'],
     },
   } as const;
+
+  // `allocate_payment` posts nothing, so it takes neither a recovery nor a VAT override (D249, code critic F8):
+  // its schema advertises only what it accepts.
+  const { recoveryMinor: _r, writeOffVat: _v, writeOffNetAccountId: _n, writeOffReason: _w, ...ALLOCATE_ITEM } = ALLOCATIONS.items.properties;
+  const ALLOCATE_ALLOCATIONS = { type: 'array', items: { ...ALLOCATIONS.items, properties: ALLOCATE_ITEM } } as const;
 
   const MONEY_SIDE = {
     direction: STR,
@@ -95,6 +109,8 @@ export function paymentActions(h: PaymentActionHelpers): ActionDef[] {
     reference: STR,
     allocations: ALLOCATIONS,
     onAccountMinor: INT,
+    // US-A14.11: `guthaben` (default) or `anzahlung` (a prepayment; receipt VAT under bank.anzahlung_vat).
+    onAccountKind: STR,
     source: STR,
   } as const;
 
@@ -109,14 +125,14 @@ export function paymentActions(h: PaymentActionHelpers): ActionDef[] {
     ctxAction(
       'suggest_payment_matches',
       'read',
-      `Rank the open items a payment might settle, with the reason in words: reference matches, amount and customer match, or amount close. A QR or Creditor Reference whose check digit fails is reported as a typo and never ranked as a match, and a candidate that fits no tier carries no reason at all. This is the same read model the Studio's candidate list renders.`,
+      `Rank the open items a payment might settle, with the reason in words: reference matches, amount and customer match, or amount close. A QR or Creditor Reference whose check digit fails is reported as a typo and never ranked as a match, and a candidate that fits no tier carries no reason at all. This is the same read model the Studio's candidate list renders. With an amount and a counterparty and no reference that names an invoice, it also proposes how to distribute the payment (\`distribution\`, Rest verteilen): oldest due first, a booked Mahngebühr before or after its invoice by the setting payments.fees_first.`,
       ctxSchema({ amountMinor: INT, reference: STR, counterpartyId: STR, direction: STR, currency: STR }),
       (ctx, input) => suggestPaymentMatches(ctx, input as never),
     ),
     ctxAction(
       'record_payment',
       'write:correctable:books',
-      `Record an incoming or outgoing payment and post its balanced entry (bucht eine Zahlung). Allocates across one or several open items with partial amounts, Skonto, and an Ausbuchung of a small residual; any remainder is parked as a Guthaben for its counterparty. Requires intent='${PAYMENT_INTENTS.record}', because money never moves as a side effect.`,
+      `Record an incoming or outgoing payment and post its balanced entry (bucht eine Zahlung). Allocates across one or several open items with partial amounts, Skonto, an Ausbuchung of a small residual and Bankspesen the payer's bank deducted (feeMinor); any remainder is parked as a Guthaben for its counterparty, or as an Anzahlung (onAccountKind='anzahlung', which books the receipt VAT when bank.anzahlung_vat is on). Requires intent='${PAYMENT_INTENTS.record}', because money never moves as a side effect.`,
       ctxSchema({ ...MONEY_SIDE, intent: STR, idempotencyKey: STR }, [
         'direction',
         'date',
@@ -131,7 +147,7 @@ export function paymentActions(h: PaymentActionHelpers): ActionDef[] {
       'allocate_payment',
       'write:correctable:books',
       `Allocate a parked Guthaben to open items. The money was already booked when the payment arrived, so this posts no entry: it records which open items that money settles. Requires intent='${PAYMENT_INTENTS.allocate}'. A wrong allocation is corrected by reversing the whole payment and recording it again.`,
-      ctxSchema({ paymentId: STR, allocations: ALLOCATIONS, intent: STR, idempotencyKey: STR }, [
+      ctxSchema({ paymentId: STR, allocations: ALLOCATE_ALLOCATIONS, intent: STR, idempotencyKey: STR }, [
         'paymentId',
         'allocations',
         'intent',
@@ -142,7 +158,7 @@ export function paymentActions(h: PaymentActionHelpers): ActionDef[] {
     ctxAction(
       'reverse_payment',
       'write:correctable:books',
-      `Reverse a payment (storniert eine Zahlung): posts a reversing entry and re-opens every document it settled. It never deletes, the original entry stays untouched, and a payment is always reversed as a whole. Requires intent='${PAYMENT_INTENTS.reverse}'.`,
+      `Reverse a payment (storniert eine Zahlung): posts a reversing entry and re-opens every document it settled. It never deletes, the original entry stays untouched, and a payment is always reversed as a whole. An advance (D240) a reimbursed expense claim still offsets is refused advance_offset_in_claim, naming the claims: reverse the claim first. Requires intent='${PAYMENT_INTENTS.reverse}'.`,
       ctxSchema({ paymentId: STR, date: STR, intent: STR, idempotencyKey: STR }, [
         'paymentId',
         'intent',

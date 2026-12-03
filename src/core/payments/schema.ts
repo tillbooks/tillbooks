@@ -78,7 +78,9 @@ CREATE TABLE IF NOT EXISTS payment_allocation (
   tax_amount_minor  INTEGER,
   recognized_at     TEXT,
   journal_entry_id  TEXT REFERENCES journal_entry(id),
-  created_at        TEXT NOT NULL
+  created_at        TEXT NOT NULL,
+  -- US-A14.13 (D233): a fee the payer's bank deducted, settled like a write-off (last: an additive column).
+  fee_minor         INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS payment_allocation_target
@@ -141,6 +143,51 @@ CREATE TRIGGER IF NOT EXISTS payment_allocation_no_delete
 BEFORE DELETE ON payment_allocation
 BEGIN
   SELECT RAISE(ABORT, 'payment_allocation_immutable');
+END;
+
+-- D249 (D233 P0): the pieces of an Entgeltskorrektur, one row per share of a write-off or of its recovery
+-- (docs/planning/p0-writeoff-vat-design.md). A piece is the one holder of "what this correction released or
+-- re-declared": its position on the invoice, its code and Leistungsdatum, its account, its gross, net and VAT in
+-- the document's currency and in base, whether its tag and VAT leg were booked, and the journal line it booked.
+-- Insert-only like an allocation; liveness is the owning payment's status, so a reversal retires a piece
+-- without a row rewritten.
+CREATE TABLE IF NOT EXISTS payment_vat_piece (
+  id                TEXT PRIMARY KEY,
+  workspace_id      TEXT NOT NULL REFERENCES workspace(id),
+  allocation_id     TEXT NOT NULL REFERENCES payment_allocation(id),
+  payment_id        TEXT NOT NULL REFERENCES payment(id),
+  target_kind       TEXT NOT NULL,
+  target_id         TEXT NOT NULL,
+  kind              TEXT NOT NULL CHECK (kind IN ('write_off', 'recovery')),
+  recovers_piece_id TEXT REFERENCES payment_vat_piece(id),
+  line_position     INTEGER,
+  account_id        TEXT NOT NULL REFERENCES account(id),
+  tax_code          TEXT,
+  supply_date       TEXT,
+  gross_minor       INTEGER NOT NULL,
+  net_minor         INTEGER NOT NULL,
+  tax_minor         INTEGER NOT NULL,
+  base_gross_minor  INTEGER NOT NULL,
+  base_net_minor    INTEGER NOT NULL,
+  base_tax_minor    INTEGER NOT NULL,
+  vat_booked        INTEGER NOT NULL CHECK (vat_booked IN (0, 1)),
+  journal_line_id   TEXT,
+  created_at        TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS payment_vat_piece_target
+ON payment_vat_piece (workspace_id, target_kind, target_id);
+
+CREATE TRIGGER IF NOT EXISTS payment_vat_piece_no_update
+BEFORE UPDATE ON payment_vat_piece
+BEGIN
+  SELECT RAISE(ABORT, 'payment_vat_piece_immutable');
+END;
+
+CREATE TRIGGER IF NOT EXISTS payment_vat_piece_no_delete
+BEFORE DELETE ON payment_vat_piece
+BEGIN
+  SELECT RAISE(ABORT, 'payment_vat_piece_immutable');
 END;
 
 -- D178 E3: a REFUND through the bank inbox's contact target (money back to a customer, or back from a

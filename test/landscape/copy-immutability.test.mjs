@@ -25,6 +25,7 @@ import { envCreate, envCopy } from '../../dist/core/landscape/index.js';
 import { SqliteStore } from '../../dist/core/store/sqlite-store.js';
 import { createWorkspace } from '../../dist/core/setup/workspace.js';
 import { systemIdGen } from '../../dist/core/ids.js';
+import { withMaskedCopiesOn } from './masked-copies-support.mjs';
 
 // The shape of an immutability / append-only guard trigger: a body that RAISEs ABORT. Mirrors the
 // runtime derivation the fix uses (copy.ts IMMUTABILITY_TRIGGER_SHAPE); recomputed independently here so
@@ -135,7 +136,7 @@ function tmp() {
 }
 
 function makeDeps(dir, seeders) {
-  return {
+  return withMaskedCopiesOn({
     supportDir: dir,
     environmentsRoot: join(dir, 'environments'),
     mainDbPath: join(dir, 'main', 'till.db'),
@@ -144,7 +145,7 @@ function makeDeps(dir, seeders) {
     seeders,
     ids: systemIdGen,
     clock: { now: () => '2026-09-07T00:00:00.000Z' },
-  };
+  });
 }
 
 function scanForValue(dbPath, needle) {

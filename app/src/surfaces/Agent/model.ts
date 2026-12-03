@@ -81,6 +81,11 @@ export interface DraftedAction {
   agentReason?: string | null;
   payload: Record<string, unknown>;
   /**
+   * The stored call when the row is LISTED as another shape (an A20 wrapper's Vorschlag reads as the
+   * `book_bank_line` decision it stands for): what approving it runs. Shown nowhere; approval goes by `actionId`.
+   */
+  calledAs?: { actionTool: string; payload: Record<string, unknown> };
+  /**
    * The engine's human names for contact ids in the payload (`vendorId` -> the vendor's name), keyed
    * by payload key. Empty when there are none; the card then shows the raw id, never a guess.
    */
@@ -189,7 +194,8 @@ export interface AgentSessionRow {
 /** The two Vertrauen groups (design §3g): governed by meaning, mirrored by the queue's grouping. */
 // D161: `stock` joins the Geld group: stock is the balance sheet's inventory, valued and moved beside the
 // money families, though no journal entry is minted by it.
-export const GELD_CAPABILITIES = ['post', 'issue', 'send', 'dun', 'pay', 'vat-file', 'stock'] as const;
+// D00 S6: `catalog` joins too: the item master's prices, VAT codes and accounts every new line is filled from.
+export const GELD_CAPABILITIES = ['post', 'issue', 'send', 'dun', 'pay', 'vat-file', 'stock', 'catalog'] as const;
 // D156: `erase` and `share` join the System group: neither moves money, and both are about what
 // leaves or what goes for good, which the Vertrauen table must show beside the other governing acts.
 export const SYSTEM_CAPABILITIES = ['customize', 'plugin-install', 'close-period', 'go-live', 'erase', 'share'] as const;

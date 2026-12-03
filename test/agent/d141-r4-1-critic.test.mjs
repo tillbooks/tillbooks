@@ -234,7 +234,7 @@ test('retry: a stuck post_entry run drafts at post even after its rule was repoi
   assert.equal(human(deps, 'archive_automation_rule', { workspaceId, ruleId }).ok, true);
 
   setDial(deps, workspaceId, { customize: 'auto' });
-  const retried = mcp(deps, 'retry_automation_run', { workspaceId, runId: run.id });
+  const retried = mcp(deps, 'retry_automation_run', { workspaceId, runId: run.id, idempotencyKey: 'd141-r12-1' });
   assert.equal(retried.drafted, true, JSON.stringify(retried));
   assert.equal(retried.dialCapability, 'post');
   assert.equal(posted(deps, workspaceId), 1);
@@ -254,7 +254,7 @@ test('retry: §H-TENANT, a stuck run of ANOTHER workspace is not read, not retri
   deps.store.db.prepare("UPDATE automation_run SET status = 'running', error_code = NULL, action_input = ? WHERE id = ?").run(JSON.stringify(input), run.id);
   setDial(deps, a.workspaceId, { customize: 'auto', post: 'auto' });
   const before = posted(deps, b.workspaceId);
-  const res = mcp(deps, 'retry_automation_run', { workspaceId: a.workspaceId, runId: run.id });
+  const res = mcp(deps, 'retry_automation_run', { workspaceId: a.workspaceId, runId: run.id, idempotencyKey: 'd141-r12-2' });
   assert.equal(res.ok, false, JSON.stringify(res));
   assert.equal(res.error, 'not_found');
   assert.equal(posted(deps, b.workspaceId), before);

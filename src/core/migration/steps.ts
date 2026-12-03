@@ -22,7 +22,7 @@ import { err, ok } from '../result.js';
 import { setOpeningBalances } from '../ledger/index.js';
 import { reverseEntryInternal } from '../ledger/reverseEntry.js';
 import { importContacts } from '../sales/index.js';
-import { getFileContent, linkFile, fileIsStreamOnly, readBlobSegmentsSync } from '../files/files.js';
+import { getFileContent, linkFile, fileIsStreamOnly, readBlobSegmentsSync, payrollMasterSourceRefusal } from '../files/files.js';
 import { ReceiptGuardAbort, assignmentHoldersOf, receiptHolders, seatReadsHolds } from '../files/receiptGuard.js';
 import { allowAllCapabilities } from '../ports.js';
 import { markVatPeriodFiled } from '../vat/index.js';
@@ -38,6 +38,9 @@ import {
   type CrudRowResult,
 } from './crudCommit.js';
 import { checkStep, testmandantFor, hasPreMigrationBackup, glArchiveImport } from './seams.js';
+import { isSubledgerClass, classifySubledgerRows, commitSubledgerStep, rollbackSubledgerStep, refusalStrings, TIE_OUT } from './subledgerOpening.js';
+import { tieoutHoldersOf, releaseTieoutEntries } from './tieoutEntries.js';
+import { classifyPayrollRows, commitPayrollRows, redactPayrollSample, payrollClassAccess, sourceReadContext } from './payrollMaster.js';
 import { buildOpeningLines } from './openingLines.js';
 import { loadPlan, loadStep, loadSourceFiles, type StepRow, type PlanRow, type StepState } from './plan.js';
 import { isCutoverPending, cutoverInFuture } from './stichtag.js';
@@ -109,13 +112,18 @@ function* streamStepBatches(
     if (fileIsStreamOnly(ctx, fileId) && STREAMABLE_ADAPTERS.has(adapter)) {
       // The large-source path: never materialise the whole file. `getFileContent` would refuse this
       // blob with `file_too_large_use_stream`, so the rows arrive through the segment reader instead.
+      // The personnel gate of a payroll_master source still applies (critic S2).
+      if (payrollMasterSourceRefusal(ctx, fileId, sourceReadContext(ctx, step.data_class)) !== null) {
+        yield { rows: [], warnings: [], errors: [`source_integrity_mismatch:${fileId}`] };
+        continue;
+      }
       for (const batch of parseStreamSync(readBlobSegmentsSync(ctx, fileId), step.data_class)) {
         yield { rows: batch.rows, warnings: batch.warnings, errors: [] };
       }
       continue;
     }
 
-    const content = getFileContent(ctx, { fileId });
+    const content = getFileContent(ctx, { fileId }, sourceReadContext(ctx, step.data_class));
     if (!content.ok) {
       yield { rows: [], warnings: [], errors: [`source_integrity_mismatch:${fileId}`] };
       continue;
@@ -179,6 +187,33 @@ function classify(ctx: WorkspaceContext, plan: PlanRow, step: StepRow, rows: rea
       else if (c.outcome === 'conflict') out.willConflict.push({ ref: c.ref, reason: c.reason ?? 'exists_differs' });
       else out.errors.push(`${c.ref}:${c.reason ?? 'invalid_row'}`);
     }
+    return out;
+  }
+
+  if (isSubledgerClass(step.data_class)) {
+    // The sub-ledger opening classes (stock, fixed assets): match on item + location / asset number.
+    // A refused row is an error here and refuses the whole batch on commit (atomic, G21).
+    const c = classifySubledgerRows(ctx, plan, step.data_class, rows);
+    for (const r of c.rows) {
+      if (r.outcome === 'create') out.willCreate++;
+      else if (r.outcome === 'skip') out.willSkip++;
+      else out.willConflict.push({ ref: r.ref, reason: r.reason ?? 'exists_differs' });
+    }
+    out.errors.push(...refusalStrings(c));
+    return out;
+  }
+
+  if (step.data_class === 'payroll_master') {
+    // Employees and Lohnstammdaten: match on AHV number, else personnel number, else name + start.
+    const map = appliedColumnMap(ctx, plan.id);
+    const c = classifyPayrollRows(ctx, rows, map);
+    for (const r of c.rows) {
+      if (r.outcome === 'create') out.willCreate++;
+      else if (r.outcome === 'skip') out.willSkip++;
+      else out.willConflict.push({ ref: r.ref, reason: r.reason ?? 'exists_differs' });
+    }
+    for (const r of c.refusals) out.errors.push(`${r.ref}:${r.reason}${r.field !== undefined ? `:${r.field}` : ''}`);
+    out.sample = redactPayrollSample(ctx, out.sample, map);
     return out;
   }
 
@@ -246,6 +281,11 @@ export function previewStep(ctx: WorkspaceContext, input: { planId: unknown; ste
   const step = loadStep(ctx, plan.id, input.stepId);
   if (step === undefined) return err('not_found', { stepId: input.stepId });
   if (step.status === 'skipped') return err('step_excluded', { stepId: step.id });
+  // payroll_master: previewing matches rows against E02 and shows HR columns, so it needs hr.read first.
+  if (step.data_class === 'payroll_master') {
+    const denied = payrollClassAccess(ctx, 'read');
+    if (denied !== null) return denied;
+  }
 
   // US-G18.4: classify BATCH BY BATCH so a multi-hundred-megabyte source is previewed without ever
   // materialising its rows. Peak memory is one batch (STREAM_BATCH_ROWS) plus a bounded sample and the
@@ -272,7 +312,8 @@ export function previewStep(ctx: WorkspaceContext, input: { planId: unknown; ste
     willSkip += c.willSkip;
     for (const cf of c.willConflict) willConflict.push({ ref: offsetRef(cf.ref, rowOffset), reason: cf.reason });
     for (const e of c.errors) errors.push(offsetErr(e, rowOffset));
-    if (sample.length < 10) sample.push(...batch.rows.slice(0, 10 - sample.length));
+    // The classifier's sample, not the raw batch: a class may redact it (payroll_master masks AHV and IBAN).
+    if (sample.length < 10) sample.push(...c.sample.slice(0, 10 - sample.length));
     rowOffset += batch.rows.length;
   }
   return {
@@ -318,6 +359,10 @@ export function trialLoadStep(ctx: WorkspaceContext, input: { planId: unknown; s
   // Trial-load is the first write in the arc. It runs from `mapped` (preview is a pure read that does
   // not advance the step) or `previewed`, and is idempotent on a re-run from `trial_loaded`.
   if (!['mapped', 'previewed', 'trial_loaded'].includes(step.status)) return err('step_not_ready', { state: step.status });
+  if (step.data_class === 'payroll_master') {
+    const denied = payrollClassAccess(ctx, 'read');
+    if (denied !== null) return denied;
+  }
 
   const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, input.idempotencyKey as string, 'migration_trial_load_step');
   if (replayed !== undefined) return replayed;
@@ -373,6 +418,11 @@ export function commitStep(ctx: WorkspaceContext, input: { planId: unknown; step
   if (plan === undefined) return err('not_found', { planId: input.planId });
   const step = loadStep(ctx, plan.id, input.stepId);
   if (step === undefined) return err('not_found', { stepId: input.stepId });
+  // payroll_master: hr.read + hr.manage BEFORE anything, the replay included (a stored result names employee ids).
+  if (step.data_class === 'payroll_master') {
+    const denied = payrollClassAccess(ctx, 'commit');
+    if (denied !== null) return denied;
+  }
 
   // Idempotent replay of a completed commit: a double-commit returns the stored result (asserted on ROWS).
   const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, input.idempotencyKey as string, 'migration_commit_step');
@@ -407,7 +457,22 @@ export function commitStep(ctx: WorkspaceContext, input: { planId: unknown; step
 
   // (2) G11 reports no `failed` and no `not_asserted` control.
   const bad = check.controls.find((c) => c.status === 'failed' || c.status === 'not_asserted');
-  if (bad !== undefined) return err('check_failed', { control: bad.id, status: bad.status });
+  if (bad !== undefined) {
+    // The sub-ledger tie-outs name their own refusal reason: a figure off by any Rappen is
+    // stock_value_mismatch / asset_value_mismatch; a tie-out that could not be computed at all (scope
+    // `workspace`: rows_refused, needs_opening_balance, ...) names that cause, which leads its detail.
+    const tieKind = isSubledgerClass(step.data_class) && bad.kind === TIE_OUT[step.data_class].kind;
+    const cause = tieKind && bad.scope === 'workspace' && bad.detail !== undefined ? bad.detail.split(':')[0] : undefined;
+    const tie = tieKind ? (cause ?? TIE_OUT[step.data_class as 'inventory' | 'fixed_assets'].reason) : undefined;
+    return err('check_failed', {
+      control: bad.id,
+      status: bad.status,
+      ...(bad.kind !== undefined ? { kind: bad.kind } : {}),
+      ...(bad.scope !== undefined ? { scope: bad.scope } : {}),
+      ...(tie !== undefined ? { reason: tie } : {}),
+      ...(bad.detail !== undefined ? { detail: bad.detail } : {}),
+    });
+  }
 
   // (3) No unresolved willConflict row.
   const { rows } = gatherRows(ctx, plan, step);
@@ -518,6 +583,44 @@ function commitRoute(
 
   if (step.data_class === 'gl_history') {
     return glArchiveImport(ctx, { planId: plan.id, stepId: step.id });
+  }
+
+  if (isSubledgerClass(step.data_class)) {
+    // Stock and fixed assets POST NOTHING (D86): the GL half is A04's single opening entry. The rows land
+    // in the sub-ledger through the one writer, the tie-out is re-read on what was written, and any
+    // unwaived one-Rappen difference rolls the whole batch back (subledgerOpening.ts).
+    const res = commitSubledgerStep(ctx, plan, step, rows, idempotencyKey);
+    if (!res.ok) return res;
+    const results = res.results ?? [];
+    recordRowOutcomes(ctx, step, results);
+    const created = results.filter((r) => r.outcome === 'created');
+    const skipped = results.filter((r) => r.outcome === 'skipped');
+    setStatus(ctx, step, 'committed', { created: created.length, skipped: skipped.length, failed: 0 });
+    ctx.store.db.prepare('UPDATE migration_step SET committed_at = ? WHERE id = ? AND workspace_id = ?').run(now, step.id, ctx.workspaceId);
+    return ok({ created: created.map((r) => r.targetId ?? r.ref), skipped: skipped.map((r) => r.targetId ?? r.ref), failed: [] });
+  }
+
+  if (step.data_class === 'payroll_master') {
+    // Employees and Lohnstammdaten through E02 / Q04 / Q02 under the actor's own capabilities. No money moves.
+    const classifiedRows = classifyPayrollRows(ctx, rows, appliedColumnMap(ctx, plan.id));
+    const res = commitPayrollRows(ctx, classifiedRows, step.id, idempotencyKey);
+    if (!res.ok) return res;
+    const results = res.results ?? [];
+    recordRowOutcomes(ctx, step, results);
+    const created = results.filter((r) => r.outcome === 'created');
+    const skipped = results.filter((r) => r.outcome === 'skipped');
+    const failed = results.filter((r) => r.outcome === 'failed').map((r) => ({ ref: r.ref, reason: r.reason ?? 'failed' }));
+    const extra = {
+      ...(Object.keys(res.sensitiveExcluded ?? {}).length > 0 ? { sensitiveExcluded: res.sensitiveExcluded } : {}),
+      ...((res.ibanExcluded ?? []).length > 0 ? { ibanExcluded: res.ibanExcluded } : {}),
+    };
+    if (created.length === 0 && skipped.length === 0 && failed.length > 0) {
+      setStatus(ctx, step, 'failed', { created: 0, skipped: 0, failed: failed.length });
+      return ok({ created: [], skipped: [], failed, ...extra });
+    }
+    setStatus(ctx, step, 'committed', { created: created.length, skipped: skipped.length, failed: failed.length });
+    ctx.store.db.prepare('UPDATE migration_step SET committed_at = ? WHERE id = ? AND workspace_id = ?').run(now, step.id, ctx.workspaceId);
+    return ok({ created: created.map((r) => r.targetId ?? r.ref), skipped: skipped.map((r) => r.targetId ?? r.ref), failed, ...extra });
   }
 
   if (isCrudCommitClass(step.data_class)) {
@@ -779,6 +882,23 @@ export function rollbackStep(
   if (input.confirmed !== true) return err('needs_confirmation', { stepId: step.id });
   if (!['committed', 'verified', 'diverged'].includes(step.status)) return err('step_not_committed', { state: step.status });
 
+  // Critic B1 (02.12.2026): a committed `fixed_assets` / `inventory` step recorded, at its commit, the exact
+  // entries it tied out against (`tieoutEntries.ts`). When this step's opening entry is one of them,
+  // reversing it would leave that register at its value against a moved GL, so those steps go back first.
+  // Read from the recorded set, never guessed. Not memoised: the same key rolls back once they have.
+  const pendingOpening = (step.counts === null ? {} : (JSON.parse(step.counts) as Record<string, unknown>)).openingEntryId;
+  if (typeof pendingOpening === 'string') {
+    const holders = tieoutHoldersOf(ctx, pendingOpening).filter((id) => id !== step.id);
+    if (holders.length > 0) {
+      return err('dependent_steps_committed', {
+        stepId: step.id,
+        openingEntryId: pendingOpening,
+        dependentStepIds: holders,
+        hint: 'roll back the fixed_assets and inventory steps that tied out against this opening first',
+      });
+    }
+  }
+
   try {
     return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey as string, 'migration_rollback_step', () => {
       const reversed: string[] = [];
@@ -813,6 +933,17 @@ export function rollbackStep(
           // not memoised, so the same key rolls back once the cause is gone.
           throw new RollbackRefused({ ...rev, stepId: step.id, openingEntryId });
         }
+      }
+      // The sub-ledger opening classes post nothing, so there is no entry to reverse: their rows are taken
+      // back by compensating sub-ledger rows (stock: a negative adjustment; assets: an opening_reversal and
+      // the asset archived), refused while a later movement stands. All or nothing.
+      if (isSubledgerClass(step.data_class)) {
+        const undo = rollbackSubledgerStep(ctx, step, input.idempotencyKey as string);
+        if (!undo.ok) throw new RollbackRefused({ ...undo, stepId: step.id });
+        // The register is back, so the entries it tied out against are free again (critic B1).
+        releaseTieoutEntries(ctx, step.id);
+        if (step.data_class === 'fixed_assets') archived.push(...(undo.undone ?? []));
+        else reversed.push(...(undo.undone ?? []));
       }
       // Consumed ids stay consumed and document numbers are not reused: the honest-limit column (spec §2).
       returnToMapped(ctx, step);

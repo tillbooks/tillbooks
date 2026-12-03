@@ -14,18 +14,30 @@ import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { createContact, resolveMergeChain } from './contact.js';
-import type { ContactRow } from './contact.js';
+import type { ContactRow, CreateContactInput } from './contact.js';
+import { CURRENCIES } from '../setup/enums.js';
+import { PAYMENT_TERMS_MAX_DAYS, isPaymentTermsDays } from '../setup/paymentTerms.js';
 
-interface ImportRow {
-  name?: string;
-  partyRole?: string;
-  kind?: string;
-  vatNumber?: string;
-  email?: string;
-  address?: { street?: string; houseNo?: string; zip?: string; city?: string; country?: string };
-  roles?: string[];
-  segments?: string[];
-  lang?: string;
+/**
+ * One import row: EVERY `create_contact` field (US-C00.10 defect 7), so nothing in the file is dropped on
+ * the way in. `partyRole` defaults to `customer`; the per-call `idempotencyKey` is the import's own, never a
+ * row's. A field `create_contact` grows is a field the import carries by construction.
+ */
+export type ImportRow = Partial<Omit<CreateContactInput, 'idempotencyKey'>>;
+
+/**
+ * The money fields an import row is checked on BEFORE anything is written (US-C00.10, K2): a currency
+ * outside the A06 list or terms outside 0 to 365 days (the D163 bound) refuse the whole file as
+ * `invalid_import_row` naming the row and the field, so no row of that file is committed.
+ */
+function moneyFieldIssue(row: ImportRow): Record<string, unknown> | null {
+  if (row.defaultCurrency !== undefined && (typeof row.defaultCurrency !== 'string' || !CURRENCIES.has(row.defaultCurrency))) {
+    return { field: 'defaultCurrency', value: row.defaultCurrency, allowed: [...CURRENCIES] };
+  }
+  if (row.paymentTermsDays !== undefined && row.paymentTermsDays !== null && !isPaymentTermsDays(row.paymentTermsDays)) {
+    return { field: 'paymentTermsDays', value: row.paymentTermsDays, min: 0, max: PAYMENT_TERMS_MAX_DAYS };
+  }
+  return null;
 }
 
 function norm(value: string | null | undefined): string {
@@ -73,6 +85,15 @@ export function importContacts(
   const rows = input.rows as ImportRow[];
 
   const run = (): Result => {
+    // K2: the money fields are judged for EVERY row before the first write, so a bad row 40 refuses the
+    // file without rows 0 to 39 ever being created (and the transaction below stays the second line).
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      if (row === null || typeof row !== 'object') continue;
+      const issue = moneyFieldIssue(row);
+      if (issue !== null) return err('invalid_import_row', { row: i, ...issue });
+    }
+
     const created: string[] = [];
     let skipped = 0;
     const duplicates: { row: number; candidateIds: string[] }[] = [];
@@ -105,6 +126,12 @@ export function importContacts(
           ...(row.roles !== undefined ? { roles: row.roles } : {}),
           ...(row.segments !== undefined ? { segments: row.segments } : {}),
           ...(row.lang !== undefined ? { lang: row.lang } : {}),
+          // US-C00.10 defect 7 (K2): the fields the import used to drop.
+          ...(row.defaultCurrency !== undefined ? { defaultCurrency: row.defaultCurrency } : {}),
+          ...(row.paymentTermsDays !== undefined ? { paymentTermsDays: row.paymentTermsDays } : {}),
+          ...(row.description !== undefined ? { description: row.description } : {}),
+          ...(row.companyContactId !== undefined ? { companyContactId: row.companyContactId } : {}),
+          ...(row.ledgerGroundingEnabled !== undefined ? { ledgerGroundingEnabled: row.ledgerGroundingEnabled } : {}),
         });
         if (!result.ok) throw new ImportRowError(i, result.error as string);
         const contact = (result as unknown as { contact: { id: string } }).contact;

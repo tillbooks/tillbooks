@@ -122,3 +122,188 @@
 .time-hint {
   margin: 0;
 }
+
+/* D239: the sheet's filter row (pj-list-time), the bulk bar (pj-list-bulk), the refusal that asks for a reason
+   or a real end, the week grid (pj-te-week), and the row detail's facts and history (pj-appr-why, pj-te-history). */
+.time-filters,
+.time-bulk,
+.time-pending {
+  display: flex;
+  align-items: end;
+  gap: var(--t-space-3);
+  flex-wrap: wrap;
+}
+
+.time-week {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-3);
+}
+
+.time-week-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-3);
+}
+
+.time-week-grid {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+.time-week-grid th,
+.time-week-grid td {
+  padding: var(--t-space-1) var(--t-space-2);
+  border-bottom: 1px solid var(--t-border);
+  text-align: start;
+}
+
+.time-week-grid .t-num {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+.time-week-cell {
+  width: 5em;
+  text-align: end;
+}
+
+.time-detail {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--t-space-1) var(--t-space-3);
+  margin: 0;
+}
+
+.time-detail dd {
+  margin: 0;
+}
+
+.time-history-list {
+  margin: 0;
+  padding-inline-start: var(--t-space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-1);
+}
+
+/* T10: my week hours against my weekly capacity, under the week grid (`time.week_capacity`). */
+.time-capacity {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-3);
+  font-size: var(--t-font-sm);
+}
+
+.time-capacity-bar {
+  position: relative;
+  width: 260px;
+  max-width: 100%;
+  height: 6px;
+  overflow: hidden;
+  border-radius: var(--t-radius-full);
+  background: var(--t-bg-soft);
+}
+
+.time-capacity-fill {
+  position: absolute;
+  inset: 0;
+  transform-origin: left center;
+  background: var(--t-text-dim);
+}
+
+.time-capacity-fill--over {
+  background: var(--t-warn);
+}
+
+/* Class j (25.11.2026): one line per entry. Notiz is the DataTable's `fill` column and ends in an ellipsis (the
+   full text on hover); Person, Projekt and the figures keep their content width. */
+.time-cell {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.time-cell--notes {
+  color: var(--t-text-dim);
+}
+
+/* The one case the shared rule cannot express: a SECOND text column. Projekt at its content width measured about
+   500px at 1512 and pushed Wert and Status out (with a 30ch cap the sheet still ran past the frame), so it keeps a
+   24ch cap and its ellipsis, the full name on hover. */
+.time-cell--project {
+  max-width: 24ch;
+}
+
+/* The cap bites only where it must: the page is an inline-size container, and from 1500px of page (1920 measured
+   1608) the sheet has room for Projekt whole, so a cut there would be a cut with room (N1). */
+.time {
+  container-type: inline-size;
+}
+
+@container (min-width: 1500px) {
+  .time-cell--project {
+    max-width: none;
+  }
+}
+
+/* The totals keep their distance from the table head (STOP 3 B19). */
+.time-totals {
+  margin-block-end: var(--t-space-1);
+  color: var(--t-text-dim);
+}
+
+.time-totals b {
+  color: var(--t-text);
+}
+
+.time-timer-project {
+  min-width: 16rem;
+}
+
+/* The controls of a row keep 8px apart, also when they wrap on the phone (STOP 3 B20). */
+.time-timer,
+.time-filters {
+  gap: var(--t-space-1) var(--t-space-2);
+  align-items: center;
+}
+
+@media (max-width: 767px) {
+  .time-timer-project {
+    min-width: 0;
+    flex: 1 1 100%;
+  }
+}
+
+.time-timer-project > * {
+  width: 100%;
+}
+
+/* Round 3 (25.11.2026). Recording time is its own band on the soft ground, a gap before the filters (N5). */
+.time-capture {
+  padding: var(--t-space-2);
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-soft);
+  margin-block-end: var(--t-space-2);
+}
+
+/* The sums sit beside the title, never glued to the table head (B19). */
+.time-head-sum {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  white-space: nowrap;
+}
+
+.time-period,
+.time-days {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+@media (max-width: 767px) {
+  .time-period {
+    flex-wrap: wrap;
+  }
+}

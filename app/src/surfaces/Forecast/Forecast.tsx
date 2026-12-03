@@ -37,6 +37,8 @@ import { Segmented } from '../../components/Segmented';
 import { Status } from '../../components/Status';
 import { DataTable, type DataTableColumn, type DataTableFooterCell } from '../../components/DataTable';
 import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, Skeleton, refusalText } from '../../components/states';
+import { usePref } from '../../lib/prefs';
+import { CAP, useCapabilities } from '../../lib/capabilities';
 import './Forecast.css';
 
 interface PipelineRow {
@@ -62,13 +64,27 @@ interface KpiModel {
   avgCycleDays: number | null;
   sample: number;
   baseCurrency: string;
+  /** D235 W3 (US-C03.10, lost-report): lost deals counted and valued by reason. */
+  lostReasons?: { reason: string; count: number; valueBaseMinor: number }[];
 }
+
+/** D235 W3 (US-C03.10, fc-conversion): the share of deals leaving each stage forward. */
+interface ConversionModel {
+  stages: { stageId: string; name: string; sample: number; forwardCount: number; forwardRateBp: number | null }[];
+  createdCount: number;
+  wonCount: number;
+  pipelineToCloseBp: number | null;
+}
+
+const bp = (value: number | null): string => (value === null ? '–' : `${(value / 100).toFixed(1)} %`);
 
 interface RevenueRow {
   periodKey: string;
   weightedOpenMinor: number;
   wonUninvoicedMinor: number;
   openQuotesMinor: number;
+  /** D235 W3 (US-C03.8): confirmed orders not yet invoiced; absent from an older engine. */
+  ordersUninvoicedMinor?: number;
   totalMinor: number;
 }
 
@@ -76,8 +92,11 @@ interface RevenueModel {
   rows: RevenueRow[];
   totalMinor: number;
   totalOpenQuotesMinor: number;
-  excluded: { quoteId: string; reason: string }[];
+  totalOrdersUninvoicedMinor: number;
+  excluded: { quoteId?: string; salesOrderId?: string; reason: string }[];
   baseCurrency: string;
+  /** D235 W5 (US-C03.9, fc-board): the open deals the weighted figures are made of, by period. */
+  openDeals: { dealId: string; title: string; periodKey: string; weightedMinor: number; expectedCloseOn: string | null }[];
 }
 
 interface VsActualModel {
@@ -112,9 +131,28 @@ function parseRevenue(body: unknown): RevenueModel | null {
     rows: (b.rows as RevenueRow[]).filter((r) => typeof r?.periodKey === 'string'),
     totalMinor: typeof b.totalMinor === 'number' ? b.totalMinor : 0,
     totalOpenQuotesMinor: typeof b.totalOpenQuotesMinor === 'number' ? b.totalOpenQuotesMinor : 0,
-    excluded: Array.isArray(b.excluded) ? (b.excluded as { quoteId: string; reason: string }[]) : [],
+    totalOrdersUninvoicedMinor: typeof b.totalOrdersUninvoicedMinor === 'number' ? b.totalOrdersUninvoicedMinor : 0,
+    excluded: Array.isArray(b.excluded) ? (b.excluded as { quoteId?: string; salesOrderId?: string; reason: string }[]) : [],
     baseCurrency: typeof b.baseCurrency === 'string' ? b.baseCurrency : 'CHF',
+    openDeals: Array.isArray(b.openDeals) ? (b.openDeals as RevenueModel['openDeals']).filter((d) => typeof d?.dealId === 'string') : [],
   };
+}
+
+/** D235 W5 (US-C03.9): the day of `month` a dragged deal moves to: its own day of month, clamped; the last day when undated. */
+export function redate(month: string, previous: string | null): string {
+  const [y, m] = month.split('-').map((n) => Number.parseInt(n, 10)) as [number, number];
+  const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const day = previous === null ? last : Math.min(Number.parseInt(previous.slice(8, 10), 10) || last, last);
+  return `${month}-${String(day).padStart(2, '0')}`;
+}
+
+/** D235 W5 (US-C03.9, fc-date-field): the confirmed date fields on `deal` a deal can be placed by. */
+function parseDateFields(body: unknown): GroupField[] {
+  const defs = (body as { fieldDefs?: unknown })?.fieldDefs;
+  if (!Array.isArray(defs)) return [];
+  return (defs as { key?: unknown; type?: unknown; labelI18n?: Record<string, string> }[])
+    .filter((d): d is { key: string; type: string; labelI18n?: Record<string, string> } => typeof d?.key === 'string' && d.type === 'date')
+    .map((d) => ({ key: d.key, label: d.labelI18n?.['de-CH'] ?? d.labelI18n?.en ?? d.key }));
 }
 
 interface GroupField {
@@ -163,7 +201,14 @@ export function Forecast() {
   const [kpis, setKpis] = useState<KpiModel | null>(null);
   const [revenue, setRevenue] = useState<RevenueModel | null>(null);
   const [vsActual, setVsActual] = useState<VsActualModel | null>(null);
+  const [conversion, setConversion] = useState<ConversionModel | null>(null);
   const [groupFields, setGroupFields] = useState<GroupField[]>([]);
+  // D235 W5 (US-C03.9): the date a deal is placed by, the board view (person pref forecast.view), the drag.
+  const [dateField, setDateField] = useState('expected_close');
+  const [dateFields, setDateFields] = useState<GroupField[]>([]);
+  const [viewPref, setViewPref] = usePref<string>('forecast.view');
+  const [dragDeal, setDragDeal] = useState<string | null>(null);
+  const { can } = useCapabilities();
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
   const [denied, setDenied] = useState(false);
@@ -178,12 +223,13 @@ export function Forecast() {
     setFailed(false);
     setDenied(false);
     setReadError(null);
-    const [pipelineRes, kpiRes, revenueRes, vsRes, fieldsRes] = await Promise.all([
+    const [pipelineRes, kpiRes, revenueRes, vsRes, fieldsRes, conversionRes] = await Promise.all([
       client.call('forecast_weighted_pipeline', { workspaceId, groupBy }),
-      client.call('forecast_sales_kpis', { workspaceId, from: isoDaysAgo(365), to: isoDaysAgo(0) }),
-      client.call('forecast_revenue', { workspaceId, horizonMonths: horizon }),
+      client.call('forecast_sales_kpis', { workspaceId, from: isoDaysAgo(365), to: isoDaysAgo(0), groupBy: 'lost_reason' }),
+      client.call('forecast_revenue', { workspaceId, horizonMonths: horizon, ...(dateField === 'expected_close' ? {} : { dateField }) }),
       client.call('forecast_vs_actual', { workspaceId, period }),
       client.call('list_field_defs', { workspaceId, entityKind: 'deal' }),
+      client.call('forecast_stage_conversion', { workspaceId, from: isoDaysAgo(365), to: isoDaysAgo(0) }),
     ]);
     const responses = [pipelineRes, kpiRes, revenueRes, vsRes];
     if (responses.some((r) => isErr(r.body) && ((r.body as Err).error === 'permission_denied' || r.status === 403))) {
@@ -207,9 +253,33 @@ export function Forecast() {
     setRevenue(parsedRevenue);
     setKpis(isErr(kpiRes.body) ? null : (kpiRes.body as unknown as KpiModel));
     setVsActual(isErr(vsRes.body) ? null : (vsRes.body as unknown as VsActualModel));
-    if (!isErr(fieldsRes.body)) setGroupFields(parseGroupFields(fieldsRes.body));
+    if (!isErr(fieldsRes.body)) {
+      setGroupFields(parseGroupFields(fieldsRes.body));
+      setDateFields(parseDateFields(fieldsRes.body));
+    }
+    // A side read: a refused or older engine leaves the conversion panel out, the rest intact.
+    const conv = conversionRes.body as unknown as ConversionModel | null;
+    setConversion(!isErr(conversionRes.body) && conv !== null && Array.isArray(conv.stages) ? conv : null);
     setLoading(false);
-  }, [client, workspaceId, groupBy, horizon, period]);
+  }, [client, workspaceId, groupBy, horizon, period, dateField]);
+
+  /** D235 W5 (US-C03.9, fc-board): a card dropped on a month re-dates the deal's expected close (deals.write). */
+  const moveToMonth = useCallback(
+    async (dealId: string, month: string) => {
+      if (workspaceId === null || revenue === null) return;
+      const deal = revenue.openDeals.find((d) => d.dealId === dealId);
+      if (deal === undefined || deal.periodKey === month) return;
+      const res = await client.call('deals_update', {
+        workspaceId,
+        dealId,
+        patch: { expectedCloseOn: redate(month, deal.expectedCloseOn) },
+        idempotencyKey: crypto.randomUUID(),
+      });
+      if (isErr(res.body)) setReadError(res.body);
+      else void load();
+    },
+    [client, workspaceId, revenue, load],
+  );
 
   useEffect(() => {
     void load();
@@ -228,7 +298,8 @@ export function Forecast() {
   if (denied) return <PermissionDenied body={t('forecast.denied')} />;
 
   const currency = pipeline?.baseCurrency ?? 'CHF';
-  const quoteOnlyFunnel = (revenue?.totalOpenQuotesMinor ?? 0) > 0 || (revenue?.excluded.length ?? 0) > 0;
+  const quoteOnlyFunnel =
+    (revenue?.totalOpenQuotesMinor ?? 0) > 0 || (revenue?.totalOrdersUninvoicedMinor ?? 0) > 0 || (revenue?.excluded.length ?? 0) > 0;
   const isEmpty = pipeline !== null && pipeline.totalDealCount === 0 && !quoteOnlyFunnel;
 
   const bucketLabel = (row: PipelineRow): string => {
@@ -263,6 +334,7 @@ export function Forecast() {
     { key: 'weighted', header: t('forecast.revenue.col.weighted'), numeric: true, render: (row) => formatMoney(row.weightedOpenMinor, revenue?.baseCurrency ?? currency) },
     { key: 'wonUninvoiced', header: t('forecast.revenue.col.wonUninvoiced'), numeric: true, render: (row) => formatMoney(row.wonUninvoicedMinor, revenue?.baseCurrency ?? currency) },
     { key: 'openQuotes', header: t('forecast.revenue.col.openQuotes'), numeric: true, render: (row) => formatMoney(row.openQuotesMinor, revenue?.baseCurrency ?? currency) },
+    { key: 'orders', header: t('forecast.revenue.col.orders'), numeric: true, render: (row) => formatMoney(row.ordersUninvoicedMinor ?? 0, revenue?.baseCurrency ?? currency) },
     { key: 'total', header: t('forecast.revenue.col.total'), numeric: true, render: (row) => <span className="forecast-total">{formatMoney(row.totalMinor, revenue?.baseCurrency ?? currency)}</span> },
   ];
 
@@ -311,6 +383,34 @@ export function Forecast() {
                 labelledBy="forecast-horizon-label"
               />
             </div>
+            {/* D235 W5 (US-C03.9, fc-date-field): which day places a deal. */}
+            <Field label={t('forecast.w5.dateField')} className="forecast-field">
+              <Select
+                value={dateField}
+                onChange={setDateField}
+                options={[
+                  { value: 'expected_close', label: t('forecast.w5.expectedClose') },
+                  { value: 'closed_at', label: t('forecast.w5.closedAt') },
+                  ...dateFields.map((f) => ({ value: f.key, label: f.label })),
+                ]}
+                ariaLabel={t('forecast.w5.dateField')}
+              />
+            </Field>
+            {/* D235 W5 (US-C03.9, fc-board): the person pref forecast.view; the board names deals, so it needs deals.read. */}
+            {can(CAP.dealsRead) && (
+            <div className="forecast-field">
+              <span id="forecast-view-label">{t('forecast.w5.view')}</span>
+              <Segmented
+                value={viewPref === 'board' ? 'board' : 'table'}
+                onChange={(val) => void setViewPref(val === 'board' ? 'board' : 'table')}
+                options={[
+                  { value: 'table', label: t('forecast.w5.viewTable') },
+                  { value: 'board', label: t('forecast.w5.viewBoard') },
+                ]}
+                labelledBy="forecast-view-label"
+              />
+            </div>
+            )}
             <Field label={t('forecast.period.label')} className="forecast-field">
               <input className="field" type="month" value={period} onChange={(e) => setPeriod(e.target.value)} />
             </Field>
@@ -391,16 +491,97 @@ export function Forecast() {
           {revenue !== null && (
             <section className="panel forecast-panel" aria-label={t('forecast.revenue.title')}>
               <h2>{t('forecast.revenue.title')}</h2>
-              <DataTable columns={revenueColumns} rows={revenue.rows} rowKey={(row) => row.periodKey} />
+              {viewPref === 'board' && can(CAP.dealsRead) ? (
+                <div className="forecast-board">
+                  {revenue.rows.map((row) => {
+                    const droppable = dragDeal !== null && dateField === 'expected_close' && can(CAP.dealsWrite);
+                    return (
+                      <section
+                        key={row.periodKey}
+                        className="forecast-board-col"
+                        aria-label={row.periodKey}
+                        onDragOver={(e) => {
+                          if (droppable) e.preventDefault();
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          const id = e.dataTransfer.getData('text/plain') || dragDeal;
+                          setDragDeal(null);
+                          if (id && droppable) void moveToMonth(id, row.periodKey);
+                        }}
+                      >
+                        <h3 className="t-num">{row.periodKey}</h3>
+                        <ul>
+                          {revenue.openDeals
+                            .filter((d) => d.periodKey === row.periodKey)
+                            .map((d) => (
+                              <li
+                                key={d.dealId}
+                                className="forecast-board-card"
+                                draggable={dateField === 'expected_close' && can(CAP.dealsWrite)}
+                                onDragStart={(e) => {
+                                  e.dataTransfer.setData('text/plain', d.dealId);
+                                  setDragDeal(d.dealId);
+                                }}
+                                onDragEnd={() => setDragDeal(null)}
+                              >
+                                <span>{d.title}</span> <span className="t-money">{formatMoney(d.weightedMinor, revenue.baseCurrency)}</span>
+                              </li>
+                            ))}
+                        </ul>
+                      </section>
+                    );
+                  })}
+                </div>
+              ) : (
+                <DataTable columns={revenueColumns} rows={revenue.rows} rowKey={(row) => row.periodKey} />
+              )}
               {revenue.excluded.length > 0 && (
                 <ul className="forecast-excluded" aria-label={t('forecast.excluded.fx')}>
                   {revenue.excluded.map((entry) => (
-                    <li key={entry.quoteId}>
-                      <Status kind="warn" label={t('forecast.excluded.fx')} /> <span>({entry.quoteId})</span>
+                    <li key={entry.quoteId ?? entry.salesOrderId}>
+                      <Status kind="warn" label={t('forecast.excluded.fx')} /> <span>({entry.quoteId ?? entry.salesOrderId})</span>
                     </li>
                   ))}
                 </ul>
               )}
+            </section>
+          )}
+
+          {/* D235 W3 (US-C03.10): where deals drop out, per stage, and the pipeline-to-close rate. */}
+          {conversion !== null && conversion.stages.length > 0 && (
+            <section className="panel forecast-panel" aria-label={t('forecast.conversion.title')}>
+              <h2>{t('forecast.conversion.title')}</h2>
+              <DataTable
+                columns={[
+                  { key: 'stage', header: t('forecast.conversion.col.stage'), render: (row) => row.name },
+                  { key: 'sample', header: t('forecast.conversion.col.sample'), numeric: true, render: (row) => row.sample },
+                  { key: 'rate', header: t('forecast.conversion.col.rate'), numeric: true, render: (row) => bp(row.forwardRateBp) },
+                ]}
+                rows={conversion.stages}
+                rowKey={(row) => row.stageId}
+                footer={[
+                  { key: 'stage', content: t('forecast.conversion.toClose') },
+                  { key: 'sample', content: conversion.createdCount },
+                  { key: 'rate', content: bp(conversion.pipelineToCloseBp) },
+                ]}
+              />
+            </section>
+          )}
+
+          {/* D235 W3 (US-C03.10, lost-report): lost deals by reason. */}
+          {kpis?.lostReasons !== undefined && kpis.lostReasons.length > 0 && (
+            <section className="panel forecast-panel" aria-label={t('forecast.lost.title')}>
+              <h2>{t('forecast.lost.title')}</h2>
+              <DataTable
+                columns={[
+                  { key: 'reason', header: t('forecast.lost.col.reason'), render: (row) => row.reason },
+                  { key: 'count', header: t('forecast.lost.col.count'), numeric: true, render: (row) => row.count },
+                  { key: 'value', header: t('forecast.lost.col.value'), numeric: true, render: (row) => formatMoney(row.valueBaseMinor, kpis.baseCurrency) },
+                ]}
+                rows={kpis.lostReasons}
+                rowKey={(row) => row.reason}
+              />
             </section>
           )}
 

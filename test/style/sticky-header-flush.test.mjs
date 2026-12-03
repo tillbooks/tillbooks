@@ -230,6 +230,11 @@ test('(b) the mask covers exactly the top padding, pinned at the scroll edge, op
   const inline = valueOf(rules, '.frame > main', 'padding')?.split(' ')[1];
   assert.ok(inline !== undefined, '.frame > main states its inline padding in the padding shorthand');
   assert.equal(valueOf(rules, '.frame > main::before', 'margin-inline'), `calc(-1 * ${inline})`);
+  // Class j (26.11.2026): the phone gutter changes the ONE property both read. A media rule that set
+  // `padding-inline` on main directly left the mask's bleed 8px wider than the gutter, and every phone
+  // page scrolled sideways.
+  assert.equal(inline, 'var(--main-pad-inline)', 'main states its inline padding as var(--main-pad-inline)');
+  assert.doesNotMatch(css, /\.frame > main[^{,]*\{[^}]*\bpadding-inline\s*:/, 'no rule sets padding-inline on main directly');
 });
 
 test('(c) the SurfaceHeader pins at top 0, flush under the mask, opaque, with no hairline at rest', () => {

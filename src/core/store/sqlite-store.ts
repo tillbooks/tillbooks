@@ -91,8 +91,37 @@ export const INNER_WRITE_COMPOSITES = [
   'migration_discover_source',
   'portal_quote_accept',
   'transition_document',
+  // D237 (kr-pay-item-remove): taking a bill out of a run discards it and re-batches the rest.
+  'remove_payment_batch_item',
+  // D237 (kr-pay-status-report): a bank status report takes rejected bills out of a run or reverses their payment.
+  'import_pain002',
   // D198: the feed pull hands the fetched document to `import_settlement` under its own scope.
   'pull_settlement',
+  // G23 (D230): the configuration package writes its rows under its own scope.
+  'config_apply',
+  // D240 sp-emp-contact: a person made with `createContact` gets their vendor contact under its own scope.
+  'hr_employee_upsert',
+  // Q01 (D242): the wage-file upload and the wage journal link the provider file to its gated record.
+  'wage_file_upload',
+  'wage_journal_post',
+  // Q03 (D242): the payroll accrual creates and posts its A38 pair under its own scope.
+  'payroll_accrual_post',
+  // Q05 (D242): the bexio employee import creates each person through E02's upsert under its own scope.
+  'payroll_bexio_employees_import',
+  // Q03 (D242): the net-pay run settles a Spesen claim paid with the salary through area 10's reimbursement.
+  'payroll_net_pay',
+  // D236 Einkauf (REQ): the reorder drafts, the RFQ alternatives and the scheduler's Einkauf step make their
+  // D02 POs (and backorder requisitions) under their own scopes.
+  'po_draft_from_candidates',
+  'po_alternative_create',
+  'po_alternative_choose',
+  'procurement_run_due',
+  // D236 Einkauf (guards): a receipt post that closes the rest short, the over-receipt facade over settings_set,
+  // and the receipt_record facade over the I02 document verbs run their inner writes under their own scopes,
+  // so a caller who spends the derived key on the public verb first is never replayed in their place (K1).
+  'goods_receipt_post',
+  'goods_receipt_set_config',
+  'receipt_record',
 ] as const;
 export type InnerWriteComposite = (typeof INNER_WRITE_COMPOSITES)[number];
 

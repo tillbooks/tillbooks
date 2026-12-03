@@ -40,6 +40,20 @@ import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { supplierScorecardGet } from './supplier-performance.js';
+import { getSetting } from '../settings/settings.js';
+import { poLineValueSql } from '../purchase/poLineMath.js';
+
+/**
+ * D236 (ek-ch-unit-precision): the CHF value of `qty` units of a PO line row that carries its stored quantity and total,
+ * pro rata, rounded once. Never `qty x unit_price_base_rappen` (the whole-Rappen unit; 10'000 x CHF 0.1235 is 1'235.00).
+ */
+function lineValue(r: { ordered_qty: number; unit_price_base_rappen: number; qty_milli?: number | null; line_total_base_rappen?: number | null }, qty: number): number {
+  const qtyMilli = r.qty_milli ?? r.ordered_qty * 1000;
+  const total = r.line_total_base_rappen ?? r.ordered_qty * r.unit_price_base_rappen;
+  if (qtyMilli <= 0) return 0;
+  const v = (total * qty * 1000) / qtyMilli;
+  return v < 0 ? -Math.round(-v) : Math.round(v);
+}
 
 // --- Shared helpers (the I05 date/money conventions) ------------------------------------------------
 
@@ -220,7 +234,7 @@ export function procurementOpenCommitments(ctx: WorkspaceContext, input: OpenCom
               po.currency AS currency, po.expected_on AS expected_on, po.created_at AS created_at,
               pl.id AS line_id, pl.item_id AS item_id, pl.description AS description,
               pl.qty AS ordered_qty, pl.received_qty AS received_qty, pl.billed_qty AS billed_qty,
-              pl.unit_price_base_rappen AS unit_price_base_rappen
+              pl.unit_price_base_rappen AS unit_price_base_rappen, pl.qty_milli AS qty_milli, pl.line_total_base_rappen AS line_total_base_rappen
          FROM po_line pl
          JOIN purchase_order po ON po.workspace_id = pl.workspace_id AND po.id = pl.po_id
          LEFT JOIN contact c ON c.workspace_id = po.workspace_id AND c.id = po.supplier_contact_id
@@ -253,7 +267,7 @@ export function procurementOpenCommitments(ctx: WorkspaceContext, input: OpenCom
   for (const r of rows) {
     const openQty = r.ordered_qty - r.billed_qty;
     if (onlyPositive && openQty <= 0) continue;
-    const openValue = openQty * r.unit_price_base_rappen;
+    const openValue = lineValue(r, openQty);
     const orderDate = r.created_at.slice(0, 10);
     const daysOpen = Math.max(0, daysBetween(orderDate, now));
     all.push({
@@ -606,7 +620,7 @@ function loadSpendRows(
               i.category_id AS category_id, cat.name AS category_name,
               substr(po.created_at, 1, 7) AS order_month, po.id AS po_id,
               pl.qty AS ordered_qty, pl.received_qty AS received_qty, pl.billed_qty AS billed_qty,
-              pl.unit_price_base_rappen AS unit_price_base_rappen
+              pl.unit_price_base_rappen AS unit_price_base_rappen, pl.qty_milli AS qty_milli, pl.line_total_base_rappen AS line_total_base_rappen
          FROM po_line pl
          JOIN purchase_order po ON po.workspace_id = pl.workspace_id AND po.id = pl.po_id
          LEFT JOIN contact c ON c.workspace_id = po.workspace_id AND c.id = po.supplier_contact_id
@@ -652,14 +666,14 @@ function aggregateSpend(
             ? (r.category_name ?? '(no-category)')
             : r.order_month;
     const g = map.get(key) ?? { key, label, document_count: 0, ordered_rappen: 0, received_rappen: 0, billed_rappen: 0, pos: new Set<string>() };
-    g.ordered_rappen += r.ordered_qty * r.unit_price_base_rappen;
-    g.received_rappen += r.received_qty * r.unit_price_base_rappen;
-    g.billed_rappen += r.billed_qty * r.unit_price_base_rappen;
+    g.ordered_rappen += lineValue(r, r.ordered_qty);
+    g.received_rappen += lineValue(r, r.received_qty);
+    g.billed_rappen += lineValue(r, r.billed_qty);
     g.pos.add(r.po_id);
     map.set(key, g);
-    grand.ordered_rappen += r.ordered_qty * r.unit_price_base_rappen;
-    grand.received_rappen += r.received_qty * r.unit_price_base_rappen;
-    grand.billed_rappen += r.billed_qty * r.unit_price_base_rappen;
+    grand.ordered_rappen += lineValue(r, r.ordered_qty);
+    grand.received_rappen += lineValue(r, r.received_qty);
+    grand.billed_rappen += lineValue(r, r.billed_qty);
     grandPos.add(r.po_id);
   }
   const out: SpendGroupRow[] = [...map.values()]
@@ -766,7 +780,7 @@ function loadActiveSupplierIds(ctx: WorkspaceContext, from: string, to: string):
 function supplierOpenCommitmentRappen(ctx: WorkspaceContext, supplierId: string): number {
   const row = ctx.store.db
     .prepare(
-      `SELECT COALESCE(SUM((pl.qty - pl.billed_qty) * pl.unit_price_base_rappen), 0) AS v
+      `SELECT COALESCE(SUM(${poLineValueSql('pl', 'pl.qty - pl.billed_qty', 'base')}), 0) AS v
          FROM po_line pl
          JOIN purchase_order po ON po.workspace_id = pl.workspace_id AND po.id = pl.po_id
         WHERE po.workspace_id = ? AND po.supplier_contact_id = ?
@@ -812,7 +826,8 @@ export function procurementRequisitionPipeline(ctx: WorkspaceContext, input: Req
   if ('error' in period) return err(period.error, { field: period.field });
   const wantedStatus = strArray(input.status);
   const agingMin = Math.max(0, Math.trunc(numOr(input.aging_days_min, 0)));
-  const stallThreshold = REQ_STALL_DEFAULT_DAYS;
+  // D236 ek-ana-thresholds: the workspace setting (default 14, the former constant).
+  const stallThreshold = getSetting<number>(ctx, 'procurement_analytics.stall_days') ?? REQ_STALL_DEFAULT_DAYS;
 
   const where: string[] = ['r.workspace_id = ?', 'substr(r.created_at, 1, 10) >= ?', 'substr(r.created_at, 1, 10) <= ?'];
   const params: unknown[] = [ctx.workspaceId, period.from, period.to];
@@ -910,6 +925,9 @@ interface GrirLineRow {
   received_qty: number;
   billed_qty: number;
   unit_price_base_rappen: number;
+  ordered_qty: number;
+  qty_milli: number | null;
+  line_total_base_rappen: number | null;
 }
 
 /**
@@ -934,8 +952,8 @@ export function procurementGrirClearing(ctx: WorkspaceContext, input: GrirCleari
     .prepare(
       `SELECT po.id AS po_id, po.number AS po_number, po.supplier_contact_id AS supplier_id, c.name AS supplier_name,
               pl.id AS line_id, pl.item_id AS item_id, pl.description AS description,
-              pl.received_qty AS received_qty, pl.billed_qty AS billed_qty,
-              pl.unit_price_base_rappen AS unit_price_base_rappen
+              pl.received_qty AS received_qty, pl.billed_qty AS billed_qty, pl.qty AS ordered_qty,
+              pl.unit_price_base_rappen AS unit_price_base_rappen, pl.qty_milli AS qty_milli, pl.line_total_base_rappen AS line_total_base_rappen
          FROM po_line pl
          JOIN purchase_order po ON po.workspace_id = pl.workspace_id AND po.id = pl.po_id
          LEFT JOIN contact c ON c.workspace_id = po.workspace_id AND c.id = po.supplier_contact_id
@@ -949,7 +967,7 @@ export function procurementGrirClearing(ctx: WorkspaceContext, input: GrirCleari
   for (const r of rows) {
     const diff = r.received_qty - r.billed_qty;
     const residualQty = Math.abs(diff);
-    const residualValue = residualQty * r.unit_price_base_rappen;
+    const residualValue = lineValue(r, residualQty);
     if (residualValue < materiality) continue;
     const side = diff > 0 ? rni : inr;
     side.count += 1;
@@ -1149,7 +1167,8 @@ export interface AnomaliesInput {
   limit?: unknown;
 }
 
-const ANOMALY_DEFAULTS = {
+/** The former constants, now the defaults of the `procurement_analytics.*` settings (asserted equal in tests). */
+export const ANOMALY_DEFAULTS = {
   sinceDays: 30,
   largePriceVariancePct: 5,
   agingCommitmentRappen: 1_000_00, // CHF 1'000
@@ -1163,7 +1182,15 @@ const ANOMALY_DEFAULTS = {
  * aged open commitment (90+ bucket above threshold) and material GR/IR exposure.
  */
 export function procurementAnomalies(ctx: WorkspaceContext, input: AnomaliesInput): Result {
-  const sinceDate = asDate(input.since) ?? shiftDate(today(ctx), -ANOMALY_DEFAULTS.sinceDays);
+  // D236 ek-ana-thresholds: the limits are workspace settings whose defaults are the former constants.
+  const ANOMALY = {
+    sinceDays: getSetting<number>(ctx, 'procurement_analytics.anomaly_days'),
+    largePriceVariancePct: getSetting<number>(ctx, 'procurement_analytics.anomaly_price_pct'),
+    agingCommitmentRappen: getSetting<number>(ctx, 'procurement_analytics.anomaly_commitment_chf') * 100,
+    grirMaterialityRappen: getSetting<number>(ctx, 'procurement_analytics.anomaly_grir_chf') * 100,
+    stalledReqDays: getSetting<number>(ctx, 'procurement_analytics.stall_days'),
+  };
+  const sinceDate = asDate(input.since) ?? shiftDate(today(ctx), -ANOMALY.sinceDays);
   const wantedTypes = strArray(input.types);
   const wantedSeverity = strArray(input.severity);
   const limit = clamp(Math.trunc(numOr(input.limit, 100)), 1, 1000);
@@ -1210,7 +1237,7 @@ export function procurementAnomalies(ctx: WorkspaceContext, input: AnomaliesInpu
     if (m.status === 'overridden') {
       out.push({
         type: 'match_override_high_value',
-        severity: Math.abs(m.price_variance_rappen) >= ANOMALY_DEFAULTS.agingCommitmentRappen ? 'critical' : 'warning',
+        severity: Math.abs(m.price_variance_rappen) >= ANOMALY.agingCommitmentRappen ? 'critical' : 'warning',
         summary: 'A three-way match was forced with an out-of-tolerance override.',
         poId: m.po_id,
         billId: m.bill_id,
@@ -1219,11 +1246,11 @@ export function procurementAnomalies(ctx: WorkspaceContext, input: AnomaliesInpu
         payload: { priceVarianceRappen: m.price_variance_rappen, variancePct: pct },
       });
     }
-    if (pct !== null && pct >= ANOMALY_DEFAULTS.largePriceVariancePct) {
+    if (pct !== null && pct >= ANOMALY.largePriceVariancePct) {
       out.push({
         type: 'large_price_variance',
-        severity: pct >= ANOMALY_DEFAULTS.largePriceVariancePct * 3 ? 'critical' : 'warning',
-        summary: `Match price variance ${pct}% exceeds the ${ANOMALY_DEFAULTS.largePriceVariancePct}% threshold.`,
+        severity: pct >= ANOMALY.largePriceVariancePct * 3 ? 'critical' : 'warning',
+        summary: `Match price variance ${pct}% exceeds the ${ANOMALY.largePriceVariancePct}% threshold.`,
         poId: m.po_id,
         billId: m.bill_id,
         supplierId: m.supplier_id,
@@ -1239,7 +1266,7 @@ export function procurementAnomalies(ctx: WorkspaceContext, input: AnomaliesInpu
   const poAging = ctx.store.db
     .prepare(
       `SELECT po.id AS po_id, po.supplier_contact_id AS supplier_id, po.created_at AS created_at,
-              COALESCE(SUM((pl.qty - pl.billed_qty) * pl.unit_price_base_rappen), 0) AS open_value
+              COALESCE(SUM(${poLineValueSql('pl', 'pl.qty - pl.billed_qty', 'base')}), 0) AS open_value
          FROM po_line pl
          JOIN purchase_order po ON po.workspace_id = pl.workspace_id AND po.id = pl.po_id
         WHERE po.workspace_id = ? AND po.status NOT IN ('cancelled', 'closed') AND pl.qty > pl.billed_qty
@@ -1248,7 +1275,7 @@ export function procurementAnomalies(ctx: WorkspaceContext, input: AnomaliesInpu
     .all(ctx.workspaceId) as { po_id: string; supplier_id: string; created_at: string; open_value: number }[];
   for (const p of poAging) {
     const days = Math.max(0, daysBetween(p.created_at.slice(0, 10), now));
-    if (days > 90 && p.open_value >= ANOMALY_DEFAULTS.agingCommitmentRappen) {
+    if (days > 90 && p.open_value >= ANOMALY.agingCommitmentRappen) {
       out.push({
         type: 'open_commitment_aging',
         severity: 'warning',
@@ -1270,7 +1297,7 @@ export function procurementAnomalies(ctx: WorkspaceContext, input: AnomaliesInpu
     .all(ctx.workspaceId) as { id: string; requester_id: string; status: string; updated_at: string }[];
   for (const r of reqs) {
     const days = Math.max(0, daysBetween(r.updated_at.slice(0, 10), now));
-    if (days > ANOMALY_DEFAULTS.stalledReqDays) {
+    if (days > ANOMALY.stalledReqDays) {
       out.push({
         type: 'stalled_requisition',
         severity: 'info',
@@ -1283,7 +1310,7 @@ export function procurementAnomalies(ctx: WorkspaceContext, input: AnomaliesInpu
   }
 
   // Material GR/IR exposure.
-  const grir = procurementGrirClearing(ctx, { materiality_rappen: ANOMALY_DEFAULTS.grirMaterialityRappen });
+  const grir = procurementGrirClearing(ctx, { materiality_rappen: ANOMALY.grirMaterialityRappen });
   if (grir.ok) {
     const g = grir as unknown as {
       received_not_invoiced: { count: number; residual_value_rappen: number };
@@ -1465,7 +1492,7 @@ export function procurementPoHistory(ctx: WorkspaceContext, input: PoHistoryInpu
   const live = ctx.store.db
     .prepare(
       `SELECT COALESCE(SUM(qty), 0) AS ordered_qty, COALESCE(SUM(billed_qty), 0) AS billed_qty,
-              COALESCE(SUM((qty - billed_qty) * unit_price_base_rappen), 0) AS open_value
+              COALESCE(SUM(${poLineValueSql('po_line', 'qty - billed_qty', 'base')}), 0) AS open_value
          FROM po_line WHERE workspace_id = ? AND po_id = ?`,
     )
     .get(ctx.workspaceId, poId) as { ordered_qty: number; billed_qty: number; open_value: number };
@@ -1494,4 +1521,81 @@ export function procurementPoHistory(ctx: WorkspaceContext, input: PoHistoryInpu
 function eventRank(type: string): number {
   const order: Record<string, number> = { created: 0, revised: 1, goods_received: 2, landed_cost_allocated: 3, matched: 4 };
   return order[type] ?? 9;
+}
+
+// --- D236 ek-ana-price-trend: an item's purchase price over time ------------------------------------
+
+export interface ItemPriceTrendInput {
+  itemId?: unknown;
+  supplierContactId?: unknown;
+  from?: unknown;
+  to?: unknown;
+}
+
+/**
+ * D236 ek-ana-price-trend: the purchase price of one item over time, per supplier. Two sources, each
+ * point naming its own: `order` (every non-draft, non-cancelled PO line of the item, dated by its order
+ * day, with the line's price in the order currency and its CHF base) and `price_list` (every supplier
+ * price row, dated by its valid-from day). Oldest first. A pure read; §H-TENANT on every query.
+ */
+export function procurementItemPriceTrend(ctx: WorkspaceContext, input: ItemPriceTrendInput): Result {
+  if (typeof input.itemId !== 'string' || input.itemId === '') return err('invalid_input', { field: 'itemId' });
+  const item = ctx.store.db
+    .prepare('SELECT id, name FROM item WHERE workspace_id = ? AND id = ?')
+    .get(ctx.workspaceId, input.itemId) as { id: string; name: string } | undefined;
+  if (item === undefined) return err('not_found', { itemId: input.itemId });
+  const from = asDate(input.from) ?? '0000-01-01';
+  const to = asDate(input.to) ?? '9999-12-31';
+  const supplier = typeof input.supplierContactId === 'string' && input.supplierContactId !== '' ? input.supplierContactId : null;
+  const orders = ctx.store.db
+    .prepare(
+      `SELECT po.supplier_contact_id AS supplierId, substr(po.created_at, 1, 10) AS date, l.unit_price_rappen AS priceRappen,
+              l.unit_price_base_rappen AS baseRappen, po.currency AS currency, po.number AS ref, l.qty AS qty
+         FROM po_line l JOIN purchase_order po ON po.workspace_id = l.workspace_id AND po.id = l.po_id
+        WHERE l.workspace_id = ? AND l.item_id = ? AND po.status NOT IN ('draft', 'cancelled')
+          AND substr(po.created_at, 1, 10) BETWEEN ? AND ? ${supplier !== null ? 'AND po.supplier_contact_id = ?' : ''}
+        ORDER BY date, po.number`,
+    )
+    .all(ctx.workspaceId, item.id, from, to, ...(supplier !== null ? [supplier] : [])) as {
+    supplierId: string;
+    date: string;
+    priceRappen: number;
+    baseRappen: number;
+    currency: string;
+    ref: string;
+    qty: number;
+  }[];
+  const listed = ctx.store.db
+    .prepare(
+      `SELECT supplier_contact_id AS supplierId, valid_from AS date, price_rappen AS priceRappen, currency, COALESCE(min_qty, 1) AS minQty, id AS ref
+         FROM supplier_item_price
+        WHERE workspace_id = ? AND item_id = ? AND valid_from BETWEEN ? AND ? ${supplier !== null ? 'AND supplier_contact_id = ?' : ''}
+        ORDER BY valid_from, created_at`,
+    )
+    .all(ctx.workspaceId, item.id, from, to, ...(supplier !== null ? [supplier] : [])) as {
+    supplierId: string;
+    date: string;
+    priceRappen: number;
+    currency: string;
+    minQty: number;
+    ref: string;
+  }[];
+  const names = new Map(
+    (ctx.store.db.prepare('SELECT id, name FROM contact WHERE workspace_id = ?').all(ctx.workspaceId) as { id: string; name: string }[]).map((c) => [c.id, c.name]),
+  );
+  const bySupplier = new Map<string, { supplierId: string; name: string; points: Record<string, unknown>[] }>();
+  const series = (id: string) => {
+    let s = bySupplier.get(id);
+    if (s === undefined) {
+      s = { supplierId: id, name: names.get(id) ?? id, points: [] };
+      bySupplier.set(id, s);
+    }
+    return s;
+  };
+  for (const o of orders) series(o.supplierId).points.push({ date: o.date, source: 'order', priceRappen: o.priceRappen, baseRappen: o.baseRappen, currency: o.currency, qty: o.qty, ref: o.ref });
+  for (const p of listed) series(p.supplierId).points.push({ date: p.date, source: 'price_list', priceRappen: p.priceRappen, currency: p.currency, minQty: p.minQty, ref: p.ref });
+  const out = [...bySupplier.values()]
+    .map((s) => ({ ...s, points: s.points.sort((a, b) => String(a.date).localeCompare(String(b.date))) }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  return ok({ item: { id: item.id, name: item.name }, from: asDate(input.from), to: asDate(input.to), series: out });
 }

@@ -14,7 +14,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
 import { ACTIONS, getAction } from '../../dist/api/registry.js';
-import { callTool, buildMcpServer, makeApiDeps } from '../../dist/api/mcp.js';
+import { callTool, buildMcpServer, makeApiDeps, toolDescription } from '../../dist/api/mcp.js';
 import { handleRest } from '../../dist/api/rest.js';
 import { freshDeps } from '../api/support.mjs';
 import { postEntry } from '../../dist/core/ledger/index.js';
@@ -126,7 +126,8 @@ test('MCP advertises every A08 tool as readOnlyHint, on the real wire', async ()
       const tool = advertised.get(name);
       assert.ok(tool !== undefined, `${name} is never advertised over tools/list`);
       assert.equal(tool.annotations?.readOnlyHint, true, `${name} does not advertise readOnlyHint`);
-      assert.equal(tool.description, getAction(name).summary, `${name}: the advertised description drifted`);
+      // D213 (R16): the advertised text is the budgeted one (`toolDescription`), the whole text at till://verb/{name}.
+      assert.equal(tool.description, toolDescription(/** @type {any} */ (getAction(name))), `${name}: the advertised description drifted`);
     }
     // And the hint is DERIVED, not blanket-applied: a write verb in the same listing must not carry
     // it, or `readOnlyHint: true` would mean nothing.

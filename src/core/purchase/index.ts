@@ -20,9 +20,61 @@ export {
   attachReceipt,
   voidVendorBill,
   createMigratedVendorBill,
+  updateVendorBillDraft,
+  updateVendorBillReference,
+  setVendorBillHold,
+  writeOffMigratedVendorBill,
+  approveVendorBill,
+  rejectVendorBill,
+  refuseMissingTaxCode,
+  validatePaymentReference,
+  billsWithSameNumber,
   PURCHASE_SOURCE,
   RESERVED_EXPENSE_ACCOUNTS,
 } from './vendorBill.js';
+
+export {
+  reclassifyVendorBill,
+  correctVendorBillVat,
+  getVendorBillHistory,
+  effectiveBillCoding,
+} from './billCorrections.js';
+export type { ReclassifyVendorBillInput, CorrectVendorBillVatInput } from './billCorrections.js';
+export {
+  createVendorCredit,
+  postVendorCredit,
+  applyVendorCredit,
+  refundVendorCredit,
+  voidVendorCredit,
+  listVendorCredits,
+  getVendorCredit,
+} from './vendorCredit.js';
+export type { CreateVendorCreditInput, ApplyVendorCreditInput, RefundVendorCreditInput } from './vendorCredit.js';
+export { importVendorBills } from './billImport.js';
+export { linkBillLine } from './vendorBillLines.js';
+export type { VendorBillLineInput } from './vendorBillLines.js';
+export {
+  createBillSeries,
+  pauseBillSeries,
+  runDueBillSeries,
+  resolveBillSeriesMissedGuarded as resolveBillSeriesMissed,
+  listBillSeries,
+} from './billSeries.js';
+export {
+  vendorAging,
+  vendorSpend,
+  vendorStatement,
+  vendorVorsteuer,
+  exportVendorBills,
+  suggestVendorBillCoding,
+} from './kreditorenReports.js';
+export {
+  createSupplierPrepayment,
+  applySupplierPrepayment,
+  refundSupplierPrepayment,
+  voidSupplierPrepayment,
+  listSupplierPrepayments,
+} from './supplierPrepayment.js';
 
 export type {
   CreateVendorBillInput,
@@ -30,6 +82,10 @@ export type {
   AttachReceiptInput,
   VoidVendorBillInput,
   CreateMigratedVendorBillInput,
+  UpdateVendorBillDraftInput,
+  UpdateVendorBillReferenceInput,
+  SetVendorBillHoldInput,
+  WriteOffMigratedVendorBillInput,
 } from './vendorBill.js';
 
 export {
@@ -72,6 +128,7 @@ export {
   captureCommit,
   captureDiscard,
   listCaptures,
+  countCaptures,
   getCapture,
 } from './capture.js';
 export type {
@@ -92,3 +149,6 @@ export {
   CAPTURE_ACCEPTED_MIMES,
   CAPTURE_DOC_TYPES,
 } from './captureEnums.js';
+
+// D237 / A45 US-A45.6 (kr-line-retention): the Garantierückbehalt.
+export { releaseBillRetention } from './billRetention.js';

@@ -13,6 +13,10 @@ import { VAT_PERIOD_TEMPLATE } from './vatPeriod.js';
 import { MONTH_CLOSE_TEMPLATE } from './monthClose.js';
 import { YEAR_CLOSE_TEMPLATE } from './yearClose.js';
 import { TEST_KINDS_TEMPLATE, TEST_KINDS_TEMPLATE_ID } from './testKinds.js';
+import { LOHN_MONAT_TEMPLATE, LOHN_JAHR_TEMPLATE } from './lohn.js';
+// D243 R02: the Kasse's month and year templates.
+import { KASSE_JAHR_TEMPLATE, KASSE_MONAT_TEMPLATE } from './kasse.js';
+export { KASSE_JAHR_TEMPLATE, KASSE_JAHR_TEMPLATE_ID, KASSE_MONAT_TEMPLATE, KASSE_MONAT_TEMPLATE_ID } from './kasse.js';
 
 export { VAT_PERIOD_TEMPLATE, VAT_PERIOD_TEMPLATE_ID } from './vatPeriod.js';
 export { MONTH_CLOSE_TEMPLATE, MONTH_CLOSE_TEMPLATE_ID } from './monthClose.js';
@@ -28,9 +32,20 @@ export {
   YES_NO,
 } from './yearClose.js';
 export { TEST_KINDS_TEMPLATE, TEST_KINDS_TEMPLATE_ID } from './testKinds.js';
+export { LOHN_MONAT_TEMPLATE, LOHN_MONAT_TEMPLATE_ID, LOHN_JAHR_TEMPLATE, LOHN_JAHR_TEMPLATE_ID } from './lohn.js';
 
-/** Picker order: the MWST-Periode (D127), then the two close templates (D129) in period order. */
-const SHIPPED: readonly ChecklistTemplate[] = [VAT_PERIOD_TEMPLATE, MONTH_CLOSE_TEMPLATE, YEAR_CLOSE_TEMPLATE];
+/** Picker order: the MWST-Periode (D127), the two close templates (D129) in period order, then Lohn (Q04, D242),
+ * then the Kasse (D243 R02). */
+const SHIPPED: readonly ChecklistTemplate[] = [
+  VAT_PERIOD_TEMPLATE,
+  MONTH_CLOSE_TEMPLATE,
+  YEAR_CLOSE_TEMPLATE,
+  LOHN_MONAT_TEMPLATE,
+  LOHN_JAHR_TEMPLATE,
+  // D243 R02
+  KASSE_MONAT_TEMPLATE,
+  KASSE_JAHR_TEMPLATE,
+];
 
 /** Is the test-only fixture template registered right now? */
 export function testFixturesEnabled(): boolean {

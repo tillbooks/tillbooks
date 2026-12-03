@@ -28,7 +28,10 @@ import {
   advanceOnboardingStep,
   createDemoWorkspace,
   discardDemoWorkspace,
+  setupStatus,
+  SETUP_SHOW_VALUES,
 } from '../core/onboarding/index.js';
+import { SETUP_AREAS } from '../core/onboarding/setupCatalog.js';
 import type { ActionKind } from './actionKind.js';
 
 export interface OnboardingActionHelpers {
@@ -68,6 +71,13 @@ export function onboardingActions(h: OnboardingActionHelpers): readonly ActionDe
       'Read the first-run wizard resume point for this workspace ({path, step, completedAt} or null when the wizard never ran), plus the workspace kind (demo|sandbox|live) so a client can show the demo banner off the same call. Pure bookkeeping: nothing in the engine gates on this row.',
       ctxSchema(),
       (ctx) => getOnboardingProgress(ctx),
+    ),
+    ctxAction(
+      'setup_status',
+      'read',
+      'The Einrichten hub in one read: what is set up and what is open, derived from the books on every call (never stored, never a gate). Answers the outcomes ("Das geht": ready, missing with the open steps, unavailable), the nine areas with done/of counts, every step with its state (done, default, open, not_relevant, unavailable), evidence, what it unlocks, the fields still missing with the question to ask, and how to do it (verb, Studio route, whether an agent may); the business questions with their stored value and a suggestion; open agent questions (tasks with entityKind setup_step); pending agent answers (settings_set Vorschläge on setup.* keys); openCount; and next, the step that brings the nearest outcome within reach. MWST (B7) is never suggested and never next: ask the person. Optional area narrows the steps; show=all adds the steps the business does not need.',
+      ctxSchema({ area: { type: 'string', enum: [...SETUP_AREAS] }, show: { type: 'string', enum: [...SETUP_SHOW_VALUES] } }),
+      (ctx, input) => setupStatus(ctx, as(input)),
     ),
     ctxAction(
       'advance_onboarding_step',

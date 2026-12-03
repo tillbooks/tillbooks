@@ -327,9 +327,15 @@ test('(g) the real generation-17 step: a generation-16 file book opens numbered,
     assert.deepEqual(numbersOf(db, 'ws_a'), { [a1]: '101*', [a2]: '102*', [a3]: '103' });
     assert.deepEqual(numbersOf(db, 'ws_z'), { [z1]: '100' }, 'from_start honoured; a manual ref is never adopted');
     const after = everyRow(db);
+    // Verkauf S1a (D232): generations 21 and 22 (U3) pin two money keys for every existing workspace; those rows
+    // are theirs, not generation 17's. Generations 30 (D237, U3) and 32 (D253 item 5, U3) pin vendors.iban_change_confirm and
+    // payroll.export_missing_ahv the same way.
+    const S1A_PINS = new Set(['invoices.issue_without_payment_part', 'dunning.frozen_null_account', 'vendors.iban_change_confirm', 'payroll.export_missing_ahv']);
+    const notS1a = (rows) => rows.filter((r) => !S1A_PINS.has(r.key));
     for (const name of Object.keys(before)) {
       if (name === 'document_number_seq') continue;
-      assert.deepEqual(after[name], before[name], `table ${name} unchanged`);
+      const s1a = name === 'workspace_setting' || name === 'workspace_setting_change';
+      assert.deepEqual(s1a ? notS1a(after[name]) : after[name], s1a ? notS1a(before[name]) : before[name], `table ${name} unchanged`);
     }
     assert.deepEqual(
       after.document_number_seq.filter((r) => r.type === 'journal'),

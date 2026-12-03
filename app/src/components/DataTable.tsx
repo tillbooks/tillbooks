@@ -94,6 +94,21 @@ export interface DataTableColumn<Row> {
   rowHeader?: boolean;
   /** An optional fixed column width (any CSS length). */
   width?: string;
+  /**
+   * The table's ONE text column (class j, 25.11.2026): the table fills its panel, this column takes the
+   * spare width as `minmax(content-min, 1fr)` and ends its one line in an ellipsis, and every other
+   * column is max-content on one line. `true` keeps the default minimum (`--data-table-fill-min`,
+   * 16ch); a CSS length sets this column's own minimum. Give it to one column per table at most.
+   */
+  fill?: boolean | string;
+}
+
+/** The cell attributes of a `fill` column: the marker and, when the caller set one, its own minimum. */
+function fillProps(column: { fill?: boolean | string }): { 'data-fill'?: ''; style?: CSSProperties } {
+  if (column.fill === undefined || column.fill === false) return {};
+  return typeof column.fill === 'string'
+    ? { 'data-fill': '', style: { '--data-table-fill-min': column.fill } as CSSProperties }
+    : { 'data-fill': '' };
 }
 
 /** The current sort, owned by the caller. */
@@ -543,15 +558,17 @@ export function DataTable<Row>({
           // Shared cell props (minus `key`, which React requires directly on the element), so the
           // row-header `<th>` and the plain `<td>` never drift on alignment, the tabular class or the
           // tree indentation.
+          const fill = fillProps(column);
           const cellProps = {
             'data-align': alignOf(column),
             className: column.numeric ? 't-num' : undefined,
+            'data-fill': fill['data-fill'],
             // Indent only the FIRST cell of a nested row, and only in the grouped tree model, so the
             // hierarchy reads down the leading column while the figures stay column-aligned.
             style:
               columnIndex === 0 && depth > 0
-                ? ({ '--t-row-depth': depth } as CSSProperties)
-                : undefined,
+                ? ({ ...fill.style, '--t-row-depth': depth } as CSSProperties)
+                : fill.style,
             'data-indented': columnIndex === 0 && depth > 0 ? '' : undefined,
             'data-lead': lead ? '' : undefined,
           };
@@ -618,7 +635,7 @@ export function DataTable<Row>({
         data-overflow={overflows ? '' : undefined}
         onScroll={overflows ? updateEdges : undefined}
       >
-        <table className="data-table">
+        <table className="data-table" data-fill={columns.some((c) => c.fill !== undefined && c.fill !== false) ? '' : undefined}>
           {caption !== undefined && <caption className="visually-hidden">{caption}</caption>}
           <thead>
             <tr>
@@ -658,7 +675,12 @@ export function DataTable<Row>({
                     scope="col"
                     aria-sort={ariaSort}
                     data-align={align}
-                    style={column.width !== undefined ? { width: column.width } : undefined}
+                    data-fill={fillProps(column)['data-fill']}
+                    style={
+                      column.width !== undefined
+                        ? { ...fillProps(column).style, width: column.width }
+                        : fillProps(column).style
+                    }
                   >
                     {column.sortable && onSortChange !== undefined ? (
                       <button
@@ -716,6 +738,7 @@ export function DataTable<Row>({
                       key={column.key}
                       data-align={alignOf(column)}
                       className={column.numeric ? 't-num' : undefined}
+                      {...fillProps(column)}
                     >
                       {cell !== undefined ? cell.content : null}
                     </td>

@@ -207,6 +207,13 @@ const ENTITY_KINDS = [
   // and saved views over the history, never a person's wage (the entity is the export event) and
   // never the AHV gate (§6b Fixed, revDSG Art. 6).
   'payroll_handoff',
+  // Q01 (D242): the provider wage file record annotates the file, never a wage.
+  'payroll_wage_file',
+  // Q02 (D242): a net-pay run, a salary advance and a filed slip carry annotation fields and saved views,
+  // never a person's amount or IBAN (those stay on the append-only Q02 rows, behind `hr.payroll`).
+  'payroll_net_pay_run',
+  'payroll_advance',
+  'payroll_slip',
   // A32: an eBill delivery carries annotation fields (a "Freigabe-Referenz", a "Kanal-Notiz") and
   // saved views over the delivery read model, never the payload bytes or the mirrored partner status,
   // which stay single-sourced (§H-ENUM) or mirrored verbatim.

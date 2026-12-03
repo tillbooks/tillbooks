@@ -44,7 +44,9 @@ import {
   assetDepreciationRunReverse,
   assetDepreciationRunGet,
   assetDepreciationRunList,
+  assetDispose,
 } from '../../dist/core/assets/index.js';
+import { draftLineStaleness } from '../../dist/core/assets/depreciationRun.js';
 
 const AT = '2026-08-07T00:00:00.000Z';
 
@@ -83,7 +85,9 @@ function setup() {
     const created = createAsset(ctx, {
       categoryId: cat.id,
       name: 'CNC Fräsmaschine',
-      acquisitionDate: '2026-01-10',
+      // D241: bought in the first month the tests run, so no run catches up an earlier month
+      // (an-ch-nachholung); the catch-up has its own tests in an0-depreciation.test.mjs.
+      acquisitionDate: '2026-02-10',
       acquisitionCostRappen: 1_200_000,
       idempotencyKey: `as-${Math.random()}`,
       ...assetOver,
@@ -92,7 +96,7 @@ function setup() {
     const acq = assetAcquire(ctx, {
       assetId: created.asset.id,
       // The acquire date wins on the row, so it must follow the asset's own acquisition date.
-      date: assetOver.acquisitionDate ?? '2026-01-10',
+      date: assetOver.acquisitionDate ?? '2026-02-10',
       acquisitionCostRappen: created.asset.acquisitionCostRappen,
       creditAccountId: acc('1020'),
       idempotencyKey: `acq-${Math.random()}`,
@@ -292,7 +296,7 @@ test('PERIOD LOCK: a sealed year cannot be back-charged by moving the posting da
 
 test('a posting date before the run period is refused, so the register stays chronological', () => {
   const { ctx, store, workspaceId, activeAsset } = setup();
-  const assetId = activeAsset();
+  const assetId = activeAsset({ acquisitionDate: '2026-02-01' });
   const draft = assetDepreciationRunCreate(ctx, { period: '2026-02', idempotencyKey: 'd' });
   assert.equal(draft.ok, true);
 
@@ -449,7 +453,7 @@ test('§H-TENANT: a run in workspace B can neither name nor sweep nor touch a RE
   const createdB = createAsset(ctxB, {
     categoryId: catB.category.id,
     name: 'Presse B',
-    acquisitionDate: '2026-01-10',
+    acquisitionDate: '2026-02-10',
     acquisitionCostRappen: 600_000, // CHF 6'000.00 over 12 months => CHF 500.00 a month
     idempotencyKey: 'as-b',
   });
@@ -458,7 +462,7 @@ test('§H-TENANT: a run in workspace B can neither name nor sweep nor touch a RE
   assert.equal(
     assetAcquire(ctxB, {
       assetId: assetB,
-      date: '2026-01-10',
+      date: '2026-02-10',
       acquisitionCostRappen: 600_000,
       creditAccountId: accB('1020'),
       idempotencyKey: 'acq-b',
@@ -1615,4 +1619,103 @@ test('validation: an invalid period, a missing key and a bad granularity are str
   );
   assert.equal(assetDepreciationRunPost(ctx, { idempotencyKey: 'k' }).error, 'invalid_input');
   assert.equal(assetDepreciationRunPost(ctx, { runId: 'nope', idempotencyKey: 'k' }).error, 'not_found');
+});
+
+// --- Money finding b (26.11.2026), critic round 1: the read and the post share ONE staleness condition ---------
+
+// Each reason, through the read and the post on the SAME draft: the read says stale with that reason and names the
+// asset, and the post refuses stale_draft with that reason and posts nothing.
+const STALE_CASES = [
+  {
+    reason: 'asset_terminal',
+    move: ({ ctx, acc, assetId }) => {
+      const d = assetDispose(ctx, { assetId, disposalDate: '2026-03-02', proceedsRappen: 500_000, proceedsAccountId: acc('1020'), gainLossAccountId: acc('6900'), idempotencyKey: 'disp' });
+      assert.equal(d.ok, true, JSON.stringify(d));
+    },
+  },
+  {
+    reason: 'accumulated_moved',
+    move: ({ store, workspaceId, assetId }) => {
+      store.db.prepare('UPDATE asset SET accumulated_depr_rappen = 50000 WHERE workspace_id = ? AND id = ?').run(workspaceId, assetId);
+    },
+  },
+  {
+    // The critic's repro: a capitalisation of 500.00 on the draft's asset.
+    reason: 'valuation_moved',
+    move: ({ ctx, acc, assetId }) => {
+      const cap = assetAddCapitalisation(ctx, { assetId, date: '2026-02-10', amountRappen: 50_000, creditAccountId: acc('1020'), idempotencyKey: 'cap' });
+      assert.equal(cap.ok, true, JSON.stringify(cap));
+    },
+  },
+];
+
+for (const c of STALE_CASES) {
+  test(`stale draft, ${c.reason}: the read reports it and the post refuses with the same reason`, () => {
+    const { ctx, store, workspaceId, acc, activeAsset } = setup();
+    const kept = activeAsset();
+    const assetId = activeAsset();
+    const draft = assetDepreciationRunCreate(ctx, { period: '2026-02', idempotencyKey: 'd' });
+    assert.equal(draft.ok, true, JSON.stringify(draft));
+    assert.equal(draft.lines.length, 2);
+
+    const before = assetDepreciationRunGet(ctx, { runId: draft.run.id });
+    assert.equal(before.stale, false, 'a draft that still describes its assets is not stale');
+    assert.equal(before.staleReason, null);
+    assert.deepEqual(before.staleAssetIds, []);
+
+    c.move({ ctx, store, workspaceId, acc, assetId });
+
+    const after = assetDepreciationRunGet(ctx, { runId: draft.run.id });
+    assert.equal(after.stale, true);
+    assert.equal(after.staleReason, c.reason);
+    assert.deepEqual(after.staleAssetIds, [assetId], 'only the moved asset is named');
+    assert.equal(after.run.totalAmountRappen, draft.run.totalAmountRappen, 'the read changes no figure');
+
+    const posted = assetDepreciationRunPost(ctx, { runId: draft.run.id, idempotencyKey: 'p' });
+    assert.equal(posted.error, 'stale_draft');
+    assert.equal(posted.reason, after.staleReason, 'the post refuses with the reason the read reported');
+    assert.equal(posted.assetId, assetId);
+    assert.equal(deprEntryCount(store, workspaceId), 0, 'nothing posted');
+    void kept;
+  });
+}
+
+test('stale draft, two assets moved for different reasons: every asset is named, the reason is the first in register order, the post refuses with it', () => {
+  const { ctx, store, workspaceId, acc, activeAsset } = setup();
+  const first = activeAsset();
+  const second = activeAsset();
+  const draft = assetDepreciationRunCreate(ctx, { period: '2026-02', idempotencyKey: 'd' });
+  assert.equal(draft.ok, true, JSON.stringify(draft));
+  const order = draft.lines.map((l) => l.assetId);
+  // The first line in register order is capitalised (valuation_moved), the second disposed (asset_terminal).
+  STALE_CASES[2].move({ ctx, store, workspaceId, acc, assetId: order[0] });
+  STALE_CASES[0].move({ ctx, store, workspaceId, acc, assetId: order[1] });
+  const read = assetDepreciationRunGet(ctx, { runId: draft.run.id });
+  assert.equal(read.stale, true);
+  assert.deepEqual(read.staleAssetIds, order);
+  assert.equal(read.staleReason, 'valuation_moved');
+  const posted = assetDepreciationRunPost(ctx, { runId: draft.run.id, idempotencyKey: 'p' });
+  assert.equal(posted.reason, read.staleReason);
+  assert.equal(posted.assetId, order[0]);
+  void first;
+  void second;
+});
+
+test('stale draft, asset_missing: the shared condition names a line whose asset row is gone', () => {
+  // The read and the post both reach the asset through readLines, which JOINs the asset row, so a line whose asset
+  // is gone does not reach either path through the verbs; the shared condition still answers it first.
+  const line = { accumulated_before_rappen: 0, nbv_after_rappen: 1_100_000, amount_rappen: 100_000 };
+  assert.equal(draftLineStaleness(line, undefined), 'asset_missing');
+  assert.equal(draftLineStaleness(line, { status: 'active', accumulated_depr_rappen: 0, net_book_value_rappen: 1_200_000 }), null);
+});
+
+test('a posted run is never stale, even after one of its assets is disposed', () => {
+  const { ctx, acc, activeAsset } = setup();
+  const sold = activeAsset();
+  const draft = assetDepreciationRunCreate(ctx, { period: '2026-02', idempotencyKey: 'd' });
+  assert.equal(assetDepreciationRunPost(ctx, { runId: draft.run.id, idempotencyKey: 'p' }).ok, true);
+  STALE_CASES[0].move({ ctx, acc, assetId: sold });
+  const read = assetDepreciationRunGet(ctx, { runId: draft.run.id });
+  assert.equal(read.stale, false);
+  assert.deepEqual(read.staleAssetIds, []);
 });

@@ -336,6 +336,8 @@ interface AllocRow {
   skonto_minor: number;
   skonto_vat_minor: number;
   writeoff_minor: number;
+  /** US-A14.13: a fee the payer's bank deducted, settled like a write-off. */
+  fee_minor: number;
 }
 
 interface OnAccountRow {
@@ -410,7 +412,7 @@ function allocationsAsOf(ctx: WorkspaceContext, asOf: string): AllocRow[] {
   return ctx.store.db
     .prepare(
       `SELECT a.target_id, a.amount_minor, a.base_amount_minor, a.skonto_minor,
-              a.skonto_vat_minor, a.writeoff_minor
+              a.skonto_vat_minor, a.writeoff_minor, a.fee_minor
          FROM payment_allocation a
          JOIN payment p ON p.id = a.payment_id AND p.workspace_id = ?
         WHERE a.workspace_id = ? AND a.target_kind = 'document'
@@ -485,7 +487,7 @@ function dunningFeeSettledByItemAsOf(ctx: WorkspaceContext, asOf: string): Map<s
     .prepare(
       `SELECT a.target_id AS item_id, i.document_id AS document_id, i.debtor_id AS debtor_id,
               i.number AS number, i.due_date AS due_date, i.level AS level,
-              COALESCE(SUM(a.amount_minor + a.skonto_minor + a.skonto_vat_minor + a.writeoff_minor), 0) AS settled
+              COALESCE(SUM(a.amount_minor + a.skonto_minor + a.skonto_vat_minor + a.writeoff_minor + a.fee_minor), 0) AS settled
          FROM payment_allocation a
          JOIN payment p ON p.id = a.payment_id AND p.workspace_id = ?
          JOIN dunning_item i ON i.id = a.target_id AND i.workspace_id = a.workspace_id
@@ -702,12 +704,12 @@ function collectOpenItems(ctx: WorkspaceContext, asOf: string, boundaries: numbe
   for (const a of allocationsAsOf(ctx, asOf)) {
     const doc = byId.get(a.target_id);
     if (doc === undefined) continue;
-    const face = a.amount_minor + a.skonto_minor + a.skonto_vat_minor + a.writeoff_minor;
+    const face = a.amount_minor + a.skonto_minor + a.skonto_vat_minor + a.writeoff_minor + a.fee_minor;
     // The base a settlement RELEASED from 1100. The cash share is read off the allocation row, which
     // is the figure A14 booked; the non-cash reductions (Skonto, its VAT, a write-off) carry no base
     // column of their own, so their share is recomputed with A14's own proportional rule. For a
     // base-currency document, the overwhelming case, every share is the identity and this is exact.
-    const nonCash = a.skonto_minor + a.skonto_vat_minor + a.writeoff_minor;
+    const nonCash = a.skonto_minor + a.skonto_vat_minor + a.writeoff_minor + a.fee_minor;
     const base =
       a.base_amount_minor + (nonCash === 0 ? 0 : baseShare(bookedBase.get(doc.id)!, nonCash, doc.total_minor));
     const prior = settled.get(a.target_id) ?? { faceMinor: 0, baseMinor: 0 };
@@ -1133,6 +1135,12 @@ export function agingReport(ctx: WorkspaceContext, input: AgingReportInput = {})
     byCustomer,
     totalOpenMinor: items.reduce((n, i) => n + i.openMinor, 0),
     baseTotalOpenMinor: total,
+    /**
+     * D211: the part of `baseTotalOpenMinor` already past its due date (`overdue`, days overdue > 0),
+     * summed from the same items. NOT the total less the first bucket: a not-yet-due item ages 0 and
+     * shares the first bucket with one a few days late, so that difference would undercount.
+     */
+    baseOverdueMinor: items.filter((i) => i.overdue).reduce((n, i) => n + i.baseOpenMinor, 0),
     baseCurrency: baseCurrencyOf(ctx),
     receivablesBalanceMinor: ledger,
     reconciled: total === ledger,

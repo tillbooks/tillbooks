@@ -24,7 +24,7 @@ import {
 } from '../store/idempotencyArgs.js';
 import { getSetting } from '../settings/settings.js';
 import { APPROVAL_CONFIRMS_FIELD } from './dialMap.js';
-import { SECRET_ARG_FIELDS } from './secretArgs.js';
+import { REFERENCE_ARG_FIELDS, SECRET_ARG_FIELDS, isKeepableReference } from './secretArgs.js';
 
 function transportOf(verb: string): string[] {
   const confirm = APPROVAL_CONFIRMS_FIELD[verb];
@@ -40,8 +40,18 @@ function transportOf(verb: string): string[] {
 
 function withoutSecrets(verb: string, input: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
   const fields = SECRET_ARG_FIELDS[verb];
-  if (fields === undefined) return input;
+  const refs = REFERENCE_ARG_FIELDS[verb] ?? [];
+  if (fields === undefined && refs.length === 0) return input;
   const out: Record<string, unknown> = { ...input };
+  // D213 R2 (critic F1): a reference field holding what is NOT a reference (a pasted raw token) is a secret:
+  // never hashed into the book, only marked.
+  for (const f of refs) {
+    if (!isKeepableReference(out[f])) {
+      delete out[f];
+      out[`${f}Omitted`] = 'not_a_reference';
+    }
+  }
+  if (fields === undefined) return out;
   for (const f of fields) {
     const given = typeof out[f] === 'string' && (out[f] as string).length > 0;
     delete out[f];

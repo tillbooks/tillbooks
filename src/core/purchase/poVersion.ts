@@ -15,6 +15,7 @@ import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { readPo, readPoLines, poNotFound } from './poShared.js';
 import type { PoRow, PoLineRow } from './poShared.js';
+import { lineMoneyOf } from './poLineMath.js';
 
 const READ_CAP = 'read_master_data';
 
@@ -46,6 +47,15 @@ export interface HeaderSnapshot {
   note: string | null;
   sourceDocumentType: string | null;
   sourceDocumentId: string | null;
+  // D236 (slice PO): the header members a version freezes too (absent on a version written before D236).
+  orderDate?: string | null;
+  supplierReference?: string | null;
+  confirmedDeliveryOn?: string | null;
+  deliverToText?: string | null;
+  incoterm?: string | null;
+  paymentTermsDays?: number | null;
+  headerText?: string | null;
+  footerText?: string | null;
 }
 
 /** The frozen image of one PO line (`lines_snapshot` is an array of these). */
@@ -61,9 +71,26 @@ export interface LineSnapshot {
   receivedQty: number;
   billedQty: number;
   sort: number;
+  // D236 e15 / ek-line-decimal: the exact quantity and unit price, and the line amount (absent before D236).
+  qtyMilli?: number;
+  unitPriceMicro?: number;
+  priceUnit?: number;
+  lineTotalRappen?: number;
+  lineTotalBaseRappen?: number;
 }
 
 export function headerSnapshotOf(po: PoRow): HeaderSnapshot {
+  const d = po as PoRow &
+    Partial<{
+      order_date: string | null;
+      supplier_reference: string | null;
+      confirmed_delivery_on: string | null;
+      deliver_to_text: string | null;
+      incoterm: string | null;
+      payment_terms_days: number | null;
+      header_text: string | null;
+      footer_text: string | null;
+    }>;
   return {
     number: po.number,
     supplierContactId: po.supplier_contact_id,
@@ -77,11 +104,20 @@ export function headerSnapshotOf(po: PoRow): HeaderSnapshot {
     note: po.note,
     sourceDocumentType: po.source_document_type,
     sourceDocumentId: po.source_document_id,
+    orderDate: d.order_date ?? null,
+    supplierReference: d.supplier_reference ?? null,
+    confirmedDeliveryOn: d.confirmed_delivery_on ?? null,
+    deliverToText: d.deliver_to_text ?? null,
+    incoterm: d.incoterm ?? null,
+    paymentTermsDays: d.payment_terms_days ?? null,
+    headerText: d.header_text ?? null,
+    footerText: d.footer_text ?? null,
   };
 }
 
 export function lineSnapshotsOf(lines: PoLineRow[]): LineSnapshot[] {
   return lines.map((l) => ({
+    ...lineMoneyOf(l),
     poLineId: l.id,
     itemId: l.item_id,
     description: l.description,
@@ -236,8 +272,8 @@ export function poVersionGet(ctx: WorkspaceContext, input: { versionId?: string 
   });
 }
 
-const DIFF_HEADER_FIELDS: readonly (keyof HeaderSnapshot)[] = ['status', 'revision', 'currency', 'totalRappen', 'totalBaseRappen', 'fxRate', 'expectedOn', 'note'];
-const DIFF_LINE_FIELDS: readonly (keyof LineSnapshot)[] = ['itemId', 'description', 'qty', 'unitPriceRappen', 'taxCode'];
+const DIFF_HEADER_FIELDS: readonly (keyof HeaderSnapshot)[] = ['status', 'revision', 'currency', 'totalRappen', 'totalBaseRappen', 'fxRate', 'expectedOn', 'note', 'supplierReference', 'confirmedDeliveryOn', 'deliverToText', 'incoterm', 'paymentTermsDays', 'headerText', 'footerText'];
+const DIFF_LINE_FIELDS: readonly (keyof LineSnapshot)[] = ['itemId', 'description', 'qty', 'unitPriceRappen', 'taxCode', 'qtyMilli', 'unitPriceMicro', 'priceUnit', 'lineTotalRappen'];
 
 /**
  * `po_version_diff` (P5): the exact header- and line-level changes between two versions of the SAME PO.
@@ -258,7 +294,7 @@ export function poVersionDiff(ctx: WorkspaceContext, input: { fromVersionId?: st
 
   const fromHeader = JSON.parse(from.header_snapshot) as HeaderSnapshot;
   const toHeader = JSON.parse(to.header_snapshot) as HeaderSnapshot;
-  const headerChanges = DIFF_HEADER_FIELDS.filter((f) => fromHeader[f] !== toHeader[f]).map((f) => ({ field: f, from: fromHeader[f], to: toHeader[f] }));
+  const headerChanges = DIFF_HEADER_FIELDS.filter((f) => fromHeader[f] !== undefined && toHeader[f] !== undefined && fromHeader[f] !== toHeader[f]).map((f) => ({ field: f, from: fromHeader[f], to: toHeader[f] }));
 
   const fromLines = new Map((JSON.parse(from.lines_snapshot) as LineSnapshot[]).map((l) => [l.poLineId, l]));
   const toLines = new Map((JSON.parse(to.lines_snapshot) as LineSnapshot[]).map((l) => [l.poLineId, l]));
@@ -268,7 +304,8 @@ export function poVersionDiff(ctx: WorkspaceContext, input: { fromVersionId?: st
     if (fromLine === undefined) {
       lineDiffs.push({ poLineId: id, op: 'added', changes: DIFF_LINE_FIELDS.map((f) => ({ field: f, from: null, to: toLine[f] })) });
     } else {
-      const changes = DIFF_LINE_FIELDS.filter((f) => fromLine[f] !== toLine[f]).map((f) => ({ field: f, from: fromLine[f], to: toLine[f] }));
+      // A field a pre-D236 version never stored (undefined) is not a change.
+      const changes = DIFF_LINE_FIELDS.filter((f) => fromLine[f] !== undefined && toLine[f] !== undefined && fromLine[f] !== toLine[f]).map((f) => ({ field: f, from: fromLine[f], to: toLine[f] }));
       if (changes.length > 0) lineDiffs.push({ poLineId: id, op: 'changed', changes });
     }
   }

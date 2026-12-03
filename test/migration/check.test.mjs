@@ -96,7 +96,7 @@ test('G11: control_status has exactly five values and amber is not one of them',
   assert.equal(CONTROL_STATUSES.length, 5);
   assert.deepEqual([...CONTROL_STATUSES].sort(), ['failed', 'not_asserted', 'not_computable', 'passed', 'waived']);
   assert.ok(!CONTROL_STATUSES.includes('amber'), 'the retired brand colour re-entered through a data name');
-  assert.equal(CONTROL_KINDS.length, 9);
+  assert.equal(CONTROL_KINDS.length, 11);
 });
 
 // --- The tie-out gate: a mis-tied total FAILS and the commit refuses ----------------------------

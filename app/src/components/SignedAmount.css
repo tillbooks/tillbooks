@@ -1,0 +1,25 @@
+/* D216 W4: the one colour rule of a signed amount. The minus in the danger ink; the plus of money in in the success
+   ink (`money.incoming_plus = green`, D208) or in the figure's ink (`ink`, stamped on the root). The figure stays
+   in ink, tabular. A surface's own stylesheet sets its sizes; this file only the colours. */
+.money-sign--out {
+  color: var(--t-danger);
+}
+
+.money-sign--in {
+  color: var(--t-success);
+}
+
+:root[data-incoming-plus='ink'] .money-sign--in {
+  color: inherit;
+}
+
+.money__cur {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  margin-right: 4px;
+}
+
+.money {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}

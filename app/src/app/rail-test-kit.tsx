@@ -19,6 +19,8 @@ import { TillClientProvider } from '../lib/client-context';
 import { TillClient, type RestResponse, type Transport } from '../lib/client';
 import { PrefsProvider, type PrefValue } from '../lib/prefs';
 import { PREF_DEFS } from '../../../src/core/customization/prefDefs/index.js';
+import { BOOK_AREAS, bookAreaKey } from '../../../src/core/settings/bookAreas.js';
+import { resetSettingsCatalogForTests } from '../lib/settings-index';
 import { ThemeProvider, type Theme } from './theme';
 import { WorkspaceProvider } from './workspace';
 import { RailStateProvider } from './nav-prefs';
@@ -30,14 +32,28 @@ export interface FakePrefsEngine {
   get: (workspaceId: string, key: string) => PrefValue | undefined;
   /** Store a value directly, as if an earlier session had set it. */
   put: (workspaceId: string, key: string, value: PrefValue) => void;
+  /**
+   * D257: store a WORKSPACE SETTING (an `areas.<id>` switch), answered by `settings_list` as the real verb does.
+   * A workspace with no stored setting keeps the quiet answer, so the rail reads the registry defaults.
+   */
+  putSetting: (workspaceId: string, key: string, value: boolean | string | number) => void;
   /** Refuse the next `prefs_set` with `code`. */
   refuseNext: (code: string) => void;
   /** Refuse every `prefs_set` with `code` until called with null. */
   refuseAll: (code: string | null) => void;
 }
 
+/** D257: every area of the book on, the menu as "Alle Bereiche" shows it (with `nav.menu_scope = all`). */
+export function showEveryArea(engine: FakePrefsEngine, workspaceId: string): void {
+  for (const area of BOOK_AREAS) engine.putSetting(workspaceId, bookAreaKey(area), true);
+}
+
 export function fakePrefsEngine(): FakePrefsEngine {
+  // D257: the rail reads the book's areas from the shared settings catalog, a module-level cache. A new engine is
+  // a new world: forget the last test's answer, or its areas leak into this one.
+  resetSettingsCatalogForTests();
   const stored = new Map<string, PrefValue>();
+  const settings = new Map<string, Map<string, boolean | string | number>>();
   const calls: FakePrefsEngine['calls'] = [];
   let refuseOnce: string | null = null;
   let refuseAlways: string | null = null;
@@ -71,6 +87,10 @@ export function fakePrefsEngine(): FakePrefsEngine {
       const areas = PREF_DEFS.map((d) => d.area).filter((a, i, all) => all.findIndex((b) => b.id === a.id) === i);
       return ok({ prefs: PREF_DEFS.map((d) => view(workspaceId, d.key)), areas });
     }
+    if (action === 'settings_list' && settings.has(workspaceId)) {
+      const rows = [...settings.get(workspaceId)!].map(([key, value]) => ({ key, value }));
+      return ok({ settings: rows, unanswered: [], areas: [] });
+    }
     if (action === 'prefs_set') {
       const code = refuseOnce ?? refuseAlways;
       if (code !== null) {
@@ -96,6 +116,11 @@ export function fakePrefsEngine(): FakePrefsEngine {
     get: (workspaceId, key) => stored.get(slot(workspaceId, key)),
     put: (workspaceId, key, value) => {
       stored.set(slot(workspaceId, key), value);
+    },
+    putSetting: (workspaceId, key, value) => {
+      const mine = settings.get(workspaceId) ?? new Map<string, boolean | string | number>();
+      mine.set(key, value);
+      settings.set(workspaceId, mine);
     },
     refuseNext: (code) => {
       refuseOnce = code;

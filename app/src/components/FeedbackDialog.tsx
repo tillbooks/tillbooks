@@ -19,11 +19,18 @@
  * The success state renders **Copy report** and the artifact path UNCONDITIONALLY. A browser cannot
  * observe whether a `mailto:` handler exists, so a delivery mechanism we cannot see must never be
  * the only exit.
+ *
+ * D217: the hand-off follows the person's `feedback.channel` preference, a prefilled issue on the
+ * public GitHub repo by default, or the mail app. The GitHub tab opens INSIDE the click, from the
+ * browser's own compose, before the engine round trip: a `window.open` after an `await` is outside
+ * the user gesture and a popup blocker eats it. The success state then offers a real link to the
+ * same issue, so a blocked first tab still has an exit.
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import {
+  buildIssueUrl,
   buildMailto,
   renderReport,
   FEEDBACK_KINDS,
@@ -37,6 +44,7 @@ import { useI18n } from '../i18n';
 import { useClient } from '../lib/client-context';
 import { isErr } from '../lib/client';
 import { useWorkspaceId } from '../app/workspace';
+import { usePref } from '../lib/prefs';
 import type { FeedbackRequest } from './FeedbackProvider';
 import './FeedbackDialog.css';
 
@@ -46,6 +54,15 @@ export type OpenMailto = (uri: string) => void;
 const defaultOpenMailto: OpenMailto = (uri) => {
   window.location.href = uri;
 };
+
+/** Opening the prefilled GitHub issue in a new tab (D217). A seam for the same reason. */
+export type OpenExternal = (url: string) => void;
+
+const defaultOpenExternal: OpenExternal = (url) => {
+  window.open(url, '_blank', 'noopener,noreferrer');
+};
+
+type Channel = 'github' | 'email';
 
 const FOCUSABLE = [
   'a[href]',
@@ -100,6 +117,8 @@ interface Outcome {
   readonly report: string;
   readonly mailto: string;
   readonly truncated: boolean;
+  readonly issueUrl: string;
+  readonly issueTruncated: boolean;
   /** Present only when the engine actually wrote the artifact. */
   readonly path: string | undefined;
   readonly saved: boolean;
@@ -120,6 +139,7 @@ export interface FeedbackDialogProps {
   readonly opener: HTMLElement | null;
   readonly previewDebounceMs?: number;
   readonly openMailto?: OpenMailto;
+  readonly openExternal?: OpenExternal;
 }
 
 export function FeedbackDialog({
@@ -128,8 +148,11 @@ export function FeedbackDialog({
   opener,
   previewDebounceMs = 400,
   openMailto = defaultOpenMailto,
+  openExternal = defaultOpenExternal,
 }: FeedbackDialogProps) {
   const { t, locale } = useI18n();
+  const [channelPref] = usePref<string>('feedback.channel');
+  const channel: Channel = channelPref === 'email' ? 'email' : 'github';
   const client = useClient();
   const workspaceId = useWorkspaceId();
 
@@ -182,7 +205,14 @@ export function FeedbackDialog({
       diagnostics,
     });
     const mail = buildMailto(`[${kind}] ${subject}`, message);
-    return { report, mailto: mail.mailto, truncated: mail.truncated };
+    const issue = buildIssueUrl({ kind, subject, message, env: browserEnv(locale) });
+    return {
+      report,
+      mailto: mail.mailto,
+      truncated: mail.truncated,
+      issueUrl: issue.issueUrl,
+      issueTruncated: issue.truncated,
+    };
   }, [include, request.diagnostic, kind, subject, message, openedAt, locale]);
 
   /** Both rejections disable the box and leave the report sendable: the wall is on the data. */
@@ -257,17 +287,19 @@ export function FeedbackDialog({
     applyDiagnosticsRejection,
   ]);
 
+  // The GitHub tab already opened inside the click (see `submit`); only the mail app waits for the save.
   const finish = useCallback(
     (next: Outcome) => {
       setOutcome(next);
-      openMailto(next.mailto);
+      if (channel === 'email') openMailto(next.mailto);
     },
-    [openMailto],
+    [channel, openMailto],
   );
 
   const submit = useCallback(async () => {
     if (blocked || busy) return;
     setFieldError(null);
+    if (channel === 'github') openExternal(local.issueUrl);
     if (localOnly) {
       // §2 US-G08.7: with the engine unreachable there is nothing to call, so the browser is the
       // whole path. The state says plainly that nothing was saved.
@@ -301,6 +333,8 @@ export function FeedbackDialog({
         report: typeof body.report === 'string' ? body.report : local.report,
         mailto: typeof body.mailto === 'string' ? body.mailto : local.mailto,
         truncated: body.truncated === true,
+        issueUrl: local.issueUrl,
+        issueTruncated: local.issueTruncated,
         path: typeof body.path === 'string' ? body.path : undefined,
         saved: true,
         reason: undefined,
@@ -313,6 +347,8 @@ export function FeedbackDialog({
   }, [
     blocked,
     busy,
+    channel,
+    openExternal,
     localOnly,
     finish,
     local,
@@ -497,7 +533,9 @@ export function FeedbackDialog({
               )}
             </div>
 
-            <p className="fb-notice">{t('feedback.recipient.notice')}</p>
+            <p className="fb-notice">
+              {channel === 'github' ? t('feedback.recipient.notice_github') : t('feedback.recipient.notice')}
+            </p>
 
             <div className="fb-foot">
               <button type="button" className="btn btn--secondary" onClick={onClose}>
@@ -506,7 +544,7 @@ export function FeedbackDialog({
               {/* The one accent on this surface. The rail entry and "Report this error" stay quiet
                   so this stays the thing the eye finds. */}
               <button type="submit" className="btn btn--primary" disabled={blocked || busy}>
-                {t('feedback.action.open_mail')}
+                {channel === 'github' ? t('feedback.action.open_github') : t('feedback.action.open_mail')}
               </button>
             </div>
           </form>
@@ -515,7 +553,7 @@ export function FeedbackDialog({
             {outcome.saved ? (
               <>
                 <h3 className="fb-subtitle">{t('feedback.saved.title')}</h3>
-                <p>{t('feedback.saved.body')}</p>
+                <p>{channel === 'github' ? t('feedback.saved.body_github') : t('feedback.saved.body')}</p>
               </>
             ) : (
               <p className="fb-problem">{t('feedback.crash_path.not_saved')}</p>
@@ -529,8 +567,17 @@ export function FeedbackDialog({
                   : t('errors.fallback')}
               </p>
             )}
-            {outcome.truncated && <p>{t('feedback.saved.truncated')}</p>}
-            <p>{t('feedback.saved.no_mail_app')}</p>
+            {channel === 'github' ? (
+              <>
+                {outcome.issueTruncated && <p>{t('feedback.saved.truncated_github')}</p>}
+                <p>{t('feedback.saved.no_tab')}</p>
+              </>
+            ) : (
+              <>
+                {outcome.truncated && <p>{t('feedback.saved.truncated')}</p>}
+                <p>{t('feedback.saved.no_mail_app')}</p>
+              </>
+            )}
             {outcome.path !== undefined && (
               <p className="fb-path">
                 {t('feedback.saved.path')} <code>{outcome.path}</code>
@@ -551,9 +598,16 @@ export function FeedbackDialog({
                   {t('feedback.action.copy_path')}
                 </button>
               )}
-              <button type="button" className="btn btn--secondary" onClick={() => openMailto(outcome.mailto)}>
-                {t('feedback.action.open_mail')}
-              </button>
+              {channel === 'github' ? (
+                // A real link, so it opens the issue even when the first tab was blocked.
+                <a className="btn btn--secondary" href={outcome.issueUrl} target="_blank" rel="noopener noreferrer">
+                  {t('feedback.action.open_github')}
+                </a>
+              ) : (
+                <button type="button" className="btn btn--secondary" onClick={() => openMailto(outcome.mailto)}>
+                  {t('feedback.action.open_mail')}
+                </button>
+              )}
               <button type="button" className="btn btn--secondary" onClick={onClose}>
                 {t('feedback.action.close')}
               </button>

@@ -22,6 +22,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 import { handleRest } from '../../dist/api/rest.js';
+import { shapeRefusal } from '../../dist/api/refusal-shape.js';
 import { callTool } from '../../dist/api/mcp.js';
 import { getAction } from '../../dist/api/registry.js';
 import { DIAL_CAPABILITY_FOR_ACTION, dialCapabilityForCall } from '../../dist/core/agent/index.js';
@@ -60,6 +61,8 @@ function digest(db) {
 const agent = (fx) => ({ ...fx.deps, actor: 'agent' });
 const human = (fx) => ({ ...fx.deps, actor: 'studio' });
 const rest = (deps, name, input) => handleRest(name, input, deps);
+// D213 (R11): both doors answer a refusal in the one refusal shape (`retryable`, `fix`) over the verb's own Result.
+const door = (input, res) => shapeRefusal(input, res);
 const mcp = (deps, name, input) => JSON.parse(callTool(deps, name, input).content[0].text);
 const approve = (fx, actionId) => getAction('approve_drafted_action').run(human(fx), { workspaceId: fx.workspaceId, actionId });
 const drafts = (fx, verb) =>
@@ -90,7 +93,8 @@ const EFFECT = {
   approve_entry: (fx) =>
     fx.deps.store.db.prepare("SELECT reviewer AS actor FROM entry_review WHERE workspace_id = ? AND status = 'approved'").all(fx.workspaceId),
   match_bill: (fx) =>
-    fx.deps.store.db.prepare("SELECT 'n/a' AS actor FROM po_match WHERE workspace_id = ? AND status IN ('matched', 'overridden')").all(fx.workspaceId),
+    // D236: the facade writes I04's one table.
+    fx.deps.store.db.prepare("SELECT 'n/a' AS actor FROM three_way_match WHERE workspace_id = ? AND status IN ('matched', 'partial', 'overridden')").all(fx.workspaceId),
 };
 
 // --- the map and the catalogue ---------------------------------------------------------------------
@@ -222,7 +226,7 @@ test('PARITY: an invalid opening set is refused with the IDENTICAL Result drafte
     const granted = getAction('set_agent_dial').run(human(viaAuto), { workspaceId: viaAuto.workspaceId, capability: 'post', level: 'auto', idempotencyKey: 'grant' });
     assert.equal(granted.ok, true, JSON.stringify(granted));
 
-    const registry = direct.call('set_opening_balances', input);
+    const registry = door(input, direct.call('set_opening_balances', input));
     assert.equal(registry.ok, false);
     assert.equal(registry.error, code, JSON.stringify(registry));
 
@@ -252,7 +256,7 @@ test('PARITY: a state refusal (the year already has its opening position) is ide
   assert.equal(direct.error, 'opening_balance_already_set');
   const drafted = rest(agent(fx), 'set_opening_balances', second);
   assert.equal(drafted.status, 422);
-  assert.deepEqual(drafted.body, direct);
+  assert.deepEqual(drafted.body, door(second, direct));
   assert.deepEqual(drafts(fx, 'set_opening_balances'), []);
   fx.deps.store.close();
 });
@@ -317,16 +321,20 @@ test('checklist_abandon: the period gets no new run of the same checklist (the s
   fx.deps.store.close();
 });
 
-test('time_lock: locked time can no longer be billed (the sentence says so)', () => {
+test('time_lock: locked time stays billable unless billing.locked_time says not_billable (the sentence says so, D239)', () => {
   const fx = fixture();
   const input = SCENARIOS.time_lock(fx);
   const locked = fx.call('time_lock', input);
   assert.equal(locked.ok, true, JSON.stringify(locked));
   const entryId = locked.entryIds[0];
   const contactId = fx.deps.store.db.prepare("SELECT id FROM contact WHERE workspace_id = ? AND name = 'Sperrung AG'").get(fx.workspaceId).id;
-  const billed = fx.call('billing_generate_invoice', { contactId, timeEntryIds: [entryId], idempotencyKey: 'tl-bill' });
-  assert.equal(billed.ok, false, JSON.stringify(billed));
-  assert.equal(billed.error, 'not_billable');
+  // A person's setting (human only): written as the stored row a person's settings_set leaves.
+  fx.deps.store.db
+    .prepare("INSERT INTO workspace_setting (workspace_id, key, value_json, updated_at, updated_by) VALUES (?, 'billing.locked_time', '\"not_billable\"', ?, 'user_1')")
+    .run(fx.workspaceId, '2026-07-16T09:00:00.000Z');
+  const refused = fx.call('billing_generate_invoice', { contactId, timeEntryIds: [entryId], idempotencyKey: 'tl-bill' });
+  assert.equal(refused.ok, false, JSON.stringify(refused));
+  assert.equal(refused.error, 'not_billable');
   fx.deps.store.close();
 });
 
@@ -359,7 +367,7 @@ test('PARITY: an invalid import file is refused with the IDENTICAL Result drafte
     const viaAuto = fixture();
     assert.equal(getAction('set_agent_dial').run(human(viaAuto), { workspaceId: viaAuto.workspaceId, capability: 'post', level: 'auto', idempotencyKey: 'grant' }).ok, true);
 
-    const registry = direct.call('import_opening_balances', input);
+    const registry = door(input, direct.call('import_opening_balances', input));
     assert.equal(registry.ok, false);
     assert.equal(registry.error, code, JSON.stringify(registry));
 

@@ -1,0 +1,212 @@
+---
+title: "Work through and reject drafts"
+description: "List the open Vorschläge, ask for the right to reject, reject duplicates, and leave the rest to a person."
+---
+
+The agent drafted three bookings, two of them duplicates. It cannot decide its own Vorschläge, so it asks the
+owner for the right to reject, rejects the duplicates once the owner grants it, and leaves the third to the
+person.
+
+**Before you start:** a workspace with the Swiss chart of accounts.
+
+{/* GENERATED:calls START (generated from the server; do not edit) */}
+`till mcp` lists the essentials tools by default. A step marked "through `call_tool`" is not in that list: the agent sends it as `call_tool { name, args }`, exactly as shown. A person's step is the call the Studio sends when the person clicks.
+
+### 1. `post_entry` (agent)
+
+The agent books a courier invoice. Drafts a Vorschlag in the `post` family: it does nothing until it is approved.
+
+```json
+{
+  "workspaceId": "<workspaceId>",
+  "date": "2026-07-10",
+  "source": "agent",
+  "description": "Velokurier Juli",
+  "lines": [
+    {
+      "account": "<id of account 6500>",
+      "debit": 4200
+    },
+    {
+      "account": "<id of account 1020>",
+      "credit": 4200
+    }
+  ],
+  "idempotencyKey": "courier-2026-07-a"
+}
+```
+
+### 2. `post_entry` (agent)
+
+Then the same invoice again, by mistake. Drafts a Vorschlag in the `post` family: it does nothing until it is approved.
+
+```json
+{
+  "workspaceId": "<workspaceId>",
+  "date": "2026-07-10",
+  "source": "agent",
+  "description": "Velokurier Juli",
+  "lines": [
+    {
+      "account": "<id of account 6500>",
+      "debit": 4200
+    },
+    {
+      "account": "<id of account 1020>",
+      "credit": 4200
+    }
+  ],
+  "idempotencyKey": "courier-2026-07-b"
+}
+```
+
+### 3. `post_entry` (agent)
+
+And a second delivery the same day. Drafts a Vorschlag in the `post` family: it does nothing until it is approved.
+
+```json
+{
+  "workspaceId": "<workspaceId>",
+  "date": "2026-07-10",
+  "source": "agent",
+  "description": "Velokurier Juli, zweite Fahrt",
+  "lines": [
+    {
+      "account": "<id of account 6500>",
+      "debit": 3100
+    },
+    {
+      "account": "<id of account 1020>",
+      "credit": 3100
+    }
+  ],
+  "idempotencyKey": "courier-2026-07-c"
+}
+```
+
+### 4. `list_drafted_actions` (agent)
+
+The open Vorschläge, with their payloads and why each was drafted. Runs at once.
+
+```json
+{
+  "workspaceId": "<workspaceId>",
+  "status": "pending"
+}
+```
+
+### 5. `reject_drafted_action` (agent)
+
+Deciding a Vorschlag is a person's right. The refusal names the setting that would let the agent reject: agent.decide_proposals. Refused: `permission_denied`.
+
+```json
+{
+  "workspaceId": "<workspaceId>",
+  "actionId": "<actionId of the first draft>",
+  "reason": "doppelt erfasst"
+}
+```
+
+### 6. `settings_set` (agent, through `call_tool`)
+
+The agent may ask for the grant. Its call becomes a Vorschlag that only a person's click releases. Drafts a Vorschlag in the `customize` family (reason `person_only`): it does nothing until it is approved.
+
+```json
+{
+  "name": "settings_set",
+  "args": {
+    "workspaceId": "<workspaceId>",
+    "key": "agent.decide_proposals",
+    "value": "reject",
+    "reason": "I clean up my own duplicates",
+    "idempotencyKey": "ask-reject-grant"
+  }
+}
+```
+
+### 7. `approve_drafted_action` (person)
+
+The person grants it. Runs at once.
+
+```json
+{
+  "workspaceId": "<workspaceId>",
+  "actionId": "<actionId from settings_set>"
+}
+```
+
+### 8. `reject_drafted_actions` (agent)
+
+Now the agent rejects both copies in one call. Each is decided on its own and shows the person's grant. Runs at once.
+
+```json
+{
+  "workspaceId": "<workspaceId>",
+  "ids": [
+    "<actionId of the first draft>",
+    "<actionId of the second draft>"
+  ],
+  "reason": "doppelt erfasst"
+}
+```
+
+### 9. `approve_drafted_action` (agent)
+
+Rejecting is all the grant covers. Approving would need decide, and even then only bank-line decisions and Buchungsregeln. Refused: `permission_denied`.
+
+```json
+{
+  "workspaceId": "<workspaceId>",
+  "actionId": "<actionId of the third draft>"
+}
+```
+
+### 10. `approve_drafted_action` (person)
+
+The person approves the booking that stays. Runs at once.
+
+```json
+{
+  "workspaceId": "<workspaceId>",
+  "actionId": "<actionId of the third draft>"
+}
+```
+
+### 11. `settings_set` (person)
+
+The person can take the grant back at any time. Runs at once.
+
+```json
+{
+  "workspaceId": "<workspaceId>",
+  "key": "agent.decide_proposals",
+  "value": "off",
+  "reason": "clean-up done",
+  "idempotencyKey": "end-reject-grant"
+}
+```
+
+### 12. `list_drafted_actions` (agent)
+
+Nothing is left open. Runs at once.
+
+```json
+{
+  "workspaceId": "<workspaceId>",
+  "status": "pending"
+}
+```
+{/* GENERATED:calls END */}
+
+## What only a person does here
+
+- Grant the right to decide. `agent.decide_proposals` is a protected setting: the agent's request is a
+  Vorschlag only a person's click releases. Not even the owner's word in the chat releases it.
+- Approve the booking that stays. With `reject` the agent rejects only. With `decide` it also approves
+  bank-line decisions and Buchungsregeln, never a manual entry.
+
+## What changes this recipe
+
+- `agent.reject_reason` decides whether the agent must say why it rejects.
+- `agent.approve_on_owner_word` lets the agent approve a Vorschlag the owner approved in the conversation.
+  See [Permissions](/mcp/permissions#vorschläge-and-who-releases-them).

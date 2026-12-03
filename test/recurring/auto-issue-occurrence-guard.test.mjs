@@ -135,6 +135,7 @@ test('F2: a waiting draft edited while its period was locked is NOT auto-issued 
   assert.equal(waiting.outcome, 'skipped_locked', JSON.stringify(first));
 
   const edited = mcp(deps, 'update_document', {
+    idempotencyKey: 'aio-r12-edit-1',
     workspaceId,
     documentId: waiting.documentId,
     patch: { contactId: otherId, lines: [{ description: 'Sonderleistung', unitPriceMinor: 1000000, taxCode: 'UST81' }] },
@@ -222,7 +223,7 @@ test('R2-1 (F2 shape): a waiting draft re-currencied or re-noted during a lock i
     assert.equal(human(deps, 'lock_period', { workspaceId, period: '2026-07', kind: 'soft', idempotencyKey: 'h-lock' }).ok, true);
     const waiting = tick(deps, { workspaceId }).results[0];
     assert.equal(waiting.outcome, 'skipped_locked');
-    const edited = mcp(deps, 'update_document', { workspaceId, documentId: waiting.documentId, patch });
+    const edited = mcp(deps, 'update_document', { workspaceId, documentId: waiting.documentId, patch, idempotencyKey: `aio-r12-edit-${JSON.stringify(patch).length}` });
     assert.equal(edited.ok, true, JSON.stringify(edited));
     assert.equal(human(deps, 'unlock_period', { workspaceId, period: '2026-07', idempotencyKey: 'h-unlock' }).ok, true);
     const after = tick(deps, { workspaceId });
@@ -268,7 +269,7 @@ test('R3-1: a diverged draft restored exactly gets the machine due date from its
   clock.t = '2026-07-16T08:00:00.000Z';
   const w = tick(deps, { workspaceId }).results[0];
   assert.equal(w.outcome, 'skipped_locked');
-  assert.equal(mcp(deps, 'update_document', { workspaceId, documentId: w.documentId, patch: { notes: 'Neue IBAN' } }).ok, true);
+  assert.equal(mcp(deps, 'update_document', { workspaceId, documentId: w.documentId, patch: { notes: 'Neue IBAN' }, idempotencyKey: 'aio-r12-edit-3' }).ok, true);
   clock.t = '2026-07-17T08:00:00.000Z';
   assert.equal(tick(deps, { workspaceId }).results[0].error, 'draft_diverged');
   assert.equal(human(deps, 'update_document', { workspaceId, documentId: w.documentId, patch: { notes: 'Danke' } }).ok, true);

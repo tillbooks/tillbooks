@@ -55,7 +55,8 @@
         "weighted": "Gewichtet offen",
         "wonUninvoiced": "Gewonnen, noch nicht fakturiert",
         "openQuotes": "Offene Offerten (ohne Deal)",
-        "total": "Total"
+        "total": "Total",
+        "orders": "Bestätigte Aufträge"
       }
     },
     "excluded": {
@@ -79,12 +80,37 @@
       "invalid_period": "Ungültige Periode: erlaubt sind JJJJ, JJJJ-MM oder JJJJ-Qn.",
       "not_found": "Diese Pipeline gibt es nicht. Setze den Filter zurück.",
       "reset": "Zurücksetzen"
+    },
+    "conversion": {
+      "title": "Phasen-Konversion",
+      "col": {
+        "stage": "Phase",
+        "sample": "Deals verlassen",
+        "rate": "Weiter"
+      },
+      "toClose": "Angelegt bis gewonnen"
+    },
+    "lost": {
+      "title": "Verlorene Deals nach Grund",
+      "col": {
+        "reason": "Grund",
+        "count": "Deals",
+        "value": "Wert"
+      }
+    },
+    "w5": {
+      "dateField": "Platzieren nach",
+      "expectedClose": "Erwarteter Abschluss",
+      "closedAt": "Abgeschlossen am",
+      "view": "Zeigen als",
+      "viewTable": "Tabelle",
+      "viewBoard": "Monate"
     }
   },
   "help": {
     "Forecast": {
       "title": "Prognose",
-      "body": "Die Prognose ist eine reine Lesesicht über deine Pipeline: gewichtete Werte je Phase oder Zeitraum, Verkaufskennzahlen und der Umsatzausblick je Monat, aufgeschlüsselt nach Herkunft. Eine Prognose ist keine Buchhaltungszahl; nur die Ist-Spalte im Vergleich stammt aus verbuchtem Ertrag. Reichen die Daten für eine Kennzahl nicht, zeigt sie einen Strich statt einer erfundenen Null.",
+      "body": "Die Prognose ist eine reine Lesesicht über deine Pipeline: gewichtete Werte je Phase oder Zeitraum, Verkaufskennzahlen, der Umsatzausblick je Monat nach Herkunft (offene Deals, gewonnen und noch nicht fakturiert, offene Offerten, bestätigte Aufträge noch nicht fakturiert), wo Deals je Phase ausscheiden und verlorene Deals nach Grund. Eine Prognose ist keine Buchhaltungszahl; nur die Ist-Spalte im Vergleich stammt aus verbuchtem Ertrag. Reichen die Daten für eine Kennzahl nicht, zeigt sie einen Strich statt einer erfundenen Null.",
       "concepts": [],
       "docsPath": "introduction"
     }

@@ -7,7 +7,33 @@
     "error": {
       "permission_denied": "Du hast keine Berechtigung, Zahlungsläufe zu sehen.",
       "batchGone": "Der Zahlungslauf wurde inzwischen verworfen. Klick nochmals auf pain.001 generieren, dann entsteht ein neuer.",
-      "alreadyBatched": "Diese Rechnung steckt schon in einem anderen Zahlungslauf. Nimm das Häkchen weg und generiere erneut."
+      "alreadyBatched": "Diese Rechnung steckt schon in einem anderen Zahlungslauf. Nimm das Häkchen weg und generiere erneut.",
+      "runRefused": "Der Lauf in {currency} wurde nicht erstellt. Die anderen Läufe stehen unten.",
+      "unmapped": "TILL lehnt ab ({code}).",
+      "execution_date_past": "Das Ausführungsdatum {date} liegt in der Vergangenheit. Wähl heute oder später.",
+      "not_a_banking_day": "Der {date} ist kein Bankwerktag. Nächster Bankwerktag: {next}.",
+      "debit_currency_mismatch": "Ein Lauf in {runCurrency} von einem Konto in {accountCurrency}: wähl ein Konto in {runCurrency}, oder bestätige, dass die Bank umrechnet.",
+      "mixed_currency": "Ein Lauf hat eine Währung. Wähl Rechnungen in einer Währung.",
+      "bill_on_hold": "Eine gewählte Rechnung ist gesperrt. Gib sie frei oder nimm das Häkchen weg.",
+      "direct_debit_supplier": "Dieser Lieferant zieht per Lastschrift ein. Die Rechnung gehört in keinen Lauf.",
+      "vendor_on_hold": "Für diesen Lieferanten gilt eine Zahlungssperre.",
+      "iban_change_pending": "Die IBAN des Lieferanten wurde geändert und wartet auf deine Bestätigung.",
+      "iban_unconfirmed": "Die IBAN des Lieferanten ist noch nicht bestätigt.",
+      "invalid_amount": "Der Betrag muss über 0 und höchstens der offene Betrag sein.",
+      "already_batched": "Diese Rechnung steckt schon in einem anderen Zahlungslauf.",
+      "already_paid": "Dieser Lauf ist bezahlt. Er lässt sich nicht mehr ändern.",
+      "batch_discarded": "Dieser Lauf ist verworfen.",
+      "not_in_batch": "Diese Rechnung ist nicht in diesem Lauf.",
+      "debtor_agent_unknown": "Das Belastungskonto ist kein Schweizer oder Liechtensteiner Konto. Wähl ein anderes.",
+      "invalid_scor_reference": "Die RF-Referenz einer Rechnung ist ungültig. Korrigiere sie auf der Rechnung.",
+      "text_outside_charset": "Ein Name oder eine Mitteilung enthält Zeichen, die die Bank nicht annimmt.",
+      "person_only": "Eine IBAN bestätigt nur eine Person.",
+      "nothing_to_confirm": "Diese IBAN ist schon bestätigt.",
+      "iban_changed": "Inzwischen wartet eine andere IBAN. Schliess und prüf sie neu.",
+      "needs_release": "Dieser Lauf braucht die Freigabe einer zweiten Person, bevor die Datei entsteht.",
+      "release_by_creator": "Wer den Lauf erstellt hat, gibt ihn nicht selbst frei. Eine zweite Person gibt frei.",
+      "already_released": "Dieser Lauf ist schon freigegeben.",
+      "skonto_window_closed": "Die Skonto-Frist ist am {until} abgelaufen. Zahl den vollen Betrag, oder nenn unten den Grund, wenn der Lieferant den Skonto trotzdem gewährt."
     },
     "empty": {
       "title": "Nichts zu bezahlen.",
@@ -25,7 +51,11 @@
       "vendor": "Lieferant",
       "due": "Fällig",
       "amount": "Betrag",
-      "reference": "Referenz"
+      "reference": "Referenz",
+      "match": "Abgleich",
+      "part": "Zahlen",
+      "skonto": "Skonto netto",
+      "date": "Ausführung"
     },
     "status": {
       "alreadyBatched": "Bereits in einem Zahlungslauf",
@@ -45,6 +75,12 @@
       "close": "Schliessen"
     },
     "unsupportedCurrency": "Währung nicht unterstützt",
+    "match": {
+      "held": "Angehalten",
+      "heldWhy": "Warum angehalten",
+      "heldBody": "Die Rechnung weicht über der Toleranz von ihrer Bestellung ab. Übersteuere den Abgleich oder korrigiere die Rechnung, dann lässt sie sich bezahlen.",
+      "mark": { "matched": "Abgeglichen", "in_tolerance": "Innerhalb der Toleranz", "partial": "Teilweise abgeglichen", "overridden": "Übersteuert", "variance": "Abweichung zur Bestellung", "nothing_received": "Nichts erhalten" }
+    },
     "referenceKind": {
       "qrr": "QR-Referenz",
       "scor": "Creditor Reference",
@@ -79,6 +115,54 @@
     "paidOn": "Bezahlt am {date}.",
     "toBillsLink": "Zu den Kreditorenrechnungen",
     "pickAccountInCurrency": "Konto in {currency} wählen",
+    "filter": {
+      "search": "Zahlungen suchen",
+      "due": "Fällig",
+      "currency": "Währung",
+      "dueWindow": {
+        "overdue": "Überfällig",
+        "today": "Bis heute",
+        "days7": "In 7 Tagen",
+        "days30": "In 30 Tagen"
+      },
+      "emptyTitle": "Keine Zahlung passt zu diesem Filter.",
+      "emptyHint": "Der Filter blendet alle offenen Rechnungen aus.",
+      "clear": "Filter zurücksetzen"
+    },
+    "debtorAccountFor": "Belastungskonto {currency}",
+    "selectedTotalFor": "{currency}, {n} ausgewählt",
+    "generateMany": "{n} pain.001 generieren",
+    "runs": {
+      "title": "Zahlungsläufe",
+      "column": {
+        "execution": "Ausführung",
+        "account": "Belastungskonto",
+        "count": "Zahlungen",
+        "amount": "Betrag",
+        "status": "Status"
+      },
+      "open": "Lauf vom {date}",
+      "items": "Zahlungen im Lauf",
+      "fetchFile": "Datei erzeugen",
+      "discard": "Verwerfen",
+      "empty": "Keine Zahlungen",
+      "none": "Noch kein Zahlungslauf.",
+      "failed": "Die Zahlungsläufe konnten nicht geladen werden.",
+      "retry": "Erneut laden",
+      "removeItem": "Aus dem Lauf nehmen",
+      "newIban": "neue IBAN",
+      "partial": "Teilzahlung",
+      "release": "Lauf freigeben",
+      "skonto": "Skonto {amount}"
+    },
+    "discard": {
+      "title": "Zahlungslauf verwerfen?",
+      "draftBody": "Der Entwurf wird verworfen, seine Rechnungen sind wieder zahlbar.",
+      "generatedBody": "Die Datei dieses Laufs ist schon erzeugt. Ist sie schon bei der Bank hochgeladen, verwirf den Lauf nicht: markier ihn als bezahlt, sobald die Bank zahlt.",
+      "notUploaded": "Die Datei ist nicht bei der Bank hochgeladen.",
+      "confirm": "Verwerfen",
+      "working": "Wird verworfen…"
+    },
     "tabs": {
       "label": "Ansicht",
       "run": "Zahlungslauf",
@@ -269,7 +353,77 @@
         "other_account": "auf einem anderen Konto",
         "other": "anderer Grund"
       }
-    }
+    },
+    "partFor": "Betrag für {vendor}",
+    "partInvalid": "Betrag zwischen 0.01 und dem offenen Betrag",
+    "movedHint": "Nächster Bankwerktag: {date}",
+    "conversion": {
+      "confirm": "Bank rechnet in {currency} um: trotzdem erstellen"
+    },
+    "blocked": {
+      "bill_on_hold": "Gesperrt",
+      "direct_debit_supplier": "Lastschrift",
+      "vendor_on_hold": "Lieferant gesperrt",
+      "other": "Nicht zahlbar"
+    },
+    "iban": {
+      "check": "IBAN prüfen",
+      "title": "IBAN von {vendor} bestätigen?",
+      "current": "Bisher",
+      "waiting": "Wartet auf Bestätigung",
+      "confirm": "Bestätigen",
+      "reject": "Verwerfen"
+    },
+    "remove": {
+      "title": "{vendor} aus dem Lauf nehmen?",
+      "generatedBody": "Die Datei dieses Laufs gilt danach nicht mehr. Lade nur die neue hoch.",
+      "confirm": "Herausnehmen"
+    },
+    "skonto": {
+      "for": "Skonto netto für {vendor}",
+      "invalid": "Gib einen Betrag über 0 und höchstens den offenen Betrag ein.",
+      "info": "Skonto",
+      "beforeSkonto": "Der Betrag steht vor Skonto: Der Lauf zahlt weniger, um den Skonto und seinen Vorsteueranteil. TILL rechnet ihn beim Erstellen.",
+      "reasonFor": "Grund für den Skonto nach Ablauf der Frist ({vendor})",
+      "aboveTerms": "Der Skonto ist höher, als die Skonto-Bedingung des Lieferanten erlaubt.",
+      "needsFull": "Ein Skonto schliesst die Rechnung: Zahl den offenen Betrag abzüglich Skonto, oder lass den Teilbetrag leer."
+    },
+    "status2": {
+      "read": "Statusbericht einlesen",
+      "alreadyImported": "Dieser Statusbericht ist schon eingelesen.",
+      "notFound": "Kein Zahlungslauf dieses Buchs passt zu diesem Statusbericht.",
+      "notPain002": "Diese Datei ist kein pain.002-Statusbericht.",
+      "allAccepted": "Die Bank hat alle Zahlungen angenommen.",
+      "rejected": "Die Bank hat {n} Zahlungen abgelehnt.",
+      "actions": "Was TILL mit den abgelehnten Zahlungen gemacht hat",
+      "reasonCode": "Grund {code}",
+      "action": {
+        "taken_out_of_run": "aus dem Lauf genommen",
+        "run_discarded": "Lauf verworfen",
+        "payment_reversed": "Zahlung storniert"
+      },
+      "reasons": {
+        "AC01": "Kontonummer falsch ({code})",
+        "AC04": "Konto aufgelöst ({code})",
+        "AC06": "Konto gesperrt ({code})",
+        "AG01": "Zahlungsart für dieses Konto nicht erlaubt ({code})",
+        "AM04": "Deckung ungenügend ({code})",
+        "AM05": "Doppelte Zahlung ({code})",
+        "BE04": "Adresse des Empfängers fehlt ({code})",
+        "MS03": "Grund nicht angegeben ({code})",
+        "RC01": "BIC falsch ({code})",
+        "RR04": "Regulatorischer Grund ({code})",
+        "DUPL": "Doppelte Zahlung ({code})",
+        "FF01": "Datei ungültig ({code})"
+      }
+    },
+    "remittance": {
+      "open": "Zahlungsavis",
+      "context": "Die bezahlten Rechnungen je Lieferant, als Text",
+      "copy": "Avis kopieren",
+      "copied": "Kopiert"
+    },
+    "dateFor": "Ausführungsdatum für {vendor}"
   },
   "help": {
     "CreditorPayments": {

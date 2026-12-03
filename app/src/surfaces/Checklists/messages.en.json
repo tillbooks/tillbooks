@@ -91,7 +91,9 @@
     "template": {
       "vat_period": "VAT period",
       "month_close": "Month close",
-      "year_close": "Year close"
+      "year_close": "Year close",
+      "lohn_monat": "Payroll: month",
+      "lohn_jahr": "Payroll: year"
     },
     "detail": {
       "period": "{period}, {from} to {to}:",
@@ -427,7 +429,9 @@
       "period": {
         "vat_period": "Filing period",
         "month_close": "Month",
-        "year_close": "Fiscal year"
+        "year_close": "Fiscal year",
+        "lohn_monat": "Month",
+        "lohn_jahr": "Fiscal year"
       },
       "noPeriod": "No period has ended yet.",
       "filedSuffix": "(filed)",
@@ -436,7 +440,9 @@
       "consequence": {
         "vat_period": "Creates the checklist with every step and deadline. A checklist is abandoned, never deleted.",
         "month_close": "Creates the month close with every step. A month otherwise starts by itself once it has ended.",
-        "year_close": "Creates the year close with every step and deadline. The last month of the year is then no longer started on its own."
+        "year_close": "Creates the year close with every step and deadline. The last month of the year is then no longer started on its own.",
+        "lohn_monat": "Creates the payroll month with every step.",
+        "lohn_jahr": "Creates the payroll year with every step and deadline."
       },
       "needsConfig": "Without VAT settings there are no filing periods.",
       "needsConfigCta": "Set up VAT",
@@ -515,7 +521,9 @@
     "templateHint": {
       "vat_period": "From the open books to the filed, locked and paid return.",
       "month_close": "Checks, foreign currencies, accruals and the soft lock of the month.",
-      "year_close": "From the open year to the sealed fiscal year, with a preview before every posting."
+      "year_close": "From the open year to the sealed fiscal year, with a preview before every posting.",
+      "lohn_monat": "Master data hand-off, payroll run, wage journal, net pay, declarations.",
+      "lohn_jahr": "Wage statements, the AHV fund final statement, account 2270, declarations."
     },
     "formula": {
       "locks_on_all_months": "Every month of the period except the last carries a lock.",

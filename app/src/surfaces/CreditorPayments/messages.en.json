@@ -7,7 +7,33 @@
     "error": {
       "permission_denied": "You do not have permission to view payment runs.",
       "batchGone": "The payment run was discarded in the meantime. Click Generate pain.001 again to create a new one.",
-      "alreadyBatched": "This bill is already in another payment run. Untick it and generate again."
+      "alreadyBatched": "This bill is already in another payment run. Untick it and generate again.",
+      "runRefused": "The {currency} run was not created. The other runs are below.",
+      "unmapped": "TILL refused ({code}).",
+      "execution_date_past": "The execution date {date} is in the past. Pick today or later.",
+      "not_a_banking_day": "{date} is not a banking day. Next banking day: {next}.",
+      "debit_currency_mismatch": "A run in {runCurrency} from an account in {accountCurrency}: pick an account in {runCurrency}, or confirm the bank converts.",
+      "mixed_currency": "A run has one currency. Pick bills in one currency.",
+      "bill_on_hold": "A chosen bill is on hold. Release it or untick it.",
+      "direct_debit_supplier": "This vendor collects by direct debit. The bill belongs in no run.",
+      "vendor_on_hold": "This vendor has a payment hold.",
+      "iban_change_pending": "The vendor's IBAN changed and waits for your confirmation.",
+      "iban_unconfirmed": "The vendor's IBAN is not confirmed yet.",
+      "invalid_amount": "The amount must be above 0 and at most the open amount.",
+      "already_batched": "This bill is already in another payment run.",
+      "already_paid": "This run is paid. It can no longer change.",
+      "batch_discarded": "This run is discarded.",
+      "not_in_batch": "This bill is not in this run.",
+      "debtor_agent_unknown": "The debit account is not a Swiss or Liechtenstein account. Pick another.",
+      "invalid_scor_reference": "A bill's RF reference is invalid. Correct it on the bill.",
+      "text_outside_charset": "A name or message holds characters the bank does not accept.",
+      "person_only": "Only a person confirms an IBAN.",
+      "nothing_to_confirm": "This IBAN is already confirmed.",
+      "iban_changed": "Another IBAN is waiting now. Close and check it again.",
+      "needs_release": "This run needs a second person's release before its file is made.",
+      "release_by_creator": "Whoever created the run does not release it. A second person releases it.",
+      "already_released": "This run is already released.",
+      "skonto_window_closed": "The Skonto window closed on {until}. Pay the full amount, or state the reason below if the supplier granted the Skonto anyway."
     },
     "empty": {
       "title": "Nothing to pay.",
@@ -25,7 +51,11 @@
       "vendor": "Vendor",
       "due": "Due",
       "amount": "Amount",
-      "reference": "Reference"
+      "reference": "Reference",
+      "match": "Match",
+      "part": "Pay",
+      "skonto": "Net Skonto",
+      "date": "Execution"
     },
     "status": {
       "alreadyBatched": "Already in a payment run",
@@ -45,6 +75,12 @@
       "close": "Close"
     },
     "unsupportedCurrency": "Currency not supported",
+    "match": {
+      "held": "Held",
+      "heldWhy": "Why held",
+      "heldBody": "The bill differs from its order beyond the tolerance. Override the match or correct the bill, then it can be paid.",
+      "mark": { "matched": "Matched", "in_tolerance": "Within tolerance", "partial": "Partly matched", "overridden": "Overridden", "variance": "Differs from the order", "nothing_received": "Nothing received" }
+    },
     "referenceKind": {
       "qrr": "QR reference",
       "scor": "Creditor Reference",
@@ -79,6 +115,54 @@
     "paidOn": "Paid on {date}.",
     "toBillsLink": "Go to vendor bills",
     "pickAccountInCurrency": "Choose an account in {currency}",
+    "filter": {
+      "search": "Search payments",
+      "due": "Due",
+      "currency": "Currency",
+      "dueWindow": {
+        "overdue": "Overdue",
+        "today": "By today",
+        "days7": "Within 7 days",
+        "days30": "Within 30 days"
+      },
+      "emptyTitle": "No payment matches this filter.",
+      "emptyHint": "The filter hides every open bill.",
+      "clear": "Reset filter"
+    },
+    "debtorAccountFor": "Debit account {currency}",
+    "selectedTotalFor": "{currency}, {n} selected",
+    "generateMany": "Generate {n} pain.001",
+    "runs": {
+      "title": "Payment runs",
+      "column": {
+        "execution": "Execution",
+        "account": "Debit account",
+        "count": "Payments",
+        "amount": "Amount",
+        "status": "Status"
+      },
+      "open": "Run of {date}",
+      "items": "Payments in the run",
+      "fetchFile": "Create file",
+      "discard": "Discard",
+      "empty": "No payments",
+      "none": "No payment run yet.",
+      "failed": "The payment runs could not be loaded.",
+      "retry": "Load again",
+      "removeItem": "Take out of the run",
+      "newIban": "new IBAN",
+      "partial": "part payment",
+      "release": "Release the run",
+      "skonto": "Skonto {amount}"
+    },
+    "discard": {
+      "title": "Discard this payment run?",
+      "draftBody": "The draft is discarded and its bills are payable again.",
+      "generatedBody": "This run's file has already been created. If it is already uploaded to the bank, do not discard the run: mark it paid once the bank pays.",
+      "notUploaded": "The file is not uploaded to the bank.",
+      "confirm": "Discard",
+      "working": "Discarding…"
+    },
     "tabs": {
       "label": "View",
       "run": "Payment run",
@@ -269,7 +353,77 @@
         "other_account": "on another account",
         "other": "another reason"
       }
-    }
+    },
+    "partFor": "Amount for {vendor}",
+    "partInvalid": "An amount from 0.01 up to the open amount",
+    "movedHint": "Next banking day: {date}",
+    "conversion": {
+      "confirm": "The bank converts to {currency}: create anyway"
+    },
+    "blocked": {
+      "bill_on_hold": "On hold",
+      "direct_debit_supplier": "Direct debit",
+      "vendor_on_hold": "Vendor on hold",
+      "other": "Not payable"
+    },
+    "iban": {
+      "check": "Check IBAN",
+      "title": "Confirm the IBAN of {vendor}?",
+      "current": "Until now",
+      "waiting": "Waiting for confirmation",
+      "confirm": "Confirm",
+      "reject": "Reject"
+    },
+    "remove": {
+      "title": "Take {vendor} out of the run?",
+      "generatedBody": "This run's file is void afterwards. Upload only the new one.",
+      "confirm": "Take out"
+    },
+    "skonto": {
+      "for": "Net Skonto for {vendor}",
+      "invalid": "Enter an amount above 0 and at most the open amount.",
+      "info": "Skonto",
+      "beforeSkonto": "The amount is before Skonto: the run pays less, by the Skonto and its input VAT share. TILL works it out when the run is made.",
+      "reasonFor": "Reason for the Skonto after its window ({vendor})",
+      "aboveTerms": "The Skonto is higher than the supplier's Skonto terms allow.",
+      "needsFull": "A Skonto closes the bill: pay the open amount less the Skonto, or leave the part amount empty."
+    },
+    "status2": {
+      "read": "Read status report",
+      "alreadyImported": "This status report has already been read in.",
+      "notFound": "No payment run of this book matches this status report.",
+      "notPain002": "This file is not a pain.002 status report.",
+      "allAccepted": "The bank accepted every payment.",
+      "rejected": "The bank rejected {n} payments.",
+      "actions": "What TILL did with the rejected payments",
+      "reasonCode": "Reason {code}",
+      "action": {
+        "taken_out_of_run": "taken out of the run",
+        "run_discarded": "run discarded",
+        "payment_reversed": "payment reversed"
+      },
+      "reasons": {
+        "AC01": "Wrong account number ({code})",
+        "AC04": "Account closed ({code})",
+        "AC06": "Account blocked ({code})",
+        "AG01": "Payment type not allowed on this account ({code})",
+        "AM04": "Insufficient funds ({code})",
+        "AM05": "Duplicate payment ({code})",
+        "BE04": "Creditor address missing ({code})",
+        "MS03": "Reason not given ({code})",
+        "RC01": "Wrong BIC ({code})",
+        "RR04": "Regulatory reason ({code})",
+        "DUPL": "Duplicate payment ({code})",
+        "FF01": "Invalid file ({code})"
+      }
+    },
+    "remittance": {
+      "open": "Remittance advice",
+      "context": "The paid invoices per supplier, as text",
+      "copy": "Copy advice",
+      "copied": "Copied"
+    },
+    "dateFor": "Execution date for {vendor}"
   },
   "help": {
     "CreditorPayments": {

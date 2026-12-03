@@ -1,4 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
@@ -11,6 +13,9 @@ import { ThemeProvider, type Theme } from './theme';
 import { DensityProvider } from './density';
 import { WorkspaceProvider, WorkspaceRoute } from './workspace';
 import { Shell } from './Shell';
+import { Fragment } from 'react';
+import { PrefsProvider } from '../lib/prefs';
+import { fakePrefsEngine } from './rail-test-kit';
 import { Placeholder } from './Placeholder';
 import { ROUTE_REGISTRY } from './nav';
 
@@ -44,14 +49,17 @@ async function settle(): Promise<void> {
 
 async function renderShell(
   initialPath = '/overview',
-  { workspaceId = null as string | null, client = makeClient(), theme = 'light' as Theme } = {},
+  { workspaceId = null as string | null, client = makeClient(), theme = 'light' as Theme, prefs = false } = {},
 ) {
+  // D222: a test that needs a stored person setting mounts the one preference store (the app's main.tsx does).
+  const Prefs = prefs ? PrefsProvider : Fragment;
   const rendered = render(
     <ThemeProvider initialTheme={theme}>
       <DensityProvider initialDensity="komfortabel">
       <TillClientProvider client={client}>
         <I18nProvider>
           <WorkspaceProvider initialId={workspaceId}>
+            <Prefs>
             <MemoryRouter initialEntries={[initialPath]}>
               <Routes>
                 <Route path="/w/:workspaceId" element={<WorkspaceRoute />} />
@@ -68,6 +76,7 @@ async function renderShell(
                 </Route>
               </Routes>
             </MemoryRouter>
+            </Prefs>
           </WorkspaceProvider>
         </I18nProvider>
       </TillClientProvider>
@@ -139,7 +148,8 @@ describe('Shell rail: the collapsible tree (D118 A1)', () => {
   it('D210: light or dark is a checkbox item in the status menu beside the density, and switches the theme', async () => {
     await renderShell();
     const footer = document.querySelector('.rail-footer') as HTMLElement;
-    expect(within(footer).queryByRole('button', { name: 'Design wechseln' })).toBeNull();
+    // D214 M2: by default (`nav.theme_toggle = footer`) the glyph is back in the footer too; the checkbox stays.
+    expect(within(footer).getByRole('button', { name: 'Design wechseln' })).toBeInTheDocument();
     await userEvent.click(within(footer).getByRole('button', { name: /^Lokal/ }));
     const item = screen.getByRole('menuitemcheckbox', { name: 'Dunkles Design' });
     const before = document.documentElement.getAttribute('data-theme');
@@ -148,18 +158,49 @@ describe('Shell rail: the collapsible tree (D118 A1)', () => {
     expect(document.documentElement.getAttribute('data-theme')).toBe(before === 'dark' ? 'light' : 'dark');
   });
 
-  it('keeps the rail footer to ONE row: the company, the status dot, then the icon buttons (K-01, D204)', async () => {
+  it('the stacked footer stretches its lines, so the company name sits on the icon row\'s left edge', () => {
+    // FeedbackDialog.css sets `.rail-footer { align-items: center }` and loads later; a one-class stacked rule
+    // lost to it and centred the name. The stacked rule must be two classes and stretch.
+    const css = readFileSync(resolve(process.cwd(), 'src/styles/global.css'), 'utf8');
+    expect(css).toMatch(/\.rail-footer\.rail-footer--stacked \{[^}]*align-items: stretch;/);
+  });
+
+  it('D216 M1: the footer is two lines, the icon buttons on one row and the company name in full below them', async () => {
     await renderShell('/overview', { workspaceId: 'ws_1' });
     const footer = document.querySelector('.rail-footer') as HTMLElement;
-    // D204: no second row and no pill borders: everything is a direct child of the one footer row.
-    expect(footer.querySelector('.rail-footer-row')).toBeNull();
-    expect(footer.firstElementChild).toHaveClass('ws-switcher');
-    const dot = within(footer).getByRole('button', { name: /^Lokal/ });
-    // D210: the settings gear closes the row (light or dark moved into the dot's menu).
-    const gear = within(footer).getByRole('button', { name: 'Einstellungen' });
-    expect(footer.children[1]?.contains(dot)).toBe(true);
-    expect(footer.lastElementChild?.contains(gear)).toBe(true);
+    expect(footer).toHaveClass('rail-footer--stacked');
+    const icons = footer.querySelector('.rail-footer-icons') as HTMLElement;
+    expect(footer.firstElementChild).toBe(icons);
+    // The status dot opens the row, the settings gear closes it. D222: «Menü anpassen» left the footer for the
+    // menu head's view menu.
+    const dot = within(icons).getByRole('button', { name: /^Lokal/ });
+    const gear = within(icons).getByRole('button', { name: 'Einstellungen' });
+    expect(icons.firstElementChild?.contains(dot)).toBe(true);
+    expect(icons.lastElementChild?.contains(gear)).toBe(true);
+    expect(within(icons).queryByRole('button', { name: 'Anpassen' })).toBeNull();
+    expect(document.querySelector('.rail-head .page-view__trigger')).toHaveAccessibleName('Menü einstellen');
+    // The company is the very last line, never inside the icon row.
+    expect(footer.lastElementChild).toHaveClass('ws-switcher');
+    expect(icons.querySelector('.ws-switcher')).toBeNull();
     expect(within(footer).queryByRole('link')).toBeNull();
+  });
+
+  it('D216 M1, D222: the collapsed strip stacks the same icons; the head menu\'s Reihenfolge ändern opens the editor', async () => {
+    await renderShell('/overview', { workspaceId: 'ws_1' });
+    await userEvent.click(screen.getByRole('button', { name: 'Navigation einklappen' }));
+    const footer = document.querySelector('.rail-footer') as HTMLElement;
+    expect(footer).toHaveClass('rail-footer--icon', 'rail-footer--strip');
+    expect(within(footer).getByRole('button', { name: 'Einstellungen' })).toBeInTheDocument();
+    // The density lives in the status menu; the strip no longer carries its own glyph.
+    expect(footer.querySelector('.density-toggle')).toBeNull();
+    // No company name in the 56px strip.
+    expect(footer.querySelector('.ws-switcher')).toBeNull();
+    expect(within(footer).queryByRole('button', { name: 'Anpassen' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Navigation ausklappen' }));
+    expect(document.querySelector('.rail--icon')).toBeNull();
+    await userEvent.click(document.querySelector('.rail-head .page-view__trigger') as HTMLElement);
+    await userEvent.click(screen.getByRole('button', { name: 'Reihenfolge ändern' }));
+    expect(await screen.findByRole('region', { name: 'Menü anpassen' })).toBeInTheDocument();
   });
 
   it('D210: the footer gear opens the Einstellungen page, and wears the mark while it is open', async () => {
@@ -214,8 +255,11 @@ describe('Shell rail: the collapsible tree (D118 A1)', () => {
     expect(within(footer).getByRole('button', { name: 'Einstellungen' })).toHaveAccessibleDescription('Alle Einstellungen dieses Arbeitsbereichs');
   });
 
-  it('D187 option B: a pointer resting on the collapsed strip slides the whole menu open, and leaving folds it back', async () => {
-    await renderShell();
+  it('D187 option B, D216 M1: a pointer resting on the collapsed strip opens the pinned menu over the page, and leaving folds it back', async () => {
+    // D222 made `groups` the default; D216's whole menu over the page stays the value `pinned`.
+    const engine = fakePrefsEngine();
+    engine.put('ws_1', 'nav.peek_style', 'pinned');
+    await renderShell('/overview', { workspaceId: 'ws_1', prefs: true, client: new TillClient(async (action, input) => (action === 'list_workspaces' ? LIST : engine.transport(action, input))) });
     await userEvent.click(screen.getByRole('button', { name: 'Navigation einklappen' }));
     const rail = document.getElementById('studio-rail') as HTMLElement;
     expect(rail).toHaveClass('rail--icon', 'rail--floating');
@@ -234,12 +278,18 @@ describe('Shell rail: the collapsible tree (D118 A1)', () => {
     } finally {
       vi.useRealTimers();
     }
-    // The open rail mounts the full chrome (the switcher, the tree), whose reads land asynchronously.
     await settle();
-    expect(rail).toHaveClass('rail--peek');
+    // D216 M1 (`nav.peek_style = pinned`, the default): the pinned menu floating, its title, Suchen, the tree and the
+    // two-line footer; D214's in-place strip is `strip` (its labelled rows are tested in rail-d214).
+    expect(rail).toHaveClass('rail--peek', 'rail--floating');
+    expect(rail).not.toHaveClass('rail--labelled');
     expect(rail).not.toHaveClass('rail--icon');
-    // The real tree, with its labels.
     expect(within(rail).getByRole('tree')).toBeInTheDocument();
+    expect(rail.querySelector('.rail-title')).toHaveTextContent('TILL Studio');
+    expect(rail.querySelector('.rail-search')).not.toBeNull();
+    expect(rail.querySelector('.rail-footer')).toHaveClass('rail-footer--stacked');
+    // The page under it never moves: the strip's place is kept.
+    expect(document.querySelector('.rail-peek-spacer')).not.toBeNull();
     act(() => {
       fireEvent.pointerLeave(rail, { pointerType: 'mouse' });
     });

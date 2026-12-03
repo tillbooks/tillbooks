@@ -108,10 +108,17 @@ describe('R2: an in-flight vat_mark_filed across a workspace switch', () => {
       await screen.findByRole('rowheader', { name: '303' });
       if (outcome === 'ok') await screen.findByText(/Eingereicht: Q2\/2026 ist gesperrt/);
       else {
-        await new Promise((r) => setTimeout(r, 50));
+        // Inside act: under gate load a Tooltip state update lands in this wait (flaked 02.12.2026).
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 50));
+        });
         expect(screen.queryByText(/Eingereicht: Q2\/2026 ist gesperrt/)).toBeNull();
       }
       expect(writes).toHaveLength(1);
+      // Settle any update still queued by the switch back inside act, so it cannot escape the test.
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 0));
+      });
     });
   }
 });

@@ -68,12 +68,27 @@ import { pinFor, VORSCHLAG_STALE_MESSAGE, type VorschlagFigures } from './vorsch
 import { withApproving } from './approving.js';
 import { appendDraftHistory, draftHistoryOf } from './draftHistory.js';
 import { getSetting } from '../settings/settings.js';
+import { vorschlagBookingText, vorschlagTakesText } from '../banking/bookingText.js';
 // D202 point 5: a protected setting's Vorschlag is approved by a person only.
-import { isPersonOnlySettingsRow } from '../settings/agentAccess.js';
+import { isPersonOnlySettingsRow, SETTINGS_WRITE_VERBS } from '../settings/agentAccess.js';
+import { personOnlyQuestionRefusal } from '../settings/settings.js';
+import { isPersonOnlyQuestionKey } from '../onboarding/setupCatalog.js';
+
+/** The person-only question a stored settings Vorschlag answers (critic B1), or null. */
+function personOnlyQuestionOf(row: { action_tool: string; payload_json: string }): string | null {
+  if (!SETTINGS_WRITE_VERBS.has(row.action_tool)) return null;
+  try {
+    const key = (JSON.parse(row.payload_json) as { key?: unknown }).key;
+    return isPersonOnlyQuestionKey(key) ? (key as string) : null;
+  } catch {
+    return null;
+  }
+}
 import {
   agentDecisionGrantFor,
   carriesOwnerWord,
   grantExclusionFor,
+  grantReachExclusion,
   ownerCanGrantHint,
   ownerWordGrantFor,
   ownerWordHint,
@@ -88,6 +103,7 @@ import {
   type OwnerWordGrant,
 } from './decisionGrant.js';
 import { OWNER_WORD_EXCLUDED_SETTING } from './ownerWordExcluded.js';
+import { AGENT_DECISION_FAMILIES_SETTING, grantFamilyOf } from './grantFamilies.js';
 import { WAY_BACK } from './wayBack.js';
 
 /**
@@ -391,6 +407,8 @@ class DraftedActionResolvedMeanwhile extends Error {
  * `manage_agent_dial`, so every face points the agent to where a person decides (`approveAt`).
  */
 function outsideGrant(actionId: string, row: AgentActionRow, excluded: GrantExclusion): Result {
+  // D213 R3: a verb of a family the owner has not opened names the setting that would open it.
+  const family = excluded === 'family_not_granted' ? grantFamilyOf(row.action_tool) : null;
   return err('permission_denied', {
     capability: 'manage_agent_dial',
     actionId,
@@ -398,6 +416,8 @@ function outsideGrant(actionId: string, row: AgentActionRow, excluded: GrantExcl
     grantExclusion: excluded,
     actionTool: row.action_tool,
     dialCapability: row.dial_capability,
+    ...(family !== null ? { grantFamily: family, ownerCanGrant: { setting: AGENT_DECISION_FAMILIES_SETTING, value: family, path: '/setup', where: 'Studio > Einrichtung > Einstellungen > Agent' } } : {}),
+    ...(excluded === 'no_review_digest' ? { field: 'expectReviewSha256', fix: 'draft it again with the reviewSha256 of settlement_review for the same period as expectReviewSha256' } : {}),
     message: 'the owner\'s grant does not cover this proposal; a person decides it in the Studio',
   });
 }
@@ -420,7 +440,9 @@ function outsideOwnerWord(actionId: string, row: AgentActionRow, excluded: Owner
     message:
       excluded.kind === 'excluded_family'
         ? `the owner's word never approves this kind of proposal (${excluded.family}); ask the owner to approve it with their own click in the Studio`
-        : 'the kind of this proposal cannot be read, so the owner\'s word does not approve it; ask the owner to approve it with their own click in the Studio',
+        : excluded.kind === 'template_person_only'
+          ? 'a booking template is saved only by a person\'s own click in the Studio, never on the owner\'s word'
+          : 'the kind of this proposal cannot be read, so the owner\'s word does not approve it; ask the owner to approve it with their own click in the Studio',
   });
 }
 
@@ -600,6 +622,12 @@ export interface ResolveDraftedActionInput {
    * `agent.approve_on_owner_word` is on; recorded on the row's history and the audit chain.
    */
   ownerWord?: unknown;
+  /**
+   * Approve only, a person only (D216 W8): the booking text the person EDITED on a bank-line Vorschlag
+   * (`book_bank_line` with an `accounts` or `rule` target, `create_entry_for_txn`). It always wins; without it the
+   * text follows `bank.booking_text` (`bookingText.ts`). At most 500 characters.
+   */
+  text?: unknown;
 }
 
 /**
@@ -651,6 +679,14 @@ function approveOnce(ctx: WorkspaceContext, invoke: ActionInvoker, input: Resolv
   const guard = requireString(input.actionId, 'actionId');
   if (guard) return guard;
   const actionId = input.actionId as string;
+  // D216 W8: an edited booking text is a string of at most 500 characters, and only a person's.
+  if (input.text !== undefined && input.text !== null && (typeof input.text !== 'string' || input.text.length > 500)) {
+    return err('invalid_input', { actionId, field: 'text', reason: 'the booking text, at most 500 characters' });
+  }
+  const editedText = typeof input.text === 'string' && input.text.trim() !== '' ? input.text : undefined;
+  if (editedText !== undefined && isGovernedSeat(ctx.store, ctx.actor)) {
+    return err('invalid_input', { actionId, field: 'text', reason: 'an edited booking text is a person\'s; an agent approves a Vorschlag as drafted' });
+  }
 
   // D161: approving is human-only. THE GOVERNED SEAT NEVER APPROVES ANY Vorschlag, its own or another
   // agent seat's, enforced on the ACTOR (the `setAgentDial` shape), so it holds even for an embedder
@@ -733,6 +769,10 @@ function approveOnce(ctx: WorkspaceContext, invoke: ActionInvoker, input: Resolv
   // person, with one click, and by nothing else: never by a governed seat, whatever grant it holds, checked
   // here before the grant's own exclusions so no widening of `GRANT_APPROVABLE_TOOLS` can reach it. And never
   // with `allowFuture`: a protected setting has no "künftig automatisch".
+  // Critic B1: a Vorschlag on the MWST question (one drafted before the seam refused it) is never approved: the
+  // person answers the question itself, on the step.
+  const answersPersonOnlyQuestion = personOnlyQuestionOf(row);
+  if (answersPersonOnlyQuestion !== null) return personOnlyQuestionRefusal(answersPersonOnlyQuestion);
   if (isPersonOnlySettingsRow(row)) {
     if (governed) return err('cannot_self_approve', { actionId, reason: 'person_only', ownerCanGrant: null });
     if (input.allowFuture === true) {
@@ -748,7 +788,7 @@ function approveOnce(ctx: WorkspaceContext, invoke: ActionInvoker, input: Resolv
   // D196 (owner answers after critic H1/P1/P2): the grant never approves a standing power, a strong default or
   // TILL's own offer; those wait for a person.
   if (grant !== null) {
-    const excluded = grantExclusionFor('approve', row);
+    const excluded = grantExclusionFor('approve', row, ctx);
     if (excluded !== null) return outsideGrant(actionId, row, excluded);
   }
   // D209 amendment (owner, 18.11.2026, after a security review: TILL cannot verify a quote the agent supplies):
@@ -789,7 +829,15 @@ function approveOnce(ctx: WorkspaceContext, invoke: ActionInvoker, input: Resolv
   // drafted without `confirmed` replayed as a plan and was marked executed while nothing happened.
   // Only the replayed input changes; the stored payload, which the card showed, stays as drafted.
   const confirmField = APPROVAL_CONFIRMS_FIELD[row.action_tool];
-  const replayInput = confirmField === undefined ? payload : { ...payload, [confirmField]: true };
+  let replayInput = confirmField === undefined ? payload : { ...payload, [confirmField]: true };
+  // D216 W8: ONE booking text on Bank and Pendenzen (`bookingText.ts`). The person's edit wins; otherwise
+  // `bank.booking_text` decides (`bank_style`, the default: the line's Bank-style text; `agent`: as drafted).
+  // Only the REPLAYED input changes: the stored payload keeps the agent's text as its proposal.
+  if (editedText !== undefined && !vorschlagTakesText(row.action_tool, payload)) {
+    return err('invalid_input', { actionId, field: 'text', reason: 'only a bank-line Vorschlag that books with a text (book_bank_line to accounts or by a rule, create_entry_for_txn) takes an edited text' });
+  }
+  const bookingText = vorschlagBookingText(ctx, row.action_tool, payload, editedText);
+  if (bookingText !== null) replayInput = { ...replayInput, [bookingText.field]: bookingText.text };
 
   // Replay AS THE APPROVER through the shared dispatch: the human vouches under their own authority
   // and RBAC is re-checked against them (P3). The underlying verb carries its stored idempotency key,
@@ -803,51 +851,66 @@ function approveOnce(ctx: WorkspaceContext, invoke: ActionInvoker, input: Resolv
   // refusal writes about ITSELF runs under `SqliteStore.withoutCommitMark` and leaves no mark, so a
   // refusal that wrote only that stays rejectable, and the next approval faces the pin like any other.
   let authorityInTx: DecisionAuthority | null = null;
-  const outcome = ctx.store.withCommitMark(
-    (ran) => {
-      let left: string | null = null;
-      if (row.pin_digest !== null) {
-        try {
-          left = pinFor(ctx, row.action_tool, payload)?.digest ?? null;
-        } catch {
-          // A pin that cannot be read forgives nothing: the re-approve then faces the approved pin.
-          left = null;
+  // D213 R3: the grant LAPSED for this Vorschlag: withdrawn, or its reach (the families) no longer covers it.
+  const grantLapsed = (): boolean => readAuthority() === null || grantReachExclusion(row, ctx) !== null;
+  let attempt: ReturnType<ActionInvoker>;
+  try {
+    attempt = ctx.store.withCommitMark(
+      (ran) => {
+        let left: string | null = null;
+        if (row.pin_digest !== null) {
+          try {
+            left = pinFor(ctx, row.action_tool, payload)?.digest ?? null;
+          } catch {
+            // A pin that cannot be read forgives nothing: the re-approve then faces the approved pin.
+            left = null;
+          }
         }
-      }
-      // `ran` false: the transaction wrote only a refusal's own bookkeeping. The records it left are
-      // still the act's own (a death after a migration check must not void the commit over its own
-      // check), but the act did not run, so `committed_at` stays as it was and reject stays open.
-      // Only while the row is still approvable (D165 follow-up, the security review's TOCTOU): under
-      // D12 another process may REJECT or VOID this row after the checks above. The mark runs inside
-      // the act's own transaction, under its write lock, so a row rejected or voided meanwhile makes it
-      // throw and that transaction rolls back: nothing of the act commits over a "no" already taken.
-      // `executed` passes: a second approval of the same row finished first, and this one is the same
-      // decision, finishing the same act on the verb's own keys. Reject compares-and-sets on
-      // `committed_at` for the other order.
-      const stamped = ran
-        ? ctx.store.db
-            .prepare("UPDATE agent_action SET committed_at = COALESCE(committed_at, ?), committed_pin = ? WHERE workspace_id = ? AND id = ? AND status IN ('pending', 'executed')")
-            .run(ctx.clock.now(), left, ctx.workspaceId, actionId)
-        : ctx.store.db
-            .prepare("UPDATE agent_action SET committed_pin = ? WHERE workspace_id = ? AND id = ? AND status IN ('pending', 'executed')")
-            .run(left, ctx.workspaceId, actionId);
-      if (stamped.changes === 0) throw new DraftedActionResolvedMeanwhile(actionId);
-      // D196 (critic L1): an approval under the owner's grant re-reads the grant INSIDE the act's own
-      // transaction, under its write lock: a revoke another process committed after the checks above rolls
-      // the act back, so nothing commits over a grant already withdrawn.
-      // D209: the owner's-word setting the same way.
-      if (authority?.kind === 'grant' && ran) {
-        const live = readAuthority();
-        if (live === null) throw new DecisionGrantRevokedMeanwhile(actionId);
-        // D196 item 9 (confirming critic N2): the history names the LAST grant read inside the act's own
-        // transactions, never the one read before the act.
-        authorityInTx = live;
-      }
-    },
-    // D177 (critic D177-C6): marked as being approved, so the line decision it makes resolves the line's
-    // OTHER pending Vorschläge and never this one (`approving.ts`).
-    () => withApproving(actionId, () => invoke(row.action_tool, replayInput, ctx.actor)),
-  );
+        // `ran` false: the transaction wrote only a refusal's own bookkeeping. The records it left are
+        // still the act's own (a death after a migration check must not void the commit over its own
+        // check), but the act did not run, so `committed_at` stays as it was and reject stays open.
+        // Only while the row is still approvable (D165 follow-up, the security review's TOCTOU): under
+        // D12 another process may REJECT or VOID this row after the checks above. The mark runs inside
+        // the act's own transaction, under its write lock, so a row rejected or voided meanwhile makes it
+        // throw and that transaction rolls back: nothing of the act commits over a "no" already taken.
+        // `executed` passes: a second approval of the same row finished first, and this one is the same
+        // decision, finishing the same act on the verb's own keys. Reject compares-and-sets on
+        // `committed_at` for the other order.
+        const stamped = ran
+          ? ctx.store.db
+              .prepare("UPDATE agent_action SET committed_at = COALESCE(committed_at, ?), committed_pin = ? WHERE workspace_id = ? AND id = ? AND status IN ('pending', 'executed')")
+              .run(ctx.clock.now(), left, ctx.workspaceId, actionId)
+          : ctx.store.db
+              .prepare("UPDATE agent_action SET committed_pin = ? WHERE workspace_id = ? AND id = ? AND status IN ('pending', 'executed')")
+              .run(left, ctx.workspaceId, actionId);
+        if (stamped.changes === 0) throw new DraftedActionResolvedMeanwhile(actionId);
+        // D196 (critic L1): an approval under the owner's grant re-reads the grant INSIDE the act's own
+        // transaction, under its write lock: a revoke another process committed after the checks above rolls
+        // the act back, so nothing commits over a grant already withdrawn.
+        // D209: the owner's-word setting the same way.
+        if (authority?.kind === 'grant' && ran) {
+          const live = readAuthority();
+          // D213 R3: the grant's REACH (the owner's settings, `grantReachExclusion`) is re-read the same way: a family
+        // the owner closed meanwhile rolls the act back.
+          if (live === null || grantReachExclusion(row, ctx) !== null) throw new DecisionGrantRevokedMeanwhile(actionId);
+          // D196 item 9 (confirming critic N2): the history names the LAST grant read inside the act's own
+          // transactions, never the one read before the act.
+          authorityInTx = live;
+        }
+      },
+      // D177 (critic D177-C6): marked as being approved, so the line decision it makes resolves the line's
+      // OTHER pending Vorschläge and never this one (`approving.ts`).
+      // D213 P4a: on the owner's grant or word it is marked with that authority too (`decisionReplayCovers`), for a
+      // verb that refuses a governed seat's own act and lets the owner's decision through.
+      () => withApproving(actionId, () => invoke(row.action_tool, replayInput, ctx.actor), authority?.kind ?? null),
+    );
+  } catch (e) {
+    // D213 R3: a verb that does not turn a throw of its own transaction into an answer (the settlement verbs)
+    // lets the in-transaction re-read's throw through: its transaction rolled back, so answer the revoke.
+    if (e instanceof DecisionGrantRevokedMeanwhile) return revoked();
+    throw e;
+  }
+  const outcome = attempt;
   // D165 (critic round 2 on the follow-ups, R2-2; round 3, R3-2): an earlier attempt of THIS approval
   // marked the row because its transport threw, so the mail may have left (or the payment gone), and
   // every replay now answers `send_outcome_unknown` (or `transmit_in_doubt`) before any write: the row
@@ -859,7 +922,7 @@ function approveOnce(ctx: WorkspaceContext, invoke: ActionInvoker, input: Resolv
   const unknownOutcome = !outcome.ok && UNKNOWN_OUTCOME_CODES.has(outcome.error) && row.committed_at !== null;
   if (!outcome.ok && !unknownOutcome) {
     // D196 (critic L1): the grant was revoked while the replay ran, and the act rolled back.
-    if (authority?.kind === 'grant' && readAuthority() === null) {
+    if (authority?.kind === 'grant' && grantLapsed()) {
       // Code critic L2: the verb's own refusal rides along, so a failure that was not the revoke stays visible.
       return revoked({ replayRefusal: outcome.error });
     }
@@ -883,6 +946,7 @@ function approveOnce(ctx: WorkspaceContext, invoke: ActionInvoker, input: Resolv
       if (authority !== null && recorded === null) {
         recorded = readAuthority();
         if (recorded === null) throw new DecisionGrantRevokedMeanwhile(actionId);
+        if (recorded.kind === 'grant' && grantReachExclusion(row, ctx) !== null) throw new DecisionGrantRevokedMeanwhile(actionId);
       }
       const done = ctx.store.db
         .prepare(
@@ -976,7 +1040,7 @@ export function rejectDraftedAction(ctx: WorkspaceContext, input: ResolveDrafted
   }
   // D196 (owner answer after critic P2): TILL's own offers to the person stay the person's to answer.
   if (grant !== null && row.status === 'pending') {
-    const excluded = grantExclusionFor('reject', row);
+    const excluded = grantExclusionFor('reject', row, ctx);
     if (excluded !== null) return outsideGrant(actionId, row, excluded);
   }
   if (row.status === 'executed') return err('already_executed', { actionId });

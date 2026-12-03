@@ -272,6 +272,7 @@
       }
     },
     "reason": {
+      "payout_breakdown": "Payout with all its parts",
       "existing_entry_reference": "The books already hold an entry of {date} with the same reference: {description}. Matching links both; no new entry is made.",
       "existing_entry_amount_date": {
         "one": "The books hold an entry of {date} for the same amount, without a bank line yet ({days} day apart). No reference proves it; it could be a second payment.",
@@ -360,7 +361,8 @@
       "writeOff": "Write off",
       "fees": "Includes dunning fees of {fees}.",
       "onAccount": "Keep as credit",
-      "surplusLegend": "{rest} too much"
+      "surplusLegend": "{rest} too much",
+      "bankFee": "Book as bank charges"
     },
     "batch": {
       "title": "Payment run",
@@ -538,7 +540,7 @@
       "batch_payments_kept": "The payment run's payments stay booked. Reverse one of them under Payments.",
       "not_day_end_statement": "This is not a day-end statement: it has no sequence number or no closing balance. Import the day-end camt.053 for this day as well.",
       "statement_number_jump": "The statement number jumps: numbers are missing between the last statement in the books and this one. Import those statements by hand if they exist.",
-      "possible_cross_format_duplicate": "A new line resembles a line from another file format. TILL imported it and marked it: check it in the bank inbox and ignore it as a duplicate if it is one.",
+      "possible_cross_format_duplicate": "A new line resembles a line from another file format. TILL imported it and marked it: check it in the bank lines and ignore it as a duplicate if it is one.",
       "overlap_same_movement": "New lines match movements already in the books. TILL imported and marked them: decide line by line, or all exact matches at once.",
       "covered_period_new_line": "New lines fall on days a statement already covers. TILL marked them: check whether they are new."
     },
@@ -709,9 +711,9 @@
         },
         "warning": {
           "account_unverified": "The account in the file is not an IBAN: check that it is the right bank account.",
-          "possible_cross_format_duplicate": "A new line resembles a line from another file format. Check it in the bank inbox.",
-          "overlap_same_movement": "Some lines are already in the books from another delivery of the same days. They wait in the bank inbox: answer Duplikat or Kein Duplikat.",
-          "covered_period_new_line": "Some lines fall on days the books already hold a statement for and match nothing there. Check them in the bank inbox.",
+          "possible_cross_format_duplicate": "A new line resembles a line from another file format. Check it in the bank lines.",
+          "overlap_same_movement": "Some lines are already in the books from another delivery of the same days. They wait in the bank lines: answer Duplikat or Kein Duplikat.",
+          "covered_period_new_line": "Some lines fall on days the books already hold a statement for and match nothing there. Check them in the bank lines.",
           "not_day_end_statement": "The file is not a day-end statement: import that day's day-end statement too.",
           "csv_fill_untied": "A range does not meet the statements. It was imported anyway (setting); the gap stays open.",
           "csv_fill_chain_broken": "In a range the balance does not add up. It was imported anyway (setting).",
@@ -808,7 +810,8 @@
       "remainder": {
         "open": "{amount} stays open.",
         "written_off": "{amount} written off.",
-        "on_account": "{amount} stays as a credit."
+        "on_account": "{amount} stays as a credit.",
+        "fee": "{amount} booked as bank charges."
       },
       "undo": "Undo",
       "bulk": {
@@ -956,6 +959,14 @@
       "writeOffAboveThreshold": {
         "title": "The remainder of {rest} is too large to write off.",
         "body": "One click writes off up to {threshold}. Leave the rest open and dun or book it later."
+      },
+      "feeAboveThreshold": {
+        "title": "The fee of {fee} is too large to book in one click.",
+        "body": "The statement names no charges, and one click books up to {threshold}. Leave the rest open, or record the payment and state the fee yourself."
+      },
+      "chargesNotDeducted": {
+        "title": "The statement charges were not deducted from this credit.",
+        "body": "The bank states charges for this line but did not take them off the amount. Leave the rest open instead of booking it as a fee."
       },
       "differenceReasonMissing": {
         "title": "Say why the amount differs.",
@@ -1321,6 +1332,16 @@
         "other": "The suggestions could not be computed."
       }
     },
+    "phoneFilter": "Direction, period, account and selection",
+    "phoneFilterName": "More filters",
+    "payoutOpenEvents": {
+      "some": "{count} events of the payout stay open: book the payout with its breakdown.",
+      "unknown": "Events of the payout stay open: book the payout with its breakdown."
+    },
+    "selectMode": {
+      "start": "Select",
+      "done": "Done"
+    },
     "direction": {
       "label": "Direction",
       "in": "Credits",
@@ -1537,6 +1558,11 @@
         "none": "No hits since {date}",
         "failed": "The test did not work."
       },
+      "payout": {
+        "saved": "Rule saved: payouts from {processor} now book with all their parts.",
+        "unchanged": "The rule already existed.",
+        "failed": "Rule not saved: {reason}"
+      },
       "saveFromBooked": {
         "action": "Save as rule",
         "already": "Already booked by rule «{name}»",
@@ -1640,6 +1666,8 @@
     "area": {
       "listLabel": "Bank lines",
       "dockLabel": "Position of the details",
+      "dockInline": "In the row",
+      "dockAuto": "Automatic",
       "dockRight": "Right",
       "dockBottom": "Bottom",
       "dockBottomBlocked": "Not enough height: the details need more room at the bottom, so they sit on the right.",
@@ -1950,6 +1978,28 @@
       "withVat": "{label}, VAT {vat}",
       "thisPayout": "this payout",
       "held": "stays with {processor}"
+    },
+    "payoutPlan": {
+      "tip": "The payout with all its parts as the settlement report states them: every sale with its VAT, every fee, every transfer.",
+      "membersBooked": "Parts booked: {count}",
+      "membersOnClearing": "On the clearing account: {count}",
+      "residual": "Residual {amount}",
+      "changed": "The payout from {party} changed. The line now shows its new breakdown: check it and book again.",
+      "refused": {
+        "payout_not_found": "The settlement report does not know this payout.",
+        "payout_not_this_line": "This bank line is not this payout.",
+        "settlement_template_missing": "This source has no booking template.",
+        "payout_residual": "The parts do not fully explain the payout; the residual is not booked.",
+        "payout_transfer_only": "Here the bank line books the clearing account only; the import books the parts.",
+        "payout_not_zero": "A payout with an amount books with its bank line.",
+        "payout_nothing_to_book": "Nothing of this payout is left to book.",
+        "payout_breakdown_changed": "The payout changed: read it again.",
+        "open_events_within_grace": "Open events still wait for their bank line.",
+        "other": "The payout cannot be booked this way."
+      },
+      "earlierPeriod": "Earlier VAT period",
+      "entry": "Entry of {date}",
+      "stale": "The payout from {party} can no longer be booked this way: {reason} The line now shows what TILL proposes."
     }
   },
   "qrmatch": {
@@ -1990,7 +2040,7 @@
       }
     },
     "act": {
-      "openBankLines": "Open in the bank inbox"
+      "openBankLines": "Open the bank lines"
     }
   },
   "statementGap": {

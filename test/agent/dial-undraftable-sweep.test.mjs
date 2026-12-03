@@ -53,6 +53,8 @@ const GOVERNED_SHAPE = {
   checklist_item_complete: (input) => ({ ...input, evidence: { kind: 'filed_attestation', filedOn: '2026-07-10' } }),
   create_recurring_schedule: (input) => ({ ...input, autoIssue: true }),
   update_recurring_schedule: (input) => ({ ...input, patch: { ...(input.patch ?? {}), autoIssue: true } }),
+  // D234 W2: a pause is governed only with a resume day.
+  pause_recurring_schedule: (input) => ({ ...input, resumeOn: '2026-10-01' }),
   update_bank_account: (input) => ({ ...input, iban: 'CH5604835012345678009' }),
   set_creditor_profile: (input) => ({ ...input, iban: 'CH5604835012345678009' }),
   // D161.3: the MWST number is the governed input of update_company_profile.

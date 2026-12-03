@@ -25,6 +25,9 @@ import { getDocument } from '../sales/document.js';
 import { applySavedView } from './views.js';
 import { TEMPLATE_LOCALES } from './documentTemplates.js';
 import { dispatchDefaultText } from './dispatchDefaults.js';
+import { letterDateOf, addDaysIso } from '../dunning/reads.js';
+// Verkauf S1a (D232): the one erasure rule (a leaf module, no cycle with the sales core).
+import { documentContactOf, isContactErased } from '../sales/erasure.js';
 
 /** §H-ENUM: the three dispatchable kinds. `credit_note` is excluded by design (spec §10.3). */
 export const DISPATCH_TEXT_KINDS: readonly string[] = ['invoice', 'quote', 'dunning_run'];
@@ -37,7 +40,8 @@ export const DISPATCH_OUTCOMES: readonly string[] = ['sent', 'degraded', 'failed
 
 /**
  * §H-ENUM: the per-kind variable registry, values drawn from what the send verb already holds.
- * `run_date` (not a sketched `pay_by_date`): A15 ships no payment-window value (spec §0 item 8c).
+ * D233 (US-A15.8): `pay_by_date` is the letter's payment deadline, the letter date plus the window frozen at
+ * issue (the latest one when a debtor's items carry different windows).
  */
 export const DISPATCH_VARIABLES: Readonly<Record<string, readonly string[]>> = Object.freeze({
   invoice: Object.freeze(['contact_name', 'company_name', 'invoice_number', 'amount_total', 'currency', 'due_date']),
@@ -58,6 +62,7 @@ export const DISPATCH_VARIABLES: Readonly<Record<string, readonly string[]>> = O
     'currency',
     'invoice_numbers',
     'run_date',
+    'pay_by_date',
   ]),
 });
 
@@ -322,6 +327,7 @@ function sampleValues(documentKind: string, locale: string): Record<string, stri
     overdue_total: formatMoneyMinor(123450, 'CHF'),
     invoice_numbers: 'R-2026-0001',
     run_date: '01.09.2026',
+    pay_by_date: '11.09.2026',
   };
   void documentKind;
   void locale;
@@ -378,6 +384,22 @@ export function dispatchPreview(ctx: WorkspaceContext, input: DispatchPreviewInp
   return previewDocument(ctx, input.documentKind, input.documentId);
 }
 
+/** The locale and party names frozen at issue, or undefined for a draft or a `legacy_live` document. */
+function frozenPartiesOf(ctx: WorkspaceContext, documentId: string): { debtorLang: string | null; debtorName: string | null; creditorName: string | null } | undefined {
+  const row = ctx.store.db
+    .prepare('SELECT payload_json FROM document_snapshot WHERE workspace_id = ? AND document_id = ?')
+    .get(ctx.workspaceId, documentId) as { payload_json: string } | undefined;
+  if (row === undefined) return undefined;
+  const snap = JSON.parse(row.payload_json) as { debtor: { name: string; lang?: string | null } | null; creditor: { name: string | null } };
+  // The one erasure rule (security review, 23.11.2026; critic minor 13): the document's CURRENT contact, followed
+  // along its merge chain. An erased debtor's frozen name and language never reach a mail or a preview: the
+  // debtor part falls back to the live (anonymised) contact. The creditor name is the creditor's own data.
+  if (isContactErased(ctx, documentContactOf(ctx, documentId))) {
+    return { debtorLang: null, debtorName: null, creditorName: snap.creditor.name };
+  }
+  return { debtorLang: snap.debtor?.lang ?? null, debtorName: snap.debtor?.name ?? null, creditorName: snap.creditor.name };
+}
+
 function previewDocument(ctx: WorkspaceContext, documentKind: string, documentId: string): Result {
   const view = getDocument(ctx, { documentId });
   if (!view.ok) return view;
@@ -395,10 +417,13 @@ function previewDocument(ctx: WorkspaceContext, documentKind: string, documentId
     return err('kind_mismatch', { documentId, expected: documentKind, actual: document.type });
   }
   const contact = contactOf(ctx, document.contactId);
-  const locale = localeForContact(contact.lang);
+  // Verkauf S1a (D232, A10 US-A10.6): an issued invoice's mail speaks the language, and names the parties, it
+  // was issued with: read from its `document_snapshot` (raw, so this module takes no import of the sales core).
+  const frozen = frozenPartiesOf(ctx, documentId);
+  const locale = localeForContact(frozen !== undefined && frozen.debtorName !== null ? frozen.debtorLang : contact.lang);
   const values: Record<string, string> = {
-    contact_name: contact.name,
-    company_name: companyNameOf(ctx),
+    contact_name: frozen?.debtorName ?? contact.name,
+    company_name: frozen?.creditorName ?? companyNameOf(ctx),
     currency: document.currency,
     amount_total: formatMoneyMinor(document.totalMinor, document.currency),
     invoice_number: document.number ?? '',
@@ -424,6 +449,18 @@ function previewDocument(ctx: WorkspaceContext, documentKind: string, documentId
   });
 }
 
+/** D233 (US-A15.8): the letter's pay-by date for one debtor, or empty when its items froze no window. */
+function payByDateOf(
+  ctx: WorkspaceContext,
+  run: { id: string; run_date: string },
+  debtorId: string,
+  group: readonly { deadline_days: number | null }[],
+): string {
+  const days = group.map((i) => i.deadline_days).filter((d): d is number => d !== null);
+  if (days.length === 0) return '';
+  return formatDateCh(addDaysIso(letterDateOf(ctx, run, debtorId), Math.max(...days)));
+}
+
 function previewDunningRun(ctx: WorkspaceContext, runId: string, onlyContactId: string | null): Result {
   const run = ctx.store.db
     .prepare('SELECT id, run_date FROM dunning_run WHERE workspace_id = ? AND id = ?')
@@ -431,7 +468,7 @@ function previewDunningRun(ctx: WorkspaceContext, runId: string, onlyContactId: 
   if (run === undefined) return err('not_found', { runId });
   const items = ctx.store.db
     .prepare(
-      `SELECT debtor_id, level, overdue_minor, number, document_id
+      `SELECT debtor_id, level, overdue_minor, number, document_id, deadline_days
          FROM dunning_item WHERE workspace_id = ? AND run_id = ? ORDER BY debtor_id`,
     )
     .all(ctx.workspaceId, runId) as {
@@ -440,6 +477,7 @@ function previewDunningRun(ctx: WorkspaceContext, runId: string, onlyContactId: 
     overdue_minor: number;
     number: string | null;
     document_id: string;
+    deadline_days: number | null;
   }[];
   const currency = baseCurrencyOf(ctx);
   const byDebtor = new Map<string, typeof items>();
@@ -464,6 +502,7 @@ function previewDunningRun(ctx: WorkspaceContext, runId: string, onlyContactId: 
       ),
       invoice_numbers: group.map((i) => i.number ?? i.document_id).join(', '),
       run_date: formatDateCh(run.run_date),
+      pay_by_date: payByDateOf(ctx, run, debtorId, group),
     };
     // A15's own P9 name for a missing transport target on a debtor (never a minted synonym).
     const flags = contact.email === null || contact.email.length === 0 ? ['needs_email_transport'] : [];

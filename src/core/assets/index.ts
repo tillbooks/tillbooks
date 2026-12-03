@@ -166,3 +166,14 @@ export type {
   AssetNbvSummaryInput,
   AssetEndOfLifeInput,
 } from './reports.js';
+
+// D241 (area 11 Anlagen): capitalise from a bill (an-acq-from-bill, an-acq-auto-draft), the run span.
+export { assetCapitaliseFromBill, assetBillCandidates, assetDraftsFromBills } from './fromBill.js';
+export { parseRunPeriod } from './depreciationSpan.js';
+export { assetExtraDepreciation, assetMethodChange, assetMethodChangeList, assetSplit } from './corrections.js';
+// D241 an-cat-seed: the ESTV categories a new book starts with.
+export { seedAssetCategories, ESTV_SEED, CATEGORY_SEED_MODES, linearLifeMonths } from './categorySeed.js';
+// D241 an-ch-private-use: the private share of a business vehicle.
+export { assetPrivateSharePreview, assetPrivateSharePost, assetPrivateShareReverse, assetPrivateShareList, PRIVATE_SHARE_SOURCE } from './privateShare.js';
+// D241 an-ch-vat-zeitwert: the input tax left in an asset's Zeitwert (MWSTG 31, 32), a read.
+export { assetInputTaxZeitwert, zeitwertYears, zeitwertRappen } from './zeitwert.js';

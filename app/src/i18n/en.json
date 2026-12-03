@@ -117,6 +117,11 @@
   "app": {
     "title": "TILL Studio"
   },
+  "pageView": {
+    "open": "Adjust the view",
+    "reset": "Back to defaults",
+    "all": "All settings"
+  },
   "nav": {
     "label": "Primary navigation",
     "setup": "Setup",
@@ -189,7 +194,17 @@
       }
     },
     "locked": "Set up a ledger first",
-    "settingsEntry": "Every setting of this workspace"
+    "settingsEntry": "Every setting of this workspace",
+    "settingsRow": "Settings",
+    "count": "{count} waiting",
+    "view": {
+      "open": "Adjust the menu",
+      "order": "Change the order"
+    },
+    "phoneBar": {
+      "label": "Quick access",
+      "menu": "Menu"
+    }
   },
   "theme": {
     "toggle": "Switch colour scheme",
@@ -285,10 +300,12 @@
       "preview": "What the report would contain"
     },
     "recipient": {
-      "notice": "The report goes to hello@tillbooks.ch. We delete it within 12 months, and you can ask us to delete it sooner."
+      "notice": "The report goes to hello@tillbooks.ch. We delete it within 12 months, and you can ask us to delete it sooner.",
+      "notice_github": "This opens a new issue on GitHub. Issues there are public and need a GitHub account. Nothing is posted until you submit it there."
     },
     "action": {
       "open_mail": "Open in email app",
+      "open_github": "Open on GitHub",
       "copy": "Copy report",
       "copy_path": "Copy file path",
       "cancel": "Cancel",
@@ -301,8 +318,11 @@
     "saved": {
       "title": "Report saved",
       "body": "TILL saved the report and handed it to your email app. Check that it opened, then send it.",
+      "body_github": "TILL saved the report and opened a prefilled issue on GitHub. Check it, then submit it there.",
       "truncated": "Your text is longer than an email link can hold, so only part of it is prefilled. Copy the report to get all of it.",
+      "truncated_github": "Your text is longer than a GitHub link can hold, so only part of it is prefilled. Copy the report to get all of it.",
       "no_mail_app": "If nothing opened, this computer has no email app set up. Copy the report and send it to hello@tillbooks.ch yourself.",
+      "no_tab": "If no tab opened, use Open on GitHub below. To add the error details, copy the report and paste it into the issue.",
       "path": "Saved to"
     },
     "crash_path": {
@@ -335,6 +355,10 @@
     "schema_newer_than_runtime_partial": "A newer TILL changed this database while the action ran. This TILL had saved part of the action by then, but not the rest. Update TILL, then check the result before you try again.",
     "schema_newer_than_runtime_saved": "This action is saved. Right after that, a newer TILL updated the database, so what you see here may be out of date. Update TILL before you go on. Do not repeat the action, or it will be saved twice.",
     "transport_error": "TILL could not reach the ledger service. Nothing was changed. Check that it is running and try again.",
+    "payment_refunded": "Part of this payment was refunded to the contact. Reverse the refund first (take the refund line back under Bank), then this payment.",
+    "open_guthaben": "This contact still has an unapplied payment (a Guthaben). Apply or refund it first, then anonymise the contact. Nothing was changed.",
+    "open_anzahlung": "A bank line is still booked to this contact as an advance payment (Anzahlung). Reclassify or take it back first, or state the reason to anonymise anyway. Nothing was changed.",
+    "revert_value_invalid": "Some items cannot be reset: their earlier value is no longer allowed. Confirm the partial reset, or fix those items by hand.",
     "fallback": "The action could not be completed. Please try again or check your input.",
     "open_documents": "This contact still has open documents. Settle or cancel them first.",
     "self_merge": "A contact cannot be merged into itself.",
@@ -354,6 +378,9 @@
     "occurred_in_future": "An activity cannot be dated in the future.",
     "invalid_activity_kind": "That activity type is not recognised.",
     "invalid_import_format": "The file could not be read. Check the header row and the first bad row.",
+    "invalid_import_row": "A row has a currency TILL does not know or payment terms outside 0 to 365 days. Nothing was imported.",
+    "contact_merged": "This contact was merged into another one. Create the document for the contact it was merged into.",
+    "contact_archived": "This contact is archived. Give a reason to create the document anyway.",
     "read_fallback": "The data could not be loaded. Try again."
   },
   "shell": {
@@ -598,6 +625,13 @@
       "asset_depreciation_run_post": "Post depreciation run",
       "asset_depreciation_run_reverse": "Reverse depreciation run",
       "asset_dispose": "Book asset disposal",
+      "asset_import": "Import assets",
+      "asset_capitalise_from_bill": "Capitalise a bill line as an asset",
+      "asset_extra_depreciation": "Book extra depreciation",
+      "asset_method_change": "Change the depreciation method",
+      "asset_private_share_post": "Book the private share",
+      "asset_split": "Split an asset",
+      "asset_private_share_reverse": "Reverse the private share",
       "asset_transaction_reverse": "Reverse asset booking",
       "inventory_valuation_post": "Post inventory valuation",
       "inventory_valuation_reverse": "Reverse inventory valuation",
@@ -727,7 +761,14 @@
       "iso": "YYYY-MM-DD",
       "us": "MM/DD/YYYY"
     },
-    "unreadable": "Date as {format}"
+    "unreadable": "Date as {format}",
+    "calendar": {
+      "label": "Calendar",
+      "prev": "Previous month",
+      "next": "Next month",
+      "today": "Today",
+      "open": "Open the calendar"
+    }
   },
   "releases": {
     "close": "Close",
@@ -746,8 +787,43 @@
       "fixed": "Fixed"
     },
     "toast": {
-      "updated": "Updated to {version}",
-      "dismiss": "Hide this note"
+      "dismiss": "Hide this note",
+      "installed": "{version} installed"
+    }
+  },
+  "einkaufNav": {
+    "label": "Purchasing",
+    "customize": "Adjust tabs",
+    "tabs": "Tabs"
+  },
+  "kreditorenNav": {
+    "label": "Vendor bills",
+    "bills": "Bills",
+    "capture": "Receipt inbox",
+    "payments": "Payments",
+    "credits": "Credit notes and prepayments"
+  },
+  "attention": {
+    "queue": {
+      "poOverdue": "Overdue deliveries",
+      "importVatExpected": "Import VAT expected",
+      "bezugThreshold": "Bezugsteuer threshold"
+    },
+    "queueLabel": {
+      "po_overdue": "Overdue deliveries",
+      "import_vat_expected": "Import VAT expected",
+      "bezug_threshold": "Bezugsteuer threshold"
+    },
+    "item": {
+      "poOverdue": {
+        "title": "{number}: delivery overdue since {expectedOn}"
+      },
+      "importVatExpected": {
+        "title": "{number}: import VAT not recorded yet"
+      },
+      "bezugThreshold": {
+        "title": "Bezugsteuer {year}: more than CHF 10,000 of services from abroad"
+      }
     }
   }
 }

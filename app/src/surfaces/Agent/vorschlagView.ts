@@ -40,6 +40,10 @@ export interface SettingChange {
   label: { en: string; 'de-CH': string } | null;
   value: unknown;
   current?: unknown;
+  /** The proposed value in words, from the engine's named values; absent when the setting names none. */
+  valueLabel?: { en: string; 'de-CH': string };
+  /** The value in force now in words, the same way. */
+  currentLabel?: { en: string; 'de-CH': string };
 }
 
 /** A listed Vorschlag with the facts this screen reads (all optional: an older engine sends none). */
@@ -59,6 +63,13 @@ export interface VorschlagItem extends DraftedAction {
   decidedUnderGrant?: DecidedUnderGrant | null;
   /** D209: the owner's words the agent approved this Vorschlag on (from the row's history), else null. */
   decidedOnOwnerWord?: DecidedOnOwnerWord | null;
+  /**
+   * D216 W8: what approving this bank-line Vorschlag without an edit posts as its booking text (\`bank.booking_text\`),
+   * from an engine that knows it; null (or absent) when the engine's default stands. The agent's own text stays in
+   * \`payload\` as its proposal.
+   */
+  postsText?: string | null;
+  bookingTextMode?: string;
 }
 
 /** D209: the owner's words, verbatim, when they were said, and who switched the setting on. */
@@ -158,7 +169,24 @@ function parseSetting(raw: unknown): SettingChange | undefined {
     label: typeof label.en === 'string' && typeof label['de-CH'] === 'string' ? { en: label.en, 'de-CH': label['de-CH'] } : null,
     value: f.value,
     ...('current' in f ? { current: f.current } : {}),
+    ...(localised(f.valueLabel) !== undefined ? { valueLabel: localised(f.valueLabel)! } : {}),
+    ...(localised(f.currentLabel) !== undefined ? { currentLabel: localised(f.currentLabel)! } : {}),
   };
+}
+
+function localised(raw: unknown): { en: string; 'de-CH': string } | undefined {
+  const r = record(raw);
+  return typeof r.en === 'string' && typeof r['de-CH'] === 'string' ? { en: r.en, 'de-CH': r['de-CH'] } : undefined;
+}
+
+/**
+ * A setting's proposed (or current) value in words: the engine's named value first, so a setup answer reads
+ * Nein and never a quoted enum; else the generic words of `settingValueWords`.
+ */
+export function settingChangeWords(t: T, locale: Locale, setting: SettingChange, which: 'value' | 'current'): string {
+  const named = which === 'value' ? setting.valueLabel : setting.currentLabel;
+  if (named !== undefined) return named[locale === 'en' ? 'en' : 'de-CH'];
+  return settingValueWords(t, which === 'value' ? setting.value : setting.current);
 }
 
 /** One listed Vorschlag's extra facts, from the raw row. */
@@ -183,6 +211,8 @@ export function itemOf(action: DraftedAction, raw: unknown): VorschlagItem {
     closureKind: str(r.closureKind),
     decidedUnderGrant: decidedUnderGrantOf(r.history),
     decidedOnOwnerWord: decidedOnOwnerWordOf(r.history),
+    ...(typeof r.postsText === 'string' || r.postsText === null ? { postsText: r.postsText as string | null } : {}),
+    ...(typeof r.bookingTextMode === 'string' ? { bookingTextMode: r.bookingTextMode } : {}),
   };
 }
 
@@ -313,7 +343,10 @@ export function subjectOf(t: T, locale: Locale, item: VorschlagItem): string {
   if (item.bankDetail !== undefined) return item.bankDetail.contactName ?? item.payloadLabels?.vendorId ?? t('agent.vq.ibanUnknownSupplier');
   if (item.setting !== undefined) {
     const label = typographicQuotes(locale, item.setting.label?.[locale === 'en' ? 'en' : 'de-CH'] ?? item.setting.key);
-    return t('agent.vq.settingSubject', { setting: label, value: settingValueWords(t, item.setting.value) });
+    const value = settingChangeWords(t, locale, item.setting, 'value');
+    // A question label already ends its sentence: "Hast du Mitarbeitende? Nein", never "?:".
+    if (/[?]\s*$/.test(label)) return `${label.trimEnd()} ${value}`;
+    return t('agent.vq.settingSubject', { setting: label, value });
   }
   const f = item.figures ?? null;
   if (f !== null && f.counterparty !== null) return f.counterparty;

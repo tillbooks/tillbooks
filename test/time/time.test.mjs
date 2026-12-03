@@ -235,7 +235,8 @@ test('B01: stop computes the full elapsed minutes across midnight and keeps the 
 
   // The injected clock moves past midnight: 2026-07-16T00:00Z start, 2026-07-17T01:30Z stop.
   w.deps.clock = fixedClock('2026-07-17T01:30:00.000Z');
-  const stopped = w.call('time_stop', { entryId: started.entry.id, idempotencyKey: 'mid-2' });
+  // D239 pj-te-timer-long: 1530 minutes is over time.timer_max_minutes (600), so the stop says it keeps it all.
+  const stopped = w.call('time_stop', { entryId: started.entry.id, keepElapsed: true, idempotencyKey: 'mid-2' });
   assert.equal(stopped.ok, true, JSON.stringify(stopped));
   assert.equal(stopped.entry.minutes, 1530, 'the full interval, not the first day slice');
   assert.equal(stopped.entry.startedAt.slice(0, 10), AT.slice(0, 10), 'the entry keeps its start day');

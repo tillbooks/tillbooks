@@ -117,6 +117,11 @@
   "app": {
     "title": "TILL Studio"
   },
+  "pageView": {
+    "open": "Ansicht anpassen",
+    "reset": "Zurück auf Standard",
+    "all": "Alle Einstellungen"
+  },
   "nav": {
     "label": "Hauptnavigation",
     "setup": "Einrichtung",
@@ -189,7 +194,17 @@
       }
     },
     "locked": "Zuerst ein Hauptbuch einrichten",
-    "settingsEntry": "Alle Einstellungen dieses Arbeitsbereichs"
+    "settingsEntry": "Alle Einstellungen dieses Arbeitsbereichs",
+    "settingsRow": "Einstellungen",
+    "count": "{count} warten",
+    "view": {
+      "open": "Menü einstellen",
+      "order": "Reihenfolge ändern"
+    },
+    "phoneBar": {
+      "label": "Schnellzugriff",
+      "menu": "Menü"
+    }
   },
   "theme": {
     "toggle": "Design wechseln",
@@ -285,10 +300,12 @@
       "preview": "Was der Bericht enthalten würde"
     },
     "recipient": {
-      "notice": "Der Bericht geht an hello@tillbooks.ch. Wir löschen ihn innerhalb von 12 Monaten, und du kannst uns bitten, ihn früher zu löschen."
+      "notice": "Der Bericht geht an hello@tillbooks.ch. Wir löschen ihn innerhalb von 12 Monaten, und du kannst uns bitten, ihn früher zu löschen.",
+      "notice_github": "Das öffnet ein neues Issue auf GitHub. Issues sind dort öffentlich, und du brauchst ein GitHub-Konto. Veröffentlicht ist es erst, wenn du es dort absendest."
     },
     "action": {
       "open_mail": "Im Mail-Programm öffnen",
+      "open_github": "Auf GitHub öffnen",
       "copy": "Bericht kopieren",
       "copy_path": "Dateipfad kopieren",
       "cancel": "Abbrechen",
@@ -301,8 +318,11 @@
     "saved": {
       "title": "Bericht gespeichert",
       "body": "TILL hat den Bericht gespeichert und an dein Mail-Programm übergeben. Prüfe, ob es sich geöffnet hat, und sende ihn.",
+      "body_github": "TILL hat den Bericht gespeichert und ein vorausgefülltes Issue auf GitHub geöffnet. Prüfe es und sende es dort ab.",
       "truncated": "Dein Text ist länger, als ein E-Mail-Link fassen kann, daher ist nur ein Teil vorausgefüllt. Kopiere den Bericht, um den ganzen Text zu erhalten.",
+      "truncated_github": "Dein Text ist länger, als ein GitHub-Link fassen kann, daher ist nur ein Teil vorausgefüllt. Kopiere den Bericht, um den ganzen Text zu erhalten.",
       "no_mail_app": "Wenn sich nichts geöffnet hat, ist auf diesem Computer kein Mail-Programm eingerichtet. Kopiere den Bericht und sende ihn selbst an hello@tillbooks.ch.",
+      "no_tab": "Wenn sich kein Tab geöffnet hat, nimm unten «Auf GitHub öffnen». Für die Fehlerdetails kopierst du den Bericht und fügst ihn ins Issue ein.",
       "path": "Gespeichert unter"
     },
     "crash_path": {
@@ -335,6 +355,10 @@
     "schema_newer_than_runtime_partial": "Ein neueres TILL hat diese Datenbank verändert, während die Aktion lief. Bis dahin hatte dieses TILL einen Teil der Aktion gespeichert, den Rest nicht. Aktualisiere TILL und prüfe dann das Ergebnis, bevor du es erneut versuchst.",
     "schema_newer_than_runtime_saved": "Diese Aktion ist gespeichert. Gleich danach hat ein neueres TILL die Datenbank aktualisiert, darum stimmt die Anzeige hier vielleicht nicht mehr. Aktualisiere TILL, bevor du weiterarbeitest. Wiederhole die Aktion nicht, sonst entsteht sie doppelt.",
     "transport_error": "TILL konnte den Ledger-Dienst nicht erreichen. Es wurde nichts geändert. Prüfe, ob er läuft, und versuche es erneut.",
+    "payment_refunded": "Ein Teil dieser Zahlung wurde dem Kontakt zurückbezahlt. Nimm zuerst die Rückzahlung zurück (die Rückzahlungszeile unter Bank), dann diese Zahlung.",
+    "open_guthaben": "Dieser Kontakt hat noch eine nicht zugewiesene Zahlung (ein Guthaben). Weise sie zu oder zahle sie zurück, dann anonymisiere den Kontakt. Es wurde nichts geändert.",
+    "open_anzahlung": "Eine Bankzeile ist noch als Anzahlung auf diesen Kontakt gebucht. Buche sie um oder nimm sie zurück, oder nenne einen Grund, um trotzdem zu anonymisieren. Es wurde nichts geändert.",
+    "revert_value_invalid": "Einige Artikel lassen sich nicht zurücksetzen: der frühere Wert ist heute nicht mehr erlaubt. Bestätige das teilweise Zurücksetzen oder korrigiere diese Artikel von Hand.",
     "fallback": "Die Aktion konnte nicht abgeschlossen werden. Bitte versuche es erneut oder prüfe die Eingaben.",
     "open_documents": "Dieser Kontakt hat noch offene Belege. Schliesse oder storniere sie zuerst.",
     "self_merge": "Ein Kontakt kann nicht mit sich selbst zusammengeführt werden.",
@@ -354,6 +378,9 @@
     "occurred_in_future": "Eine Aktivität kann nicht in der Zukunft liegen.",
     "invalid_activity_kind": "Diese Aktivitätsart ist nicht bekannt.",
     "invalid_import_format": "Die Datei konnte nicht gelesen werden. Prüfe die Kopfzeile und die erste fehlerhafte Zeile.",
+    "invalid_import_row": "Eine Zeile hat eine Währung, die TILL nicht kennt, oder eine Zahlungsfrist ausserhalb von 0 bis 365 Tagen. Nichts wurde importiert.",
+    "contact_merged": "Dieser Kontakt wurde mit einem anderen zusammengeführt. Erstelle das Dokument für den Kontakt, in den er überführt wurde.",
+    "contact_archived": "Dieser Kontakt ist archiviert. Gib einen Grund an, um das Dokument trotzdem zu erstellen.",
     "read_fallback": "Die Daten konnten nicht geladen werden. Versuche es erneut."
   },
   "shell": {
@@ -598,6 +625,13 @@
       "asset_depreciation_run_post": "Abschreibungslauf buchen",
       "asset_depreciation_run_reverse": "Abschreibungslauf stornieren",
       "asset_dispose": "Anlagenabgang buchen",
+      "asset_import": "Anlagen übernehmen",
+      "asset_capitalise_from_bill": "Rechnungszeile als Anlage erfassen",
+      "asset_extra_depreciation": "Zusatzabschreibung buchen",
+      "asset_method_change": "Abschreibungsmethode ändern",
+      "asset_private_share_post": "Privatanteil buchen",
+      "asset_split": "Anlage aufteilen",
+      "asset_private_share_reverse": "Privatanteil stornieren",
       "asset_transaction_reverse": "Anlagenbuchung stornieren",
       "inventory_valuation_post": "Lagerbewertung buchen",
       "inventory_valuation_reverse": "Lagerbewertung stornieren",
@@ -727,7 +761,14 @@
       "iso": "JJJJ-MM-TT",
       "us": "MM/TT/JJJJ"
     },
-    "unreadable": "Datum als {format}"
+    "unreadable": "Datum als {format}",
+    "calendar": {
+      "label": "Kalender",
+      "prev": "Vorheriger Monat",
+      "next": "Nächster Monat",
+      "today": "Heute",
+      "open": "Kalender öffnen"
+    }
   },
   "releases": {
     "close": "Schliessen",
@@ -746,8 +787,43 @@
       "fixed": "Behoben"
     },
     "toast": {
-      "updated": "Aktualisiert auf {version}",
-      "dismiss": "Hinweis ausblenden"
+      "dismiss": "Hinweis ausblenden",
+      "installed": "{version} installiert"
+    }
+  },
+  "einkaufNav": {
+    "label": "Einkauf",
+    "customize": "Reiter anpassen",
+    "tabs": "Reiter"
+  },
+  "kreditorenNav": {
+    "label": "Kreditoren",
+    "bills": "Rechnungen",
+    "capture": "Belegeingang",
+    "payments": "Zahlungen",
+    "credits": "Gutschriften und Anzahlungen"
+  },
+  "attention": {
+    "queue": {
+      "poOverdue": "Überfällige Lieferungen",
+      "importVatExpected": "Einfuhrsteuer erwartet",
+      "bezugThreshold": "Bezugsteuer-Schwelle"
+    },
+    "queueLabel": {
+      "po_overdue": "Überfällige Lieferungen",
+      "import_vat_expected": "Einfuhrsteuer erwartet",
+      "bezug_threshold": "Bezugsteuer-Schwelle"
+    },
+    "item": {
+      "poOverdue": {
+        "title": "{number}: Lieferung seit {expectedOn} überfällig"
+      },
+      "importVatExpected": {
+        "title": "{number}: Einfuhrsteuer noch nicht erfasst"
+      },
+      "bezugThreshold": {
+        "title": "Bezugsteuer {year}: mehr als CHF 10'000 Dienstleistungen aus dem Ausland"
+      }
     }
   }
 }

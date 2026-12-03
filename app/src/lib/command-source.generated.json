@@ -1,8 +1,13 @@
 {
   "generatedFrom": "src/api/registry.ts via scripts/generate-command-source.mjs",
   "note": "DO NOT EDIT BY HAND. Regenerate: npm run generate:commands. Guarded by command-source-drift.test.mjs.",
-  "verbCount": 869,
+  "verbCount": 1158,
   "consequenceFamilies": {
+    "catalog": {
+      "en": "Changes your item master: prices, VAT codes or accounts that new lines are filled from. Issued documents keep theirs; you can change it back.",
+      "de-CH": "Ändert deinen Artikelstamm: Preise, MWST-Codes oder Konten, mit denen neue Positionen gefüllt werden. Ausgestellte Belege behalten ihre; du kannst es zurückändern.",
+      "reversibility": "reversible"
+    },
     "close-period": {
       "en": "Closes the period to further bookings. A soft close or a plain hard lock can be lifted with the right; a filed MWST period or a closed year stays sealed.",
       "de-CH": "Sperrt die Periode für weitere Buchungen. Eine weiche oder eine gewöhnliche harte Sperre hebt auf, wer das Recht hat; eine eingereichte MWST-Periode oder ein abgeschlossenes Jahr bleibt versiegelt.",
@@ -299,6 +304,40 @@
       }
     },
     {
+      "name": "apply_supplier_prepayment",
+      "kind": "write",
+      "reqCount": 3,
+      "hasComplexInput": false,
+      "capabilities": [
+        "pay"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "pay",
+      "consequence": {
+        "en": "Sets the Anzahlung off against the bill with one entry between 2000 and 1190; the bill's open amount falls. If it is wrong, you reverse that entry.",
+        "de-CH": "Verrechnet die Anzahlung mit der Rechnung, eine Buchung zwischen 2000 und 1190; der offene Betrag sinkt. Ist das falsch, stornierst du die Buchung.",
+        "reversibility": "correctable"
+      }
+    },
+    {
+      "name": "apply_vendor_credit",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": true,
+      "capabilities": [
+        "pay"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "pay",
+      "consequence": {
+        "en": "Sets the credit off against open bills of the supplier; nothing is booked, the open amounts fall. Voiding the credit releases the set-off.",
+        "de-CH": "Verrechnet die Gutschrift mit offenen Rechnungen des Lieferanten; gebucht wird nichts, die offenen Beträge sinken. Stornierst du die Gutschrift, ist die Verrechnung aufgehoben.",
+        "reversibility": "correctable"
+      }
+    },
+    {
       "name": "approve_drafted_action",
       "kind": "write",
       "reqCount": 1,
@@ -342,6 +381,23 @@
       }
     },
     {
+      "name": "approve_vendor_bill",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Approves the bill as the second person and books it. If it is wrong, you void it with a correcting entry; both stay on record.",
+        "de-CH": "Gibt die Rechnung als zweite Person frei und bucht sie. Ist sie falsch, stornierst du sie mit einer Korrekturbuchung; beides bleibt erhalten.",
+        "reversibility": "correctable"
+      }
+    },
+    {
       "name": "archive_account",
       "kind": "write",
       "reqCount": 1,
@@ -378,7 +434,45 @@
       "gateDynamic": false,
       "denylisted": false,
       "dialCapability": null,
-      "consequence": null
+      "consequence": {
+        "en": "Hides this bank account from pickers and new bills; a pre-freeze invoice or a reminder on today's account or re-issued can lose or change its payment part, other reminders keep theirs. Nothing is deleted.",
+        "de-CH": "Blendet das Bankkonto in Auswahlen und neuen Rechnungen aus; eine Rechnung ohne Festschreibung, eine Mahnung mit Konto von heute oder neu ausgestellt kann ihren Zahlteil verlieren, sonst keine. Gelöscht wird nichts.",
+        "reversibility": "reversible"
+      }
+    },
+    {
+      "name": "archive_cash_reason",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_settings"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": "customize",
+      "consequence": {
+        "en": "Changes how this workspace is set up for everyone in it. You can change it back, but the earlier setting is not kept.",
+        "de-CH": "Ändert, wie dieser Arbeitsbereich für alle eingerichtet ist. Du kannst es zurückändern, aber die frühere Einstellung wird nicht aufbewahrt.",
+        "reversibility": "reversible"
+      }
+    },
+    {
+      "name": "archive_cash_register",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_chart"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Archives an empty Kasse: it leaves the list and the payment accounts and keeps its cash book and history. You bring it back at any time.",
+        "de-CH": "Archiviert eine leere Kasse: Die Kasse verschwindet aus der Liste und den Zahlungskonten und behält Kassenbuch und Verlauf. Du holst sie jederzeit zurück.",
+        "reversibility": "reversible"
+      }
     },
     {
       "name": "archive_contact",
@@ -476,9 +570,20 @@
       "consequence": null
     },
     {
+      "name": "area_figures",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
       "name": "asset_acquire",
       "kind": "write",
-      "reqCount": 4,
+      "reqCount": 3,
       "hasComplexInput": false,
       "capabilities": [
         "post"
@@ -523,6 +628,19 @@
       }
     },
     {
+      "name": "asset_anhang_report",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_books"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
       "name": "asset_archive",
       "kind": "write",
       "reqCount": 1,
@@ -534,6 +652,36 @@
       "denylisted": false,
       "dialCapability": null,
       "consequence": null
+    },
+    {
+      "name": "asset_bill_candidates",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_books"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "asset_capitalise_from_bill",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Turns a posted bill line on an asset account into an active asset, without a second booking: the bill entry stays the one booking. If it is wrong, you void or credit the bill.",
+        "de-CH": "Macht aus einer gebuchten Rechnungszeile auf einem Anlagekonto eine aktive Anlage, ohne zweite Buchung. Ist das falsch, stornierst du die Rechnung oder schreibst eine Gutschrift.",
+        "reversibility": "correctable"
+      }
     },
     {
       "name": "asset_category_archive",
@@ -735,6 +883,19 @@
       }
     },
     {
+      "name": "asset_depreciation_run_prepare",
+      "kind": "write",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
       "name": "asset_depreciation_run_reverse",
       "kind": "write",
       "reqCount": 1,
@@ -780,7 +941,7 @@
     {
       "name": "asset_disposal_preview",
       "kind": "read",
-      "reqCount": 3,
+      "reqCount": 2,
       "hasComplexInput": false,
       "capabilities": [
         "read_books"
@@ -806,7 +967,7 @@
     {
       "name": "asset_dispose",
       "kind": "write",
-      "reqCount": 3,
+      "reqCount": 2,
       "hasComplexInput": false,
       "capabilities": [
         "post"
@@ -819,6 +980,19 @@
         "de-CH": "Bucht Verkauf oder Ausbuchung der Anlage mit Gewinn oder Verlust und nimmt sie aus dem Verzeichnis. Ist das falsch, stornierst du den Abgang und die Anlage ist wieder im Verzeichnis.",
         "reversibility": "correctable"
       }
+    },
+    {
+      "name": "asset_drafts_from_bills",
+      "kind": "write",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
     },
     {
       "name": "asset_end_of_life_list",
@@ -834,9 +1008,82 @@
       "consequence": null
     },
     {
+      "name": "asset_extra_depreciation",
+      "kind": "write",
+      "reqCount": 4,
+      "hasComplexInput": false,
+      "capabilities": [
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Books an extra depreciation or an impairment on the asset, with its reason, and lowers its book value. If it is wrong, you reverse it and the book value comes back.",
+        "de-CH": "Bucht eine zusätzliche Abschreibung oder eine Wertberichtigung auf die Anlage, mit Grund, und senkt ihren Buchwert. Ist das falsch, stornierst du sie und der Buchwert ist wieder da.",
+        "reversibility": "correctable"
+      }
+    },
+    {
       "name": "asset_get",
       "kind": "read",
       "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "asset_import",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Takes over the assets of an earlier register: creates each one and books its carried-over cost and depreciation into the opening position. If one is wrong, you reverse its opening and record the asset anew.",
+        "de-CH": "Übernimmt die Anlagen eines früheren Verzeichnisses und bucht ihre Kosten und Abschreibungen in die Eröffnungsbilanz. Ist eine falsch, stornierst du ihre Eröffnung und erfasst die Anlage neu.",
+        "reversibility": "correctable"
+      }
+    },
+    {
+      "name": "asset_import_check",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_books"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "asset_input_tax_zeitwert",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_books"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "asset_insurance_list",
+      "kind": "read",
+      "reqCount": 0,
       "hasComplexInput": false,
       "capabilities": [
         "read_master_data"
@@ -1016,6 +1263,36 @@
       "consequence": null
     },
     {
+      "name": "asset_method_change",
+      "kind": "write",
+      "reqCount": 3,
+      "hasComplexInput": false,
+      "capabilities": [
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Changes the method, useful life or rate of the asset from a period on, with its reason; posted months stay as they are. If it is wrong, you change it again.",
+        "de-CH": "Ändert Methode, Nutzungsdauer oder Satz der Anlage ab einer Periode, mit Grund; gebuchte Monate bleiben, wie sie sind. Ist das falsch, änderst du sie wieder.",
+        "reversibility": "reversible"
+      }
+    },
+    {
+      "name": "asset_method_change_list",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
       "name": "asset_nbv_summary",
       "kind": "read",
       "reqCount": 1,
@@ -1042,6 +1319,66 @@
       "consequence": {
         "en": "Books the asset's carried-over cost and depreciation into the opening position and locks its cost figures. If it is wrong, you reverse it; the asset is closed and you record it anew.",
         "de-CH": "Bucht die übernommenen Kosten und Abschreibungen der Anlage in die Eröffnungsbilanz und sperrt ihre Kostenwerte. Ist das falsch, stornierst du sie; die Anlage wird geschlossen und du erfasst sie neu.",
+        "reversibility": "correctable"
+      }
+    },
+    {
+      "name": "asset_private_share_list",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_books"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "asset_private_share_post",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Books the private share of the flagged vehicles for the period, VAT included, in one entry; a month is never booked twice. If it is wrong, you reverse the posting and book the period again.",
+        "de-CH": "Bucht den Privatanteil der markierten Fahrzeuge für die Periode, inklusive MWST, in einer Buchung; ein Monat wird nie doppelt gebucht. Ist das falsch, stornierst du die Buchung und buchst die Periode neu.",
+        "reversibility": "correctable"
+      }
+    },
+    {
+      "name": "asset_private_share_preview",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_books"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "asset_private_share_reverse",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Reverses a private-share posting with a correcting entry and its reason; the original stays and its months can be booked again.",
+        "de-CH": "Storniert eine Privatanteil-Buchung mit einer Korrekturbuchung und Grund; das Original bleibt, und seine Monate lassen sich neu buchen.",
         "reversibility": "correctable"
       }
     },
@@ -1085,12 +1422,81 @@
       "consequence": null
     },
     {
+      "name": "asset_report_export",
+      "kind": "read",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_books"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "asset_schedule_report",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_books"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
       "name": "asset_search",
       "kind": "read",
       "reqCount": 1,
       "hasComplexInput": false,
       "capabilities": [
         "read_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "asset_split",
+      "kind": "write",
+      "reqCount": 3,
+      "hasComplexInput": false,
+      "capabilities": [
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Splits the asset in two: the new part takes its share of the cost and the depreciation, in one balanced entry. If it is wrong, you reverse the split and the part returns.",
+        "de-CH": "Teilt die Anlage in zwei: der neue Teil übernimmt seinen Anteil an Kosten und Abschreibung, in einer ausgeglichenen Buchung. Ist das falsch, stornierst du die Aufteilung und der Teil kommt zurück.",
+        "reversibility": "correctable"
+      }
+    },
+    {
+      "name": "asset_tax_allowable_report",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_books"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "asset_tax_schedule_report",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_books"
       ],
       "gateDynamic": false,
       "denylisted": false,
@@ -1173,6 +1579,19 @@
       "hasComplexInput": false,
       "capabilities": [
         "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "asset_warranty_due_list",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_master_data"
       ],
       "gateDynamic": false,
       "denylisted": false,
@@ -1422,10 +1841,75 @@
       "consequence": null
     },
     {
+      "name": "bezug_threshold_status",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "billing_entry_trail",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "billing.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "billing_generate_fixed_fee",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "billing.generate"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
       "name": "billing_generate_invoice",
       "kind": "write",
-      "reqCount": 2,
-      "hasComplexInput": true,
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "billing.generate"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "billing_generate_milestone",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "billing.generate"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "billing_release_credited_time",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
       "capabilities": [
         "billing.generate"
       ],
@@ -1500,6 +1984,40 @@
       "consequence": null
     },
     {
+      "name": "book_cash_entry",
+      "kind": "write",
+      "reqCount": 3,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.enter"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Books this in your accounts. If it is wrong, you correct it with a new correcting entry; both stay visible.",
+        "de-CH": "Bucht das in deine Buchhaltung. Ist es falsch, korrigierst du es mit einer Korrekturbuchung; das Original bleibt sichtbar.",
+        "reversibility": "correctable"
+      }
+    },
+    {
+      "name": "book_settlement_payout",
+      "kind": "write",
+      "reqCount": 3,
+      "hasComplexInput": false,
+      "capabilities": [
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Books the sales, fees and transfers behind this payout with their stated VAT, each in its own MWST period, and keeps them off the import. A wrong entry is corrected by a reversing entry.",
+        "de-CH": "Bucht Verkäufe, Gebühren und Überweisungen hinter dieser Auszahlung mit ihrer MWST, je in ihrer MWST-Periode, und hält sie aus dem Import. Eine falsche korrigierst du mit einer Korrekturbuchung.",
+        "reversibility": "correctable"
+      }
+    },
+    {
       "name": "bootstrap_workspace",
       "kind": "write",
       "reqCount": 1,
@@ -1565,6 +2083,188 @@
       "hasComplexInput": false,
       "capabilities": [
         "manage_files"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "cash_book",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "cash_card_check",
+      "kind": "read",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "cash_count_expected",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "cash_count_protocol",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "cash_deposit_clearing",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "cash_differences",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "cash_entry_from_beleg",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "cash_negative_days",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "cash_procedure",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "cash_takings_day_report",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "cash_takings_from_z_report",
+      "kind": "read",
+      "reqCount": 4,
+      "hasComplexInput": true,
+      "capabilities": [
+        "cash.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "cash_takings_vat_recon",
+      "kind": "read",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "cash_year_dossier",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "cash_z_report",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.read"
       ],
       "gateDynamic": false,
       "denylisted": false,
@@ -1737,6 +2437,23 @@
       "consequence": null
     },
     {
+      "name": "close_cash_day",
+      "kind": "write",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.close"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Closes the cash day and issues its numbered Z report; nothing books on the Kasse for that day afterwards. You can reopen the day with a reason.",
+        "de-CH": "Schliesst den Kassentag ab und erstellt den nummerierten Z-Bericht; danach bucht nichts mehr auf die Kasse an diesem Tag. Du kannst den Tag mit Begründung wieder öffnen.",
+        "reversibility": "reversible"
+      }
+    },
+    {
       "name": "close_month",
       "kind": "write",
       "reqCount": 1,
@@ -1798,6 +2515,84 @@
       "consequence": null
     },
     {
+      "name": "config_apply",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": true,
+      "capabilities": [
+        "manage_settings"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "config_diff",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": true,
+      "capabilities": [
+        "read_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "config_export",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "config_manifest",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "config_standards",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "config_upgrade_check",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": true,
+      "capabilities": [
+        "read_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
       "name": "confirm_capture_figures",
       "kind": "write",
       "reqCount": 1,
@@ -1809,6 +2604,40 @@
       "denylisted": true,
       "dialCapability": null,
       "consequence": null
+    },
+    {
+      "name": "confirm_cash_count",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.count"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Confirms the cash count as the second person. A confirmation cannot be withdrawn; a wrong count is corrected with a new one.",
+        "de-CH": "Bestätigt den Kassensturz als zweite Person. Eine Bestätigung lässt sich nicht zurücknehmen; ein falscher Kassensturz wird mit einem neuen korrigiert.",
+        "reversibility": "final"
+      }
+    },
+    {
+      "name": "confirm_creditor_iban",
+      "kind": "write",
+      "reqCount": 3,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": "pay",
+      "consequence": {
+        "en": "Confirms (or turns down) the IBAN waiting for this supplier; confirmed, it is what every later payment run pays. Check it against the supplier's bill.",
+        "de-CH": "Bestätigt (oder verwirft) die IBAN, die bei diesem Lieferanten wartet; bestätigt zahlt jeder spätere Lauf an sie. Prüfe sie an seiner Rechnung.",
+        "reversibility": "reversible"
+      }
     },
     {
       "name": "confirm_field",
@@ -1960,12 +2789,94 @@
       "consequence": null
     },
     {
+      "name": "correct_vendor_bill_vat",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Books one correcting entry that changes the bill's VAT code: the Vorsteuer moves in the open period, the supplier debt stays. Both entries stay on record; you correct it back the same way.",
+        "de-CH": "Bucht eine Korrektur, die den MWST-Code der Rechnung ändert: die Vorsteuer bewegt sich in der offenen Periode, die Schuld beim Lieferanten bleibt. Beide Buchungen bleiben erhalten; zurück korrigierst du gleich.",
+        "reversibility": "correctable"
+      }
+    },
+    {
+      "name": "costing_budget_alerts",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "costing.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "costing_budget_cap_check",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "time.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "costing_budget_plan_set",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
       "name": "costing_budget_vs_actual",
       "kind": "read",
       "reqCount": 1,
       "hasComplexInput": false,
       "capabilities": [
         "costing.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "costing_capacity_list",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "time.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "costing_capacity_set",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_master_data"
       ],
       "gateDynamic": false,
       "denylisted": false,
@@ -2002,6 +2913,19 @@
       "name": "costing_project_pl",
       "kind": "read",
       "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "costing.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "costing_time_report",
+      "kind": "read",
+      "reqCount": 0,
       "hasComplexInput": false,
       "capabilities": [
         "costing.read"
@@ -2066,9 +2990,43 @@
       "denylisted": false,
       "dialCapability": "pay",
       "consequence": {
-        "en": "Registers a bank account with its IBAN and ledger account, so payment runs and bank imports can use it; nothing is booked. You can fix its details until an opening balance is posted, or archive it.",
-        "de-CH": "Erfasst ein Bankkonto mit IBAN und Buchhaltungskonto, damit Zahlungsläufe und Bankimporte es nutzen; gebucht wird nichts. Korrigieren geht bis zum Eröffnungssaldo, archivieren immer.",
+        "en": "Adds a bank account for payment runs, imports and new bills, booking nothing; a pre-freeze invoice or a reminder on today's account or re-issued may name it, other reminders keep theirs. Fix it until an opening balance.",
+        "de-CH": "Erfasst ein Bankkonto für Zahlungen, Importe und neue Rechnungen, ohne Buchung; sonst nennt es nur eine Rechnung ohne Festschreibung oder Mahnung mit Konto von heute oder neu ausgestellt. Änderbar bis Eröffnungssaldo.",
         "reversibility": "correctable"
+      }
+    },
+    {
+      "name": "create_bill_series",
+      "kind": "write",
+      "reqCount": 7,
+      "hasComplexInput": false,
+      "capabilities": [
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": null,
+      "consequence": {
+        "en": "Saves a recurring supplier bill; nothing is booked until a period is due. If it is wrong, you pause it.",
+        "de-CH": "Speichert eine wiederkehrende Lieferantenrechnung; gebucht wird nichts, bis eine Periode fällig ist. Ist sie falsch, pausierst du sie.",
+        "reversibility": "correctable"
+      }
+    },
+    {
+      "name": "create_cash_register",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_chart"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Sets up a further Kasse or a Tresor on its own asset account, with its own cash book, count and close; nothing is booked. An empty Kasse can be archived again.",
+        "de-CH": "Legt eine weitere Kasse oder einen Tresor auf einem eigenen Aktivkonto an, mit eigenem Kassenbuch, eigener Zählung und eigenem Abschluss; gebucht wird nichts. Eine leere Kasse archivierst du wieder.",
+        "reversibility": "reversible"
       }
     },
     {
@@ -2174,14 +3132,18 @@
       ],
       "gateDynamic": false,
       "denylisted": false,
-      "dialCapability": null,
-      "consequence": null
+      "dialCapability": "catalog",
+      "consequence": {
+        "en": "Changes your item master: prices, VAT codes or accounts that new lines are filled from. Issued documents keep theirs; you can change it back.",
+        "de-CH": "Ändert deinen Artikelstamm: Preise, MWST-Codes oder Konten, mit denen neue Positionen gefüllt werden. Ausgestellte Belege behalten ihre; du kannst es zurückändern.",
+        "reversibility": "reversible"
+      }
     },
     {
       "name": "create_payment_batch",
       "kind": "write",
-      "reqCount": 3,
-      "hasComplexInput": true,
+      "reqCount": 2,
+      "hasComplexInput": false,
       "capabilities": [
         "pay"
       ],
@@ -2223,7 +3185,7 @@
       "consequence": null
     },
     {
-      "name": "create_vendor_bill",
+      "name": "create_supplier_prepayment",
       "kind": "write",
       "reqCount": 4,
       "hasComplexInput": false,
@@ -2232,8 +3194,42 @@
       ],
       "gateDynamic": false,
       "denylisted": false,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Books the Anzahlung to the supplier from the bank to 1190 and records it. If it is wrong, you void it with a correcting entry; both stay on record.",
+        "de-CH": "Bucht die Anzahlung an den Lieferanten von der Bank auf 1190 und hält sie fest. Ist sie falsch, stornierst du sie mit einer Korrekturbuchung; beides bleibt erhalten.",
+        "reversibility": "correctable"
+      }
+    },
+    {
+      "name": "create_vendor_bill",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
       "dialCapability": null,
       "consequence": null
+    },
+    {
+      "name": "create_vendor_credit",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": {
+        "en": "Records the supplier credit note as a draft; nothing is booked. If it is wrong, you void the draft.",
+        "de-CH": "Erfasst die Lieferantengutschrift als Entwurf; gebucht wird nichts. Ist sie falsch, verwirfst du den Entwurf.",
+        "reversibility": "correctable"
+      }
     },
     {
       "name": "create_workspace",
@@ -2309,12 +3305,68 @@
       "consequence": null
     },
     {
-      "name": "deals_create",
+      "name": "deals_archive",
       "kind": "write",
-      "reqCount": 3,
+      "reqCount": 1,
       "hasComplexInput": false,
       "capabilities": [
         "deals.write"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "deals_create",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "deals.write"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "deals_delete",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "deals.write"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": "erase",
+      "consequence": {
+        "en": "Deletes this for good. TILL keeps no copy to bring it back; keep your own if you may need it.",
+        "de-CH": "Löscht das endgültig. TILL behält keine Kopie, um es zurückzuholen; bewahre selbst eine auf, wenn du sie brauchen könntest.",
+        "reversibility": "final"
+      }
+    },
+    {
+      "name": "deals_duplicate",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "deals.write"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "deals_history",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "deals.read"
       ],
       "gateDynamic": false,
       "denylisted": false,
@@ -2337,7 +3389,7 @@
     {
       "name": "deals_log_activity",
       "kind": "write",
-      "reqCount": 3,
+      "reqCount": 2,
       "hasComplexInput": false,
       "capabilities": [
         "deals.write"
@@ -2361,9 +3413,26 @@
       "consequence": null
     },
     {
+      "name": "deals_merge",
+      "kind": "write",
+      "reqCount": 3,
+      "hasComplexInput": false,
+      "capabilities": [
+        "deals.write"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": "erase",
+      "consequence": {
+        "en": "Deletes this for good. TILL keeps no copy to bring it back; keep your own if you may need it.",
+        "de-CH": "Löscht das endgültig. TILL behält keine Kopie, um es zurückzuholen; bewahre selbst eine auf, wenn du sie brauchen könntest.",
+        "reversibility": "final"
+      }
+    },
+    {
       "name": "deals_move",
       "kind": "write",
-      "reqCount": 2,
+      "reqCount": 1,
       "hasComplexInput": false,
       "capabilities": [
         "deals.write"
@@ -2375,6 +3444,19 @@
     },
     {
       "name": "deals_to_quote",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "deals.write"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "deals_unarchive",
       "kind": "write",
       "reqCount": 1,
       "hasComplexInput": false,
@@ -2519,6 +3601,23 @@
       }
     },
     {
+      "name": "delete_recurring_schedule",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "issue"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "issue",
+      "consequence": {
+        "en": "Deletes a recurring invoice that never made an invoice; no invoice or run is touched. If that was a mistake, you set it up again.",
+        "de-CH": "Löscht eine Serienrechnung, die noch nie eine Rechnung erstellt hat; keine Rechnung und kein Lauf wird berührt. War es ein Versehen, richtest du die Serie neu ein.",
+        "reversibility": "correctable"
+      }
+    },
+    {
       "name": "delete_saved_view",
       "kind": "write",
       "reqCount": 1,
@@ -2554,15 +3653,32 @@
       "denylisted": false,
       "dialCapability": "issue",
       "consequence": {
-        "en": "Ships the delivery note: the goods leave stock and the order counts them as delivered. An issued note can't be cancelled or edited; goods that come back are booked in with a stock return.",
-        "de-CH": "Liefert den Lieferschein aus: die Ware verlässt das Lager, und der Auftrag zählt sie als geliefert. Ein ausgestellter Lieferschein lässt sich weder stornieren noch ändern; Rückware erfasst du als Rücknahme ins Lager.",
+        "en": "Ships the delivery note: the goods leave stock and the order counts them as delivered. An issued note can't be edited; one whose goods never left can be reversed until they are invoiced.",
+        "de-CH": "Liefert den Lieferschein aus: die Ware verlässt das Lager, und der Auftrag zählt sie als geliefert. Ändern lässt er sich nicht; ging die Ware nie weg, stornierst du ihn, solange nichts verrechnet ist.",
+        "reversibility": "final"
+      }
+    },
+    {
+      "name": "delivery_note_notify",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "send"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "send",
+      "consequence": {
+        "en": "Sends it to the recipient. Once it is out, it can't be called back; a correction goes out separately.",
+        "de-CH": "Versendet es an den Empfänger. Ist es draussen, lässt es sich nicht zurückholen; eine Korrektur geht separat hinterher.",
         "reversibility": "final"
       }
     },
     {
       "name": "delivery_note_render",
       "kind": "write",
-      "reqCount": 1,
+      "reqCount": 0,
       "hasComplexInput": false,
       "capabilities": [
         "issue"
@@ -2571,6 +3687,23 @@
       "denylisted": false,
       "dialCapability": null,
       "consequence": null
+    },
+    {
+      "name": "delivery_note_reverse",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "issue"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "issue",
+      "consequence": {
+        "en": "Takes back the delivery note: the goods return to stock and the order no longer counts them as delivered. The reversal can't be undone; the note stays as a reversed record with your reason.",
+        "de-CH": "Storniert den Lieferschein: die Ware kommt zurück ins Lager, und der Auftrag zählt sie nicht mehr als geliefert. Das lässt sich nicht rückgängig machen; der Lieferschein bleibt mit deinem Grund erhalten.",
+        "reversibility": "final"
+      }
     },
     {
       "name": "delivery_status",
@@ -2813,8 +3946,38 @@
       "denylisted": true,
       "dialCapability": "post",
       "consequence": {
-        "en": "Reverses the run's reminder fees with a correcting entry; the original stays visible. Levels and sent letters stand; an unsent letter is re-issued without the fee, or held if your settings say so.",
-        "de-CH": "Storniert die Mahngebühren mit einer Korrekturbuchung; das Original bleibt sichtbar. Stufen und versandte Briefe bleiben; offene Briefe werden ohne Gebühr neu ausgestellt oder, je nach Einstellung, zurückgehalten.",
+        "en": "Reverses the run's reminder fees with a correcting entry; the original stays visible. Sent letters stand; an unsent one is held, or re-issued as a new letter without the fee, and its account can move or drop.",
+        "de-CH": "Storniert die Mahngebühren mit einer Korrekturbuchung; das Original bleibt sichtbar. Versandte Briefe bleiben; die übrigen werden zurückgehalten oder ohne Gebühr neu ausgestellt, notfalls mit anderem oder ohne Zahlteil.",
+        "reversibility": "correctable"
+      }
+    },
+    {
+      "name": "duplicate_document",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "issue"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "duplicate_recurring_schedule",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "issue"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": "issue",
+      "consequence": {
+        "en": "Sets up a new recurring invoice as a copy of this one, for the customer named, with automatic issue off. You can pause, change or end the copy; a wrong invoice gets a credit note.",
+        "de-CH": "Richtet eine neue Serienrechnung als Kopie dieser ein, für den genannten Kunden, ohne automatisches Ausstellen. Die Kopie kannst du pausieren, ändern oder beenden; eine falsche Rechnung erhält eine Gutschrift.",
         "reversibility": "correctable"
       }
     },
@@ -2958,10 +4121,8 @@
       "kind": "write",
       "reqCount": 2,
       "hasComplexInput": false,
-      "capabilities": [
-        "landscape.manage"
-      ],
-      "gateDynamic": false,
+      "capabilities": [],
+      "gateDynamic": true,
       "denylisted": true,
       "dialCapability": null,
       "consequence": null
@@ -3053,6 +4214,77 @@
       "consequence": null
     },
     {
+      "name": "evv_file",
+      "kind": "write",
+      "reqCount": 3,
+      "hasComplexInput": false,
+      "capabilities": [
+        "procurement.landed_cost"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "evv_get",
+      "kind": "read",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "expense_advance_pay",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "spesen.approve",
+        "pay",
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "pay",
+      "consequence": {
+        "en": "Records the payment and marks what it settles as paid. If it is wrong, you reverse the payment, which reopens them; both stay visible.",
+        "de-CH": "Erfasst die Zahlung und markiert, was sie begleicht, als bezahlt. Ist sie falsch, stornierst du die Zahlung, das öffnet die Posten wieder; beides bleibt sichtbar.",
+        "reversibility": "correctable"
+      }
+    },
+    {
+      "name": "expense_category_list",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "hr.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "expense_category_upsert",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": true,
+      "capabilities": [
+        "hr.manage"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
       "name": "expense_claim_approve",
       "kind": "write",
       "reqCount": 1,
@@ -3071,12 +4303,69 @@
       }
     },
     {
+      "name": "expense_claim_approve_many",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": true,
+      "capabilities": [
+        "spesen.approve",
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Books this in your accounts. If it is wrong, you correct it with a new correcting entry; both stay visible.",
+        "de-CH": "Bucht das in deine Buchhaltung. Ist es falsch, korrigierst du es mit einer Korrekturbuchung; das Original bleibt sichtbar.",
+        "reversibility": "correctable"
+      }
+    },
+    {
+      "name": "expense_claim_cancel",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "spesen.submit"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
       "name": "expense_claim_create",
       "kind": "write",
       "reqCount": 2,
       "hasComplexInput": false,
       "capabilities": [
         "spesen.submit"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "expense_claim_duplicate",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "spesen.submit"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "expense_claim_export",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "hr.read"
       ],
       "gateDynamic": false,
       "denylisted": false,
@@ -3142,6 +4431,19 @@
       "consequence": null
     },
     {
+      "name": "expense_claim_return",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "spesen.approve"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
       "name": "expense_claim_reverse",
       "kind": "write",
       "reqCount": 1,
@@ -3173,6 +4475,32 @@
       "consequence": null
     },
     {
+      "name": "expense_line_delete",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "spesen.submit"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "expense_line_split",
+      "kind": "write",
+      "reqCount": 3,
+      "hasComplexInput": false,
+      "capabilities": [
+        "spesen.submit"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
       "name": "expense_line_upsert",
       "kind": "write",
       "reqCount": 2,
@@ -3180,6 +4508,17 @@
       "capabilities": [
         "spesen.submit"
       ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "explain_permission",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [],
       "gateDynamic": false,
       "denylisted": false,
       "dialCapability": null,
@@ -3234,6 +4573,19 @@
       "capabilities": [
         "export",
         "read_vat"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "export_vendor_bills",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_books"
       ],
       "gateDynamic": false,
       "denylisted": false,
@@ -3528,6 +4880,19 @@
       "consequence": null
     },
     {
+      "name": "forecast_stage_conversion",
+      "kind": "read",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_books"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
       "name": "forecast_vs_actual",
       "kind": "read",
       "reqCount": 1,
@@ -3552,6 +4917,79 @@
       "denylisted": false,
       "dialCapability": null,
       "consequence": null
+    },
+    {
+      "name": "forms_get",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "forms_history",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "forms_list",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "forms_reset",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_settings"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": "customize",
+      "consequence": {
+        "en": "Changes how this workspace is set up for everyone in it. You can change it back, but the earlier setting is not kept.",
+        "de-CH": "Ändert, wie dieser Arbeitsbereich für alle eingerichtet ist. Du kannst es zurückändern, aber die frühere Einstellung wird nicht aufbewahrt.",
+        "reversibility": "reversible"
+      }
+    },
+    {
+      "name": "forms_set",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": true,
+      "capabilities": [
+        "manage_settings"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": "customize",
+      "consequence": {
+        "en": "Changes how this workspace is set up for everyone in it. You can change it back, but the earlier setting is not kept.",
+        "de-CH": "Ändert, wie dieser Arbeitsbereich für alle eingerichtet ist. Du kannst es zurückändern, aber die frühere Einstellung wird nicht aufbewahrt.",
+        "reversibility": "reversible"
+      }
     },
     {
       "name": "fx_revaluation",
@@ -3767,6 +5205,19 @@
     },
     {
       "name": "get_contact",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "get_creditor_bank_profile",
       "kind": "read",
       "reqCount": 1,
       "hasComplexInput": false,
@@ -4079,6 +5530,32 @@
     },
     {
       "name": "get_vendor_bill",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_books"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "get_vendor_bill_history",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_books"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "get_vendor_credit",
       "kind": "read",
       "reqCount": 1,
       "hasComplexInput": false,
@@ -4449,9 +5926,35 @@
       "consequence": null
     },
     {
+      "name": "holiday_balance",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "hr.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
       "name": "hr_absence_cancel",
       "kind": "write",
       "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "hr.manage"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "hr_absence_end",
+      "kind": "write",
+      "reqCount": 2,
       "hasComplexInput": false,
       "capabilities": [
         "hr.manage"
@@ -4477,10 +5980,36 @@
     {
       "name": "hr_absence_record",
       "kind": "write",
-      "reqCount": 4,
+      "reqCount": 3,
       "hasComplexInput": false,
       "capabilities": [
         "hr.manage"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "hr_employee_archive",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "hr.manage"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "hr_employee_balance",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "hr.read"
       ],
       "gateDynamic": false,
       "denylisted": false,
@@ -4742,6 +6271,23 @@
       }
     },
     {
+      "name": "import_cash_book",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.enter"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Books this in your accounts. If it is wrong, you correct it with a new correcting entry; both stay visible.",
+        "de-CH": "Bucht das in deine Buchhaltung. Ist es falsch, korrigierst du es mit einer Korrekturbuchung; das Original bleibt sichtbar.",
+        "reversibility": "correctable"
+      }
+    },
+    {
       "name": "import_exchange_rates",
       "kind": "write",
       "reqCount": 1,
@@ -4793,6 +6339,23 @@
       }
     },
     {
+      "name": "import_pain002",
+      "kind": "write",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "pay"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": "pay",
+      "consequence": {
+        "en": "Reads the bank's status report: a rejected transfer leaves its run, or its payment is reversed so the bill is open again. If that was wrong, you put the bill in a new run.",
+        "de-CH": "Liest den Statusbericht der Bank: Eine abgelehnte Zahlung verlässt ihren Lauf, oder ihre Zahlung wird storniert, die Rechnung ist wieder offen. War das falsch, nimmst du die Rechnung in einen neuen Lauf.",
+        "reversibility": "correctable"
+      }
+    },
+    {
       "name": "import_settlement",
       "kind": "write",
       "reqCount": 0,
@@ -4806,6 +6369,23 @@
       "consequence": {
         "en": "Books one entry per settlement event the template books, with the VAT the file states; events booked before are skipped. A wrong entry is corrected by a reversing entry.",
         "de-CH": "Bucht pro Ereignis der Abrechnung eine Buchung mit der MWST aus der Datei; schon Gebuchtes wird übersprungen. Ist eine falsch, korrigierst du sie mit einer Korrekturbuchung.",
+        "reversibility": "correctable"
+      }
+    },
+    {
+      "name": "import_vendor_bills",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": {
+        "en": "Creates one draft bill per importable row; nothing is booked. If a row was wrong, you void that draft.",
+        "de-CH": "Erstellt einen Entwurf pro importierbarer Zeile; gebucht wird nichts. War eine Zeile falsch, verwirfst du diesen Entwurf.",
         "reversibility": "correctable"
       }
     },
@@ -5517,7 +7097,7 @@
         "post"
       ],
       "gateDynamic": false,
-      "denylisted": false,
+      "denylisted": true,
       "dialCapability": "post",
       "consequence": {
         "en": "Books the change in inventory value and updates the inventory figure on the balance sheet. If it is wrong, you reverse the run with a correcting entry and post a fresh one.",
@@ -5560,7 +7140,7 @@
         "post"
       ],
       "gateDynamic": false,
-      "denylisted": false,
+      "denylisted": true,
       "dialCapability": "post",
       "consequence": {
         "en": "Reverses a posted valuation run with a correcting entry and restores the baseline the next run measures against. The original run stays visible; a fresh run books the right figure.",
@@ -5727,6 +7307,46 @@
       "consequence": null
     },
     {
+      "name": "item_components_set",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "item_sales_summary",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_master_data",
+        "read_sales"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "item_set_margin_scheme",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
       "name": "item_set_tracking_mode",
       "kind": "write",
       "reqCount": 2,
@@ -5736,8 +7356,72 @@
       ],
       "gateDynamic": false,
       "denylisted": false,
+      "dialCapability": "catalog",
+      "consequence": {
+        "en": "Changes your item master: prices, VAT codes or accounts that new lines are filled from. Issued documents keep theirs; you can change it back.",
+        "de-CH": "Ändert deinen Artikelstamm: Preise, MWST-Codes oder Konten, mit denen neue Positionen gefüllt werden. Ausgestellte Belege behalten ihre; du kannst es zurückändern.",
+        "reversibility": "reversible"
+      }
+    },
+    {
+      "name": "items_bulk_update",
+      "kind": "write",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
       "dialCapability": null,
       "consequence": null
+    },
+    {
+      "name": "items_import_commit",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "catalog",
+      "consequence": {
+        "en": "Changes your item master: prices, VAT codes or accounts that new lines are filled from. Issued documents keep theirs; you can change it back.",
+        "de-CH": "Ändert deinen Artikelstamm: Preise, MWST-Codes oder Konten, mit denen neue Positionen gefüllt werden. Ausgestellte Belege behalten ihre; du kannst es zurückändern.",
+        "reversibility": "reversible"
+      }
+    },
+    {
+      "name": "items_import_preview",
+      "kind": "write",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "items_upsert",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": true,
+      "capabilities": [
+        "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "catalog",
+      "consequence": {
+        "en": "Changes your item master: prices, VAT codes or accounts that new lines are filled from. Issued documents keep theirs; you can change it back.",
+        "de-CH": "Ändert deinen Artikelstamm: Preise, MWST-Codes oder Konten, mit denen neue Positionen gefüllt werden. Ausgestellte Belege behalten ihre; du kannst es zurückändern.",
+        "reversibility": "reversible"
+      }
     },
     {
       "name": "journal_numbering_plan",
@@ -5826,6 +7510,45 @@
       }
     },
     {
+      "name": "landed_cost_set_evv",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "procurement.landed_cost"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "landed_cost_sources",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "landed_cost_voucher_cancel",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "procurement.landed_cost"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
       "name": "landed_cost_voucher_create",
       "kind": "write",
       "reqCount": 4,
@@ -5850,6 +7573,23 @@
       "denylisted": false,
       "dialCapability": null,
       "consequence": null
+    },
+    {
+      "name": "link_bill_line",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": {
+        "en": "Records which order and receipt line a bill line belongs to; nothing is booked. You change or clear it the same way.",
+        "de-CH": "Hält fest, zu welcher Bestell- und Eingangsposition eine Rechnungsposition gehört; gebucht wird nichts. Du änderst oder löschst es gleich.",
+        "reversibility": "reversible"
+      }
     },
     {
       "name": "liquidity_flow_list",
@@ -6090,12 +7830,103 @@
       "consequence": null
     },
     {
+      "name": "list_bill_series",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_books"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
       "name": "list_captures",
       "kind": "read",
       "reqCount": 0,
       "hasComplexInput": false,
       "capabilities": [
         "read_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "list_cash_counts",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "list_cash_days",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "list_cash_reasons",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "list_cash_registers",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "list_cash_takings",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "list_cash_transfers",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.read"
       ],
       "gateDynamic": false,
       "denylisted": false,
@@ -6292,6 +8123,32 @@
       "consequence": null
     },
     {
+      "name": "list_money_accounts",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_books"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "list_number_ranges",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_sales"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
       "name": "list_open_items",
       "kind": "read",
       "reqCount": 0,
@@ -6344,12 +8201,77 @@
       "consequence": null
     },
     {
+      "name": "list_payroll_accruals",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_books"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
       "name": "list_payroll_handoffs",
       "kind": "read",
       "reqCount": 0,
       "hasComplexInput": false,
       "capabilities": [
         "hr.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "list_payroll_mappings",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "hr.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "list_payroll_net_pay_runs",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "hr.payroll"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "list_payroll_settlements",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_books"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "list_payroll_slips",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "hr.payroll"
       ],
       "gateDynamic": false,
       "denylisted": false,
@@ -6444,6 +8366,19 @@
       "consequence": null
     },
     {
+      "name": "list_supplier_prepayments",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_books"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
       "name": "list_unmatched_incoming",
       "kind": "read",
       "reqCount": 0,
@@ -6463,6 +8398,32 @@
       "hasComplexInput": false,
       "capabilities": [
         "read_books"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "list_vendor_credits",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_books"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "list_voucher_sales",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.read"
       ],
       "gateDynamic": false,
       "denylisted": false,
@@ -6918,7 +8879,7 @@
         "purchasing.match_override"
       ],
       "gateDynamic": false,
-      "denylisted": false,
+      "denylisted": true,
       "dialCapability": "pay",
       "consequence": {
         "en": "Forces the match despite differences beyond the tolerance, with your reason, and marks those lines billed; nothing is booked. Only reversing the match undoes it, and both stay on record.",
@@ -6935,7 +8896,7 @@
         "purchasing.match_override"
       ],
       "gateDynamic": false,
-      "denylisted": false,
+      "denylisted": true,
       "dialCapability": "pay",
       "consequence": {
         "en": "Reverses the match and restores the billed quantities; the original match stays on record as reversed. To match again, you run a fresh check and match.",
@@ -7260,6 +9221,19 @@
       "consequence": null
     },
     {
+      "name": "migration_purchase_orders_plan",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": true,
+      "capabilities": [
+        "read_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
       "name": "migration_readiness",
       "kind": "read",
       "reqCount": 1,
@@ -7568,12 +9542,59 @@
       }
     },
     {
+      "name": "parse_cash_book_file",
+      "kind": "read",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "pause_bill_series",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": {
+        "en": "Pauses or resumes the recurring bill; nothing is booked. You switch it back the same way.",
+        "de-CH": "Pausiert die wiederkehrende Rechnung oder nimmt sie wieder auf; gebucht wird nichts. Du schaltest gleich zurück.",
+        "reversibility": "reversible"
+      }
+    },
+    {
       "name": "pause_recurring_schedule",
       "kind": "write",
       "reqCount": 1,
       "hasComplexInput": false,
       "capabilities": [
         "issue"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": {
+        "en": "Pauses the recurring invoice; with a resume day it starts again by itself then and also makes the invoices that fell due while paused, unless the workspace skips them. You can resume or pause it again.",
+        "de-CH": "Pausiert die Serienrechnung; mit einem Datum läuft sie dann von selbst weiter und erstellt auch die in der Pause fälligen Rechnungen, ausser die Einstellung überspringt sie. Fortsetzen geht jederzeit.",
+        "reversibility": "reversible"
+      }
+    },
+    {
+      "name": "payment_batch_remittance",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_books"
       ],
       "gateDynamic": false,
       "denylisted": false,
@@ -7598,12 +9619,231 @@
       }
     },
     {
+      "name": "payroll_absence_detail_set",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "hr.manage"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "payroll_accrual_post",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Accrues the 13th salary or untaken holidays and books it back the next day. If it is wrong, you reverse the accrual; both stay visible.",
+        "de-CH": "Grenzt den dreizehnten Monatslohn oder nicht bezogene Ferien ab und bucht es am Folgetag zurück. Ist es falsch, stornierst du die Abgrenzung; beides bleibt sichtbar.",
+        "reversibility": "correctable"
+      }
+    },
+    {
+      "name": "payroll_advance_post",
+      "kind": "write",
+      "reqCount": 4,
+      "hasComplexInput": false,
+      "capabilities": [
+        "hr.payroll",
+        "pay",
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": "pay",
+      "consequence": {
+        "en": "Books a salary advance as a receivable and writes its payment file; the next net-pay run offsets it. If it is wrong, you reverse the entry; both stay visible.",
+        "de-CH": "Bucht einen Lohnvorschuss als Forderung und schreibt seine Zahlungsdatei; der nächste Lohnlauf verrechnet ihn. Ist er falsch, stornierst du die Buchung; beides bleibt sichtbar.",
+        "reversibility": "correctable"
+      }
+    },
+    {
+      "name": "payroll_ahv_declared_set",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "hr.manage"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "payroll_bexio_employees_import",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "hr.manage"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
       "name": "payroll_handoff_export",
       "kind": "write",
       "reqCount": 0,
       "hasComplexInput": false,
       "capabilities": [
         "hr.manage"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "payroll_mapping_archive",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "payroll_mapping_save",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": true,
+      "capabilities": [
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "payroll_net_pay",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "hr.payroll",
+        "pay",
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": "pay",
+      "consequence": {
+        "en": "Writes the payment file for the net wages, which you upload in your eBanking, and books the payment. If it is wrong, you reverse the entry and pay the month again; both stay visible.",
+        "de-CH": "Schreibt die Zahlungsdatei für die Nettolöhne, die du im E-Banking hochlädst, und bucht die Zahlung. Ist sie falsch, stornierst du die Buchung und zahlst den Monat neu; beides bleibt sichtbar.",
+        "reversibility": "correctable"
+      }
+    },
+    {
+      "name": "payroll_payout_profile_get",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "hr.payroll"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "payroll_payout_profile_set",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "hr.payroll"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": "pay",
+      "consequence": {
+        "en": "Records where a person's net wage goes (IBAN, second account, garnishment) as a new version; the earlier versions stay. A wrong one is corrected by recording it again.",
+        "de-CH": "Hält fest, wohin der Nettolohn einer Person geht (IBAN, zweites Konto, Lohnpfändung), als neue Version; die früheren bleiben. Eine falsche korrigierst du, indem du sie neu erfasst.",
+        "reversibility": "correctable"
+      }
+    },
+    {
+      "name": "payroll_profile_get",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "hr.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "payroll_profile_set",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": true,
+      "capabilities": [
+        "hr.manage"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "payroll_settlement_post",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Books an insurer's or the tax office's statement against the payroll liability, with the counter leg to the bank. If it is wrong, you reverse the entry; both stay visible.",
+        "de-CH": "Bucht die Abrechnung einer Versicherung oder des Steueramts gegen das Lohnkonto und die Bank. Ist sie falsch, stornierst du die Buchung mit einer Korrekturbuchung; beides bleibt sichtbar.",
+        "reversibility": "correctable"
+      }
+    },
+    {
+      "name": "payroll_slip_file",
+      "kind": "write",
+      "reqCount": 4,
+      "hasComplexInput": false,
+      "capabilities": [
+        "hr.payroll"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "payroll_year",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "hr.read"
       ],
       "gateDynamic": false,
       "denylisted": false,
@@ -7637,6 +9877,45 @@
       "consequence": null
     },
     {
+      "name": "po_alternative_choose",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "po_alternative_create",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "po_alternatives_compare",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
       "name": "po_amendment_apply",
       "kind": "write",
       "reqCount": 1,
@@ -7660,6 +9939,19 @@
       "hasComplexInput": false,
       "capabilities": [
         "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "po_amendment_list",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_master_data"
       ],
       "gateDynamic": false,
       "denylisted": false,
@@ -7732,6 +10024,46 @@
       "consequence": null
     },
     {
+      "name": "po_approve",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "po_bill_draft",
+      "kind": "write",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_master_data",
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "po_bill_links",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
       "name": "po_cancel",
       "kind": "write",
       "reqCount": 1,
@@ -7758,7 +10090,115 @@
       "consequence": null
     },
     {
+      "name": "po_confirm_record",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "po_delete",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": "erase",
+      "consequence": {
+        "en": "Deletes this for good. TILL keeps no copy to bring it back; keep your own if you may need it.",
+        "de-CH": "Löscht das endgültig. TILL behält keine Kopie, um es zurückzuholen; bewahre selbst eine auf, wenn du sie brauchen könntest.",
+        "reversibility": "final"
+      }
+    },
+    {
+      "name": "po_draft_from_candidates",
+      "kind": "write",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "po_draft_from_sales_order",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "po_duplicate",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "po_export",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
       "name": "po_get",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "po_import",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "po_line_suggest",
       "kind": "read",
       "reqCount": 1,
       "hasComplexInput": false,
@@ -7784,6 +10224,23 @@
       "consequence": null
     },
     {
+      "name": "po_mail",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "send"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "send",
+      "consequence": {
+        "en": "Sends it to the recipient. Once it is out, it can't be called back; a correction goes out separately.",
+        "de-CH": "Versendet es an den Empfänger. Ist es draussen, lässt es sich nicht zurückholen; eine Korrektur geht separat hinterher.",
+        "reversibility": "final"
+      }
+    },
+    {
       "name": "po_open_lines",
       "kind": "read",
       "reqCount": 0,
@@ -7797,12 +10254,64 @@
       "consequence": null
     },
     {
+      "name": "po_overdue_scan",
+      "kind": "write",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "po_render",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "po_reopen",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
       "name": "po_revise",
       "kind": "write",
       "reqCount": 1,
       "hasComplexInput": false,
       "capabilities": [
         "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "po_rfq_list",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_master_data"
       ],
       "gateDynamic": false,
       "denylisted": false,
@@ -7825,6 +10334,19 @@
         "de-CH": "Markiert die Bestellung als versendet und erstellt ihr PDF zum Weitergeben; TILL verschickt selbst nichts. Ändern kannst du sie danach nur, indem du sie überarbeitest oder stornierst.",
         "reversibility": "correctable"
       }
+    },
+    {
+      "name": "po_submit",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
     },
     {
       "name": "po_upsert",
@@ -7961,6 +10483,182 @@
       "consequence": null
     },
     {
+      "name": "pos_day_receipts",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "pos_day_voids",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "pos_fiscal_sign",
+      "kind": "write",
+      "reqCount": 3,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.enter"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "pos_payment_receipt",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "pos_receipt_email",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": "send",
+      "consequence": {
+        "en": "Sends it to the recipient. Once it is out, it can't be called back; a correction goes out separately.",
+        "de-CH": "Versendet es an den Empfänger. Ist es draussen, lässt es sich nicht zurückholen; eine Korrektur geht separat hinterher.",
+        "reversibility": "final"
+      }
+    },
+    {
+      "name": "pos_receipt_reprint",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "pos_refund_post",
+      "kind": "write",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.enter"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Books this in your accounts. If it is wrong, you correct it with a new correcting entry; both stay visible.",
+        "de-CH": "Bucht das in deine Buchhaltung. Ist es falsch, korrigierst du es mit einer Korrekturbuchung; das Original bleibt sichtbar.",
+        "reversibility": "correctable"
+      }
+    },
+    {
+      "name": "pos_sale_get",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "pos_sale_post",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": true,
+      "capabilities": [
+        "cash.enter"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Books this in your accounts. If it is wrong, you correct it with a new correcting entry; both stay visible.",
+        "de-CH": "Bucht das in deine Buchhaltung. Ist es falsch, korrigierst du es mit einer Korrekturbuchung; das Original bleibt sichtbar.",
+        "reversibility": "correctable"
+      }
+    },
+    {
+      "name": "pos_sale_void",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.enter"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Books this in your accounts. If it is wrong, you correct it with a new correcting entry; both stay visible.",
+        "de-CH": "Bucht das in deine Buchhaltung. Ist es falsch, korrigierst du es mit einer Korrekturbuchung; das Original bleibt sichtbar.",
+        "reversibility": "correctable"
+      }
+    },
+    {
+      "name": "pos_sales_list",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "post_cash_takings",
+      "kind": "write",
+      "reqCount": 3,
+      "hasComplexInput": true,
+      "capabilities": [
+        "cash.enter"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Books the day's takings as one entry: the gross per VAT rate with the tax TILL computed, each tender on its account. A wrong day is corrected by a reversing entry.",
+        "de-CH": "Bucht den Tagesumsatz als eine Buchung: brutto pro MWST-Satz mit der von TILL gerechneten Steuer, jede Zahlungsart auf ihr Konto. Ist der Tag falsch, korrigierst du ihn mit einer Korrekturbuchung.",
+        "reversibility": "correctable"
+      }
+    },
+    {
       "name": "post_entries",
       "kind": "write",
       "reqCount": 1,
@@ -8019,6 +10717,23 @@
       "consequence": {
         "en": "Books the vendor bill in your accounts. If it is wrong, you void the bill, which books a correcting entry; both stay on record.",
         "de-CH": "Bucht die Lieferantenrechnung in deine Buchhaltung. Ist sie falsch, stornierst du sie mit einer Korrekturbuchung; beides bleibt erhalten.",
+        "reversibility": "correctable"
+      }
+    },
+    {
+      "name": "post_vendor_credit",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Books the supplier credit note: the debt to the supplier, the cost and the Vorsteuer fall. If it is wrong, you void it with a correcting entry; both stay on record.",
+        "de-CH": "Bucht die Lieferantengutschrift: Schuld beim Lieferanten, Aufwand und Vorsteuer sinken. Ist sie falsch, stornierst du sie mit einer Korrekturbuchung; beides bleibt erhalten.",
         "reversibility": "correctable"
       }
     },
@@ -8108,6 +10823,19 @@
       "consequence": null
     },
     {
+      "name": "preview_cash_takings",
+      "kind": "read",
+      "reqCount": 3,
+      "hasComplexInput": true,
+      "capabilities": [
+        "cash.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
       "name": "preview_document_template",
       "kind": "read",
       "reqCount": 1,
@@ -8138,6 +10866,19 @@
       "hasComplexInput": true,
       "capabilities": [
         "manage_import"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "preview_opening_balances",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": true,
+      "capabilities": [
+        "read_books"
       ],
       "gateDynamic": false,
       "denylisted": false,
@@ -8177,6 +10918,19 @@
       "hasComplexInput": true,
       "capabilities": [
         "manage_plugins"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "preview_recurring_invoice",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_sales"
       ],
       "gateDynamic": false,
       "denylisted": false,
@@ -8236,8 +10990,12 @@
       ],
       "gateDynamic": false,
       "denylisted": false,
-      "dialCapability": null,
-      "consequence": null
+      "dialCapability": "catalog",
+      "consequence": {
+        "en": "Changes your item master: prices, VAT codes or accounts that new lines are filled from. Issued documents keep theirs; you can change it back.",
+        "de-CH": "Ändert deinen Artikelstamm: Preise, MWST-Codes oder Konten, mit denen neue Positionen gefüllt werden. Ausgestellte Belege behalten ihre; du kannst es zurückändern.",
+        "reversibility": "reversible"
+      }
     },
     {
       "name": "price_lists_unset_price",
@@ -8299,6 +11057,19 @@
       "name": "procurement_grir_clearing",
       "kind": "read",
       "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "procurement_item_price_trend",
+      "kind": "read",
+      "reqCount": 1,
       "hasComplexInput": false,
       "capabilities": [
         "read_master_data"
@@ -8387,6 +11158,19 @@
       "consequence": null
     },
     {
+      "name": "procurement_run_due",
+      "kind": "write",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
       "name": "procurement_spend_summary",
       "kind": "read",
       "reqCount": 0,
@@ -8413,6 +11197,19 @@
       "consequence": null
     },
     {
+      "name": "project_activity_set",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": true,
+      "capabilities": [
+        "projects.manage"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
       "name": "project_budget_actual",
       "kind": "read",
       "reqCount": 1,
@@ -8431,7 +11228,7 @@
       "reqCount": 2,
       "hasComplexInput": false,
       "capabilities": [
-        "manage_master_data"
+        "projects.manage"
       ],
       "gateDynamic": false,
       "denylisted": false,
@@ -8444,7 +11241,7 @@
       "reqCount": 1,
       "hasComplexInput": false,
       "capabilities": [
-        "manage_master_data"
+        "projects.manage"
       ],
       "gateDynamic": false,
       "denylisted": true,
@@ -8456,7 +11253,72 @@
       }
     },
     {
+      "name": "project_duplicate",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "projects.manage"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "project_export",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "project_from_quote",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "projects.manage"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
       "name": "project_get",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "project_import_commit",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "projects.manage"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "project_import_preview",
       "kind": "read",
       "reqCount": 1,
       "hasComplexInput": false,
@@ -8482,12 +11344,12 @@
       "consequence": null
     },
     {
-      "name": "project_phase_add",
+      "name": "project_member_set",
       "kind": "write",
       "reqCount": 2,
-      "hasComplexInput": false,
+      "hasComplexInput": true,
       "capabilities": [
-        "manage_master_data"
+        "projects.manage"
       ],
       "gateDynamic": false,
       "denylisted": false,
@@ -8495,12 +11357,55 @@
       "consequence": null
     },
     {
+      "name": "project_phase_add",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "projects.manage"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "project_phase_delete",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "projects.manage"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "erase",
+      "consequence": {
+        "en": "Removes the phase from the project. A phase with time or a fee on it stays; you can add the phase again.",
+        "de-CH": "Entfernt die Phase aus dem Projekt. Eine Phase mit Zeit oder Honorar bleibt; du kannst die Phase wieder hinzufügen.",
+        "reversibility": "reversible"
+      }
+    },
+    {
       "name": "project_phase_done",
       "kind": "write",
       "reqCount": 1,
       "hasComplexInput": false,
       "capabilities": [
-        "manage_master_data"
+        "projects.manage"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "project_phase_reorder",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": true,
+      "capabilities": [
+        "projects.manage"
       ],
       "gateDynamic": false,
       "denylisted": false,
@@ -8513,7 +11418,7 @@
       "reqCount": 2,
       "hasComplexInput": true,
       "capabilities": [
-        "manage_master_data"
+        "projects.manage"
       ],
       "gateDynamic": false,
       "denylisted": false,
@@ -8521,12 +11426,29 @@
       "consequence": null
     },
     {
+      "name": "project_reopen",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "projects.reopen"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": "close-period",
+      "consequence": {
+        "en": "Opens the closed project again, with your reason in its log. Time and bills can land on it again; you close it again when the work is done.",
+        "de-CH": "Öffnet das geschlossene Projekt wieder, mit deinem Grund im Verlauf. Zeit und Belege lassen sich wieder darauf buchen; du schliesst es wieder, wenn die Arbeit fertig ist.",
+        "reversibility": "correctable"
+      }
+    },
+    {
       "name": "project_set_status",
       "kind": "write",
       "reqCount": 2,
       "hasComplexInput": false,
       "capabilities": [
-        "manage_master_data"
+        "projects.manage"
       ],
       "gateDynamic": false,
       "denylisted": false,
@@ -8539,7 +11461,7 @@
       "reqCount": 2,
       "hasComplexInput": true,
       "capabilities": [
-        "manage_master_data"
+        "projects.manage"
       ],
       "gateDynamic": false,
       "denylisted": false,
@@ -8878,6 +11800,19 @@
       "consequence": null
     },
     {
+      "name": "read_opening_import_file",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_books"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
       "name": "receipt_record",
       "kind": "write",
       "reqCount": 2,
@@ -8892,6 +11827,40 @@
         "en": "Records goods received against the purchase order and takes them into stock; the order counts them as received. This receipt has no undo; wrong stock is corrected with a stock adjustment.",
         "de-CH": "Erfasst den Wareneingang zur Bestellung und nimmt die Ware ins Lager auf; die Bestellung zählt sie als erhalten. Rückgängig geht nicht; falschen Bestand korrigierst du mit einer Lagerkorrektur.",
         "reversibility": "final"
+      }
+    },
+    {
+      "name": "reclassify_vendor_bill",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Books one correcting entry that moves the bill to another account or cost centre; the supplier debt and the Vorsteuer stay as they are. Both entries stay on record; you move it back the same way.",
+        "de-CH": "Bucht eine Umbuchung, die die Rechnung auf ein anderes Konto oder eine andere Kostenstelle verschiebt; Schuld beim Lieferanten und Vorsteuer bleiben. Beide Buchungen bleiben erhalten; zurück geht es gleich.",
+        "reversibility": "correctable"
+      }
+    },
+    {
+      "name": "record_cash_count",
+      "kind": "write",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.count"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Stores the cash count and books any difference as its own entry. The count stays; you correct it with a new count and a wrong difference with a correcting entry.",
+        "de-CH": "Speichert den Kassensturz und bucht eine Differenz als eigene Buchung. Der Kassensturz bleibt; du korrigierst ihn mit einem neuen und eine falsche Differenz mit einer Korrekturbuchung.",
+        "reversibility": "correctable"
       }
     },
     {
@@ -8914,7 +11883,7 @@
     {
       "name": "record_expense",
       "kind": "write",
-      "reqCount": 4,
+      "reqCount": 2,
       "hasComplexInput": false,
       "capabilities": [
         "post"
@@ -8964,6 +11933,32 @@
       }
     },
     {
+      "name": "recurring_summary",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_sales"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "recurring_year_end_accruals",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_books"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
       "name": "refresh_plugin_compat",
       "kind": "write",
       "reqCount": 1,
@@ -8977,6 +11972,40 @@
       "consequence": {
         "en": "Checks the plugin against this TILL version and switches it off or back on. Switched back on, its third-party code runs with the rights you granted and what it does stays done; you can disable it again.",
         "de-CH": "Prüft das Plugin gegen diese TILL-Version und schaltet es ab oder wieder ein. Eingeschaltet läuft sein Code von Dritten mit den gewährten Rechten, und was er tut, bleibt bestehen; du kannst es wieder deaktivieren.",
+        "reversibility": "correctable"
+      }
+    },
+    {
+      "name": "refund_supplier_prepayment",
+      "kind": "write",
+      "reqCount": 4,
+      "hasComplexInput": false,
+      "capabilities": [
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Books the supplier's refund of the Anzahlung to the bank. If it is wrong, you reverse that entry.",
+        "de-CH": "Bucht die Rückzahlung der Anzahlung auf die Bank. Ist das falsch, stornierst du die Buchung.",
+        "reversibility": "correctable"
+      }
+    },
+    {
+      "name": "refund_vendor_credit",
+      "kind": "write",
+      "reqCount": 4,
+      "hasComplexInput": false,
+      "capabilities": [
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Books the supplier's refund of the credit to the bank. If it is wrong, you reverse that entry and the credit is open again.",
+        "de-CH": "Bucht die Rückzahlung der Gutschrift auf die Bank. Ist sie falsch, stornierst du die Buchung und die Gutschrift ist wieder offen.",
         "reversibility": "correctable"
       }
     },
@@ -9007,6 +12036,23 @@
       "consequence": null
     },
     {
+      "name": "reject_vendor_bill",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": {
+        "en": "Sends the draft back with your reason; nothing is booked. An approval later clears it.",
+        "de-CH": "Schickt den Entwurf mit deinem Grund zurück; gebucht wird nichts. Eine spätere Freigabe hebt das auf.",
+        "reversibility": "reversible"
+      }
+    },
+    {
       "name": "release_beleg",
       "kind": "write",
       "reqCount": 1,
@@ -9016,6 +12062,57 @@
       "denylisted": true,
       "dialCapability": null,
       "consequence": null
+    },
+    {
+      "name": "release_bill_retention",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Moves the retention to 2000 as a new open item of the supplier, one entry from the retention account; a payment run then pays it. If it is wrong, you void that new bill.",
+        "de-CH": "Verschiebt den Rückbehalt als neuen offenen Posten des Lieferanten auf 2000, eine Buchung vom Rückbehaltskonto; ein Zahlungslauf zahlt ihn dann. Ist das falsch, stornierst du die neue Rechnung.",
+        "reversibility": "correctable"
+      }
+    },
+    {
+      "name": "release_payment_batch",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "pay"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": "pay",
+      "consequence": {
+        "en": "Releases the payment run so its file can be made; nothing is paid or booked. If it was wrong, you discard the run.",
+        "de-CH": "Gibt den Zahlungslauf frei, damit die Datei entstehen kann; bezahlt oder gebucht wird nichts. War das falsch, verwirfst du den Lauf.",
+        "reversibility": "correctable"
+      }
+    },
+    {
+      "name": "remove_payment_batch_item",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "pay"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "pay",
+      "consequence": {
+        "en": "Takes the bill out of the payment run: the run is discarded and the other bills form a new run. If you already uploaded the old file at your bank, cancel it there and upload only the new one.",
+        "de-CH": "Nimmt die Rechnung aus dem Zahlungslauf: der Lauf wird verworfen, die übrigen Rechnungen bilden einen neuen. Hast du die alte Datei schon hochgeladen, widerrufe sie bei der Bank und lade nur die neue hoch.",
+        "reversibility": "correctable"
+      }
     },
     {
       "name": "reopen_bank_line",
@@ -9035,6 +12132,23 @@
       }
     },
     {
+      "name": "reopen_cash_day",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.close"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Reopens a closed cash day with your reason, so bookings on it are accepted again. You can close it again; the next Z report shows the reopening.",
+        "de-CH": "Öffnet einen abgeschlossenen Kassentag mit deiner Begründung wieder, sodass Buchungen darauf wieder möglich sind. Du kannst ihn wieder abschliessen; der nächste Z-Bericht zeigt es.",
+        "reversibility": "reversible"
+      }
+    },
+    {
       "name": "reopen_month",
       "kind": "write",
       "reqCount": 1,
@@ -9050,6 +12164,45 @@
         "de-CH": "Öffnet einen abgeschlossenen Monat wieder, sodass Buchungen darin wieder möglich sind. Du kannst ihn jederzeit wieder schliessen.",
         "reversibility": "reversible"
       }
+    },
+    {
+      "name": "reorder_list",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "reorder_policy_list",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "reorder_policy_set",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
     },
     {
       "name": "reports_delete",
@@ -9229,8 +12382,8 @@
     {
       "name": "requisition_convert_to_po",
       "kind": "write",
-      "reqCount": 2,
-      "hasComplexInput": true,
+      "reqCount": 1,
+      "hasComplexInput": false,
       "capabilities": [
         "manage_master_data"
       ],
@@ -9335,6 +12488,23 @@
       "consequence": null
     },
     {
+      "name": "resolve_bill_series_missed",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Makes or skips the periods a pause left waiting. A bill made that way is voided like any other.",
+        "de-CH": "Erstellt oder überspringt die Perioden, die eine Pause hat warten lassen. Eine so erstellte Rechnung stornierst du wie jede andere.",
+        "reversibility": "correctable"
+      }
+    },
+    {
       "name": "resolve_possible_duplicate",
       "kind": "write",
       "reqCount": 1,
@@ -9361,7 +12531,7 @@
       ],
       "gateDynamic": false,
       "denylisted": true,
-      "dialCapability": null,
+      "dialCapability": "post",
       "consequence": {
         "en": "Records whether this settlement payment is a test: not a test (the next document carrying it books it), or back to its flags. Nothing is booked now; the other answer replaces it.",
         "de-CH": "Hält fest, ob diese Abrechnungszahlung ein Test ist: kein Test (das nächste Dokument damit bucht sie) oder zurück zu ihren Markierungen. Gebucht wird jetzt nichts; die andere Antwort ersetzt sie.",
@@ -9485,7 +12655,11 @@
       "gateDynamic": false,
       "denylisted": false,
       "dialCapability": null,
-      "consequence": null
+      "consequence": {
+        "en": "Changes the Mandat and applies the change to the closed periods that still wait to be billed, so their drafts bill the new terms; the reason is recorded. You can change the Mandat back.",
+        "de-CH": "Ändert das Mandat und wendet die Änderung auf die abgeschlossenen, noch nicht verrechneten Perioden an, ihre Entwürfe verrechnen dann die neuen Bedingungen; der Grund wird festgehalten. Zurückändern geht jederzeit.",
+        "reversibility": "reversible"
+      }
     },
     {
       "name": "retry_automation_run",
@@ -9501,6 +12675,23 @@
       "consequence": {
         "en": "Finishes an automation run that was cut off, sending its stored step again in the name it ran under. What it does stays done; the same step never runs twice.",
         "de-CH": "Schliesst einen abgebrochenen Automatisierungslauf ab und sendet seinen gespeicherten Schritt erneut im selben Namen. Was er tut, bleibt getan; derselbe Schritt läuft nie doppelt.",
+        "reversibility": "final"
+      }
+    },
+    {
+      "name": "reverse_cash_count",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.count"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Reverses the cash count: its difference is reversed on the count's own day and the count no longer stands. A reversal cannot be withdrawn; count the day again instead.",
+        "de-CH": "Storniert den Kassensturz: seine Differenz wird am Tag des Kassensturzes mit einer Korrekturbuchung ausgeglichen, und er gilt nicht mehr. Zurücknehmen lässt sich das nicht; zähle den Tag neu.",
         "reversibility": "final"
       }
     },
@@ -9630,6 +12821,23 @@
       }
     },
     {
+      "name": "run_due_bill_series",
+      "kind": "write",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Makes the due bills of every recurring series, once per period (drafts, or posted when the setting says so). If one is wrong, you void that bill.",
+        "de-CH": "Erstellt die fälligen Rechnungen jeder Serie, einmal pro Periode (Entwürfe, oder gebucht, wenn die Einstellung es sagt). Ist eine falsch, stornierst du sie.",
+        "reversibility": "correctable"
+      }
+    },
+    {
       "name": "run_due_recurring",
       "kind": "write",
       "reqCount": 0,
@@ -9712,6 +12920,23 @@
       "consequence": null
     },
     {
+      "name": "sales_order_close_remainder",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "issue"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": {
+        "en": "Closes the open remainder of the order: what was not delivered is struck and is never invoiced. Nothing is booked; with changes after confirmation allowed, you can raise the quantity again.",
+        "de-CH": "Streicht den offenen Rest des Auftrags: was nicht geliefert wurde, entfällt und wird nie verrechnet. Gebucht wird nichts; sind Änderungen nach der Bestätigung erlaubt, erhöhst du die Menge wieder.",
+        "reversibility": "correctable"
+      }
+    },
+    {
       "name": "sales_order_confirm",
       "kind": "write",
       "reqCount": 1,
@@ -9728,6 +12953,19 @@
       "name": "sales_order_create",
       "kind": "write",
       "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "issue"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "sales_order_duplicate",
+      "kind": "write",
+      "reqCount": 1,
       "hasComplexInput": false,
       "capabilities": [
         "issue"
@@ -9764,6 +13002,36 @@
       "consequence": null
     },
     {
+      "name": "sales_order_history",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_sales"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "sales_order_hold",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "issue"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "issue",
+      "consequence": {
+        "en": "Puts the order on hold: until it is released it is neither delivered nor invoiced. Nothing is booked; releasing it undoes the hold.",
+        "de-CH": "Hält den Auftrag an: bis er freigegeben ist, wird er weder geliefert noch verrechnet. Gebucht wird nichts; die Freigabe hebt das Anhalten auf.",
+        "reversibility": "correctable"
+      }
+    },
+    {
       "name": "sales_order_invoice",
       "kind": "write",
       "reqCount": 1,
@@ -9783,6 +13051,79 @@
       "hasComplexInput": false,
       "capabilities": [
         "read_sales"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "sales_order_release",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "issue"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "issue",
+      "consequence": {
+        "en": "Releases the order from hold: it can be delivered and invoiced again. Nothing is booked; you can put it on hold again.",
+        "de-CH": "Gibt den Auftrag frei: er lässt sich wieder liefern und verrechnen. Gebucht wird nichts; anhalten geht wieder.",
+        "reversibility": "correctable"
+      }
+    },
+    {
+      "name": "sales_order_render",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "issue"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "sales_order_send",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "send"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "send",
+      "consequence": {
+        "en": "Sends it to the recipient. Once it is out, it can't be called back; a correction goes out separately.",
+        "de-CH": "Versendet es an den Empfänger. Ist es draussen, lässt es sich nicht zurückholen; eine Korrektur geht separat hinterher.",
+        "reversibility": "final"
+      }
+    },
+    {
+      "name": "sales_order_update",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "issue"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "sales_order_year_end_accruals",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_books"
       ],
       "gateDynamic": false,
       "denylisted": false,
@@ -9825,6 +13166,23 @@
       "denylisted": false,
       "dialCapability": null,
       "consequence": null
+    },
+    {
+      "name": "sell_voucher",
+      "kind": "write",
+      "reqCount": 4,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.enter"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Books a voucher sale: a value voucher as a liability without VAT, a service voucher as turnover with its VAT. A wrong sale is corrected by a reversing entry.",
+        "de-CH": "Bucht einen Gutscheinverkauf: einen Wertgutschein als Schuld ohne MWST, einen Leistungsgutschein als Umsatz mit MWST. Ist er falsch, korrigierst du ihn mit einer Korrekturbuchung.",
+        "reversibility": "correctable"
+      }
     },
     {
       "name": "send_dunning_run",
@@ -10073,6 +13431,23 @@
       "consequence": null
     },
     {
+      "name": "set_cash_reason",
+      "kind": "write",
+      "reqCount": 3,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_settings"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": "customize",
+      "consequence": {
+        "en": "Changes how this workspace is set up for everyone in it. You can change it back, but the earlier setting is not kept.",
+        "de-CH": "Ändert, wie dieser Arbeitsbereich für alle eingerichtet ist. Du kannst es zurückändern, aber die frühere Einstellung wird nicht aufbewahrt.",
+        "reversibility": "reversible"
+      }
+    },
+    {
       "name": "set_creditor_bank_profile",
       "kind": "write",
       "reqCount": 2,
@@ -10090,6 +13465,23 @@
       }
     },
     {
+      "name": "set_creditor_payment_options",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "pay",
+      "consequence": {
+        "en": "Sets whether this supplier collects by direct debit or is on hold; its bills stay out of payment runs accordingly. You change it back the same way.",
+        "de-CH": "Legt fest, ob dieser Lieferant per Lastschrift einzieht oder gesperrt ist; seine Rechnungen bleiben entsprechend aus den Läufen. Du änderst es gleich wieder.",
+        "reversibility": "reversible"
+      }
+    },
+    {
       "name": "set_creditor_profile",
       "kind": "write",
       "reqCount": 0,
@@ -10101,8 +13493,8 @@
       "denylisted": true,
       "dialCapability": null,
       "consequence": {
-        "en": "Changes the account every QR-bill is paid into, including the QR-bills of invoices already open when they are downloaded, sent again or dunned. A customer who already paid is not affected.",
-        "de-CH": "Ändert das Konto, auf das jede QR-Rechnung bezahlt wird, auch für die QR-Rechnungen offener Rechnungen, wenn du sie erneut herunterlädst, sendest oder mahnst. Wer schon bezahlt hat, ist nicht betroffen.",
+        "en": "Sets the account of new invoices; an issued invoice keeps the account it was issued with. An older open invoice takes the new one when sent, dunned or its unsent reminder re-issued, like a reminder on today's account.",
+        "de-CH": "Ändert das Konto neuer Rechnungen; eine ausgestellte behält ihr Konto. Eine ältere offene Rechnung ohne Festschreibung nimmt es, wenn du sie sendest, mahnst oder wenn ihre unversandte Mahnung neu ausgestellt wird.",
         "reversibility": "reversible"
       }
     },
@@ -10283,8 +13675,8 @@
       "denylisted": true,
       "dialCapability": null,
       "consequence": {
-        "en": "Saves where this settlement source is pulled from and, when given, its token in the Keychain. Nothing is booked now; saving again replaces it.",
-        "de-CH": "Speichert, woher diese Abrechnungsquelle abgeholt wird, und, falls angegeben, ihren Token im Schlüsselbund. Gebucht wird jetzt nichts; erneutes Speichern ersetzt sie.",
+        "en": "Saves where this settlement source is pulled from and, when given, its token in the Keychain or where the token is kept (a reference, read only when the feed is pulled). Nothing is booked now; saving again replaces it.",
+        "de-CH": "Speichert, woher diese Abrechnungsquelle abgeholt wird, und ihren Token im Schlüsselbund oder einen Verweis darauf, der erst beim Abholen gelesen wird. Gebucht wird jetzt nichts; erneutes Speichern ersetzt sie.",
         "reversibility": "reversible"
       }
     },
@@ -10336,6 +13728,23 @@
       "consequence": {
         "en": "Changes how MWST is worked out for your returns: effective or net tax rate method, agreed or received payments. You can set it back, but the earlier setting is not kept.",
         "de-CH": "Ändert, wie die MWST für deine Abrechnungen ermittelt wird: effektive oder Saldosteuersatz-Methode, vereinbarte oder vereinnahmte Entgelte. Zurückstellen geht, die frühere Einstellung bleibt nicht erhalten.",
+        "reversibility": "reversible"
+      }
+    },
+    {
+      "name": "set_vendor_bill_hold",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "pay"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "pay",
+      "consequence": {
+        "en": "Holds the bill out of every payment run, or releases it. You release or hold it again the same way.",
+        "de-CH": "Sperrt die Rechnung für jeden Zahlungslauf oder gibt sie frei. Du gibst sie gleich wieder frei oder sperrst sie.",
         "reversibility": "reversible"
       }
     },
@@ -10423,8 +13832,8 @@
       "denylisted": true,
       "dialCapability": null,
       "consequence": {
-        "en": "Returns a workspace setting to its default for everyone here from the next action on; nothing already booked or sent changes. The removed value stays in its history, so you can set it again.",
-        "de-CH": "Setzt eine Einstellung für alle hier ab der nächsten Aktion auf den Standard; Gebuchtes oder Versendetes bleibt. Der entfernte Wert bleibt im Verlauf, du kannst ihn wieder setzen.",
+        "en": "Returns a setting to its default for everyone from the next action on; bookings stay and a reminder keeps its account until re-issued, but a pre-freeze invoice or a reminder of one without a payment part can change.",
+        "de-CH": "Setzt eine Einstellung für alle ab der nächsten Aktion zurück; Buchungen und Mahnungskonten bleiben bis zur Neuausstellung, nur eine Rechnung ohne Festschreibung oder Mahnung einer ohne Zahlteil kann wechseln.",
         "reversibility": "reversible"
       }
     },
@@ -10438,8 +13847,8 @@
       "denylisted": true,
       "dialCapability": null,
       "consequence": {
-        "en": "Changes a workspace setting for everyone here from the next action on; nothing already booked or sent changes. The old value stays in its history, so you can set it back or reset it at any time.",
-        "de-CH": "Ändert eine Einstellung für alle hier ab der nächsten Aktion; Gebuchtes oder Versendetes bleibt. Der alte Wert bleibt im Verlauf, du kannst ihn jederzeit wieder setzen oder zurücksetzen.",
+        "en": "Changes a setting for everyone from the next action on; bookings stay and a reminder keeps its account until re-issued, but a pre-freeze invoice or a reminder of one without a payment part can change. History keeps it.",
+        "de-CH": "Ändert eine Einstellung für alle ab der nächsten Aktion; Buchungen und Mahnungskonten bleiben bis zur Neuausstellung, nur eine Rechnung ohne Festschreibung oder Mahnung einer ohne Zahlteil kann wechseln. Verlauf bleibt.",
         "reversibility": "reversible"
       }
     },
@@ -10447,6 +13856,19 @@
       "name": "settlement_from_table",
       "kind": "read",
       "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_books"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "settlement_open_payouts",
+      "kind": "read",
+      "reqCount": 0,
       "hasComplexInput": false,
       "capabilities": [
         "read_books"
@@ -10489,6 +13911,162 @@
       "hasComplexInput": false,
       "capabilities": [
         "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "setup_status",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "shop_collection_delete",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "shop_collection_upsert",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": true,
+      "capabilities": [
+        "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "shop_collections_list",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "shop_connect_shopify",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_settings"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "shop_disconnect",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_settings"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "shop_item_get",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "shop_item_set",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": true,
+      "capabilities": [
+        "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "shop_push",
+      "kind": "write",
+      "reqCount": 3,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "shop_push_preview",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "shop_status",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "shop_taxonomy_search",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_master_data"
       ],
       "gateDynamic": false,
       "denylisted": false,
@@ -10611,6 +14189,23 @@
       "denylisted": false,
       "dialCapability": null,
       "consequence": null
+    },
+    {
+      "name": "skip_recurring_period",
+      "kind": "write",
+      "reqCount": 3,
+      "hasComplexInput": false,
+      "capabilities": [
+        "issue"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "issue",
+      "consequence": {
+        "en": "Skips one period of the recurring invoice, with its reason on the history: no invoice is made for it. If that was a mistake, you bill the period with an invoice of its own.",
+        "de-CH": "Überspringt eine Periode der Serienrechnung, mit dem Grund im Verlauf: Für sie entsteht keine Rechnung. War es ein Versehen, verrechnest du die Periode mit einer eigenen Rechnung.",
+        "reversibility": "correctable"
+      }
     },
     {
       "name": "stock_location_upsert",
@@ -10744,7 +14339,7 @@
     {
       "name": "stock_valuation_report",
       "kind": "read",
-      "reqCount": 2,
+      "reqCount": 1,
       "hasComplexInput": false,
       "capabilities": [
         "read_master_data"
@@ -10787,6 +14382,45 @@
       "hasComplexInput": false,
       "capabilities": [
         "read_sales"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "suggest_vendor_bill_coding",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_books"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "supplier_bonus_agreement_list",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "supplier_bonus_agreement_set",
+      "kind": "write",
+      "reqCount": 3,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_master_data"
       ],
       "gateDynamic": false,
       "denylisted": false,
@@ -10846,6 +14480,32 @@
       "consequence": null
     },
     {
+      "name": "supplier_price_export",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "supplier_price_import",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
       "name": "supplier_price_list",
       "kind": "read",
       "reqCount": 0,
@@ -10859,9 +14519,186 @@
       "consequence": null
     },
     {
+      "name": "supplier_price_rank_set",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": true,
+      "capabilities": [
+        "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
       "name": "supplier_price_upsert",
       "kind": "write",
       "reqCount": 4,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "supplier_return_cancel",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "supplier_return_close",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "supplier_return_create",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "supplier_return_get",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "supplier_return_link_credit",
+      "kind": "write",
+      "reqCount": 3,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "supplier_return_list",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "supplier_return_render",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "supplier_return_reopen",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "supplier_return_returnable",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "supplier_return_reverse",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": "stock",
+      "consequence": {
+        "en": "Reverses the return with opposite stock movements and takes the reopened quantity off the order again; the original stays on record. Goods that do go back are sent on a new return.",
+        "de-CH": "Nimmt die Rücksendung mit Gegenbewegungen im Lager zurück und nimmt die wieder geöffnete Menge erneut von der Bestellung; das Original bleibt erhalten. Ware, die doch zurückgeht, sendest du mit einer neuen Rücksendung.",
+        "reversibility": "correctable"
+      }
+    },
+    {
+      "name": "supplier_return_send",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "stock",
+      "consequence": {
+        "en": "Sends the return: the goods leave stock at their receipt cost and the quantity is open on the order again; nothing is booked. Until a credit is linked you can reverse it, and both stay on record.",
+        "de-CH": "Sendet die Rücksendung: die Ware verlässt das Lager zum Eingangswert, die Menge ist auf der Bestellung wieder offen; gebucht wird nichts. Bis eine Gutschrift verknüpft ist, nimmst du sie zurück; beides bleibt.",
+        "reversibility": "correctable"
+      }
+    },
+    {
+      "name": "supplier_return_update",
+      "kind": "write",
+      "reqCount": 1,
       "hasComplexInput": false,
       "capabilities": [
         "manage_master_data"
@@ -11058,8 +14895,8 @@
     {
       "name": "time_approve",
       "kind": "write",
-      "reqCount": 1,
-      "hasComplexInput": true,
+      "reqCount": 0,
+      "hasComplexInput": false,
       "capabilities": [
         "time.approve"
       ],
@@ -11088,6 +14925,58 @@
         "de-CH": "Löscht den Zeiteintrag endgültig; genehmigte, gesperrte oder verrechnete Zeit lässt sich nicht löschen. Brauchst du ihn wieder, erfasst du ihn neu.",
         "reversibility": "final"
       }
+    },
+    {
+      "name": "time_export",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "time.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "time_history",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "time.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "time_import_commit",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "time.write"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "time_import_preview",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "time.read"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
     },
     {
       "name": "time_list",
@@ -11122,7 +15011,7 @@
     {
       "name": "time_log",
       "kind": "write",
-      "reqCount": 4,
+      "reqCount": 3,
       "hasComplexInput": false,
       "capabilities": [
         "time.write"
@@ -11131,6 +15020,49 @@
       "denylisted": false,
       "dialCapability": null,
       "consequence": null
+    },
+    {
+      "name": "time_project_rate_basis_set",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "time_reject",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": true,
+      "capabilities": [
+        "time.approve"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "time_reopen",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": true,
+      "capabilities": [
+        "time.approve"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": "close-period",
+      "consequence": {
+        "en": "Sends approved or locked time back to open, with your reason on each entry. Billed time stays as it is; the person submits the corrected time again.",
+        "de-CH": "Setzt freigegebene oder gesperrte Zeit mit deinem Grund wieder auf offen. Verrechnete Zeit bleibt, wie sie ist; die Person reicht die korrigierte Zeit neu ein.",
+        "reversibility": "correctable"
+      }
     },
     {
       "name": "time_resolve_rate",
@@ -11198,6 +15130,23 @@
       "consequence": null
     },
     {
+      "name": "transfer_cash",
+      "kind": "write",
+      "reqCount": 4,
+      "hasComplexInput": false,
+      "capabilities": [
+        "cash.enter"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Moves cash from one Kasse to another as one balanced entry without VAT. A wrong transfer is reversed with a reversing entry, and both stay on record.",
+        "de-CH": "Verschiebt Bargeld von einer Kasse in eine andere, als eine ausgeglichene Buchung ohne MWST. Einen falschen Transfer nimmst du mit einer Korrekturbuchung zurück; beide bleiben erhalten.",
+        "reversibility": "correctable"
+      }
+    },
+    {
       "name": "transition_document",
       "kind": "write",
       "reqCount": 2,
@@ -11262,7 +15211,28 @@
       "gateDynamic": false,
       "denylisted": false,
       "dialCapability": null,
-      "consequence": null
+      "consequence": {
+        "en": "Puts this bank account back in the pickers and new bills; a pre-freeze invoice or a reminder on today's account or re-issued can change the account it names, other reminders keep theirs. You can archive it again.",
+        "de-CH": "Holt das Bankkonto in Auswahlen und neue Rechnungen zurück; eine Rechnung ohne Festschreibung, eine Mahnung mit Konto von heute oder neu ausgestellt kann ihr Konto wechseln, sonst keine. Du kannst es wieder archivieren.",
+        "reversibility": "reversible"
+      }
+    },
+    {
+      "name": "unarchive_cash_register",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_chart"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Brings an archived Kasse back with its cash book and history; nothing is booked. You archive it again while it is empty.",
+        "de-CH": "Holt eine archivierte Kasse mit Kassenbuch und Verlauf zurück; gebucht wird nichts. Solange sie leer ist, archivierst du sie wieder.",
+        "reversibility": "reversible"
+      }
     },
     {
       "name": "unarchive_contact",
@@ -11379,8 +15349,25 @@
       "denylisted": true,
       "dialCapability": null,
       "consequence": {
-        "en": "Changes this bank account's IBAN, currency or ledger account; later payment runs and bank bookings use the new details. You can change them back until an opening balance is posted on it.",
-        "de-CH": "Ändert IBAN, Währung oder Buchhaltungskonto dieses Bankkontos; spätere Zahlungsläufe und Bankbuchungen verwenden die neuen Angaben. Zurückändern geht, bis darauf ein Eröffnungssaldo gebucht ist.",
+        "en": "Changes IBAN, currency or ledger account for payment runs, bookings, new bills, a pre-freeze invoice and a reminder on today's account or re-issued; other reminders keep theirs. Change back until an opening balance.",
+        "de-CH": "Ändert IBAN, Währung oder Buchhaltungskonto für Zahlungsläufe, Buchungen, neue Rechnungen, Rechnungen ohne Festschreibung, Mahnungen mit Konto von heute und neu ausgestellte, sonst keine. Änderbar bis Eröffnungssaldo.",
+        "reversibility": "reversible"
+      }
+    },
+    {
+      "name": "update_cash_register",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "manage_chart"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Renames a Kasse or changes its change float or cost centre; nothing is booked. You change it back the same way.",
+        "de-CH": "Benennt eine Kasse um oder ändert ihr Wechselgeld oder ihre Kostenstelle; gebucht wird nichts. Zurück geht es auf demselben Weg.",
         "reversibility": "reversible"
       }
     },
@@ -11454,8 +15441,12 @@
       ],
       "gateDynamic": false,
       "denylisted": false,
-      "dialCapability": null,
-      "consequence": null
+      "dialCapability": "catalog",
+      "consequence": {
+        "en": "Changes your item master: prices, VAT codes or accounts that new lines are filled from. Issued documents keep theirs; you can change it back.",
+        "de-CH": "Ändert deinen Artikelstamm: Preise, MWST-Codes oder Konten, mit denen neue Positionen gefüllt werden. Ausgestellte Belege behalten ihre; du kannst es zurückändern.",
+        "reversibility": "reversible"
+      }
     },
     {
       "name": "update_recurring_schedule",
@@ -11484,6 +15475,40 @@
       "denylisted": false,
       "dialCapability": null,
       "consequence": null
+    },
+    {
+      "name": "update_vendor_bill_draft",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": {
+        "en": "Changes the draft bill in place; nothing is booked. If the change was wrong, you change it again or retire the draft.",
+        "de-CH": "Ändert den Entwurf der Rechnung; gebucht wird nichts. War das falsch, änderst du ihn wieder oder verwirfst den Entwurf.",
+        "reversibility": "correctable"
+      }
+    },
+    {
+      "name": "update_vendor_bill_reference",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "pay",
+      "consequence": {
+        "en": "Changes the invoice number or the payment reference a payment run sends; the booking stays as it is. You can change it back the same way.",
+        "de-CH": "Ändert Rechnungsnummer oder Zahlungsreferenz, die ein Zahlungslauf sendet; die Buchung bleibt. Du kannst es gleich wieder ändern.",
+        "reversibility": "reversible"
+      }
     },
     {
       "name": "validate_settlement",
@@ -11780,6 +15805,19 @@
       }
     },
     {
+      "name": "vendor_aging",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_books"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
       "name": "vendor_portal_grant",
       "kind": "write",
       "reqCount": 2,
@@ -11866,6 +15904,45 @@
       "consequence": null
     },
     {
+      "name": "vendor_spend",
+      "kind": "read",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_books"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "vendor_statement",
+      "kind": "read",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_books"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "vendor_vorsteuer",
+      "kind": "read",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_books"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
       "name": "verify_backup",
       "kind": "read",
       "reqCount": 1,
@@ -11929,6 +16006,23 @@
       "consequence": null
     },
     {
+      "name": "void_supplier_prepayment",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Voids the Anzahlung with a correcting entry. Both stay on record; if it was wrong, you record it again.",
+        "de-CH": "Storniert die Anzahlung mit einer Korrekturbuchung. Beides bleibt erhalten; war das falsch, erfasst du sie neu.",
+        "reversibility": "correctable"
+      }
+    },
+    {
       "name": "void_vendor_bill",
       "kind": "write",
       "reqCount": 1,
@@ -11946,12 +16040,42 @@
       }
     },
     {
+      "name": "void_vendor_credit",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Voids the supplier credit note with a correcting entry and releases its set-offs, so those bills are open again. Both stay on record; if it was wrong, you record the credit again.",
+        "de-CH": "Storniert die Lieferantengutschrift mit einer Korrekturbuchung und hebt ihre Verrechnungen auf, die Rechnungen sind wieder offen. Beides bleibt erhalten; war das falsch, erfasst du die Gutschrift neu.",
+        "reversibility": "correctable"
+      }
+    },
+    {
       "name": "vorlage_schedules",
       "kind": "read",
       "reqCount": 0,
       "hasComplexInput": false,
       "capabilities": [
         "read_sales"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "wage_file_upload",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "hr.manage"
       ],
       "gateDynamic": false,
       "denylisted": false,
@@ -12117,6 +16241,23 @@
       "denylisted": false,
       "dialCapability": null,
       "consequence": null
+    },
+    {
+      "name": "write_off_migrated_vendor_bill",
+      "kind": "write",
+      "reqCount": 3,
+      "hasComplexInput": false,
+      "capabilities": [
+        "post"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": "post",
+      "consequence": {
+        "en": "Writes off a carried-forward bill: books its open amount against 2000 Kreditoren and voids it. Both stay on record; if it was wrong, you book it back with a manual entry.",
+        "de-CH": "Bucht eine übernommene Rechnung aus: der offene Betrag gegen 2000 Kreditoren, die Rechnung wird storniert. Beides bleibt erhalten; war das falsch, buchst du es mit einer manuellen Buchung zurück.",
+        "reversibility": "correctable"
+      }
     }
   ]
 }

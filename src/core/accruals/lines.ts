@@ -13,6 +13,7 @@
 
 import type { WorkspaceContext } from '../context.js';
 import type { LineInput } from '../ledger/postEntry.js';
+import { ROLE_ACCOUNT_NUMBER } from '../payments/accounts.js';
 
 /**
  * The four Abgrenzung kinds of OR Art. 958b, each on its statutory balance-sheet heading: the two
@@ -189,6 +190,46 @@ export function findAccount(ctx: WorkspaceContext, ref: string): AccountRef | un
   return ctx.store.db
     .prepare('SELECT id, number, name, type, archived FROM account WHERE workspace_id = ? AND (id = ? OR number = ?) LIMIT 1')
     .get(ctx.workspaceId, ref, ref) as AccountRef | undefined;
+}
+
+/**
+ * D235 security finding (D03 US-D03.34): the accounts a CHOSEN accrual balance account may never be, the same set the
+ * bank rules refuse as a target (`invalidAccountReason` in `src/core/banking/bankStandards.ts`): the Debitoren and
+ * Kreditoren control accounts (1100, 2000) and the Delkredere (1109), every VAT account (the VAT roles of
+ * `ROLE_ACCOUNT_NUMBER` and 1170, 1171, 2200, 2201) and the Verrechnungssteuer (1176), the liquid funds (10xx:
+ * Kasse, Post, Bank) and any Bankkonto's own ledger account. Kept here, not imported from banking, because the
+ * settings rule reads it too and must not pull the bank module graph into `settings.ts`. Null: the account may be
+ * chosen. The statutory 1300 and 2300 pass.
+ */
+// Built on first use, not at load (D243 R01): `payments/accounts` -> `cash/book/moneyAccounts` -> `settings/settings`
+// -> this file is an import cycle, so a load-time read of ROLE_ACCOUNT_NUMBER throws when this file loads first.
+let reservedSets: { control: ReadonlySet<string>; vat: ReadonlySet<string> } | undefined;
+function reservedNumbers(): { control: ReadonlySet<string>; vat: ReadonlySet<string> } {
+  reservedSets ??= {
+    control: new Set([ROLE_ACCOUNT_NUMBER.receivable, ROLE_ACCOUNT_NUMBER.payable, '1100', '1109', '2000']),
+    vat: new Set([
+      ROLE_ACCOUNT_NUMBER.outputVat,
+      ROLE_ACCOUNT_NUMBER.inputVat,
+      ROLE_ACCOUNT_NUMBER.inputVatInvestment,
+      '1170',
+      '1171',
+      '1176',
+      '2200',
+      '2201',
+    ]),
+  };
+  return reservedSets;
+}
+
+export function reservedBalanceAccountReason(ctx: WorkspaceContext, account: { id: string; number: string }): string | null {
+  const reserved = reservedNumbers();
+  if (reserved.control.has(account.number)) return 'control_account';
+  if (reserved.vat.has(account.number)) return 'vat_account';
+  if (account.number.startsWith('10')) return 'liquid_funds';
+  const bank = ctx.store.db
+    .prepare('SELECT 1 AS hit FROM bank_account WHERE workspace_id = ? AND ledger_account_id = ? LIMIT 1')
+    .get(ctx.workspaceId, account.id) as { hit: number } | undefined;
+  return bank === undefined ? null : 'bank_ledger';
 }
 
 export function accountByNumber(ctx: WorkspaceContext, number: string): AccountRef | undefined {

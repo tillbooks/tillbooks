@@ -27,13 +27,37 @@
   font-weight: 500;
 }
 
-/* F1 (money critic, 1280px): the text columns give way, the figures never do. A name or a client with
-   one long unbroken token (an email-like code, a pasted URL) used to hold its column at that token's
-   width and push Budget and Marge out past the frame edge. `anywhere` lets such a token break so the
-   list fits the ~1000px content width at 1280 with the rail open; the figures keep their `nowrap`. */
-.projects-name,
+/* Class j (25.11.2026): one line per row. Projekt is the DataTable's `fill` column, so it takes the spare width
+   and ends in an ellipsis (the full name on hover); Kunde and the figures keep their content width. */
+.projects-name {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The one case the shared rule cannot express: a SECOND text column. Kunde at its content width measured 416px at
+   1512 ("Genossenschaft für gemeinnützigen Wohnungsbau Seeland-Biel") and pushed Marge, Status and the chevron out,
+   so it keeps a cap and its ellipsis (the full name on hover); Projekt stays the one fill column and, at 16ch, Kunde
+   never reads wider than the Projekt it belongs to. */
 .projects-contact {
-  overflow-wrap: anywhere;
+  display: block;
+  max-width: 16ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The cap bites only where it must: the page is an inline-size container, and from 1500px of page (1920 measured
+   1608) the list has room for Kunde whole beside a whole Projekt, so a cut there would be a cut with room (N1). */
+.projects {
+  container-type: inline-size;
+}
+
+@container (min-width: 1500px) {
+  .projects-contact {
+    max-width: none;
+  }
 }
 
 /* A sub-project is indented under its parent (the hierarchy DataTable renders as a flat, ordered list). */
@@ -53,10 +77,15 @@
   white-space: nowrap;
 }
 
-/* B03: the computed Marge cell on a list row, fed by costing_pl_list. */
+/* B03: the computed Marge cell on a list row, fed by costing_pl_list. Money reads in ink; a negative figure
+   carries its minus in the danger colour (DESIGN Money, STOP 3 B22). */
 .projects-margin {
-  color: var(--t-text-dim);
+  color: var(--t-text);
   white-space: nowrap;
+}
+
+.projects-minus {
+  color: var(--t-danger);
 }
 
 /* The drawer body: the meta line and actions, the Budget vs. Ist panel, the phases, Projekterfolg. */
@@ -68,9 +97,13 @@
 
 .projects-detail-head {
   display: flex;
-  justify-content: space-between;
-  gap: var(--t-space-2);
-  align-items: flex-start;
+  gap: var(--t-space-4);
+  align-items: center;
+  min-width: 0;
+}
+
+.projects-detail-head > :last-child:not(.projects-facts) {
+  margin-inline-start: auto;
 }
 
 .projects-detail-meta {
@@ -81,9 +114,8 @@
 .projects-detail-actions {
   display: flex;
   align-items: center;
-  gap: var(--t-space-1);
-  flex-wrap: wrap;
-  justify-content: flex-end;
+  gap: var(--t-space-0-5);
+  flex: none;
 }
 
 .projects-readonly {
@@ -224,4 +256,342 @@
   display: flex;
   flex-direction: column;
   gap: var(--t-space-2);
+}
+
+/* UI pass 25.11.2026, pick A "Liste mit Zeile": the budget use as a bar and its share in the list. */
+.projects-use {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-2);
+  white-space: nowrap;
+}
+
+.projects-use-bar {
+  position: relative;
+  width: 72px;
+  height: 6px;
+  overflow: hidden;
+  border-radius: var(--t-radius-full);
+  background: var(--t-bg-soft);
+}
+
+.projects-use-fill {
+  position: absolute;
+  inset: 0;
+  transform-origin: left center;
+  background: var(--t-text-dim);
+}
+
+.projects-use-fill--over {
+  background: var(--t-warn);
+}
+
+.projects-use-pct {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+}
+
+.projects-dim {
+  color: var(--t-text-dim);
+  white-space: nowrap;
+}
+
+.projects-row--closed {
+  color: var(--t-text-dim);
+}
+
+/* The project opened under its row (STOP 3 B1, B2): the acts and the read-only facts on the first row, then ONE
+   shrinkable track (budget, phases, time) beside a capped Projekterfolg track. Every cell may shrink (`min-width: 0`)
+   and the tables inside lay out fixed, so no content can draw over its neighbour at 1512 or 1440. */
+.projects-detail-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(24rem, 28rem);
+  gap: var(--t-space-4);
+  align-items: start;
+  min-width: 0;
+}
+
+.projects-detail-grid > * {
+  display: grid;
+  gap: var(--t-space-3);
+  align-content: start;
+  min-width: 0;
+}
+
+.projects-detail-mid > *,
+.projects-detail-side > * {
+  min-width: 0;
+}
+
+.projects-detail-side .segmented-option {
+  flex: none;
+}
+
+.projects-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-1) var(--t-space-4);
+  margin: 0;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.projects-facts div {
+  display: flex;
+  gap: var(--t-space-1);
+  align-items: baseline;
+  min-width: 0;
+}
+
+.projects-facts dt {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  white-space: nowrap;
+}
+
+.projects-facts dd {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.projects-phase-table {
+  table-layout: fixed;
+}
+
+.projects-phase-table th:nth-child(2),
+.projects-phase-table td:nth-child(2) {
+  width: 9.5rem;
+}
+
+.projects-phase-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.projects-phase-stand {
+  width: 11rem;
+  white-space: nowrap;
+}
+
+.projects-phase-stand > * + * {
+  margin-inline-start: var(--t-space-1);
+}
+
+.projects-phase-table th:last-child:empty,
+.projects-phase-tools {
+  width: 2.5rem;
+}
+
+/* A way to another page reads in ink with its glyph, never the brass (STOP 3 B10). */
+.projects-quiet-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  color: var(--t-text);
+  font-size: var(--t-font-sm);
+  text-decoration: none;
+}
+
+.projects-quiet-link:hover {
+  text-decoration: underline;
+}
+
+.projects-time-note {
+  color: var(--t-text-dim);
+}
+
+/* Class j: the opened project lays out against the visible list, never the table's scroll width. Its own content
+   (phases, time, Projekterfolg) does not size the row it sits in (an inline-size container), so the list keeps
+   the width of its frame, and the detail's two tracks answer the width it really has (below). */
+.projects-detail {
+  container-type: inline-size;
+}
+
+/* Phasen need about 930px and Projekterfolg with its Belege about 26rem: side by side only when both fit whole,
+   otherwise Projekterfolg sits under Phasen and Zeit at the full width (1512 measured 1150px for the detail). */
+@container (max-width: 1400px) {
+  .projects-detail-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* The Projekterfolg drill table needs no frame rule of its own: the track is wide enough for Belege whole, and the
+   shared frame scrolls by itself only when its table overflows (forcing `overflow-x: auto` here made the frame the
+   sticky header's scrollport and pushed the column labels down onto the first row). */
+
+@media (max-width: 1100px) {
+  .projects-detail-head {
+    flex-wrap: wrap;
+  }
+}
+
+/* The phone (below 768px): a two-line row per project, the name and the figure on line one, "Nr · Kunde · Status"
+   on line two (STOP 3 B3), shared by the Zeit rows. */
+.pz-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.pz-row {
+  border-bottom: 1px solid var(--t-border);
+}
+
+.pz-row__button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--t-space-0-5) var(--t-space-2);
+  width: 100%;
+  padding: var(--t-space-2) var(--t-space-1);
+  border: 0;
+  background: none;
+  color: var(--t-text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.pz-row__title {
+  font-weight: 500;
+  overflow-wrap: normal;
+  word-break: normal;
+  hyphens: none;
+}
+
+.pz-row__figure {
+  white-space: nowrap;
+}
+
+.pz-row__meta {
+  grid-column: 1 / -1;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pz-row--child .pz-row__button {
+  padding-inline-start: var(--t-space-3);
+}
+
+.pz-row__detail {
+  padding: var(--t-space-2) 0 var(--t-space-3);
+}
+
+@media (max-width: 767px) {
+  .projects-phase-table th:nth-child(2),
+  .projects-phase-table td:nth-child(2) {
+    width: 7rem;
+  }
+
+  .projects-phase-stand {
+    width: 6.5rem;
+  }
+
+  .projects-time .data-table :is(th, td):nth-child(2),
+  .projects-time .data-table :is(th, td)[data-fill] {
+    display: none;
+  }
+}
+
+/* Projekterfolg in its own track: it starts level with the budget (no section rule above it), and its toggles scroll
+   inside the track rather than running past the panel edge. */
+.projects-detail-side .costing {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
+.projects-detail-side .costing-head > :not(.costing-title),
+.projects-detail-side .costing-drill-head > :not(.costing-subtitle) {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+/* N6: the phase name at its content width, the menu at the right edge, one row height for open and done rows. */
+.projects-phase-table {
+  table-layout: auto;
+}
+
+.projects-phase-name {
+  max-width: 36ch;
+}
+
+.projects-phase-table td,
+.projects-phase-table th {
+  white-space: nowrap;
+}
+
+.projects-phase-stand {
+  width: auto;
+}
+
+.projects-phase-stand .status,
+.projects-phase-stand > * {
+  vertical-align: middle;
+}
+
+.projects-phase-table th:last-child:empty,
+.projects-phase-tools {
+  width: 100%;
+  text-align: end;
+}
+
+/* N3: on the phone a phase is two lines: the name, its budget and the menu, then Geschätzt, Geleistet and the Stand. */
+@media (max-width: 767px) {
+  .projects-phase-table,
+  .projects-phase-table tbody {
+    display: block;
+  }
+
+  .projects-phase-table thead {
+    display: none;
+  }
+
+  .projects-phase-table tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 var(--t-space-2);
+    padding: var(--t-space-1) 0;
+    border-bottom: 1px solid var(--t-border);
+  }
+
+  .projects-phase-table td {
+    height: auto;
+    padding: 0;
+    border: 0;
+    width: auto;
+    flex: 0 0 auto;
+  }
+
+  .projects-phase-table td.projects-phase-name {
+    flex: 0 0 calc(100% - 12rem);
+    max-width: none;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-weight: 500;
+  }
+
+  .projects-phase-table td:nth-child(2) {
+    flex: 0 0 7.5rem;
+    width: auto;
+    text-align: end;
+  }
+
+  .projects-phase-tools {
+    order: 1;
+    flex: 0 0 2.5rem;
+  }
+
+  .projects-phase-table td:not(.projects-phase-name):not(:nth-child(2)):not(.projects-phase-tools) {
+    order: 2;
+    color: var(--t-text-dim);
+    font-size: var(--t-font-sm);
+    text-align: start;
+  }
 }

@@ -82,19 +82,69 @@ function splitLine(line: string): string[] {
   return cells;
 }
 
-/** Map the parsed CSV columns onto the engine's row shape. */
-function toContactRows(parsed: Record<string, string>[]) {
+/** The first non-empty cell among a column's accepted header names (German first, then English). */
+function pick(r: Record<string, string>, ...names: string[]): string | undefined {
+  for (const name of names) {
+    const value = r[name];
+    if (value !== undefined && value !== '') return value;
+  }
+  return undefined;
+}
+
+/** A `;`-separated tag cell ("Gastro; Zürich") as the engine's string array. */
+function tagList(value: string | undefined): string[] | undefined {
+  if (value === undefined) return undefined;
+  const tags = value
+    .split(';')
+    .map((tag) => tag.trim())
+    .filter((tag) => tag !== '');
+  return tags.length > 0 ? tags : undefined;
+}
+
+const WHOLE_DAYS = /^[0-9]+$/;
+
+/**
+ * Map the parsed CSV columns onto the engine's row shape (US-C00.10 defect 7): every column the file
+ * carries for a `create_contact` field reaches the engine, street, house number and country included.
+ * Terms that are not a whole number are sent as typed, so the engine names the row and the field
+ * (`invalid_import_row`) instead of the Studio dropping them silently.
+ */
+export function toContactRows(parsed: Record<string, string>[]): Record<string, unknown>[] {
   return parsed.map((r) => {
-    const zip = r.plz ?? r.zip ?? '';
-    const city = r.ort ?? r.city ?? '';
     const row: Record<string, unknown> = {
-      partyRole: r.rolle ?? r.partyrole ?? 'customer',
+      partyRole: pick(r, 'rolle', 'partyrole') ?? 'customer',
       name: r.name ?? '',
     };
-    if (r.kind !== undefined || r.art !== undefined) row.kind = r.kind ?? r.art;
-    if (r.email !== undefined) row.email = r.email;
-    if (r.mwst !== undefined || r.vatnumber !== undefined) row.vatNumber = r.mwst ?? r.vatnumber;
-    if (zip !== '' || city !== '') row.address = { zip, city };
+    const kind = pick(r, 'art', 'kind');
+    if (kind !== undefined) row.kind = kind;
+    const email = pick(r, 'email', 'e-mail');
+    if (email !== undefined) row.email = email;
+    const vat = pick(r, 'mwst', 'vatnumber');
+    if (vat !== undefined) row.vatNumber = vat;
+    const address: Record<string, string> = {};
+    const street = pick(r, 'strasse', 'street');
+    if (street !== undefined) address.street = street;
+    const houseNo = pick(r, 'hausnummer', 'nr', 'houseno');
+    if (houseNo !== undefined) address.houseNo = houseNo;
+    const zip = pick(r, 'plz', 'zip');
+    if (zip !== undefined) address.zip = zip;
+    const city = pick(r, 'ort', 'city');
+    if (city !== undefined) address.city = city;
+    const country = pick(r, 'land', 'country');
+    if (country !== undefined) address.country = country;
+    if (Object.keys(address).length > 0) row.address = address;
+    const currency = pick(r, 'währung', 'currency', 'defaultcurrency');
+    if (currency !== undefined) row.defaultCurrency = currency.toUpperCase();
+    const terms = pick(r, 'zahlungsfrist', 'terms', 'paymenttermsdays');
+    if (terms !== undefined) row.paymentTermsDays = WHOLE_DAYS.test(terms) ? Number(terms) : terms;
+    const lang = pick(r, 'sprache', 'lang');
+    if (lang !== undefined) row.lang = lang;
+    const roles = tagList(pick(r, 'rollen', 'roles'));
+    if (roles !== undefined) row.roles = roles;
+    const segments = tagList(pick(r, 'segmente', 'segments'));
+    if (segments !== undefined) row.segments = segments;
+    const description = pick(r, 'beschreibung', 'description');
+    if (description !== undefined) row.description = description;
     return row;
   });
 }

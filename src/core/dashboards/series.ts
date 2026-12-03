@@ -33,6 +33,7 @@ import { listBankAccounts } from '../banking/index.js';
 import { BANK_OPENING_KEY_PREFIX } from '../banking/bankAccounts.js';
 import { accountBalance, ledgerBalanceInAccountCurrency } from '../banking/bankInbox.js';
 import { shiftMonths, shiftMonthsEnd } from './compare.js';
+import { resolveContactRef } from '../sales/contact.js';
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -298,6 +299,15 @@ function vendorExpenses(
     .all(ctx.workspaceId, from, to, ctx.workspaceId, from, to) as { contact: string | null; name: string | null; amount: number }[];
   const byName = new Map<string, { name: string; contactId: string | null; amountMinor: number }>();
   for (const r of rows) {
+    // K1 (code critic finding 4): a posted bill keeps naming a merged-away vendor; it counts under the
+    // SURVIVOR's name, so one merged party is one row.
+    if (r.contact !== null) {
+      const party = resolveContactRef(ctx, r.contact);
+      if (party !== null && party.mergedFrom !== null) {
+        r.contact = party.id;
+        r.name = party.name;
+      }
+    }
     if (r.name === null || r.amount === 0) continue;
     const key = r.name.toLocaleLowerCase('de-CH');
     const hit = byName.get(key);

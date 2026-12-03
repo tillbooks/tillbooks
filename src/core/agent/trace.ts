@@ -162,11 +162,14 @@ export function resolveAgentSession(
       return byKey.id;
     }
   } else {
+    // D213 (P7 critic L1): a connectionless call (REST, a stateless 2026-07-28 MCP request) joins the open session
+    // of the same actor AND the same client, so two agents calling alternately keep two conversations, each under
+    // its own name in Gespräche, instead of one recorded under whichever came first.
     const open = db
       .prepare(
-        'SELECT * FROM agent_session WHERE workspace_id = ? AND actor = ? AND transport_key IS NULL AND closed_at IS NULL ORDER BY last_at DESC LIMIT 1',
+        'SELECT * FROM agent_session WHERE workspace_id = ? AND actor = ? AND transport_key IS NULL AND client_label IS ? AND closed_at IS NULL ORDER BY last_at DESC LIMIT 1',
       )
-      .get(ctx.workspaceId, ctx.actor) as SessionRow | undefined;
+      .get(ctx.workspaceId, ctx.actor, opts.clientLabel ?? null) as SessionRow | undefined;
     if (open !== undefined) {
       if (open.last_at >= isoMinusMinutes(now, SESSION_IDLE_MINUTES)) {
         db.prepare('UPDATE agent_session SET last_at = ? WHERE workspace_id = ? AND id = ?').run(now, ctx.workspaceId, open.id);
@@ -539,6 +542,69 @@ function redactOwnerWordsOfSession(ctx: WorkspaceContext, sessionId: string): nu
   return changed;
 }
 
+/** The text an erased string is replaced with, everywhere C00's erasure reaches. */
+export const ERASED_TOKEN = '[anonymisiert]';
+
+/**
+ * A value that is a TILL id, exactly the two shapes `src/core/ids.ts` mints: `<prefix>_<uuid v4>`
+ * (`systemIdGen`) or `<prefix>_<n>` (`sequenceIdGen`). An erasure never rewrites inside one: a name made of hex
+ * letters (`Ada`, `Abba`) would otherwise corrupt a stored id (K1 code critic r2 finding 2). Only these exact
+ * shapes are exempt (security review of K1 r3): an enum-looking or lowercase value is prose like any other.
+ *
+ * And the one engine-minted KEY: an automation firing's derived idempotency key, `auto:<rule id>:<16 hex>`
+ * (`derivedIdempotencyKey`, fire.ts). The `auto:` prefix is reserved, so no caller writes one
+ * (`test/api/idempotency-reserved-keys.test.mjs`), and its uuid segments sit between hyphens, where a postal
+ * code such as 4051 matched as a whole token and broke the key a retry depends on (C00 US-C00.9 code critic r1).
+ * The rule id is a minted id or a G22 built-in one (`builtin:checklist_autostart:month_close`), nothing wider
+ * (code critic r2: the test runs on every string value, so prose must not fit it).
+ */
+export function isIdShaped(value: string): boolean {
+  return (
+    /^[a-z][a-z0-9_]*_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value) ||
+    /^[a-z][a-z0-9_]*_[1-9][0-9]*$/.test(value) ||
+    /^auto:(?:[a-z][a-z0-9_]*_(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[1-9][0-9]*)|builtin:checklist_autostart:[a-z_]+):[0-9a-f]{16}$/.test(value)
+  );
+}
+
+/**
+ * Replace each erased string where it stands as a WHOLE TOKEN, case-insensitive: never inside a word or an
+ * id (`Max` leaves `Maximilian` and `Maximalbetrag` alone), never in an id- or enum-shaped value.
+ */
+export function redactPersonalTokens(text: string, needles: readonly string[]): string {
+  // A value that IS an erased string goes, whatever its shape (a lowercase email, a one-word name).
+  const folded = text.trim().toLowerCase();
+  if (needles.some((n) => n.toLowerCase() === folded)) return ERASED_TOKEN;
+  if (isIdShaped(text)) return text;
+  return needles.reduce((acc, needle) => {
+    const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return acc.replace(new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, 'giu'), ERASED_TOKEN);
+  }, text);
+}
+
+/**
+ * The same rule inside a JSON document: string values, and a KEY too when the key itself names the person
+ * (a map keyed by an email or a name, security review of K1 r3). Ids stay as they were. Text that does not
+ * parse is treated as prose.
+ */
+export function redactPersonalJson(text: string, needles: readonly string[]): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return redactPersonalTokens(text, needles);
+  }
+  const walk = (v: unknown): unknown =>
+    typeof v === 'string'
+      ? redactPersonalTokens(v, needles)
+      : Array.isArray(v)
+        ? v.map(walk)
+        : v !== null && typeof v === 'object'
+          ? Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [redactPersonalTokens(k, needles), walk(x)]))
+          : v;
+  const next = JSON.stringify(walk(parsed));
+  return next === JSON.stringify(parsed) ? text : next;
+}
+
 /**
  * C00's erasure seam into the trace (critic F9, owner-answered 18.08.2026): `contacts_anonymise`
  * must reach EVERY copy of the erased strings, and the trace records call arguments verbatim, so
@@ -552,25 +618,75 @@ function redactOwnerWordsOfSession(ctx: WorkspaceContext, sessionId: string): nu
  * rather than forgotten. Called INSIDE the anonymise transaction, the `purgeMailForContact` /
  * `purgeVoiceForContact` shape: deliberately not an MCP tool of its own.
  */
-export function purgeAgentTraceForStrings(ctx: WorkspaceContext, values: readonly string[]): { redacted: number } {
+export function purgeAgentTraceForStrings(
+  ctx: WorkspaceContext,
+  values: readonly string[],
+  /**
+   * D253 item 8 (code critic r2): strings that name nobody on their own (the lines of an address typed for a buyer),
+   * swept only from a row that also carries one of `keys` (the erased contact's ids, the erased sale's id, the buyer's
+   * name). Never workspace-wide: "Schweiz" or "8001 Zürich" in an unrelated call or Vorschlag stays.
+   */
+  linked?: { keys: readonly string[]; names?: readonly string[]; values: readonly string[] },
+): { redacted: number } {
   const needles = values.filter((v): v is string => typeof v === 'string' && v.trim().length >= 3);
-  /** Every (table, column) a needle can hide in. All four carry `workspace_id` directly (§H-TENANT). */
+  const linkedNeedles = (linked?.values ?? []).filter((v): v is string => typeof v === 'string' && v.trim().length >= 3);
+  const linkKeys = (linked?.keys ?? []).filter((k) => k.trim().length >= 3);
+  // A full name links a row only where it stands as a WHOLE token (critic r3: a substring match let a short name link
+  // unrelated rows); the erasure passes only distinctive names.
+  const linkNames = (linked?.names ?? []).filter((n) => n.trim().length >= 3);
+  const carriesLink = (value: string): boolean => {
+    const folded = value.toLowerCase();
+    return linkKeys.some((k) => folded.includes(k.toLowerCase())) || (linkNames.length > 0 && redactPersonalTokens(value, linkNames) !== value);
+  };
+  /** Every (table, column) a needle can hide in. Each carries `workspace_id` directly (§H-TENANT). */
   const columns: readonly { table: string; column: string }[] = [
     { table: 'agent_call', column: 'args_json' },
     { table: 'agent_turn', column: 'text' },
     { table: 'agent_action', column: 'payload_json' },
     { table: 'agent_action', column: 'reject_reason' },
+    // K1 integration critic 23.11.2026 (probe P7): the Vorschlag card's figures (`pin_json`: counterparty,
+    // recipient email) are a copy of the person like the payload. `committed_pin` is a sha256 digest today
+    // and carries no text; it is listed so a change to its shape cannot reopen the leak silently.
+    { table: 'agent_action', column: 'pin_json' },
+    { table: 'agent_action', column: 'committed_pin' },
   ];
+  // K1 r3 (code critic r2 finding 2): the trace is swept workspace-wide (a call's arguments name no
+  // contact id before the contact exists), so it follows the whole-token rule: rows are SELECTED by a
+  // case-insensitive LIKE (a superset) and REWRITTEN only where an erased string stands as a whole token in
+  // prose or in a JSON string value, never in a key, an id or an enum.
   let redacted = 0;
-  for (const needle of needles) {
+  // The linked pass runs FIRST, while the keys (a buyer's name among them) still stand in the rows.
+  if (linkedNeedles.length > 0 && (linkKeys.length > 0 || linkNames.length > 0)) {
     for (const { table, column } of columns) {
+      const seen = new Set<string>();
+      for (const needle of linkedNeedles) {
+        const rows = ctx.store.db
+          .prepare(`SELECT id, ${column} AS value FROM ${table} WHERE workspace_id = ? AND ${column} LIKE ?`)
+          .all(ctx.workspaceId, `%${needle}%`) as { id: string; value: string }[];
+        for (const row of rows) {
+          if (seen.has(row.id)) continue;
+          seen.add(row.id);
+          if (!carriesLink(row.value)) continue;
+          const next = column.endsWith('_json') ? redactPersonalJson(row.value, linkedNeedles) : redactPersonalTokens(row.value, linkedNeedles);
+          if (next === row.value) continue;
+          ctx.store.db.prepare(`UPDATE ${table} SET ${column} = ? WHERE workspace_id = ? AND id = ?`).run(next, ctx.workspaceId, row.id);
+          redacted += 1;
+        }
+      }
+    }
+  }
+  for (const { table, column } of columns) {
+    const seen = new Set<string>();
+    for (const needle of needles) {
       const rows = ctx.store.db
         .prepare(`SELECT id, ${column} AS value FROM ${table} WHERE workspace_id = ? AND ${column} LIKE ?`)
         .all(ctx.workspaceId, `%${needle}%`) as { id: string; value: string }[];
       for (const row of rows) {
-        ctx.store.db
-          .prepare(`UPDATE ${table} SET ${column} = ? WHERE workspace_id = ? AND id = ?`)
-          .run(row.value.split(needle).join('[anonymisiert]'), ctx.workspaceId, row.id);
+        if (seen.has(row.id)) continue;
+        seen.add(row.id);
+        const next = column.endsWith('_json') ? redactPersonalJson(row.value, needles) : redactPersonalTokens(row.value, needles);
+        if (next === row.value) continue;
+        ctx.store.db.prepare(`UPDATE ${table} SET ${column} = ? WHERE workspace_id = ? AND id = ?`).run(next, ctx.workspaceId, row.id);
         redacted += 1;
       }
     }
@@ -598,7 +714,7 @@ export function purgeAgentTraceForStrings(ctx: WorkspaceContext, values: readonl
       for (const field of FREE_TEXT_FIELDS) {
         const text = e[field];
         if (typeof text !== 'string') continue;
-        const redactedText = needles.reduce((acc, needle) => acc.split(needle).join('[anonymisiert]'), text);
+        const redactedText = redactPersonalTokens(text, needles);
         if (redactedText !== text) {
           e[field] = redactedText;
           changed = true;

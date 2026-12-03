@@ -16,7 +16,7 @@ import assert from 'node:assert/strict';
 import { world, importLines, must, refused, rowCounts, balanceOf, secondWorkspace, assertClaimInvariantHolds } from './bank-inbox-support.mjs';
 import { addEmployee, submittedClaim, capCtx } from '../hr/support.mjs';
 import { bookBankLine, reopenBankLine } from '../../dist/core/banking/index.js';
-import { approveClaim, listClaims } from '../../dist/core/hr/index.js';
+import { approveClaim, listClaims, payAdvance } from '../../dist/core/hr/index.js';
 import { makeContext } from '../../dist/core/context.js';
 // D178 point 19 (the E2 re-cut): each further statement of a fixture continues the balance chain, as a bank's do.
 import { chained } from './e2-adapt.mjs';
@@ -131,4 +131,38 @@ test('the picker data: expense_claim_list names the claimant on every claim', ()
   const listed = must(listClaims(approver, { status: 'approved' }), 'list');
   assert.equal(listed.claims.length, 2);
   for (const c of listed.claims) assert.equal(c.employeeName, 'Anna Beispiel');
+});
+
+// Critic 25.11 RC2 (class sweep): under `spesen.advances=on` each claim is reimbursed net of the person's open
+// expense advance, so the line pays the rest; a total-based plan would leave the line half claimed.
+function advancesOn(t, employeeId, amountMinor) {
+  t.store.db
+    .prepare('INSERT OR REPLACE INTO workspace_setting (workspace_id, key, value_json, updated_at, updated_by) VALUES (?, ?, ?, ?, ?)')
+    .run(t.workspaceId, 'spesen.advances', JSON.stringify('on'), '2026-06-01T00:00:00Z', 'test');
+  must(payAdvance(t.ctx, { employeeId, amountMinor, bankAccountId: t.bankId, confirm: true, idempotencyKey: `adv-${amountMinor}` }), 'advance');
+}
+
+test('critic 25.11 RC2: an open expense advance is offset first, the line pays the rest and claims every leg', () => {
+  const t = world();
+  const { employeeId, claimIds } = approvedClaims(t);
+  advancesOn(t, employeeId, 1000);
+  const full = debit(t, 8550, 'SPF', 'e3s-f');
+  const off = refused(bookBankLine(t.ctx, { bankTxnId: full, target: { kind: 'expense_claims', claimIds }, idempotencyKey: 'av0' }), 'amount_mismatch');
+  assert.equal(off.claimsTotalMinor, 7550, 'claims 85.50 less the advance 10.00');
+  const line = debit(t, 7550, 'SPA', 'e3s-a');
+  const res = must(bookBankLine(t.ctx, { bankTxnId: line, target: { kind: 'expense_claims', claimIds }, idempotencyKey: 'av1' }), 'book');
+  const paid = res.paymentIds.map((id) => t.store.db.prepare('SELECT amount_minor FROM payment WHERE id = ?').get(id).amount_minor);
+  assert.deepEqual(paid, [3000, 4550], 'the first claim carries the offset, the second is paid in full');
+  for (const id of claimIds) assert.equal(claimStatus(t, id).status, 'reimbursed');
+});
+
+test('critic 25.11 RC2: a claim an open advance covers in full is no bank payment, refused before anything is written', () => {
+  const t = world();
+  const { employeeId, claimIds } = approvedClaims(t);
+  advancesOn(t, employeeId, 5000);
+  const line = debit(t, 4000, 'SPC', 'e3s-c');
+  const counts = rowCounts(t.store, t.workspaceId);
+  const no = refused(bookBankLine(t.ctx, { bankTxnId: line, target: { kind: 'expense_claims', claimIds: [claimIds[0]] }, idempotencyKey: 'cv1' }), 'nothing_to_reimburse');
+  assert.equal(no.reason, 'covered_by_advance');
+  assert.deepEqual(rowCounts(t.store, t.workspaceId), counts);
 });

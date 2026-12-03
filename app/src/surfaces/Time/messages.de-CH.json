@@ -24,7 +24,11 @@
       "start": "Start",
       "stop": "Stopp",
       "running": "Timer läuft auf {project}",
-      "badge": "läuft"
+      "badge": "läuft",
+      "long": "Läuft seit über {hours} Stunden",
+      "realEnd": "Echtes Ende",
+      "keep": "Alles übernehmen",
+      "stopAt": "Hier stoppen"
     },
     "action": {
       "log": "Zeit nachtragen",
@@ -32,7 +36,14 @@
       "delete": "Löschen",
       "submit": "Einreichen",
       "approve": "Freigeben",
-      "lock": "Periode sperren"
+      "lock": "Periode sperren",
+      "reject": "Zurückgeben",
+      "reopen": "Freigabe aufheben",
+      "detail": "Details",
+      "export": "Als CSV exportieren",
+      "import": "CSV importieren",
+      "approvePerson": "Person freigeben",
+      "menu": "Aktionen für {period}"
     },
     "editor": {
       "save": "Speichern",
@@ -45,16 +56,41 @@
       "date": "Datum",
       "minutes": "Minuten",
       "billable": "Verrechenbar",
-      "notes": "Notizen"
+      "notes": "Notizen",
+      "duration": "Dauer",
+      "activity": "Tätigkeit",
+      "activityNone": "Keine Tätigkeit",
+      "phase": "Phase",
+      "phaseNone": "Keine Phase",
+      "from": "Von",
+      "to": "Bis",
+      "billableMinutes": "Verrechnet",
+      "externalRef": "Ticket oder Termin",
+      "contactPerson": "Ansprechperson",
+      "contactNone": "Keine Ansprechperson",
+      "travelMinutes": "Reisezeit",
+      "travelKm": "Kilometer",
+      "travelCost": "Reisekosten (CHF)",
+      "reason": "Grund",
+      "person": "Person",
+      "personAll": "Alle Personen",
+      "status": "Status",
+      "statusAll": "Alle Status",
+      "projectAll": "Alle Projekte",
+      "filterFrom": "Ab",
+      "filterTo": "Bis"
     },
     "col": {
+      "notes": "Notiz",
+      "value": "Wert",
       "date": "Datum",
       "project": "Projekt",
       "user": "Person",
       "duration": "Dauer",
       "rate": "Tarif",
       "status": "Status",
-      "actions": "Aktionen"
+      "actions": "Aktionen",
+      "billed": "Verrechnet"
     },
     "actorTooltip": "Kennung: {id}",
     "status": {
@@ -66,9 +102,11 @@
     },
     "totals": {
       "minutes": "Total",
-      "billable": "Verrechenbar"
+      "billable": "Verrechenbar",
+      "head": "{minutes} h"
     },
     "period": {
+      "week": "KW",
       "label": "Periode"
     },
     "view": {
@@ -85,22 +123,33 @@
         "scope": "Geltung",
         "ref": "Gilt für",
         "rate": "Tarif / h",
-        "validity": "Gültigkeit"
+        "validity": "Gültigkeit",
+        "cost": "Kosten / h"
       },
       "field": {
         "rate": "Stundensatz (CHF)",
         "validFrom": "Gültig ab",
-        "validTo": "Gültig bis"
+        "validTo": "Gültig bis",
+        "cost": "Kostensatz (CHF)",
+        "currency": "Währung",
+        "unit": "Einheit",
+        "dayRate": "Tagessatz (CHF)"
       },
       "scope": {
         "default": "Standard",
         "employee": "Mitarbeiter",
         "project": "Projekt",
-        "client": "Kunde"
+        "client": "Kunde",
+        "activity": "Tätigkeit"
       },
       "action": {
         "end": "Beenden"
-      }
+      },
+      "unit": {
+        "hour": "Stunde",
+        "day": "Tag"
+      },
+      "pick": "Wählen"
     },
     "error": {
       "transport": "Zeiteinträge konnten nicht geladen werden.",
@@ -119,9 +168,130 @@
       "invalid_rate_card": "Dieser Tarif ist ungültig.",
       "rate_card_already_ended": "Dieser Tarif ist bereits beendet.",
       "invalid_transition": "Dieser Eintrag lässt das in seinem Status nicht zu.",
-      "project_not_found": "Dieses Projekt gibt es nicht."
+      "project_not_found": "Dieses Projekt gibt es nicht.",
+      "duration": "Dauer als 1,5 oder 1:30 oder 90 eingeben.",
+      "period_locked": "Diese Periode ist gesperrt.",
+      "project_not_open": "Das Projekt ist pausiert oder geschlossen.",
+      "timer_too_long": "Die Stoppuhr lief {minutes} Minuten. Wann hast du aufgehört?",
+      "not_your_entry": "Das ist nicht dein Eintrag.",
+      "self_approval": "Die eigene Zeit gibt jemand anderes frei.",
+      "day_limit_exceeded": "Das überschreitet die Tagesgrenze.",
+      "entries_overlap": "Der Eintrag überschneidet sich mit einem anderen.",
+      "activity_required": "Wähle eine Tätigkeit.",
+      "note_required": "Schreibe eine Notiz.",
+      "item_not_service": "Nur Dienstleistungen sind Tätigkeiten.",
+      "item_not_found": "Diese Tätigkeit gibt es nicht.",
+      "contact_not_found": "Diese Ansprechperson gibt es nicht.",
+      "reopen_disabled": "Freigaben aufheben ist in den Einstellungen aus.",
+      "nothing_to_approve": "Hier gibt es nichts freizugeben.",
+      "import_line_refused": "Zeile {line} wurde abgelehnt, nichts wurde importiert.",
+      "preview_stale": "Die Datei hat sich seit der Vorschau geändert.",
+      "nothing_to_import": "Diese Datei enthält nichts Importierbares."
     },
-    "rowActions": "Aktionen für Eintrag vom {date}, {project}"
+    "rowActions": "Aktionen für Eintrag vom {date}, {project}",
+    "override": {
+      "confirm": "Mit Grund erfassen"
+    },
+    "bulk": {
+      "approve": "Auswahl freigeben",
+      "billable": "Verrechenbar",
+      "notBillable": "Nicht verrechenbar",
+      "move": "Verschieben nach",
+      "select": "{date}, {project} auswählen",
+      "selectAll": "Alle auswählen",
+      "count": "{count} ausgewählt"
+    },
+    "viewMode": {
+      "list": "Liste",
+      "week": "Woche",
+      "label": "Ansicht"
+    },
+    "week": {
+      "prev": "Vorherige Woche",
+      "next": "Nächste Woche",
+      "caption": "Wochenraster",
+      "total": "Total",
+      "cell": "{project}, {day}",
+      "add": "Zeile hinzufügen"
+    },
+    "detail": {
+      "title": "Zeiteintrag",
+      "history": "Verlauf",
+      "why": "Warum fest",
+      "approvedOn": "Freigegeben am {date} von {who}",
+      "lockedOn": "Gesperrt am {date}",
+      "billedOn": "Verrechnet auf {document}",
+      "returned": "Zurückgegeben: {reason}",
+      "override": "Erfasst mit Grund: {reason}",
+      "empty": "Noch keine Änderungen.",
+      "close": "Schliessen"
+    },
+    "history": {
+      "time_log": "Erfasst",
+      "time_start": "Gestartet",
+      "time_stop": "Gestoppt",
+      "time_update": "Geändert",
+      "time_submit": "Eingereicht",
+      "time_approve": "Freigegeben",
+      "time_lock": "Gesperrt",
+      "time_reject": "Zurückgegeben",
+      "time_reopen": "Wieder geöffnet",
+      "time_delete": "Gelöscht",
+      "time_import_commit": "Importiert"
+    },
+    "import": {
+      "title": "Zeit importieren",
+      "file": "CSV-Datei",
+      "preview": "Vorschau",
+      "commit": "{count} Einträge importieren",
+      "refused": "Zeile {line}: {error}",
+      "done": "{count} Einträge importiert",
+      "close": "Schliessen"
+    },
+    "tabs": {
+      "label": "Zeit, Nicht verrechnet und Mandate",
+      "time": "Zeit",
+      "bill": "Nicht verrechnet",
+      "ret": "Mandate"
+    },
+    "capacity": {
+      "label": "Diese Woche gegen die Kapazität"
+    },
+    "board": {
+      "entries": "{count} Einträge",
+      "more": "{count} weitere zeigen",
+      "label": "Stunden nach Stand",
+      "card": "{person}, KW {week}",
+      "returned": "Zurückgegeben",
+      "bill": "Verrechnen",
+      "close": "Schliessen",
+      "lane": {
+        "open": "Offen",
+        "submitted": "Eingereicht",
+        "approved": "Freigegeben",
+        "draft": "Im Entwurf",
+        "billed": "Verrechnet"
+      },
+      "act": {
+        "open": "Meine Zeit einreichen",
+        "submitted": "Freigeben",
+        "approved": "Verrechnen",
+        "draft": "Entwurf öffnen",
+        "billed": "Exportieren"
+      }
+    },
+    "search": {
+      "label": "Zeit durchsuchen",
+      "placeholder": "Notiz, Projekt oder Ticket"
+    },
+    "filters": {
+      "toggle": "Filter",
+      "clear": "Filter zurücksetzen",
+      "days": "Tage"
+    },
+    "capture": {
+      "label": "Zeit erfassen"
+    }
   },
   "billing": {
     "section": {
@@ -136,7 +306,8 @@
     "noContact": "Kein Kunde",
     "empty": {
       "unbilled": "Keine unverrechnete Zeit.",
-      "hint": "Freigegebene verrechenbare Zeit erscheint hier, bereit zur Verrechnung."
+      "hint": "Freigegebene verrechenbare Zeit erscheint hier, bereit zur Verrechnung.",
+      "toTime": "Zeit erfassen"
     },
     "col": {
       "select": "Auswählen",
@@ -144,9 +315,16 @@
       "item": "Position",
       "duration": "Dauer",
       "value": "Wert",
-      "project": "Projekt"
+      "project": "Projekt",
+      "selectContact": "Alle offenen Einträge von {contact} auswählen",
+      "selectProject": "Alle offenen Einträge von {project} auswählen",
+      "number": "Nr.",
+      "contact": "Kunde",
+      "entries": "Einträge",
+      "hours": "Stunden"
     },
     "action": {
+      "generate_draft_short": "Entwurf erstellen",
       "generate_draft": "Rechnungsentwurf erstellen"
     },
     "success": {
@@ -165,7 +343,10 @@
       "already_billed": "Einige Einträge sind bereits verrechnet. Auswahl aktualisiert.",
       "currency_mismatch": "Die Satzwährung stimmt nicht mit der Rechnungswährung überein.",
       "invoice_not_draft": "Nur Rechnungsentwürfe können Zeit freigeben.",
-      "empty_selection": "Bitte mindestens einen Eintrag auswählen."
+      "empty_selection": "Bitte mindestens einen Eintrag auswählen.",
+      "vat_code_missing": "Stunden brauchen einen MWST-Code: gib der Tätigkeit oder dem Ertragskonto einen Standardcode.",
+      "time_backed_lines": "Der Entwurf trägt Stunden. Gib sie zuerst zurück.",
+      "credit_time_stays_billed": "Stunden einer Gutschrift bleiben verrechnet (Einstellung)."
     },
     "wip": {
       "title": "Angefangene Arbeiten",
@@ -173,7 +354,49 @@
       "empty": "Noch keine angefangenen Arbeiten. Erfasste, noch nicht verrechnete Zeit erscheint hier.",
       "oldest": "Ältester Eintrag",
       "days": "Tage"
-    }
+    },
+    "period": {
+      "label": "Zeitraum",
+      "from": "Ab",
+      "through": "Bis",
+      "clear": "Alles Offene zeigen"
+    },
+    "drafts": {
+      "title": "In Entwürfen",
+      "entries": "{count} Einträge",
+      "open": "Entwurf öffnen",
+      "release": "Stunden zurückgeben",
+      "empty": "Keine Stunden in Entwürfen."
+    },
+    "credited": {
+      "title": "Gutgeschrieben",
+      "open": "Gutschrift öffnen",
+      "release": "Stunden wieder verrechenbar machen",
+      "empty": "Keine gutgeschriebenen Stunden."
+    },
+    "groupBy": {
+      "label": "Positionen pro",
+      "project": "Projekt",
+      "phase": "Phase",
+      "activity": "Tätigkeit",
+      "person": "Person",
+      "day": "Tag",
+      "entry": "Einzeln"
+    },
+    "held": {
+      "label": "Stunden",
+      "open": "Offen",
+      "draft": "In Entwürfen",
+      "cred": "Gutgeschrieben"
+    },
+    "worked": "Gearbeitet {hours}",
+    "dbar": {
+      "label": "Rechnungsentwurf",
+      "selected": "{count} Einträge · {hours} h",
+      "pick": "Einträge wählen"
+    },
+    "summary": "{count} Einträge · {totals}",
+    "unknownProject": "Unbekanntes Projekt"
   },
   "retainer": {
     "tab": {
@@ -186,9 +409,13 @@
     "action": {
       "create": "Mandat anlegen",
       "generate": "Rechnung erzeugen",
+      "export": "Mandate als CSV exportieren",
       "runDue": "Alle fälligen abrechnen",
       "close": "Mandat beenden",
-      "cancel": "Abbrechen"
+      "cancel": "Abbrechen",
+      "edit": "Bearbeiten",
+      "editDenied": "Bearbeiten (nur mit Recht auf Mandate)",
+      "save": "Speichern"
     },
     "field": {
       "contact": "Kunde",
@@ -198,14 +425,43 @@
       "periodLabel": "Abrechnungsperiode",
       "period": {
         "monthly": "Monatlich",
-        "quarterly": "Quartalsweise"
+        "quarterly": "Quartalsweise",
+        "half_yearly": "Halbjährlich",
+        "yearly": "Jährlich"
       },
       "fee": "Pauschalhonorar",
-      "included": "Inbegriffene Stunden",
-      "cap": "Kostendach",
+      "included": "Inbegriffene Stunden (Viertelstunden)",
+      "cap": "Wertgrenze der Inklusivstunden",
       "startsOn": "Beginnt am",
       "rollover": "Ungenutzte Stunden übertragen",
-      "genPeriod": "Abzurechnende Periode"
+      "genPeriod": "Abzurechnende Periode",
+      "taxCode": "MWST-Code",
+      "name": "Name",
+      "currency": "Währung",
+      "feeText": "Text der Pauschale",
+      "feeTextHint": "{Periode} wird durch die Periode ersetzt, etwa \"Juni 2026\".",
+      "feeTextPlaceholder": "Pauschale {Periode}",
+      "dueDays": "Zahlbar innert Tagen",
+      "feeTiming": "Pauschale verrechnen",
+      "feeTimingValue": {
+        "arrears": "Nach der Periode",
+        "advance": "Zu Beginn der Periode"
+      },
+      "more": "Weitere Bedingungen",
+      "capMode": "Obergrenze",
+      "capModeValue": {
+        "coverage": "Wertgrenze der Inklusivstunden",
+        "ceiling": "Kostendach"
+      },
+      "overuse": "Mehrstunden",
+      "overuseValue": {
+        "bill": "Verrechnen",
+        "carry": "Von der nächsten Periode abziehen"
+      },
+      "rolloverMax": "Höchstens übertragen (Stunden)",
+      "noticeDays": "Kündigungsfrist (Tage)",
+      "fromMonth": "Honorar und Stunden ab Periode",
+      "fromMonthHint": "Leer: gilt sofort. Ein Monat: gilt ab der Periode, die ihn enthält; frühere Perioden behalten ihre Bedingungen."
     },
     "col": {
       "contact": "Kunde",
@@ -214,7 +470,8 @@
       "burndown": "Verbrauch",
       "status": "Status",
       "actions": "Aktionen",
-      "since": "seit"
+      "since": "Seit",
+      "overage": "Mehrstunden"
     },
     "status": {
       "draft": "Entwurf",
@@ -222,6 +479,7 @@
       "ended": "Beendet"
     },
     "burndown": {
+      "of": "{used} von {total}",
       "carryover": "Übertrag",
       "overcap": "über Kostendach"
     },
@@ -234,15 +492,45 @@
       "invalid_fee": "Das Honorar muss grösser als null sein.",
       "invalid_hours": "Inbegriffene Stunden dürfen nicht negativ sein.",
       "period_not_closed": "Die Periode ist noch nicht abgeschlossen.",
+      "earlier_period_open": "Zuerst die frühere Periode abrechnen.",
       "period_pending": "Zuerst die letzte Periode abrechnen oder überspringen.",
       "retainer_not_found": "Mandat nicht gefunden.",
       "retainer_not_active": "Dieses Mandat ist nicht aktiv.",
       "invalid_period_key": "Diese Periode passt nicht zu diesem Mandat.",
       "currency_mismatch": "Ein Teil der Zeit ist in einer anderen Währung als das Mandat.",
       "retainer_has_draws": "Dieses Feld ist gesperrt, sobald eine Periode abgerechnet wurde.",
-      "retainer_ended": "Dieses Mandat ist beendet."
+      "retainer_ended": "Dieses Mandat ist beendet.",
+      "invalid_input": "Bitte die Eingabe prüfen; ein MWST-Code ist nötig, solange du MWST-pflichtig bist.",
+      "not_found": "Dieser Artikel wurde nicht gefunden.",
+      "wrong_vat_direction": "Dieser MWST-Code gilt für Einkäufe, nicht für Verkäufe.",
+      "needs_confirmation": "Das Ende liegt vor Ablauf der Kündigungsfrist. Bestätige es mit einem Grund.",
+      "invalid_state": "Für dieses Mandat ist schon eine Änderung vorgemerkt."
     },
-    "rowActions": "Aktionen für das Mandat von {contact}"
+    "rowActions": "Aktionen für das Mandat von {contact}",
+    "pending": {
+      "notice": "Noch nicht abgerechnet: {periods}. Die Änderung würde diese Periode neu bepreisen.",
+      "billFirst": "Zuerst abrechnen",
+      "reason": "Grund, wenn die Änderung auch dafür gilt",
+      "applyAnyway": "Auch dafür übernehmen"
+    },
+    "run": {
+      "failed": "{period} nicht erstellt"
+    },
+    "end": {
+      "day": "Letzter Tag",
+      "dayHint": "Leer: endet heute. Ein späterer Tag lässt das Mandat bis dann laufen.",
+      "confirm": "Mit diesem Grund beenden"
+    },
+    "savedView": "Ansicht",
+    "savedViewDefault": "Alle Mandate",
+    "savedViewPersonal": "Meine Ansichten",
+    "savedViewShared": "Geteilte Ansichten",
+    "changes": {
+      "title": "Verlauf",
+      "at": "Wann",
+      "actor": "Wer",
+      "what": "Was"
+    }
   },
   "help": {
     "Time": {
@@ -250,6 +538,22 @@
       "body": "Zeiterfassung mit laufender Uhr und Rapport: Du startest einen Timer oder trägst Stunden nach, ordnest sie Projekt und Phase zu und reichst den Rapport zur Freigabe ein. Freigegebene Zeit lässt sich sperren, damit Verrechnetes nicht mehr wandert. Die Tarife pflegst du in der Karte unten; ohne hinterlegten Tarif entsteht keine stille Null, sondern ein Hinweis.",
       "concepts": [],
       "docsPath": "introduction"
+    }
+  },
+  "attention": {
+    "queue": {
+      "retainerAttention": "Mandate"
+    },
+    "queueLabel": {
+      "retainer_attention": "Mandate"
+    },
+    "item": {
+      "retainerRunFailed": {
+        "title": "{mandat}: Periode {period} nicht erstellt"
+      },
+      "retainerThreshold": {
+        "title": "{mandat}: {percent} % der Periode {period} verbraucht"
+      }
     }
   }
 }

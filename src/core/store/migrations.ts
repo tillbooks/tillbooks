@@ -34,14 +34,18 @@
  * Neither is expressed at the rate scale, so history says the same thing before and after.
  */
 
+import { randomUUID } from 'node:crypto';
 import type { Database } from 'better-sqlite3';
 
 import { parseRate } from '../fx/rateMath.js';
 import { NOT_AUTOMATABLE } from '../automation/denylist.js';
+import { pinPreviousDefault } from '../settings/pin.js';
+import { SETTING_DEFAULT_CHANGES } from '../settings/registry.js';
 import { appendAuditLog } from '../ledger/auditLog.js';
 import { topUpChartOfAccounts } from '../accounts/topUp.js';
 import { systemIdGen } from '../ids.js';
 import { DEFAULT_TAX_CODES } from '../vat/enums.js';
+import { BOOK_AREAS, bookAreaKey } from '../settings/bookAreas.js';
 import { SETTINGS_SCHEMA_SQL } from '../settings/schema.js';
 import { ENTRY_NUMBER_SCHEMA_SQL } from '../ledger/entryNumberSchema.js';
 import { numberUnnumberedEntries, numberingConfigOf } from '../ledger/entryNumber.js';
@@ -55,6 +59,12 @@ import {
 } from '../banking/pain001Refs.js';
 import { parseFieldRows, receiptFigures } from '../banking/belegFigures.js';
 import type { SqliteStore } from './sqlite-store.js';
+// D236 (area 06 Einkauf), generation 29: the U3 pins and the U4 move of the purchasing slices, each defined and
+// tested beside its engine.
+import { migrateReceiptConfigToSettings, pinReceiptFxRateAtOrder } from '../procurement/receipt.js';
+import { pinMatchCurrencyBase, pinMatchToleranceI04 } from '../procurement/threeWayMatch.js';
+import { backfillPoD236, pinPoD236Defaults } from '../purchase/poD236Migrate.js';
+import { pinPoW3Defaults } from '../purchase/poW3Migrate.js';
 
 export interface DataMigration {
   /** The generation this migration LIFTS the file to. Applied when `user_version` is below it. */
@@ -1014,6 +1024,29 @@ function seedD167InputCodes(db: Database): void {
   }
 }
 
+/** The code generation 20 tops up (D232 S3a, A11 US-A11.12). */
+export const AUSLAND_CODE = 'AUSLAND0';
+
+/**
+ * Generation 20 (D232 S3a, 23.11.2026, A11 US-A11.12): give every workspace that already holds tax codes the
+ * zero-rated `AUSLAND0` (Ziffer 221, a supply whose place is abroad), exactly as `seedTaxCodes` writes it from
+ * `DEFAULT_TAX_CODES`. The generation 11 shape: a workspace with NO codes is left to `configureVat`, which
+ * seeds the full default set; a workspace that already named a code `AUSLAND0` keeps its own row
+ * (`INSERT OR IGNORE` on `UNIQUE (workspace_id, code)`); a replay writes nothing. Row-level only, no DDL.
+ */
+function seedAuslandCode(db: Database): void {
+  const code = DEFAULT_TAX_CODES.find((c) => c.code === AUSLAND_CODE);
+  if (code === undefined) throw new Error('generation 20: DEFAULT_TAX_CODES lacks AUSLAND0');
+  const workspaces = db
+    .prepare('SELECT DISTINCT workspace_id AS id FROM tax_code ORDER BY workspace_id')
+    .all() as { id: string }[];
+  const insert = db.prepare(
+    `INSERT OR IGNORE INTO tax_code (id, workspace_id, code, kind, rate_bp, esa_form_line, label, active)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
+  );
+  for (const ws of workspaces) insert.run(systemIdGen.next('tax'), ws.id, code.code, code.kind, code.rateBp, code.formLine, code.label);
+}
+
 /**
  * Generation 13 (D172, 15.10.2026): the workspace settings registry's two tables. The schema pass already
  * creates them on every open (`SETTINGS_SCHEMA_SQL`, IF NOT EXISTS); this step runs the same DDL so the
@@ -1219,6 +1252,364 @@ function migratePersonFiledReceipts(db: Database): void {
   }
 }
 
+/**
+ * Generation 24 (D235 W3, C01 US-C01.9, row deal-closed-at): a deal won or lost before `deal.closed_at` existed gets
+ * its close day once, from the latest timeline note `markDeal` wrote ("Deal gewonnen:" / "Deal verloren:"), else
+ * from its `updated_at` (the fallback C03 used to read). Row-level only, no DDL. A replay writes nothing: only a
+ * closed deal with no close day is touched.
+ */
+function backfillDealClosedAt(db: Database): void {
+  db.prepare(
+    `UPDATE deal SET closed_at = COALESCE(
+       (SELECT MAX(a.occurred_at) FROM contact_activity a
+         WHERE a.workspace_id = deal.workspace_id AND a.deal_id = deal.id
+           AND a.body LIKE CASE deal.status WHEN 'won' THEN 'Deal gewonnen:%' ELSE 'Deal verloren:%' END),
+       deal.updated_at)
+     WHERE status IN ('won', 'lost') AND closed_at IS NULL`,
+  ).run();
+}
+
+/** The title prefix of the one Pendenz generation 23 raises per quote billed on two paths (de-CH, the book's language). */
+export const QUOTE_TWICE_TASK_TITLE = 'Offerte zweimal verrechnet?';
+
+/**
+ * Generation 23 (D235 W0, US-D03.8, owner choice 6): a quote raised into a D03 sales order before C02 S5.2 still
+ * reads `accepted`, though the order spent its acceptance. Every such quote is marked `converted` once, with its
+ * status-trail row, exactly as `markConverted` flips it today. A quote that ALSO reached an A10 invoice or order
+ * document directly (it was converted twice) raises ONE E03 task per quote, "Offerte zweimal verrechnet?", due
+ * today and linked to the quote, so a person judges it; nothing is credited or cancelled. Row-level only, no DDL.
+ * A replay writes nothing: the flip reads `accepted` only, and the task is skipped when the quote already has one.
+ */
+function closeQuotesWithSalesOrders(db: Database): void {
+  const at = new Date().toISOString();
+  const open = db
+    .prepare(
+      `SELECT d.id, d.workspace_id FROM document d
+        WHERE d.type = 'quote' AND d.status = 'accepted'
+          AND EXISTS (SELECT 1 FROM sales_order so WHERE so.workspace_id = d.workspace_id AND so.quote_id = d.id)
+        ORDER BY d.workspace_id, d.id`,
+    )
+    .all() as { id: string; workspace_id: string }[];
+  const flip = db.prepare("UPDATE document SET status = 'converted' WHERE workspace_id = ? AND id = ? AND status = 'accepted'");
+  const trail = db.prepare(
+    `INSERT INTO document_status_history (id, document_id, workspace_id, from_status, to_status, actor, at)
+     VALUES (?, ?, ?, 'accepted', 'converted', 'system', ?)`,
+  );
+  for (const q of open) {
+    if (flip.run(q.workspace_id, q.id).changes === 1) trail.run(systemIdGen.next('dhist'), q.id, q.workspace_id, at);
+  }
+  const twice = db
+    .prepare(
+      `SELECT d.id, d.workspace_id, d.number,
+              (SELECT group_concat(COALESCE(so.number, so.id), ', ') FROM sales_order so
+                WHERE so.workspace_id = d.workspace_id AND so.quote_id = d.id) AS orders,
+              (SELECT group_concat(COALESCE(t.number, t.id), ', ') FROM document t
+                WHERE t.workspace_id = d.workspace_id AND t.source_document_id = d.id AND t.type IN ('invoice', 'order')) AS documents
+         FROM document d
+        WHERE d.type = 'quote'
+          AND EXISTS (SELECT 1 FROM sales_order so WHERE so.workspace_id = d.workspace_id AND so.quote_id = d.id)
+          AND EXISTS (SELECT 1 FROM document t WHERE t.workspace_id = d.workspace_id AND t.source_document_id = d.id AND t.type IN ('invoice', 'order'))
+        ORDER BY d.workspace_id, d.id`,
+    )
+    .all() as { id: string; workspace_id: string; number: string | null; orders: string | null; documents: string | null }[];
+  const hasTask = db.prepare("SELECT 1 FROM task WHERE workspace_id = ? AND entity_kind = 'quote' AND entity_id = ? AND title LIKE ? LIMIT 1");
+  const insertTask = db.prepare(
+    `INSERT INTO task (id, workspace_id, title, notes, assignee_user_id, created_by_user_id, due_at, status, entity_kind, entity_id, created_at, updated_at)
+     VALUES (?, ?, ?, ?, 'studio', 'system', ?, 'open', 'quote', ?, ?, ?)`,
+  );
+  for (const q of twice) {
+    if (hasTask.get(q.workspace_id, q.id, `${QUOTE_TWICE_TASK_TITLE}%`) !== undefined) continue;
+    const title = `${QUOTE_TWICE_TASK_TITLE} ${q.number ?? q.id}`;
+    const notes = `Auftrag: ${q.orders ?? ''}. Direkt umgewandelt: ${q.documents ?? ''}.`;
+    insertTask.run(systemIdGen.next('task'), q.workspace_id, title, notes, at.slice(0, 10), q.id, at, at);
+  }
+}
+
+/**
+ * Verkauf S1a (D232), U3: a new money key whose default differs from today's behaviour pins today's behaviour
+ * for every workspace that exists when the book migrates. Generation 21 pins
+ * `invoices.issue_without_payment_part = allow` (an invoice keeps issuing without a payment part when data is
+ * missing), generation 22 pins `dunning.frozen_null_account = current` (a reminder of such an invoice keeps
+ * asking for today's account). A workspace created after the migration follows the new defaults (`refuse`,
+ * `none`). Reads the recorded change, so the value pinned and the ledger can never disagree.
+ */
+function u3Pin(key: string): (db: Database) => void {
+  return (db) => {
+    const change = SETTING_DEFAULT_CHANGES.find((c) => c.key === key);
+    if (change === undefined) throw new Error(`u3-default-pin: no SETTING_DEFAULT_CHANGES entry for ${key}`);
+    pinPreviousDefault(db, change);
+  };
+}
+
+/**
+ * D234 W1 (B04 US-B04.13): `retainers.auto_generate` is a new money key whose default (`draft`) differs from
+ * today's behaviour (nothing drafts by itself). Every workspace that holds an ACTIVE Mandat when the book
+ * migrates keeps today's behaviour as an explicit `off` row plus one history row (seat `system`), so an upgrade
+ * never makes a backlog of drafts; a workspace with no active Mandat, or created later, follows `draft`. A row
+ * a person already stored is kept. Generation 24 (23 is the Aufträge build's, coordinator 24.11.2026).
+ */
+function pinRetainerAutoGenerateOff(db: Database): void {
+  const at = new Date().toISOString();
+  const workspaces = db.prepare("SELECT DISTINCT workspace_id AS id FROM retainer WHERE status = 'active'").all() as { id: string }[];
+  for (const { id } of workspaces) {
+    const has = db.prepare("SELECT 1 AS one FROM workspace_setting WHERE workspace_id = ? AND key = 'retainers.auto_generate'").get(id);
+    if (has !== undefined) continue;
+    db.prepare("INSERT INTO workspace_setting (workspace_id, key, value_json, updated_at, updated_by) VALUES (?, 'retainers.auto_generate', '\"off\"', ?, 'system')").run(id, at);
+    db.prepare(
+      `INSERT INTO workspace_setting_change
+         (id, workspace_id, key, kind, old_value_json, new_value_json, reason, actor, at, seat, via, approved_by, drafted_action_id, capability)
+       VALUES (?, ?, 'retainers.auto_generate', 'set', NULL, '"off"', ?, 'system', ?, 'system', 'direct', NULL, NULL, 'migration')`,
+    ).run(`wsc_${randomUUID()}`, id, 'D234: an existing book with an active Mandat keeps drafting by hand', at);
+  }
+}
+
+/**
+ * D257 item 1: the book's areas of the menu became workspace settings (`areas.<id>`), whose defaults are the D210
+ * compact menu, and `nav.menu_scope = all` no longer shows an area the book switched off (the person layer only
+ * hides more). A person who had chosen "Alle Bereiche" in a book would lose Lager, Anlagen, Projekte and the rest
+ * on the upgrade. So every workspace where a person holds `nav.menu_scope = all` keeps that menu: each area is
+ * stored ON, with one history row each (seat `system`). A row already stored is kept. A book where nobody chose
+ * "Alle Bereiche" follows the defaults, which are its compact menu. Generation 31.
+ */
+function pinBookAreasForAllScope(db: Database): void {
+  const hasPrefs = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'person_workspace_pref'").get();
+  if (hasPrefs === undefined) return;
+  const at = new Date().toISOString();
+  const workspaces = db
+    .prepare("SELECT DISTINCT workspace_id AS id FROM person_workspace_pref WHERE key = 'nav.menu_scope' AND value_json = '\"all\"'")
+    .all() as { id: string }[];
+  for (const { id } of workspaces) {
+    for (const area of BOOK_AREAS) {
+      const key = bookAreaKey(area);
+      const has = db.prepare('SELECT 1 AS one FROM workspace_setting WHERE workspace_id = ? AND key = ?').get(id, key);
+      if (has !== undefined) continue;
+      db.prepare("INSERT INTO workspace_setting (workspace_id, key, value_json, updated_at, updated_by) VALUES (?, ?, 'true', ?, 'system')").run(id, key, at);
+      db.prepare(
+        `INSERT INTO workspace_setting_change
+           (id, workspace_id, key, kind, old_value_json, new_value_json, reason, actor, at, seat, via, approved_by, drafted_action_id, capability)
+         VALUES (?, ?, ?, 'set', NULL, 'true', ?, 'system', ?, 'system', 'direct', NULL, NULL, 'migration')`,
+      ).run(`wsc_${randomUUID()}`, id, key, 'D257: a person in this book showed every area (Alle Bereiche); the book keeps that menu', at);
+    }
+  }
+}
+
+/** The title prefix of the one Pendenz generation 26 raises per reorder point it had to round (de-CH, the book's language). */
+export const REORDER_POINT_TASK_TITLE = 'Meldebestand prüfen:';
+
+/** The audit action of generation 26; the row's action carries the old and the new value after it. */
+const REORDER_POINT_ACTION = 'reorder_point_whole_units';
+
+/**
+ * D239 (area 09, B02 US-B02.10 and .16): two new money keys whose default differs from today's behaviour for a book
+ * that already bills hours. Every workspace that holds a time entry when the book migrates keeps today's behaviour
+ * as explicit rows plus one history row each (seat `system`):
+ *  - `billing.time_revenue_account` = the account its hours booked until now (`invoices.default_revenue_account`,
+ *    3200 unless a person set another), so a running book's hours never move to 3400 under it (e6);
+ *  - `billing.credit_note_time` = `never`, so a credit note gives no hours back until a person decides (e4).
+ * A row a person already stored is kept. A workspace with no time, or created later, follows the new defaults.
+ * Generation 28 (D239; generation 27 is critic 0424's B04 step; the coordinator renumbers at integration).
+ */
+function pinTimeBillingDefaults(db: Database): void {
+  const at = new Date().toISOString();
+  const workspaces = db.prepare('SELECT DISTINCT workspace_id AS id FROM time_entry').all() as { id: string }[];
+  const pin = (id: string, key: string, valueJson: string, reason: string): void => {
+    const has = db.prepare('SELECT 1 AS one FROM workspace_setting WHERE workspace_id = ? AND key = ?').get(id, key);
+    if (has !== undefined) return;
+    db.prepare("INSERT INTO workspace_setting (workspace_id, key, value_json, updated_at, updated_by) VALUES (?, ?, ?, ?, 'system')").run(id, key, valueJson, at);
+    db.prepare(
+      `INSERT INTO workspace_setting_change
+         (id, workspace_id, key, kind, old_value_json, new_value_json, reason, actor, at, seat, via, approved_by, drafted_action_id, capability)
+       VALUES (?, ?, ?, 'set', NULL, ?, ?, 'system', ?, 'system', 'direct', NULL, NULL, 'migration')`,
+    ).run(`wsc_${randomUUID()}`, id, key, valueJson, reason, at);
+  };
+  for (const { id } of workspaces) {
+    const stored = db.prepare("SELECT value_json FROM workspace_setting WHERE workspace_id = ? AND key = 'invoices.default_revenue_account'").get(id) as
+      | { value_json: string }
+      | undefined;
+    const account = stored !== undefined ? (JSON.parse(stored.value_json) as string) : '3200';
+    pin(id, 'billing.time_revenue_account', JSON.stringify(String(account)), 'D239: an existing book with time keeps the account its hours booked');
+    pin(id, 'billing.credit_note_time', '"never"', 'D239: an existing book with time keeps its credit notes from giving hours back');
+  }
+}
+
+/**
+ * D239 (area 09, B00 pj-perm-projects, pj-perm-reopen): the project writes moved from `manage_master_data` to
+ * `projects.manage`, and the reopen to `projects.reopen`. A stored role (custom, or an edited built-in) that held
+ * `manage_master_data` gains both, so no member loses a project right on upgrade; the built-in agent gains only
+ * `projects.manage` (a reopen is a person's act). One `role_def` update per role, idempotent (a role that already
+ * holds them is left as it is). Part of generation 28.
+ */
+function grantProjectRights(db: Database): void {
+  const roles = db.prepare('SELECT id, workspace_id, capabilities_json, is_builtin FROM role_def').all() as {
+    id: string;
+    workspace_id: string;
+    capabilities_json: string;
+    is_builtin: number;
+  }[];
+  for (const role of roles) {
+    let caps: unknown;
+    try {
+      caps = JSON.parse(role.capabilities_json);
+    } catch {
+      continue;
+    }
+    if (!Array.isArray(caps) || !caps.includes('manage_master_data')) continue;
+    const add = role.is_builtin === 1 && role.id === 'agent' ? ['projects.manage'] : ['projects.manage', 'projects.reopen'];
+    const next = [...caps];
+    for (const c of add) if (!next.includes(c)) next.push(c);
+    if (next.length === caps.length) continue;
+    db.prepare('UPDATE role_def SET capabilities_json = ? WHERE workspace_id = ? AND id = ?').run(JSON.stringify(next), role.workspace_id, role.id);
+  }
+}
+
+/** Generation 28 (D239, area 09): the time-billing pins and the project rights. */
+function d239AreaNine(db: Database): void {
+  pinTimeBillingDefaults(db);
+  grantProjectRights(db);
+}
+
+/**
+ * D236 (area 06 Einkauf, 25.11.2026), generation 29 (renumbered from 28 at integration): row-level only. Every book that exists when it migrates keeps
+ * today's purchasing behaviour as stored rows; a workspace created later follows the new defaults.
+ *  - `goods_receipts.fx_rate_at = order` (decision e8): a receipt keeps valuing stock at the order rate;
+ *  - the over-receipt posture moves from `goods_receipt_config` into `goods_receipts.over_receipt(_pct)` (U4);
+ *  - `purchasing.match_tolerance_bp = 200` and `_floor_rappen = 1000` where `three_way_match` rows exist (e2, the
+ *    I04 pair, whose CHF 0.50 always sat inside the CHF 10.00 floor);
+ *  - `purchasing.match_currency = base` where an order or a match exists (e14);
+ *  - the order lines and headers fill their new columns from what they stored (micro price, milli quantity, line
+ *    totals, order date), and `purchasing.reverse_charge_default = off` and `purchasing.number_scheme = count` are
+ *    pinned (slice PO);
+ *  - `purchasing.bill_project_split = common`: an existing book keeps one bill per VAT code (slice W3PO).
+ * Each step keeps a row a person already stored, so the whole step is idempotent.
+ */
+function einkaufGeneration29(db: Database): void {
+  pinReceiptFxRateAtOrder(db);
+  migrateReceiptConfigToSettings(db);
+  pinMatchToleranceI04(db);
+  pinMatchCurrencyBase(db);
+  backfillPoD236(db);
+  pinPoD236Defaults(db);
+  pinPoW3Defaults(db);
+}
+
+/**
+ * Generation 26 (Lager row lg-use-qty-unit, decision e2, 24.11.2026; critic M3): `item.reorder_point_qty`
+ * moves from thousandths to WHOLE units, the stock ledger's unit.
+ *
+ * The Studio's Artikel editor saved the Meldebestand in thousandths (10 pieces as 10000) while
+ * `stock_low_stock` and J07's low-stock core compare it with whole-unit on-hand, so every Studio reorder
+ * point was 1000 times too high. But the MCP verbs and the API wrote whole units all along, so a stored
+ * value is not known to be thousandths. The safe rule (critic M3, coordinator 24.11.2026):
+ *   - a value >= 1000 that is an exact multiple of 1000 is divided by 1000 (the Studio's "10" as 10000);
+ *   - a value below 1000 is left as it is (a whole-unit value written by a verb, or a real small one);
+ *   - a value >= 1000 that is not a multiple is divided rounding UP (the warning comes one unit early
+ *     rather than never), and ONE E03 Pendenz per item names the old and the new value, so a person
+ *     confirms it (it may have been a whole-unit 1500 all along);
+ *   - zero and NULL stay.
+ * Every converted item gets one audit row whose action carries the old and the new value
+ * (`reorder_point_whole_units old=10500 new=11`; audit_log has no payload column and the action is in
+ * the hash, so the record is tamper-evident). That row is also the replay marker: an item that has one
+ * is skipped, so a second run changes nothing and raises no second Pendenz (the task is also skipped
+ * when the item already has one).
+ *
+ * No SELECT of `item`: a fresh book (every new store, every environment copy) runs this over an empty
+ * table and must not read the item rows a governed act pins. The old value comes back from an UPDATE
+ * ... RETURNING that parks it negated for the length of the migration's one transaction, and a second
+ * UPDATE per item writes the final value.
+ */
+function reorderPointWholeUnits(db: Database): void {
+  const parked = db
+    .prepare(
+      `UPDATE item SET reorder_point_qty = -reorder_point_qty
+        WHERE reorder_point_qty IS NOT NULL AND reorder_point_qty >= 1000
+          AND NOT EXISTS (SELECT 1 FROM audit_log a
+                           WHERE a.workspace_id = item.workspace_id AND a.entity_kind = 'item' AND a.entity_id = item.id
+                             AND (a.action = '${REORDER_POINT_ACTION}' OR a.action LIKE '${REORDER_POINT_ACTION} %'))
+        RETURNING workspace_id AS ws, id, name, -reorder_point_qty AS old`,
+    )
+    .all() as { ws: string; id: string; name: string | null; old: number }[];
+  parked.sort((a, b) => (a.ws === b.ws ? a.id.localeCompare(b.id) : a.ws.localeCompare(b.ws)));
+  const write = db.prepare('UPDATE item SET reorder_point_qty = ? WHERE workspace_id = ? AND id = ?');
+  const hasTask = db.prepare("SELECT 1 FROM task WHERE workspace_id = ? AND entity_kind = 'item' AND entity_id = ? AND title LIKE ? LIMIT 1");
+  const insertTask = db.prepare(
+    `INSERT INTO task (id, workspace_id, title, notes, assignee_user_id, created_by_user_id, due_at, status, entity_kind, entity_id, created_at, updated_at)
+     VALUES (?, ?, ?, ?, 'studio', 'system', ?, 'open', 'item', ?, ?, ?)`,
+  );
+  const now = new Date().toISOString();
+  for (const r of parked) {
+    const exact = r.old % 1000 === 0;
+    const next = exact ? r.old / 1000 : Math.ceil(r.old / 1000);
+    write.run(next, r.ws, r.id);
+    appendAuditLog(
+      { store: { db } as SqliteStore, workspaceId: r.ws, ids: systemIdGen },
+      { entityKind: 'item', entityId: r.id, action: `${REORDER_POINT_ACTION} old=${r.old} new=${next}`, actor: 'system', at: now },
+    );
+    if (exact) continue;
+    if (hasTask.get(r.ws, r.id, `${REORDER_POINT_TASK_TITLE}%`) !== undefined) continue;
+    // An empty or blank name falls back to the id (display only, re-critic round 2: the numbers are unchanged).
+    const title = `${REORDER_POINT_TASK_TITLE} ${(r.name ?? '').trim() || r.id}`;
+    const notes =
+      `Der Meldebestand stand auf ${r.old}. TILL hat ihn als Tausendstel gelesen (${String(r.old / 1000)} Stück) ` +
+      `und auf ${next} Stück aufgerundet. Stimmt das nicht, setz im Artikel den richtigen Wert.`;
+    insertTask.run(systemIdGen.next('task'), r.ws, title, notes, now.slice(0, 10), r.id, now, now);
+  }
+}
+
+/**
+ * Generation 27 (critic 0424, B04 findings 1 and 3, 24.11.2026).
+ *
+ * 1. A Mandat from before D234 W0 has `tax_code` NULL, and in a VAT-registered book W0 refuses to draft it
+ *    (US-B04.6), so every such Mandat failed in a loop after the upgrade. In each REGISTERED workspace a
+ *    NULL code is backfilled from the fee item's default code, else the revenue account's default code
+ *    (`invoices.default_revenue_account`, default 3200), each read in the Mandat's own workspace
+ *    (§H-TENANT). A Mandat with neither stays NULL and refuses visibly, as before. A book that is not
+ *    registered keeps reading the account's code live (no row changes). One UPDATE ... RETURNING, no
+ *    separate SELECT; each backfilled Mandat gets one audit row (`retainer_tax_code_backfilled`), and a
+ *    second run finds no NULL left to fill.
+ * 2. The fee-once and time-settled-once floors move to `draft_seq` (ADDITIVE_INDEXES), so a deleted Mandat
+ *    draft can free its period: the narrower `retainer_draw_fee_once` and `retainer_time_settled_once` drop.
+ */
+function retainerTaxCodeAndVoidableDrafts(db: Database): void {
+  db.exec('DROP INDEX IF EXISTS retainer_draw_fee_once');
+  db.exec('DROP INDEX IF EXISTS retainer_time_settled_once');
+  const code = `COALESCE(
+      (SELECT i.default_tax_code FROM item i
+        WHERE i.workspace_id = retainer.workspace_id AND i.id = retainer.fee_item_id
+          AND TRIM(COALESCE(i.default_tax_code, '')) <> ''),
+      (SELECT a.vat_code_default FROM account a
+        WHERE a.workspace_id = retainer.workspace_id
+          AND a.number = COALESCE((SELECT json_extract(s.value_json, '$') FROM workspace_setting s
+                                    WHERE s.workspace_id = retainer.workspace_id AND s.key = 'invoices.default_revenue_account'), '3200')
+          AND TRIM(COALESCE(a.vat_code_default, '')) <> ''))`;
+  // A fresh book (every new store, every environment copy) has no Mandat to fill and must not read the item
+  // rows a governed act pins: the item and account reads run only when a candidate Mandat exists.
+  const candidate = db
+    .prepare(
+      `SELECT 1 AS one FROM retainer
+        WHERE tax_code IS NULL AND EXISTS (SELECT 1 FROM workspace w WHERE w.id = retainer.workspace_id AND w.vat_registered = 1)
+        LIMIT 1`,
+    )
+    .get();
+  if (candidate === undefined) return;
+  const now = new Date().toISOString();
+  const filled = db
+    .prepare(
+      `UPDATE retainer SET tax_code = ${code}, updated_at = ?
+        WHERE tax_code IS NULL
+          AND EXISTS (SELECT 1 FROM workspace w WHERE w.id = retainer.workspace_id AND w.vat_registered = 1)
+          AND ${code} IS NOT NULL
+        RETURNING workspace_id AS ws, id`,
+    )
+    .all(now) as { ws: string; id: string }[];
+  filled.sort((a, b) => (a.ws === b.ws ? a.id.localeCompare(b.id) : a.ws.localeCompare(b.ws)));
+  for (const r of filled) {
+    appendAuditLog(
+      { store: { db } as SqliteStore, workspaceId: r.ws, ids: systemIdGen },
+      { entityKind: 'retainer', entityId: r.id, action: 'retainer_tax_code_backfilled', actor: 'system', at: now },
+    );
+  }
+}
+
 export const DATA_MIGRATIONS: readonly DataMigration[] = [
   {
     generation: 1,
@@ -1314,5 +1705,70 @@ export const DATA_MIGRATIONS: readonly DataMigration[] = [
     generation: 19,
     name: 'a41-3-person-assignments: a receipt a person filed on an open bank line becomes its person assignment, once (only a provable person filer)',
     apply: migratePersonFiledReceipts,
+  },
+  {
+    generation: 20,
+    name: 'd232-ausland0: give every workspace holding tax codes the zero-rated AUSLAND0 (Ziffer 221, a supply whose place is abroad)',
+    apply: seedAuslandCode,
+  },
+  {
+    generation: 21,
+    name: 'u3-default-pin-invoices.issue_without_payment_part: every existing workspace keeps issuing an invoice without a payment part when data is missing (allow)',
+    apply: u3Pin('invoices.issue_without_payment_part'),
+  },
+  {
+    generation: 22,
+    name: 'u3-default-pin-dunning.frozen_null_account: every existing workspace keeps today\'s account on a reminder of an invoice issued without a payment part (current)',
+    apply: u3Pin('dunning.frozen_null_account'),
+  },
+  {
+    generation: 23,
+    name: 'd235-quote-closes: a quote raised into a sales order reads converted; a quote converted twice raises one task "Offerte zweimal verrechnet?"',
+    apply: closeQuotesWithSalesOrders,
+  },
+  {
+    generation: 24,
+    name: 'd235-deal-closed-at: a deal won or lost before it gets its close day once, from the timeline note deals_mark wrote, else its last change',
+    apply: backfillDealClosedAt,
+  },
+  {
+    generation: 25,
+    name: 'd234-retainer-auto-generate: every existing workspace with an active Mandat keeps drafting its periods by hand (retainers.auto_generate = off)',
+    apply: pinRetainerAutoGenerateOff,
+  },
+  {
+    generation: 26,
+    name: 'lg-use-qty-unit: item.reorder_point_qty from thousandths to whole units for exact multiples of 1000; below 1000 stays; a non-multiple rounds up and raises one task "Meldebestand prüfen:"; one audit row per item with old and new is the replay marker',
+    apply: reorderPointWholeUnits,
+  },
+  {
+    generation: 27,
+    name: 'critic-0424-retainer: a Mandat without a VAT code in a registered book takes its fee item\'s code, else the revenue account\'s; the once-only floors move to draft_seq so a deleted Mandat draft frees its period',
+    apply: retainerTaxCodeAndVoidableDrafts,
+  },
+  {
+    generation: 28,
+    name: 'd239-area-09: every existing workspace with time keeps the account its hours booked (billing.time_revenue_account) and credit notes that give no hours back (billing.credit_note_time = never); every stored role holding manage_master_data gains projects.manage and projects.reopen (the agent only projects.manage)',
+    apply: d239AreaNine,
+  },
+  {
+    generation: 29,
+    name: 'd236-einkauf: existing books keep the order rate on receipts, the I04 match tolerance and CHF matching as stored rows; the over-receipt posture moves into the settings',
+    apply: einkaufGeneration29,
+  },
+  {
+    generation: 30,
+    name: 'u3-default-pin-vendors.iban_change_confirm: every existing workspace keeps paying a changed supplier IBAN at once (direct); a new book waits for a person (D237)',
+    apply: u3Pin('vendors.iban_change_confirm'),
+  },
+  {
+    generation: 31,
+    name: 'd257-book-areas: a workspace where a person showed every area (nav.menu_scope = all) keeps that menu as stored areas.* = true rows; every other book follows the defaults, its compact menu',
+    apply: pinBookAreasForAllScope,
+  },
+  {
+    generation: 32,
+    name: 'u3-default-pin-payroll.export_missing_ahv: every existing workspace keeps handing off a person without an AHV number with an empty field (allow); a new book refuses and names the person (D253)',
+    apply: u3Pin('payroll.export_missing_ahv'),
   },
 ];

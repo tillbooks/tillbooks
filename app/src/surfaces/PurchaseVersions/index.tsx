@@ -6,6 +6,7 @@
  */
 import './PurchaseVersions.css';
 import { PurchaseVersions } from './PurchaseVersions';
+import { withEinkaufNav } from '../../components/EinkaufNav';
 
-export default PurchaseVersions;
+export default withEinkaufNav(PurchaseVersions);
 export { PurchaseVersions };

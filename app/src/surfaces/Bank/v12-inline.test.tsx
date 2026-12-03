@@ -26,7 +26,8 @@ import { TillClient, type RestResponse, type Transport } from '../../lib/client'
 import { CAP, CapabilitiesContext, type Capabilities } from '../../lib/capabilities';
 import { I18nProvider } from '../../i18n';
 import { WorkspaceProvider } from '../../app/workspace';
-import { PrefsProvider, PrefsStore } from '../../lib/prefs';
+import { PrefsProvider } from '../../lib/prefs';
+import { prefsStore } from './test-prefs';
 import { recordedOk } from '../../lib/test-support';
 import listAccountsFixture from '../Accounts/list-accounts.fixture.json';
 import Bank from './index';
@@ -181,8 +182,8 @@ function renderBank(transport: Transport) {
       <TillClientProvider client={new TillClient(transport)}>
         <I18nProvider initialLocale="de-CH">
           <WorkspaceProvider initialId="ws_test">
-            {/* No preference stored: the default is the row editor. */}
-            <PrefsProvider store={new PrefsStore(null, null, { useCache: false })}>
+            {/* D215 point 1: the D195 row editor is the setting value `lines.layout = fields` (the default is the Buchungszeile). */}
+            <PrefsProvider store={prefsStore({ 'lines.layout': 'fields' })}>
               <MemoryRouter initialEntries={['/bank']}>
                 <Bank />
               </MemoryRouter>

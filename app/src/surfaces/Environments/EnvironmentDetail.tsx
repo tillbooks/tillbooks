@@ -25,6 +25,7 @@ export function EnvironmentDetail({
   name,
   activeName,
   canManage,
+  maskedCopies = false,
   onClose,
   onRefresh,
   onSwitched,
@@ -32,6 +33,8 @@ export function EnvironmentDetail({
   name: string;
   activeName: string;
   canManage: boolean;
+  /** D258: the masked copy levels are offered; off, the refresh is a plain (raw) refresh. */
+  maskedCopies?: boolean;
   onClose: () => void;
   onRefresh: (name: string) => void;
   onSwitched: (name: string) => void;
@@ -98,7 +101,7 @@ export function EnvironmentDetail({
             )}
             {!isProtected(env) && canManage && (
               <button type="button" className="btn btn--primary btn--sm" onClick={() => onRefresh(name)}>
-                {t('env.detail.verifyAction')}
+                {maskedCopies ? t('env.detail.verifyAction') : t('env.row.refresh')}
               </button>
             )}
           </>
@@ -139,7 +142,7 @@ export function EnvironmentDetail({
             {row(t('env.detail.dbPath'), <span className="env-mono">{env.dbPath}</span>)}
           </dl>
 
-          {!isProtected(env) && (
+          {!isProtected(env) && maskedCopies && (
             <section className="env-verify">
               <h3 className="env-plan-title">{t('env.detail.verifyTitle')}</h3>
               <p className="env-field-hint">{t('env.detail.verifyHint')}</p>

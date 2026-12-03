@@ -40,7 +40,13 @@ import type { Result } from '../result.js';
 import { CURRENCIES } from '../setup/enums.js';
 import { baseCurrencyOf } from '../fx/rates.js';
 import { applySavedView } from '../customization/views.js';
-import { isItemKind, isItemUnit } from './itemEnums.js';
+import { isItemKind, isItemStatus, isItemUnit } from './itemEnums.js';
+// D00 S4a: a set is never stockable; its components count as references and are read with the item.
+import { setStockProblem, readComponents } from './itemComponents.js';
+import { rejectIntroducedSalesDefaults, INVALID_SALES_CODE_SQL } from './itemSalesCode.js';
+
+/** D00 US-D00.10: the longest description or note an item takes, the peer's bound. */
+export const ITEM_TEXT_MAX = 4000;
 
 export interface CreateItemInput {
   name: string;
@@ -67,8 +73,14 @@ export interface CreateItemInput {
   variantOfId?: string | null;
   /** D00: whether D01 tracks stock for this item (products only). */
   trackStock?: boolean;
-  /** D00: the low-stock threshold in thousandths (matches D01's qty convention). */
+  /** D00: the low-stock threshold in whole units (the stock ledger's qty convention, lg-use-qty-unit). */
   reorderPointQty?: number | null;
+  /** D00 US-D00.10: the multi-line sales text a document line takes. Null when none. */
+  description?: string | null;
+  /** D00 US-D00.10: an internal note, never printed. Null when none. */
+  note?: string | null;
+  /** D00 US-D00.10: `active` (default) or `draft`. */
+  status?: string;
   idempotencyKey?: string;
 }
 
@@ -85,6 +97,9 @@ export interface ItemPatch {
   costPriceMinor?: number | null;
   trackStock?: boolean;
   reorderPointQty?: number | null;
+  description?: string | null;
+  note?: string | null;
+  status?: string;
 }
 
 interface ItemRow {
@@ -105,6 +120,11 @@ interface ItemRow {
   variant_of_id: string | null;
   track_stock: number;
   reorder_point_qty: number | null;
+  description: string | null;
+  note: string | null;
+  status: string | null;
+  /** D236 ek-ch-margin (swissFormsSchema): the Sammlerstück flag, read by `get_item` only. */
+  margin_scheme?: number | null;
 }
 
 function mapItem(row: ItemRow) {
@@ -126,7 +146,15 @@ function mapItem(row: ItemRow) {
     variantOfId: row.variant_of_id,
     trackStock: row.track_stock === 1,
     reorderPointQty: row.reorder_point_qty,
+    description: row.description ?? null,
+    note: row.note ?? null,
+    status: row.status ?? 'active',
   };
+}
+
+/** A blank text is stored as null, so "no description" has one spelling. */
+function emptyToNull(text: string | null | undefined): string | null {
+  return typeof text === 'string' && text.trim().length > 0 ? text : null;
 }
 
 function readItem(ctx: WorkspaceContext, itemId: string): ItemRow | undefined {
@@ -217,8 +245,20 @@ function validateItemFields(
     categoryId?: string | null | undefined;
     costPriceMinor?: number | null | undefined;
     reorderPointQty?: number | null | undefined;
+    description?: string | null | undefined;
+    note?: string | null | undefined;
+    status?: string | undefined;
   },
 ): Result | null {
+  for (const field of ['description', 'note'] as const) {
+    const text = fields[field];
+    if (text === undefined || text === null) continue;
+    if (typeof text !== 'string') return err('invalid_input', { field });
+    if (text.length > ITEM_TEXT_MAX) return err('text_too_long', { field, max: ITEM_TEXT_MAX });
+  }
+  if (fields.status !== undefined && !isItemStatus(fields.status)) {
+    return err('invalid_status', { status: fields.status });
+  }
   if (
     fields.defaultUnitPriceMinor !== undefined &&
     (!Number.isInteger(fields.defaultUnitPriceMinor) || fields.defaultUnitPriceMinor < 0)
@@ -295,6 +335,11 @@ export function createItem(ctx: WorkspaceContext, input: CreateItemInput): Resul
     reorderPointQty:
       input.reorderPointQty !== undefined ? input.reorderPointQty : parent?.reorder_point_qty ?? null,
     revenueAccountId: input.revenueAccountId !== undefined ? input.revenueAccountId : parent?.revenue_account_id ?? null,
+    // A variant takes the parent's sales text like its other defaults (a snapshot, never a live link);
+    // the internal note stays the parent's own.
+    description: input.description !== undefined ? input.description : parent?.description ?? null,
+    note: input.note !== undefined ? input.note : null,
+    status: input.status !== undefined ? input.status : 'active',
   };
 
   const invalid = validateItemFields(ctx, {
@@ -306,8 +351,17 @@ export function createItem(ctx: WorkspaceContext, input: CreateItemInput): Resul
     categoryId: resolved.categoryId,
     costPriceMinor: resolved.costPriceMinor,
     reorderPointQty: resolved.reorderPointQty,
+    description: resolved.description,
+    note: resolved.note,
+    status: resolved.status,
   });
   if (invalid) return invalid;
+  // D00 S5a: a sales code or revenue account this create INTRODUCES (not the variant parent's) must fit a sale.
+  const badDefaults = rejectIntroducedSalesDefaults(ctx, resolved, {
+    defaultTaxCode: parent?.default_tax_code ?? null,
+    revenueAccountId: parent?.revenue_account_id ?? null,
+  });
+  if (badDefaults) return badDefaults;
 
   // The unit a variant CARRIES OVER from its parent is already-stored data, so it passes even when the
   // parent predates the enum; a unit this call introduces must be an ITEM_UNITS member. Without a
@@ -329,8 +383,9 @@ export function createItem(ctx: WorkspaceContext, input: CreateItemInput): Resul
         `INSERT INTO item (
            id, workspace_id, name, default_unit_price_minor, currency,
            default_tax_code, revenue_account_id, unit, created_at,
-           item_sku, kind, category_id, cost_price_minor, variant_of_id, track_stock, reorder_point_qty
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           item_sku, kind, category_id, cost_price_minor, variant_of_id, track_stock, reorder_point_qty,
+           description, note, status
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -351,6 +406,9 @@ export function createItem(ctx: WorkspaceContext, input: CreateItemInput): Resul
         input.variantOfId ?? null,
         resolved.trackStock ? 1 : 0,
         resolved.reorderPointQty,
+        emptyToNull(resolved.description),
+        emptyToNull(resolved.note),
+        resolved.status,
       );
     return ok({ item: mapItem(readItem(ctx, id) as ItemRow) });
   };
@@ -369,16 +427,27 @@ export function updateItem(ctx: WorkspaceContext, input: { itemId: string; patch
   return ctx.store.tx(() => updateItemUnderLock(ctx, input));
 }
 
-function updateItemUnderLock(ctx: WorkspaceContext, input: { itemId: string; patch: ItemPatch }): Result {
-  const existing = readItem(ctx, input.itemId);
-  if (existing === undefined) return err('not_found', { itemId: input.itemId });
-
-  const patch = input.patch ?? {};
+/**
+ * Every check `update_item` holds a patch to, without the write: the single place a patch is judged. A revert of a
+ * bulk, upsert or import act (`itemBulk.ts`) judges each item's before values here in its dry run, then writes them
+ * through `updateItem`, so a way back never bypasses a rule a person's edit meets (integration critic, MAJOR).
+ */
+export function itemPatchProblem(ctx: WorkspaceContext, itemId: string, patchIn: ItemPatch | undefined): Result | null {
+  const existing = readItem(ctx, itemId);
+  if (existing === undefined) return err('not_found', { itemId });
+  const input = { itemId };
+  const patch = patchIn ?? {};
   if (patch.name !== undefined && patch.name.trim().length === 0) {
     return err('invalid_input', { field: 'name' });
   }
   const invalid = validateItemFields(ctx, patch);
   if (invalid) return invalid;
+  // D00 S5a: only a sales code or revenue account this patch CHANGES is held to the sale rules.
+  const badDefaults = rejectIntroducedSalesDefaults(ctx, patch, {
+    defaultTaxCode: existing.default_tax_code,
+    revenueAccountId: existing.revenue_account_id,
+  });
+  if (badDefaults) return badDefaults;
 
   // Only a unit the patch actually CHANGES is held to the enum, so a pre-D00 free-text unit survives
   // an edit to any other field (F1: the Studio editor resends every loaded field on save).
@@ -390,6 +459,8 @@ function updateItemUnderLock(ctx: WorkspaceContext, input: { itemId: string; pat
   const nextKind = patch.kind !== undefined ? patch.kind : existing.kind;
   const nextTrackStock = patch.trackStock !== undefined ? patch.trackStock : existing.track_stock === 1;
   if (nextTrackStock && nextKind === 'service') return err('services_not_stockable');
+  const setStock = setStockProblem(ctx, input.itemId, nextTrackStock);
+  if (setStock) return setStock;
 
   // Turning stock tracking OFF while D01 still reports on-hand is refused (P9: if D01 is absent the
   // check degrades and the flag is inert).
@@ -400,6 +471,13 @@ function updateItemUnderLock(ctx: WorkspaceContext, input: { itemId: string; pat
   if (patch.sku !== undefined && patch.sku !== null && patch.sku.trim().length > 0) {
     if (skuTaken(ctx, patch.sku.trim(), input.itemId)) return err('sku_taken', { sku: patch.sku.trim() });
   }
+  return null;
+}
+
+function updateItemUnderLock(ctx: WorkspaceContext, input: { itemId: string; patch: ItemPatch }): Result {
+  const problem = itemPatchProblem(ctx, input.itemId, input.patch);
+  if (problem) return problem;
+  const patch = input.patch ?? {};
 
   const sets: string[] = [];
   const params: (string | number | null)[] = [];
@@ -422,6 +500,9 @@ function updateItemUnderLock(ctx: WorkspaceContext, input: { itemId: string; pat
   if (patch.costPriceMinor !== undefined) push('cost_price_minor', patch.costPriceMinor);
   if (patch.trackStock !== undefined) push('track_stock', patch.trackStock ? 1 : 0);
   if (patch.reorderPointQty !== undefined) push('reorder_point_qty', patch.reorderPointQty);
+  if (patch.description !== undefined) push('description', emptyToNull(patch.description));
+  if (patch.note !== undefined) push('note', emptyToNull(patch.note));
+  if (patch.status !== undefined) push('status', patch.status);
 
   if (sets.length > 0) {
     ctx.store.db
@@ -488,6 +569,7 @@ export function deleteItem(ctx: WorkspaceContext, input: { itemId: string; idemp
     if (count('item', 'variant_of_id') > 0) refs.push('variant');
     if (count('stock_movement', 'item_id') > 0) refs.push('stock_movement');
     if (customFieldValues() > 0) refs.push('custom_field_value');
+    if (count('item_component', 'set_item_id') + count('item_component', 'component_item_id') > 0) refs.push('item_component');
     if (refs.length > 0) return err('item_referenced', { itemId: input.itemId, refs });
 
     ctx.store.db.prepare('DELETE FROM item WHERE workspace_id = ? AND id = ?').run(ctx.workspaceId, input.itemId);
@@ -503,26 +585,72 @@ export function deleteItem(ctx: WorkspaceContext, input: { itemId: string; idemp
 export function getItem(ctx: WorkspaceContext, input: { itemId: string }): Result {
   const row = readItem(ctx, input.itemId);
   if (row === undefined) return err('not_found', { itemId: input.itemId });
-  return ok({ item: mapItem(row) });
+  // D236 ek-ch-margin (area 06's seam): the margin-scheme flag beside the item, so `list_items` and every other item
+  // payload stay as they were; `item_set_margin_scheme` writes it.
+  return ok({ item: mapItem(row), components: readComponents(ctx, input.itemId), marginScheme: row.margin_scheme === 1 });
 }
 
-export function listItems(
-  ctx: WorkspaceContext,
-  filter: {
-    query?: string;
-    includeArchived?: boolean;
-    kind?: string;
-    categoryId?: string;
-    savedViewId?: string;
-  } = {},
-): Result {
+/** D00 US-D00.22: the orders `list_items` sorts by (`name` is the A09 order and the default). */
+export const ITEM_LIST_SORTS = ['name', 'sku', 'price', 'price_desc'] as const;
+/** D00 US-D00.22: "the items that would book wrongly": no output VAT code, no revenue account. */
+export const ITEM_LIST_MISSING = ['tax_code', 'revenue_account', 'tax_code_invalid'] as const;
+/** D00 US-D00.22: the status filter; `archived` is the soft-retire flag, the others the US-D00.10 state. */
+export const ITEM_LIST_STATUSES = ['active', 'draft', 'archived'] as const;
+
+export interface ListItemsFilter {
+  query?: string;
+  includeArchived?: boolean;
+  kind?: string;
+  categoryId?: string;
+  savedViewId?: string;
+  /** D00 US-D00.22: `active`, `draft` or `archived`. Set, it decides archived rows (includeArchived is ignored). */
+  status?: string;
+  taxCode?: string;
+  revenueAccountId?: string;
+  /** D00 US-D00.22: `tax_code` or `revenue_account`, the default that is missing. */
+  missing?: string;
+  /** D00 US-D00.22: an inclusive sales price range, integer Rappen. */
+  priceMinMinor?: number;
+  priceMaxMinor?: number;
+  /** D00 US-D00.22: one of `ITEM_LIST_SORTS`, `name` by default. */
+  sort?: string;
+}
+
+const SORT_SQL: Record<(typeof ITEM_LIST_SORTS)[number], string> = {
+  name: 'name, id',
+  // An item without an Artikelnummer sorts after every numbered one, never first.
+  sku: 'item_sku IS NULL, item_sku, name, id',
+  price: 'default_unit_price_minor, name, id',
+  price_desc: 'default_unit_price_minor DESC, name, id',
+};
+
+export function listItems(ctx: WorkspaceContext, filter: ListItemsFilter = {}): Result {
   // The G00 seam, one unconditional call, exactly as `listDocuments` makes it (F5 retrofit).
   const viewed = applySavedView(ctx, 'item', filter);
   if (!viewed.ok) return viewed;
-  filter = viewed.filter;
+  filter = viewed.filter as ListItemsFilter;
+  const oneOf = (field: string, value: unknown, allowed: readonly string[]): Result | null =>
+    value === undefined || value === null || value === '' || (typeof value === 'string' && allowed.includes(value))
+      ? null
+      : err('invalid_input', { field, allowed });
+  const bad =
+    oneOf('status', filter.status, ITEM_LIST_STATUSES) ??
+    oneOf('missing', filter.missing, ITEM_LIST_MISSING) ??
+    oneOf('sort', filter.sort, ITEM_LIST_SORTS);
+  if (bad) return bad;
+  for (const field of ['priceMinMinor', 'priceMaxMinor'] as const) {
+    const v = filter[field];
+    if (v !== undefined && v !== null && (!Number.isInteger(v) || v < 0)) return err('invalid_input', { field });
+  }
+
   const clauses = ['workspace_id = ?'];
-  const params: string[] = [ctx.workspaceId];
-  if (!filter.includeArchived) clauses.push('archived = 0');
+  const params: (string | number)[] = [ctx.workspaceId];
+  const status = typeof filter.status === 'string' && filter.status.length > 0 ? filter.status : null;
+  if (status === 'archived') clauses.push('archived = 1');
+  else if (status !== null) {
+    clauses.push('archived = 0', "COALESCE(status, 'active') = ?");
+    params.push(status);
+  } else if (!filter.includeArchived) clauses.push('archived = 0');
   if (filter.query !== undefined && filter.query.length > 0) {
     clauses.push('(name LIKE ? OR item_sku LIKE ?)');
     params.push(`%${filter.query}%`, `%${filter.query}%`);
@@ -535,8 +663,29 @@ export function listItems(
     clauses.push('category_id = ?');
     params.push(filter.categoryId);
   }
+  if (typeof filter.taxCode === 'string' && filter.taxCode.length > 0) {
+    clauses.push('default_tax_code = ?');
+    params.push(filter.taxCode);
+  }
+  if (typeof filter.revenueAccountId === 'string' && filter.revenueAccountId.length > 0) {
+    clauses.push('revenue_account_id = ?');
+    params.push(filter.revenueAccountId);
+  }
+  if (filter.missing === 'tax_code') clauses.push("(default_tax_code IS NULL OR default_tax_code = '')");
+  if (filter.missing === 'revenue_account') clauses.push("(revenue_account_id IS NULL OR revenue_account_id = '')");
+  // D00 S5a: the items whose stored sales code is refused today, so a person can select and bulk-fix them.
+  if (filter.missing === 'tax_code_invalid') clauses.push(INVALID_SALES_CODE_SQL);
+  if (typeof filter.priceMinMinor === 'number') {
+    clauses.push('default_unit_price_minor >= ?');
+    params.push(filter.priceMinMinor);
+  }
+  if (typeof filter.priceMaxMinor === 'number') {
+    clauses.push('default_unit_price_minor <= ?');
+    params.push(filter.priceMaxMinor);
+  }
+  const sort = (typeof filter.sort === 'string' && filter.sort.length > 0 ? filter.sort : 'name') as (typeof ITEM_LIST_SORTS)[number];
   const rows = ctx.store.db
-    .prepare(`SELECT * FROM item WHERE ${clauses.join(' AND ')} ORDER BY name`)
+    .prepare(`SELECT * FROM item WHERE ${clauses.join(' AND ')} ORDER BY ${SORT_SQL[sort]}`)
     .all(...params) as ItemRow[];
   return ok({ items: rows.map(mapItem) });
 }

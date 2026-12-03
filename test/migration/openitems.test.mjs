@@ -34,6 +34,7 @@ import { listOpenItems } from '../../dist/core/debtors/index.js';
 import { listVendorBills } from '../../dist/core/purchase/index.js';
 import { computeVatReturn } from '../../dist/core/vat/index.js';
 import { recordPayment, PAYMENT_INTENTS } from '../../dist/core/payments/index.js';
+import { settingsSet } from '../../dist/core/settings/index.js';
 
 const CUTOVER = '2026-06-30';
 const ISSUE = '2026-06-15';
@@ -400,4 +401,44 @@ test('live: a settled prior-year item is carried, posts nothing AND nets to zero
     .prepare("SELECT status FROM document WHERE workspace_id = ? AND origin = 'migrated'")
     .get(t.workspaceId);
   assert.equal(doc.status, 'settled');
+});
+
+// --- All or nothing (coordinator 02.12.2026, found in the A10 US-A10.15 critic round) -----------------------
+
+test('a batch whose row 2 a writer refuses (wrong_vat_direction, not number_taken) leaves zero documents and zero entries', () => {
+  const { t, planId } = world({ openingArMinor: GROSS * 2 });
+  const entriesBefore = journalEntryCount(t.store, t.workspaceId);
+  const migratedCount = () =>
+    t.store.db.prepare("SELECT COUNT(*) AS n FROM document WHERE workspace_id = ? AND origin = 'migrated'").get(t.workspaceId).n;
+  // Row 2 passes the batch checks (its code resolves) but carries an input-side VAT code, which only the writer,
+  // createMigratedDocument, refuses: inside the write loop, after row 1 was written.
+  const inputSide = {
+    ...arRow(t, { number: 'SRC-B' }),
+    lines: [{ description: 'Vorsteuer statt Umsatzsteuer', netMinor: GROSS, taxMinor: 0, taxCode: 'VST-M', supplyDate: ISSUE }],
+  };
+  const refused = importOpenItems(t.ctx, { planId, side: 'ar', rows: [arRow(t, { number: 'SRC-A' }), inputSide], idempotencyKey: 'imp-atomic' });
+  assert.equal(refused.ok, false, JSON.stringify(refused));
+  assert.equal(refused.error, 'wrong_vat_direction');
+  assert.equal(migratedCount(), 0, 'row 1 was rolled back with the refusal');
+  assert.equal(journalEntryCount(t.store, t.workspaceId), entriesBefore, 'no entry from row 1');
+  // Nothing was memoised under the key: the corrected batch imports with the same key, both rows.
+  must(
+    importOpenItems(t.ctx, { planId, side: 'ar', rows: [arRow(t, { number: 'SRC-A' }), arRow(t, { number: 'SRC-B' })], idempotencyKey: 'imp-atomic' }),
+    'retry',
+  );
+  assert.equal(migratedCount(), 2);
+});
+
+test('A10 US-A10.15 (critic r3 R3-C): a G21 open item dated after today never holds a time.zone switch back', () => {
+  const { t, planId } = world({ openingArMinor: GROSS });
+  const row = { ...arRow(t, { number: 'SRC-FUT' }), issueDate: '2026-08-31', dueDate: '2026-09-30' };
+  row.lines = row.lines.map((l) => ({ ...l, supplyDate: '2026-06-30' }));
+  must(importOpenItems(t.ctx, { planId, side: 'ar', rows: [row], idempotencyKey: 'imp-fut' }), 'import');
+  // At 22:30Z Zurich is already on 20.07. and UTC still on 19.07.: the switch moves today back a day, and the only
+  // later issue day is the migrated source date, which the native series never dates against. Allowed.
+  const lateEvening = t.at('2026-07-19T22:30:00.000Z');
+  const sw = settingsSet(lateEvening, { key: 'time.zone', value: 'UTC', idempotencyKey: 'tz-a' });
+  assert.equal(sw.ok, true, `refused: ${JSON.stringify(sw)}`);
+  // And back to Zurich moves today forward: never refused either.
+  must(settingsSet(lateEvening, { key: 'time.zone', value: 'Europe/Zurich', idempotencyKey: 'tz-b' }), 'back to Zurich');
 });

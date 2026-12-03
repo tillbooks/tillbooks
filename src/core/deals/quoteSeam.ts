@@ -31,6 +31,16 @@ export interface QuoteSeed {
   readonly valueMinor: number;
   readonly currency: string;
   readonly idempotencyKey: string;
+  /** D235 W0 (US-C01.6): the VAT code of the seed line in a registered book (the default revenue account's). */
+  readonly taxCode?: string | null;
+  /** D235 W1 (US-C01.7): the deal's own lines; when any, they seed the quote instead of the one value line. */
+  readonly lines?: readonly {
+    itemId: string | null;
+    description: string | null;
+    quantityMilli: number;
+    unitPriceMinor: number;
+    taxCode: string | null;
+  }[];
 }
 
 /**
@@ -45,7 +55,22 @@ export function buildQuoteInput(seed: QuoteSeed): Record<string, unknown> {
   return {
     workspaceId: seed.workspaceId,
     contactId: seed.contactId,
-    lines: [{ description: seed.title, unitPriceMinor: seed.valueMinor }],
+    lines:
+      seed.lines !== undefined && seed.lines.length > 0
+        ? seed.lines.map((l) => ({
+            ...(l.itemId !== null ? { itemId: l.itemId } : {}),
+            ...(l.description !== null ? { description: l.description } : {}),
+            quantityMilli: l.quantityMilli,
+            unitPriceMinor: l.unitPriceMinor,
+            ...(l.taxCode !== null ? { taxCode: l.taxCode } : {}),
+          }))
+        : [
+            {
+              description: seed.title,
+              unitPriceMinor: seed.valueMinor,
+              ...(typeof seed.taxCode === 'string' && seed.taxCode.length > 0 ? { taxCode: seed.taxCode } : {}),
+            },
+          ],
     currency: seed.currency,
     idempotencyKey: seed.idempotencyKey,
   };

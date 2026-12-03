@@ -45,7 +45,8 @@
       "monthly": "Monatlich",
       "quarterly": "Vierteljährlich",
       "yearly": "Jährlich",
-      "custom": "Eigener Rhythmus"
+      "custom": "Eigener Rhythmus",
+      "weekly": "Wöchentlich"
     },
     "status": {
       "active": "Aktiv",
@@ -56,14 +57,17 @@
       "edit": "Bearbeiten",
       "pause": "Pausieren",
       "resume": "Weiterführen",
-      "end": "Beenden"
+      "end": "Beenden",
+      "duplicate": "Duplizieren",
+      "delete": "Löschen"
     },
     "outcome": {
       "drafted": "Entwurf erstellt",
       "issued": "Rechnung ausgestellt",
       "discarded": "Periode verworfen",
       "skipped_locked": "Übersprungen, Periode gesperrt",
-      "failed": "Fehlgeschlagen"
+      "failed": "Fehlgeschlagen",
+      "skipped": "Übersprungen"
     },
     "history": {
       "title": "Erstellte Rechnungen",
@@ -99,7 +103,16 @@
       "autoIssueConfirmCancel": "Bei Entwürfen bleiben",
       "notes": "Bemerkungen",
       "save": "Speichern",
-      "cancel": "Abbrechen"
+      "cancel": "Abbrechen",
+      "billingTiming": "Verrechnung",
+      "intervalCount": "Alle wie viele Perioden?",
+      "effectiveFrom": "Gilt ab (optional)",
+      "timingChanged": "Beim Wechsel landet die MWST einer Periode in der nächsten Abrechnung.",
+      "lineUnit": "Einheit",
+      "fromItem": "vom Artikel",
+      "currency": "Währung",
+      "prebillPeriods": "Perioden im Voraus",
+      "prebillPeriodsHint": "So viele Perioden in einer Rechnung, je Periode eine Position mit eigenem Leistungsdatum (1 bis 12)."
     },
     "error": {
       "needs_customer": "Wähle zuerst einen Kunden.",
@@ -108,10 +121,124 @@
       "schedule_ended": "Diese Serie ist beendet und kann nicht mehr geändert werden. Lege bei Bedarf eine neue an.",
       "not_found": "Diese Serie gibt es nicht mehr.",
       "invalid_input": "Eine Eingabe ist ungültig. Prüfe Rhythmus und Daten.",
+      "lineTaxCode": "Diese Position braucht einen MWST-Code, auch eine Leistung ohne Steuer (zum Beispiel ein Export).",
       "as_of_in_future": "Ein Datum in der Zukunft kann nicht ausgeführt werden.",
       "period_locked": "Die Zielperiode ist gesperrt. Der Entwurf bleibt erhalten und wird nach dem Entsperren ausgestellt.",
-      "illegal_transition": "Der Beleg dieser Periode ist in einem anderen Zustand, als die Serie erwartet. Öffne ihn über die Historie."
-    }
+      "illegal_transition": "Der Beleg dieser Periode ist in einem anderen Zustand, als die Serie erwartet. Öffne ihn über die Historie.",
+      "effectiveFrom": "Das Datum liegt vor der nächsten Rechnung.",
+      "pendingChange": "Es wartet schon eine geplante Änderung. Warte sie ab oder ziehe sie zurück.",
+      "currency": "Diese Währung führt das Buch nicht. Lege zuerst ein Bankkonto oder einen Kurs in dieser Währung an."
+    },
+    "everyN": "alle {n}",
+    "pendingChange": "Eine geplante Änderung gilt ab {date}.",
+    "timing": {
+      "default": "Wie eingestellt",
+      "advance": "Im Voraus",
+      "arrears": "Im Nachhinein"
+    },
+    "skip": {
+      "open": "Periode vom {date} überspringen",
+      "reason": "Grund",
+      "confirm": "Überspringen",
+      "done": "Die Periode vom {date} wird nicht verrechnet."
+    },
+    "resume": {
+      "title": "Serie weiterführen",
+      "body": "Was geschieht mit den Perioden, die während der Pause fällig wurden?",
+      "bill": "Verrechnen",
+      "skip": "Überspringen",
+      "reason": "Grund, weil das von der Einstellung abweicht"
+    },
+    "due": {
+      "open": "Fällige bis …",
+      "until": "Fällig bis",
+      "show": "Anzeigen",
+      "none": "Bis zu diesem Tag ist nichts fällig.",
+      "make": "Alle erstellen",
+      "makeAnyway": "Trotzdem alle erstellen",
+      "confirm": "Das sind {n} Rechnungen, mehr als sonst. Prüfe die Liste."
+    },
+    "preview": {
+      "title": "Vorschau nächste Rechnung",
+      "vat": "MWST",
+      "total": "Total",
+      "due": "fällig am {date}"
+    },
+    "upcoming": {
+      "title": "Nächste Läufe",
+      "due": "Lauf am",
+      "change": "Änderung",
+      "skipped": "Ausgelassen",
+      "refused": "Abgelehnt",
+      "paused_unpaid": "Pausiert, unbezahlt"
+    },
+    "duplicated": "Kopie angelegt, ohne automatisches Ausstellen.",
+    "deleted": "Serie gelöscht.",
+    "change": {
+      "group": "Änderung",
+      "oneOff": "Nur nächste Rechnung",
+      "oneOffAdd": "Einmalige Position hinzufügen",
+      "introPeriods": "Einführungspreis für Rechnungen",
+      "introHint": "Die Positionen oben gelten für die nächsten {n} Rechnungen, danach wieder die bisherigen.",
+      "indexation": "Indexklausel",
+      "index": {
+        "none": "Keine",
+        "percent": "Prozent",
+        "lik": "Landesindex (LIK)"
+      },
+      "indexDate": "Anpassung am",
+      "indexPercent": "Prozent pro Jahr",
+      "indexBothWays": "Auch nach unten anpassen",
+      "indexDue": "Preisanpassung fällig",
+      "likFrom": "LIK bisher",
+      "likTo": "LIK neu",
+      "indexConfirm": "Anpassung bestätigen",
+      "indexConfirmed": "Die Anpassung gilt ab der nächsten Periode."
+    },
+    "pauseUntil": {
+      "open": "Pausieren bis ...",
+      "day": "Weiter am",
+      "resumesOn": "Läuft am {date} wieder an."
+    },
+    "bulk": {
+      "bar": "Auswahl",
+      "count": "{n} gewählt",
+      "run": "Fällige erstellen",
+      "all": "Auswahl",
+      "results": "Ergebnis der Auswahl",
+      "select": "{name} auswählen",
+      "selectAll": "Alle auswählen"
+    },
+    "changes": {
+      "title": "Verlauf",
+      "at": "Wann",
+      "actor": "Wer",
+      "what": "Was"
+    },
+    "contract": {
+      "group": "Vertrag",
+      "noticeDays": "Kündigungsfrist in Tagen",
+      "minimumTermEnd": "Mindestlaufzeit bis",
+      "renewalMonths": "Verlängert sich um Monate",
+      "lastNoticeDay": "Letzter Kündigungstag: {date} (Laufzeit bis {end}).",
+      "endReason": "Beendet, Grund: {reason}",
+      "endTitle": "Serie beenden",
+      "endReasonLabel": "Grund",
+      "endBeforeTerm": "Die Laufzeit geht bis {date}. Beenden ist trotzdem möglich.",
+      "endAnyway": "Trotzdem beenden",
+      "reason": {
+        "price": "Preis",
+        "service_missing": "Leistung fehlt",
+        "provider_switched": "Anbieter gewechselt",
+        "not_needed": "Nicht mehr gebraucht",
+        "job_done": "Auftrag erledigt",
+        "other": "Anderes"
+      }
+    },
+    "fields": {
+      "title": "Eigene Felder"
+    },
+    "export": "Serien als CSV exportieren"
   },
   "help": {
     "Recurring": {
@@ -119,6 +246,50 @@
       "body": "Eine Serie ist die stehende Anweisung, pro Periode eine Rechnung zu erzeugen. Hier legst du Rhythmus, Laufzeit und Inhalt fest, hältst Serien an und führst sie weiter.\n\nDas Protokoll der Läufe verbindet jede erzeugte Rechnung mit ihrer Serie: So liest du zu jeder Serie, was jede Periode hervorgebracht hat. Standardmässig entsteht ein Entwurf zum Prüfen, keine unbeaufsichtigte Buchung.",
       "concepts": [],
       "docsPath": "introduction"
+    }
+  },
+  "attention": {
+    "queue": {
+      "recurringAttention": "Serien"
+    },
+    "queueLabel": {
+      "recurring_attention": "Serien"
+    },
+    "item": {
+      "recurringIndexDue": {
+        "title": "{serie}: Preisanpassung vom {date} bestätigen"
+      },
+      "recurringUnpaid": {
+        "title": "{serie}: überfällige Rechnungen ({count})"
+      },
+      "recurringRunFailed": {
+        "title": "{serie}: Rechnung ab {period} nicht erstellt"
+      },
+      "recurringRunLocked": {
+        "title": "{serie}: Rechnung ab {period} wartet, Periode gesperrt"
+      },
+      "recurringEndingSoon": {
+        "title": "{serie} endet am {date}"
+      },
+      "recurringNoticeDue": {
+        "title": "Letzter Kündigungstag für {serie}: {date}"
+      }
+    }
+  },
+  "wiederkehrend": {
+    "title": "Wiederkehrend",
+    "tabs": "Serien und Mandate",
+    "tab": {
+      "serien": "Serien",
+      "mandate": "Mandate"
+    },
+    "open": "{n} offen",
+    "openDetail": "{serien} Serien, {mandate} Mandate",
+    "monthly": "Pro Monat netto",
+    "monthlyHint": "Was die laufenden Serien und Mandate pro Monat netto verrechnen",
+    "gear": {
+      "serienColumns": "Spalten Serien",
+      "mandateColumns": "Spalten Mandate"
     }
   }
 }

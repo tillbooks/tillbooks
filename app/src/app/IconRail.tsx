@@ -23,8 +23,14 @@
  *
  * The flyout is `position: fixed`, anchored to the trigger's rect, so it escapes the rail's
  * `overflow: hidden` (the "rail never scrolls" law keeps the rail clipped) rather than being cut off.
+ *
+ * D214 M1 (owner, 20.11.2026): the collapsed rail OPENS IN PLACE. A pointer resting on the strip draws this
+ * same strip with `labels`: the same rows in the same order at the same height (40px), the same divider after
+ * the favourites, the same head, and only a label column slides in beside each icon. A link then needs no
+ * label flyout (its name is on the row); a group still discloses its pages in its flyout, now on hover too.
+ * The icon sits in a fixed 38px cell in both states, so it never moves sideways when the labels arrive.
  */
-import { useMemo, useRef, useState, type FocusEvent, type KeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 
 import { useT } from '../i18n';
@@ -41,7 +47,8 @@ import {
 } from './nav';
 import { NavIcon } from './nav-icons';
 import { useRail } from './nav-prefs';
-import { attentionBadgeName, useAttentionBadge, type AttentionBadgeState } from './chrome';
+import { usePref } from '../lib/prefs';
+import { attentionBadgeName, useAttentionBadge, useGroupCount, useRouteCount, type AttentionBadgeState } from './chrome';
 import './IconRail.css';
 
 /** The route whose icon carries the waiting-work count (the tree's `railAttention` badge, collapsed). */
@@ -120,6 +127,9 @@ function IconEntryRow({
   onNavigate,
   badge,
   hoverFlyouts = true,
+  labels = false,
+  inPlace = false,
+  word = false,
 }: {
   entry: IconEntry;
   light: EntryLight;
@@ -130,6 +140,15 @@ function IconEntryRow({
   badge?: AttentionBadgeState;
   /** D187: false while the whole menu slides open on hover (the Shell's peek); focus still opens them. */
   hoverFlyouts?: boolean;
+  /** D214 M1: the label column beside the icon (the collapsed strip opened in place). */
+  labels?: boolean;
+  /**
+   * D215 point 12 (`nav.peek_groups = in_place`): in the opened strip a group opens IN PLACE, its pages under its
+   * row, on a click (never on hover, so no row moves under a passing pointer), never as a flyout beside the menu.
+   */
+  inPlace?: boolean;
+  /** D222: the entry's word under its icon (`nav.icon_words`), for the menu's own rows (a favourite keeps its icon). */
+  word?: boolean;
 }) {
   const t = useT();
   const wrapRef = useRef<HTMLDivElement | null>(null);
@@ -140,6 +159,7 @@ function IconEntryRow({
   const badgeName = badge === undefined ? null : attentionBadgeName(t, badge);
   const name = badgeName === null ? label : `${label}, ${badgeName}`;
 
+  const placed = inPlace && entry.kind === 'group';
   const openFlyout = (): void => {
     const rect = triggerRef.current?.getBoundingClientRect();
     if (rect !== undefined) setPos({ top: rect.top, left: rect.right + 4 });
@@ -170,13 +190,14 @@ function IconEntryRow({
   return (
     <div
       ref={wrapRef}
-      className="rail-icon-entry"
-      onMouseEnter={hoverFlyouts ? openFlyout : undefined}
-      onMouseLeave={hoverFlyouts ? onClose : undefined}
+      className={placed && open ? 'rail-icon-entry rail-icon-entry--placed' : 'rail-icon-entry'}
+      onMouseEnter={hoverFlyouts && !placed ? openFlyout : undefined}
+      onMouseLeave={hoverFlyouts && !placed ? onClose : undefined}
       // D187 fix: after a click on a link icon the pointer is still there but mouseenter will not fire
-      // again, so its label never came back. Moving over the icon brings it back.
-      onMouseMove={hoverFlyouts && entry.kind === 'link' && !open ? openFlyout : undefined}
-      onFocus={openFlyout}
+      // again, so its label never came back. Moving over the icon brings it back. D214 M1: once the labels
+      // slid in under a resting pointer, moving on a group opens its flyout the same way.
+      onMouseMove={hoverFlyouts && !open && !placed && (entry.kind === 'link' || labels) ? openFlyout : undefined}
+      onFocus={placed ? undefined : openFlyout}
       onBlur={onWrapBlur}
       onKeyDown={onWrapKeyDown}
     >
@@ -194,17 +215,57 @@ function IconEntryRow({
           // D187 fix: a click on a group icon OPENS its flyout. It used to toggle, so the flyout the
           // hover (or the focus the click itself gave) had just opened closed under the click.
           if (entry.kind === 'link') onNavigate(entry.path);
-          else openFlyout();
+          else if (placed) {
+            if (open) onClose();
+            else onOpen();
+          } else openFlyout();
         }}
       >
-        <NavIcon name={entry.icon} className="rail-icon" />
-        {badge !== undefined && badge.kind !== 'none' && (
-          <span className={badge.kind === 'error' ? 'rail-icon-count rail-icon-count--warn' : 'rail-icon-count'} aria-hidden="true">
-            {badge.kind === 'error' ? '!' : badge.shown}
+        {/* D214 M1: the icon in one fixed cell (its count pinned to the cell), the label beside it when open. */}
+        <span className="rail-icon-cell">
+          <NavIcon name={entry.icon} className="rail-icon" />
+          {badge !== undefined && badge.kind !== 'none' && (
+            <span className={badge.kind === 'error' ? 'rail-icon-count rail-icon-count--warn' : 'rail-icon-count'} aria-hidden="true">
+              {badge.kind === 'error' ? '!' : badge.shown}
+            </span>
+          )}
+        </span>
+        {labels && (
+          <span className="rail-icon-label" aria-hidden="true">
+            {label}
+          </span>
+        )}
+        {word && !labels && (
+          <span className="rail-icon-word" aria-hidden="true">
+            {label}
           </span>
         )}
       </button>
-      {open && (
+      {/* A link's flyout is its label: with the label on the row, it has none. */}
+      {open && placed && entry.kind === 'group' && (
+        <div className="rail-inplace" role="group" aria-label={label}>
+          <button
+            type="button"
+            className="rail-flyout-link"
+            aria-current={light.areaOpen ? 'page' : undefined}
+            onClick={() => onNavigate(areaPath(entry.navId))}
+          >
+            {t('groupOverview.overview')}
+          </button>
+          {entry.destinations.map((d) => (
+            <button
+              key={d.navId}
+              type="button"
+              className="rail-flyout-link"
+              aria-current={d.navId === light.destination ? 'page' : undefined}
+              onClick={() => onNavigate(d.path)}
+            >
+              {t(d.labelKey)}
+            </button>
+          ))}
+        </div>
+      )}
+      {open && !placed && !(labels && entry.kind === 'link') && (
         <div className="rail-flyout" role="group" aria-label={label} style={{ top: pos.top, left: pos.left }}>
           {entry.kind === 'group' ? (
             <>
@@ -246,14 +307,60 @@ function AttentionIconEntryRow(props: Omit<Parameters<typeof IconEntryRow>[0], '
   return <IconEntryRow {...props} badge={badge} />;
 }
 
+/** D222: a page's icon carries what waits for it (the engine's per-route count, `nav.counts`). */
+function CountedIconEntryRow(props: Omit<Parameters<typeof IconEntryRow>[0], 'badge'> & { path: string }) {
+  const { path, ...rest } = props;
+  const badge = useRouteCount(path);
+  return <IconEntryRow {...rest} badge={badge} />;
+}
+
+/** D222: a group's icon carries what waits on its pages (`nav.folded_count`). */
+function GroupIconEntryRow(props: Omit<Parameters<typeof IconEntryRow>[0], 'badge'> & { paths: readonly string[] }) {
+  const { paths, ...rest } = props;
+  const shown = useGroupCount(paths);
+  return <IconEntryRow {...rest} badge={shown === null ? { kind: 'none' } : { kind: 'count', shown }} />;
+}
+
 /** The collapsed rail body: the favourites, then the menu's icons, with their flyouts. Exactly one
  *  flyout is open at a time. Choosing a destination navigates and dismisses the drawer. */
-export function IconRail({ onNavigate, hoverFlyouts = true }: { onNavigate?: () => void; hoverFlyouts?: boolean }) {
+export function IconRail({
+  onNavigate,
+  hoverFlyouts = true,
+  labels = false,
+  words = false,
+  tail,
+}: {
+  onNavigate?: () => void;
+  hoverFlyouts?: boolean;
+  labels?: boolean;
+  /** D222: each menu icon's word under it (`nav.icon_words`). */
+  words?: boolean;
+  /** D220 point 1: what follows the groups inside the strip (the Einstellungen row's gear). */
+  tail?: ReactNode;
+}) {
   const t = useT();
   const location = useLocation();
   const navigate = useNavigate();
-  const { rail, resolvedFavourites, look } = useRail();
+  const { rail, resolvedFavourites: allFavourites, look } = useRail();
   const [openId, setOpenId] = useState<string | null>(null);
+  // D215 point 12: the group opened in place has its own state, so a pointer passing another row (whose label
+  // flyout shares `openId`) never folds it shut under the person.
+  const [placedId, setPlacedId] = useState<string | null>(null);
+  const [peekGroupsPref] = usePref<string>('nav.peek_groups');
+  const [repeatsPref] = usePref<string>('nav.favourite_repeats');
+  const inPlace = labels && peekGroupsPref !== 'flyout';
+  useEffect(() => {
+    if (!labels) setPlacedId(null);
+  }, [labels]);
+  const entries = useMemo(() => menuEntries(rail), [rail]);
+  // D215 point 12 (`nav.favourite_repeats = hide`): a favourite that repeats a row the menu already shows (the
+  // Übersicht as a favourite and as the top row) is left out, in the strip and in the strip opened in place alike,
+  // so both keep the same rows (D214 M1). `show` lists every favourite.
+  const resolvedFavourites = useMemo(() => {
+    if (repeatsPref === 'show') return allFavourites;
+    const rows = new Set(entries.flatMap((e) => (e.kind === 'link' ? [e.path] : [])));
+    return allFavourites.filter((f) => !rows.has(f.surface.path));
+  }, [allFavourites, entries, repeatsPref]);
 
   const favouriteEntries = useMemo<IconEntry[]>(
     () =>
@@ -268,7 +375,6 @@ export function IconRail({ onNavigate, hoverFlyouts = true }: { onNavigate?: () 
       })),
     [resolvedFavourites],
   );
-  const entries = useMemo(() => menuEntries(rail), [rail]);
   // The icon strip shows every favourite (it has no folding sections), so its one active answer is
   // computed here with the same rule as the expanded rail.
   const active = useMemo(
@@ -309,27 +415,32 @@ export function IconRail({ onNavigate, hoverFlyouts = true }: { onNavigate?: () 
     navigate(path);
     onNavigate?.();
     setOpenId(null);
+    setPlacedId(null);
   };
 
   const render = (entry: IconEntry, favourite: boolean) => {
+    const placed = inPlace && entry.kind === 'group';
     const props = {
       entry,
       light: lightFor(entry, favourite),
-      open: openId === entry.key,
-      onOpen: () => setOpenId(entry.key),
-      onClose: () => setOpenId((current) => (current === entry.key ? null : current)),
+      open: placed ? placedId === entry.key : openId === entry.key,
+      onOpen: placed ? () => setPlacedId(entry.key) : () => setOpenId(entry.key),
+      onClose: placed
+        ? () => setPlacedId((current) => (current === entry.key ? null : current))
+        : () => setOpenId((current) => (current === entry.key ? null : current)),
       onNavigate: go,
       hoverFlyouts,
+      labels,
+      inPlace,
+      word: words && !favourite,
     };
-    return entry.kind === 'link' && entry.path === ATTENTION_PATH ? (
-      <AttentionIconEntryRow key={entry.key} {...props} />
-    ) : (
-      <IconEntryRow key={entry.key} {...props} />
-    );
+    if (entry.kind === 'link' && entry.path === ATTENTION_PATH) return <AttentionIconEntryRow key={entry.key} {...props} />;
+    if (entry.kind === 'link') return <CountedIconEntryRow key={entry.key} {...props} path={entry.path} />;
+    return <GroupIconEntryRow key={entry.key} {...props} paths={entry.destinations.map((d) => d.path)} />;
   };
 
   return (
-    <div className="rail-icons">
+    <div className={labels ? 'rail-icons rail-icons--labelled' : words ? 'rail-icons rail-icons--words' : 'rail-icons'}>
       {favouriteEntries.length > 0 && (
         <>
           <div className="rail-icons-group" role="group" aria-label={t('nav.favourites.label')}>
@@ -339,6 +450,7 @@ export function IconRail({ onNavigate, hoverFlyouts = true }: { onNavigate?: () 
         </>
       )}
       {entries.map((entry) => render(entry, false))}
+      {tail}
     </div>
   );
 }

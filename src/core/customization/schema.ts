@@ -116,4 +116,61 @@ CREATE TABLE IF NOT EXISTS person_workspace_pref (
   updated_at   TEXT NOT NULL,
   PRIMARY KEY (workspace_id, actor, key)
 );
+
+-- G23 (D230), the form layouts (layer 3, ./forms/layouts.ts). ONE ROW PER CUSTOMIZED FORM: a kind with no
+-- row reads its code definition (./forms/defs.ts), so a later build's new group reaches every workspace (U1).
+-- layout_json is the canonical layout { order, hidden, required, prefill }; a layout equal to the code
+-- default is never stored. Shape only: an older build ignores the table and shows the standard form.
+CREATE TABLE IF NOT EXISTS form_layout (
+  workspace_id TEXT NOT NULL REFERENCES workspace(id),
+  entity_kind  TEXT NOT NULL,
+  layout_json  TEXT NOT NULL,
+  updated_at   TEXT NOT NULL,
+  updated_by   TEXT NOT NULL,
+  PRIMARY KEY (workspace_id, entity_kind)
+);
+
+-- The history: one append-only row per accepted set or reset, from what to what, who, how.
+CREATE TABLE IF NOT EXISTS form_layout_change (
+  id                TEXT PRIMARY KEY,
+  workspace_id      TEXT NOT NULL REFERENCES workspace(id),
+  entity_kind       TEXT NOT NULL,
+  kind              TEXT NOT NULL CHECK (kind IN ('set', 'reset')),
+  old_json          TEXT,
+  new_json          TEXT,
+  reason            TEXT NOT NULL,
+  actor             TEXT NOT NULL,
+  at                TEXT NOT NULL,
+  seat              TEXT NOT NULL,
+  via               TEXT NOT NULL,
+  capability        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS form_layout_change_by_kind ON form_layout_change (workspace_id, entity_kind, at);
+CREATE TRIGGER IF NOT EXISTS form_layout_change_no_update
+  BEFORE UPDATE ON form_layout_change
+  BEGIN SELECT RAISE(ABORT, 'form_layout_change is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS form_layout_change_no_delete
+  BEFORE DELETE ON form_layout_change
+  BEGIN SELECT RAISE(ABORT, 'form_layout_change is append-only'); END;
+
+-- G23 (D230), the configuration package's apply log (./package/package.ts): one append-only row per apply that
+-- changed something, naming the package, the preview it was applied from and the counts.
+CREATE TABLE IF NOT EXISTS config_apply_log (
+  id             TEXT PRIMARY KEY,
+  workspace_id   TEXT NOT NULL REFERENCES workspace(id),
+  package_sha256 TEXT NOT NULL,
+  preview_sha256 TEXT NOT NULL,
+  meta_id        TEXT,
+  applied        INTEGER NOT NULL,
+  counts_json    TEXT NOT NULL,
+  reason         TEXT NOT NULL,
+  actor          TEXT NOT NULL,
+  at             TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS config_apply_log_no_update
+  BEFORE UPDATE ON config_apply_log
+  BEGIN SELECT RAISE(ABORT, 'config_apply_log is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS config_apply_log_no_delete
+  BEFORE DELETE ON config_apply_log
+  BEGIN SELECT RAISE(ABORT, 'config_apply_log is append-only'); END;
 `;

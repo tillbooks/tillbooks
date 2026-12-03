@@ -20,13 +20,14 @@ import {
 import { SqliteStore } from '../../dist/core/store/sqlite-store.js';
 import { createWorkspace } from '../../dist/core/setup/workspace.js';
 import { systemIdGen } from '../../dist/core/ids.js';
+import { withMaskedCopiesOn } from './masked-copies-support.mjs';
 
 function tmp() {
   return mkdtempSync(join(tmpdir(), 'till-secrets-'));
 }
 
 function makeDeps(dir, seeders) {
-  return {
+  return withMaskedCopiesOn({
     supportDir: dir,
     environmentsRoot: join(dir, 'environments'),
     mainDbPath: join(dir, 'main', 'till.db'),
@@ -35,7 +36,7 @@ function makeDeps(dir, seeders) {
     seeders,
     ids: systemIdGen,
     clock: { now: () => '2026-09-07T00:00:00.000Z' },
-  };
+  });
 }
 
 /** A source seeder: a workspace + a portal_grant secret + an invite (identity, must never be copied). */

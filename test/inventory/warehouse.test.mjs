@@ -73,7 +73,9 @@ function makeLocation(ctx, warehouseId, over = {}) {
 }
 
 function seedItem(ctx, name = 'Widget') {
-  return must(createItem(ctx, { name, defaultUnitPriceMinor: 5000, idempotencyKey: `it-${name}` }), 'createItem').item.id;
+  // Stock-tracked: since lg-use-two-engines (24.11.2026) D01's stock_move refuses a non-stockable item
+  // with item_not_stockable, exactly as J02's inventory_move always did.
+  return must(createItem(ctx, { name, defaultUnitPriceMinor: 5000, trackStock: true, idempotencyKey: `it-${name}` }), 'createItem').item.id;
 }
 
 // --- warehouse CRUD + defaults -----------------------------------------------------------------

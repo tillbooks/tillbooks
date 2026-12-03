@@ -4,7 +4,7 @@
  * copy is read from the message fragment, never typed here.
  */
 import { describe, it, expect } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 
@@ -165,6 +165,68 @@ describe('InventoryMovements, the append-only ledger surface', () => {
     expect(call?.input.movementType).toBe('receipt');
     expect(call?.input.itemId).toBe('it_1');
     expect(typeof call?.input.idempotencyKey).toBe('string');
+  });
+
+  it('lg-mv-double: a double click on save books once (one key per drawer, no second call in flight)', async () => {
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    const canned = baseCanned();
+    let release: (r: RestResponse) => void = () => undefined;
+    let moveRequests = 0;
+    canned.inventory_move = () => {
+      moveRequests += 1;
+      return new Promise<RestResponse>((resolve) => { release = resolve; }) as unknown as RestResponse;
+    };
+    renderSurface(canned, asked);
+    await userEvent.click(await screen.findByRole('button', { name: /^Bewegungen von Widget:/ }));
+    await userEvent.click(screen.getByRole('button', { name: de.invMovements.record }));
+    await screen.findByRole('dialog', { name: de.invMovements.form.recordTitle });
+    await userEvent.type(screen.getByLabelText(de.invMovements.form.qty), '5');
+    const save = screen.getByRole('button', { name: de.invMovements.save });
+    await userEvent.dblClick(save);
+    await userEvent.click(save);
+    await waitFor(() => expect(asked.filter((a) => a.action === 'inventory_move').length).toBeGreaterThan(0));
+    const calls = asked.filter((a) => a.action === 'inventory_move');
+    expect(calls.length).toBe(1);
+    expect(moveRequests).toBe(1);
+    expect(save).toBeDisabled();
+    release(ok({ movement: MOVEMENT({ id: 'mv_2' }), onHand: 15 }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: de.invMovements.form.recordTitle })).not.toBeInTheDocument());
+    expect(asked.filter((a) => a.action === 'inventory_move').length).toBe(1);
+  });
+
+  it('lg-mv-history: a history longer than one page says so and loads the next page on request', async () => {
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    const canned = baseCanned();
+    canned.inventory_movement_list = (input) =>
+      Number(input.offset ?? 0) === 0
+        ? ok({ items: [MOVEMENT({ id: 'mv_a' })], total: 2, limit: 200, offset: 0 })
+        : ok({ items: [MOVEMENT({ id: 'mv_b', effectiveDate: '2026-02-01' })], total: 2, limit: 200, offset: 1 });
+    renderSurface(canned, asked);
+    await userEvent.click(await screen.findByRole('button', { name: /^Bewegungen von Widget:/ }));
+    const more = await screen.findByRole('button', { name: de.invMovements.loadMore });
+    await userEvent.click(more);
+    await waitFor(() => expect(screen.queryByRole('button', { name: de.invMovements.loadMore })).not.toBeInTheDocument());
+    const page2 = asked.filter((a) => a.action === 'inventory_movement_list').at(-1);
+    expect(page2?.input.offset).toBe(1);
+    expect(await screen.findByText('01.02.2026')).toBeInTheDocument();
+  });
+
+  it('lg-tr-lot: a lot item can be transferred, the transfer carries the chosen lot', async () => {
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    const canned = baseCanned();
+    canned.lot_list = ok({ lots: [{ id: 'lot_7', number: 'F-2026-01', status: 'open', expiryDate: null, onHand: 4 }] });
+    canned.inventory_transfer = ok({ movements: [], transferGroupId: 'tg_1' });
+    renderSurface(canned, asked);
+    await userEvent.click(await screen.findByRole('button', { name: /^Bewegungen von Widget:/ }));
+    await userEvent.click(screen.getByRole('button', { name: de.invMovements.transfer }));
+    const dialog = await screen.findByRole('dialog', { name: de.invMovements.form.transferTitle });
+    await userEvent.click(await within(dialog).findByRole('combobox', { name: de.invMovements.form.lot }));
+    await userEvent.click(screen.getByRole('option', { name: 'F-2026-01' }));
+    await userEvent.type(within(dialog).getByLabelText(de.invMovements.form.qty), '2');
+    await userEvent.click(within(dialog).getByRole('button', { name: de.invMovements.save }));
+    await waitFor(() => expect(asked.some((a) => a.action === 'inventory_transfer')).toBe(true));
+    expect(asked.find((a) => a.action === 'inventory_transfer')?.input).toMatchObject({ lotId: 'lot_7', qty: 2 });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: de.invMovements.form.transferTitle })).not.toBeInTheDocument());
   });
 
   it('surfaces insufficient_stock with the surface-scoped message', async () => {

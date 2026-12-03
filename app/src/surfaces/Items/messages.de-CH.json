@@ -70,7 +70,8 @@
       "taxCode": "MWST",
       "category": "Kategorie",
       "unit": "Einheit",
-      "actions": "Aktionen"
+      "actions": "Aktionen",
+      "stock": "Bestand"
     },
     "tab": {
       "catalog": "Katalog"
@@ -83,7 +84,10 @@
       "unit": "Einheit",
       "category": "Kategorie",
       "track_stock": "Lagerführung",
-      "reorder_point_qty": "Meldebestand"
+      "reorder_point_qty": "Meldebestand",
+      "description": "Beschreibung auf Offerte und Rechnung",
+      "note": "Interne Notiz",
+      "status": "Status"
     },
     "kind": {
       "product": "Produkt",
@@ -102,12 +106,129 @@
       "flat": "Pauschal"
     },
     "action": {
-      "create_variant": "Variante anlegen"
+      "create_variant": "Variante anlegen",
+      "activate": "Aktivieren",
+      "to_draft": "Als Entwurf"
     },
     "error": {
       "sku_taken": "Diese Artikelnummer ist bereits vergeben.",
       "services_not_stockable": "Für Dienstleistungen ist keine Lagerführung möglich.",
-      "stock_on_hand_nonzero": "Der Lagerbestand muss null sein, bevor die Lagerführung deaktiviert wird."
+      "stock_on_hand_nonzero": "Der Lagerbestand muss null sein, bevor die Lagerführung deaktiviert wird.",
+      "text_too_long": "Der Text ist zu lang (höchstens 4000 Zeichen)."
+    },
+    "loading": "Artikel wird geladen",
+    "readOnly": "Nur lesen",
+    "readOnlyHint": "Du siehst die Artikel; ändern darf eine Person mit Stammdaten-Recht",
+    "missingTaxCode": "Kein MWST-Code: die Rechnung würde ohne MWST buchen",
+    "missingTaxShort": "fehlt",
+    "variantsCount": "{n} Varianten",
+    "status": {
+      "active": "Aktiv",
+      "draft": "Entwurf"
+    },
+    "filter": {
+      "status": "Status",
+      "missing": "Fehlt",
+      "missingTax": "ohne MWST-Code",
+      "missingAccount": "ohne Ertragskonto",
+      "invalidTax": "MWST-Code ungültig"
+    },
+    "bulk": {
+      "label": "Auswahl",
+      "count": "{n} gewählt",
+      "select": "{name} wählen",
+      "selectAll": "Alle wählen",
+      "clear": "Auswahl aufheben",
+      "archiveContext": "{n} Artikel archivieren",
+      "deleteContext": "{n} Artikel löschen",
+      "confirmDelete": "{n} Artikel endgültig löschen? Was in Belegen steht, bleibt und wird nicht gelöscht.",
+      "setContext": "MWST-Code, Ertragskonto oder Kategorie von {n} Artikeln setzen",
+      "undoContext": "Letzte Sammeländerung zurücknehmen",
+      "done": "{n} Artikel geändert",
+      "confirmPartial": "{n} Artikel lassen sich nicht zurücksetzen, weil ihr früherer Wert heute abgelehnt wird. Die übrigen zurücksetzen?",
+      "confirmPartialLabel": "Übrige zurücksetzen"
+    },
+    "gear": {
+      "columns": "Spalten",
+      "form": "Formular anpassen"
+    },
+    "figures": {
+      "quantity": "Menge",
+      "turnover": "Umsatz netto",
+      "margin": "Marge",
+      "markup": "Zuschlag",
+      "none": "Noch nicht verrechnet",
+      "marginUnknown": "Marge unbekannt: die Belegzeilen tragen keinen Einstandspreis",
+      "deniedName": "Zahlen",
+      "denied": "Menge und Umsatz sehen nur Personen mit dem Recht auf den Verkauf",
+      "marginDenied": "Marge und Einstand sehen nur Personen mit dem Recht auf die Buchhaltung"
+    },
+    "history": {
+      "created": "angelegt"
+    },
+    "page": {
+      "crumb": "Artikel-Navigation",
+      "previous": "Vorheriger Artikel",
+      "next": "Nächster Artikel",
+      "unsaved": "Ungespeichert",
+      "discard": "Verwerfen"
+    },
+    "group": {
+      "basics": "Grunddaten",
+      "category": "Kategorie",
+      "texts": "Texte",
+      "sales": "Verkauf",
+      "purchase": "Einkauf",
+      "stock": "Lager",
+      "options": "Varianten",
+      "figures": "Zahlen",
+      "history": "Verlauf",
+      "custom_fields": "Eigene Felder",
+      "note": "Notiz",
+      "set_components": "Set"
+    },
+    "set": {
+      "quantity": "Menge von {name}",
+      "remove": "{name} entfernen",
+      "removeContext": "Aus dem Set nehmen; erst Speichern ändert es.",
+      "add": "Bestandteil hinzufügen",
+      "save": "Speichern",
+      "carried": "MWST des Sets",
+      "carriedContext": "Der Anteil zu {treatment} erreicht {threshold} % (MWSTG Art. 19): das Set trägt diesen MWST-Code.",
+      "zero": "Export, befreit",
+      "exempt": "ausgenommen",
+      "asSet": "Als Set führen"
+    },
+    "bulkSet": {
+      "title": "{n} Artikel ändern",
+      "unchanged": "Unverändert",
+      "clear": "Leeren",
+      "check": "Prüfen",
+      "apply": "{n} ändern",
+      "changes": "Artikel, die sich ändern",
+      "keepCode": "Offene Positionen behalten ihren Code",
+      "accountMoves": "Entwurfspositionen buchen beim Ausstellen auf das neue Konto"
+    },
+    "import": {
+      "open": "Importieren",
+      "openContext": "Artikel aus einer CSV- oder Excel-Datei importieren",
+      "title": "Artikel importieren",
+      "apply": "{n} übernehmen",
+      "template": "Vorlage",
+      "templateContext": "Leere Importvorlage mit den Spalten herunterladen",
+      "new": "Neu",
+      "changed": "Geändert",
+      "unchanged": "Unverändert",
+      "refused": "Abgelehnt",
+      "correction": "Korrekturdatei",
+      "correctionContext": "{n} abgelehnte Zeilen mit Grund herunterladen"
+    },
+    "marginScheme": {
+      "title": "Margenbesteuerung",
+      "on": "Sammlerstück: Margenbesteuerung",
+      "off": "Nicht margenbesteuert",
+      "turnOn": "Für die Margenbesteuerung markieren",
+      "turnOff": "Markierung aufheben"
     }
   },
   "pricelists": {
@@ -178,12 +299,55 @@
     "category_nesting_too_deep": "Kategorien gehen zwei Ebenen tief. Eine Unterkategorie kann keine weitere enthalten.",
     "category_cycle": "Eine Kategorie kann sich nicht selbst untergeordnet werden.",
     "variant_chain_not_allowed": "Varianten gehen eine Ebene tief. Von einer Variante entsteht keine weitere Variante.",
-    "parent_not_found": "Der übergeordnete Eintrag wurde nicht gefunden."
+    "parent_not_found": "Der übergeordnete Eintrag wurde nicht gefunden.",
+    "set_mixed_vat": "Kein MWST-Satz erreicht 70 % des Set-Werts. So lässt sich das Set nicht mit einem Code verkaufen: verkaufe die Teile einzeln oder ändere die Zusammensetzung.",
+    "set_vat_not_predominant": "Der MWST-Code passt nicht zum überwiegenden Teil des Sets. Gib dem Set den Code des Teils, das mindestens 70 % ausmacht.",
+    "set_exempt_component": "Ein von der Steuer ausgenommener Teil darf nicht in einem steuerbaren Set stecken. Verkaufe ihn separat.",
+    "set_component_untaxed": "Ein Bestandteil hat keinen MWST-Code. Gib ihm zuerst seinen Code.",
+    "set_component_wrong_direction": "Ein Bestandteil trägt einen Vorsteuer-Code. Ein Verkauf braucht einen Umsatzsteuer-Code.",
+    "set_component_currency": "Alle Bestandteile müssen in der Währung des Sets sein.",
+    "set_export_service": "Eine Dienstleistung mit EXPORT0 kann nicht in einem Set stecken.",
+    "set_zero_total": "Die Bestandteile ergeben zusammen 0. Gib ihnen Preise.",
+    "set_saldo_unchecked": "Mit der Saldosteuersatz-Methode sind Sets noch nicht möglich.",
+    "set_cycle": "Ein Set kann sich nicht selbst enthalten.",
+    "set_nested": "Ein Set kann kein anderes Set enthalten und nicht selbst Bestandteil sein.",
+    "set_not_stockable": "Ein Set führt kein eigenes Lager.",
+    "set_in_use": "Ein offener Beleg oder eine Vorlage verwendet dieses Set. Stelle ihn zuerst aus oder entferne die Position.",
+    "set_not_deliverable": "Ein Set lässt sich noch nicht in einen Auftrag übernehmen. Offeriere oder verrechne es direkt.",
+    "invalid_quantity": "Die Menge muss grösser als 0 sein.",
+    "tax_code_wrong_direction": "Dieser MWST-Code ist kein Verkaufscode. Wähle einen Umsatzsteuer-, Export- oder ausgenommenen Code.",
+    "tax_code_inactive": "Dieser MWST-Code ist deaktiviert.",
+    "account_archived": "Dieses Ertragskonto ist archiviert.",
+    "stale_selection": "Die Artikel haben sich inzwischen geändert. Prüfe die Auswahl noch einmal.",
+    "bulk_too_large": "Zu viele Artikel für eine Sammeländerung. Teile die Auswahl auf.",
+    "field_not_bulk": "Dieses Feld lässt sich nicht sammelweise ändern.",
+    "revert_partial_needs_confirm": "Einige Artikel lassen sich nicht zurücksetzen. Bestätige das teilweise Zurücksetzen.",
+    "unknown_tax_code": "Dieser MWST-Code ist unbekannt.",
+    "price_precision": "Der Preis hat mehr als zwei Nachkommastellen.",
+    "no_price": "Ein Artikel braucht einen Preis.",
+    "not_nullable": "Dieses Feld lässt sich nicht leeren.",
+    "name_ambiguous": "Mehrere Artikel tragen diesen Namen.",
+    "name_required": "Ein neuer Artikel braucht eine Bezeichnung.",
+    "unknown_category": "Diese Kategorie gibt es nicht.",
+    "unknown_account": "Dieses Konto gibt es nicht.",
+    "duplicate_sku_in_batch": "Diese Artikelnummer steht mehrmals in der Datei.",
+    "stale_preview": "Der Artikel hat sich seit der Prüfung geändert.",
+    "preview_expired": "Die Prüfung ist abgelaufen. Prüfe die Datei erneut.",
+    "preview_committed": "Diese Datei ist schon übernommen.",
+    "unreadable_file": "Diese Datei lässt sich nicht lesen.",
+    "catalog_needs_approval": "Diese Änderung am Artikelstamm wartet auf deine Freigabe.",
+    "refused": "Abgelehnt."
   },
   "help": {
     "Items": {
       "title": "Artikel",
-      "body": "Der Artikelstamm: alles, was du verkaufst oder einkaufst, mit Kategorien, Varianten, Steuercode und Preisen.\n\nIm Katalog erfasst und bearbeitest du Artikel, links nach Kategorie gefiltert; Varianten stehen eingerückt unter ihrem Artikel. Der zweite Reiter führt die Preislisten.\n\nArchivieren ist eine weiche Markierung: Der Artikel bleibt samt Historie erhalten. Endgültig löschen lässt sich nur, was nirgends mehr referenziert wird.",
+      "body": "Der Artikelstamm: alles, was du verkaufst oder einkaufst, mit Kategorien, Varianten, Steuercode und Preisen.\n\nDie Liste zeigt die Spalten, die du im Zahnrad wählst; ein Klick öffnet den Artikel als eigene Seite. Mit den Filtern findest du Artikel ohne MWST-Code oder ohne Ertragskonto, die falsch buchen würden. Varianten stehen eingeklappt unter ihrem Artikel. Der zweite Reiter führt die Preislisten.\n\nArchivieren ist eine weiche Markierung: Der Artikel bleibt samt Historie erhalten. Endgültig löschen lässt sich nur, was nirgends mehr referenziert wird.",
+      "concepts": [],
+      "docsPath": "introduction"
+    },
+    "ItemPage": {
+      "title": "Artikelseite",
+      "body": "Ein Artikel auf einer Seite: links, was ihn beschreibt und verkauft (Texte, Verkauf, Varianten, Einkauf), rechts sein Zustand (Lager, Zahlen, Verlauf).\n\nÄnderst du ein Feld, erscheint oben die Leiste zum Speichern oder Verwerfen. Die Pfeile führen zum vorherigen und nächsten Artikel der Liste. Welche Gruppen erscheinen, stellt dein Betrieb im Formular ein; den MWST-Code und das Ertragskonto blendet kein Formular aus.\n\nDie Zahlen zählen verrechnete Rechnungen und ziehen Gutschriften ab; die Marge rechnet mit dem Einstandspreis auf der Belegzeile, nie mit dem heutigen.",
       "concepts": [],
       "docsPath": "introduction"
     }

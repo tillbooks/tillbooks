@@ -33,7 +33,11 @@
       "lineTotalMinor": 150000,
       "taxCode": "UST81",
       "supplyDate": null,
-      "creditedLinePosition": null
+      "supplyPeriodEnd": null,
+      "creditedLinePosition": null,
+      "optional": false,
+      "sourceLinePosition": null,
+      "filledFromItemAt": null
     }
   ],
   "history": [
@@ -57,5 +61,6 @@
     "referenceType": "QRR",
     "reference": "000000000000000000202600013",
     "igVersion": "2.3"
-  }
+  },
+  "invoicedOrderId": null
 }

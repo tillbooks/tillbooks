@@ -55,17 +55,17 @@ function generatePain001Xml() {
   const QRR = '210000000003139471430009017';
 
   const vQr = must(createContact(ctx, { partyRole: 'vendor', name: 'Lieferant qr', idempotencyKey: 'v-qr' }), 'contact').contact.id;
-  const bQr = must(createVendorBill(ctx, { vendorId: vQr, billDate: '2026-03-01', amountMinor: 10000, expenseAccountId: acc('6500'), idempotencyKey: 'bill-qr', vendorReference: QRR }), 'bill').vendorBillId;
+  const bQr = must(createVendorBill(ctx, { taxCode: 'none', vendorId: vQr, billDate: '2026-03-01', amountMinor: 10000, expenseAccountId: acc('6500'), idempotencyKey: 'bill-qr', vendorReference: QRR }), 'bill').vendorBillId;
   must(postVendorBill(ctx, { vendorBillId: bQr, idempotencyKey: 'post-qr' }), 'post');
   must(setCreditorBankProfile(ctx, { vendorId: vQr, iban: QR_IBAN, idempotencyKey: 'p-qr' }), 'profile');
 
   const vFt = must(createContact(ctx, { partyRole: 'vendor', name: 'Lieferant ft', idempotencyKey: 'v-ft' }), 'contact').contact.id;
-  const bFt = must(createVendorBill(ctx, { vendorId: vFt, billDate: '2026-03-01', amountMinor: 30000, expenseAccountId: acc('6500'), idempotencyKey: 'bill-ft', vendorReference: 'Rechnung 42' }), 'bill').vendorBillId;
+  const bFt = must(createVendorBill(ctx, { taxCode: 'none', vendorId: vFt, billDate: '2026-03-01', amountMinor: 30000, expenseAccountId: acc('6500'), idempotencyKey: 'bill-ft', vendorReference: 'Rechnung 42' }), 'bill').vendorBillId;
   must(postVendorBill(ctx, { vendorBillId: bFt, idempotencyKey: 'post-ft' }), 'post');
   must(setCreditorBankProfile(ctx, { vendorId: vFt, iban: PLAIN_IBAN, idempotencyKey: 'p-ft' }), 'profile');
 
   const bank = must(createBankAccount(ctx, { name: 'Kontokorrent', iban: PLAIN_IBAN, ledgerAccountId: acc('1020'), idempotencyKey: 'bank-1' }), 'bank').bankAccountId;
-  const created = must(createPaymentBatch(ctx, { bankAccountId: bank, itemIds: [bQr, bFt], executionDate: '2026-07-20', idempotencyKey: 'batch-1' }), 'batch');
+  const created = must(createPaymentBatch(ctx, { bankAccountId: bank, itemIds: [bQr, bFt], executionDate: '2027-01-11', idempotencyKey: 'batch-1' }), 'batch');
   const gen = must(generatePain001(ctx, { batchId: created.batchId, idempotencyKey: 'gen-1' }), 'generate');
   return Buffer.from(gen.xmlBase64, 'base64').toString('utf8');
 }

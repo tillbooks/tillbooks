@@ -288,17 +288,17 @@ test('B04: a REFUSED generate (period not closed) writes ZERO rows and creates n
   assert.equal(invoiceCount(w), before.invoices, 'no invoice created on a refusal');
 });
 
-test('B04: a REFUSED generate (currency mismatch) writes ZERO rows and does not flip any entry', () => {
+test('B04: time at a rate in another currency is left out of the Mandat, named, and never flipped (critic 0424 round 4)', () => {
   const w = world('atom2');
   const r = makeRetainer(w, { currency: 'EUR' }); // retainer in EUR, time priced in CHF
   const entry = approvedEntry(w, 90);
-  const before = { draws: drawCount(w), invoices: invoiceCount(w) };
   const res = w.call('retainer_generate_invoice', { retainerId: r, periodKey: '2026-06', idempotencyKey: 'a2' });
-  assert.equal(res.ok, false);
-  assert.equal(res.error, 'currency_mismatch');
-  assert.equal(drawCount(w), before.draws);
-  assert.equal(invoiceCount(w), before.invoices);
-  assert.equal(entryStatus(w, entry).status, 'approved', 'the entry is untouched, not flipped to billed');
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(res.overCapMinutes, 0);
+  assert.deepEqual(res.warnings.find((x) => x.code === 'foreign_currency_time').entryIds, [entry]);
+  const timeDraws = w.deps.store.db.prepare("SELECT COUNT(*) AS n FROM retainer_draws WHERE workspace_id = ? AND kind = 'time'").get(w.workspaceId).n;
+  assert.equal(timeDraws, 0, 'no draw of the CHF entry');
+  assert.equal(entryStatus(w, entry).status, 'approved', 'the entry is untouched, left to B02');
 });
 
 test('B04: generate on an ended retainer is refused and writes nothing', () => {

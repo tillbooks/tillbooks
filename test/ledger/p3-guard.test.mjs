@@ -44,6 +44,10 @@ test('P3 guard: the ledger exposes exactly its intended verbs, no raw writer', (
     'prevalidateImportMigration',
     'prevalidateOpeningBalances',
     'setOpeningBalances',
+    // The opening-balance step (02.12.2026): the post's own plan shown with nothing written, and the
+    // balance-list file reader. Both are reads; neither reaches postEntry.
+    'previewOpeningBalances',
+    'readOpeningImportFile',
     // N01 US-N01.3 (D158): post_entry's own checks with nothing written, the pre-write half `postEntry`
     // itself runs (`previewPostingLines`); it never writes.
     'prevalidatePostEntry',

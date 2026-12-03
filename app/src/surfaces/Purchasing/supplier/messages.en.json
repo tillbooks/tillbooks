@@ -1,0 +1,83 @@
+{
+  "sup": {
+    "field": {
+      "currency": "Currency",
+      "sku": "Supplier article no.",
+      "minQty": "From quantity",
+      "validTo": "Valid to",
+      "rank": "Order",
+      "source": "Source"
+    },
+    "source": {
+      "manual": "Entered",
+      "import": "Import",
+      "learned": "From an order",
+      "migrated": "Taken over"
+    },
+    "prices": {
+      "today": "Valid today",
+      "history": "History",
+      "up": "Move up",
+      "down": "Move down",
+      "import": "Import price list",
+      "export": "Export price list"
+    },
+    "import": {
+      "title": "Import a file",
+      "file": "CSV file",
+      "check": "Check",
+      "apply": "Import",
+      "counts": "{new} new, {duplicate} already there, {refused} refused",
+      "orderCounts": "{orders} orders, {refused} refused",
+      "done": "{n} taken over",
+      "already": "This file is already imported.",
+      "line": "Line {line}"
+    },
+    "io": {
+      "export": "Export",
+      "import": "Import orders",
+      "table": {
+        "orders": "Orders",
+        "lines": "Lines",
+        "receipts": "Goods receipts",
+        "open": "Open quantities"
+      }
+    },
+    "item": {
+      "title": "Suppliers"
+    },
+    "contact": {
+      "title": "Purchasing",
+      "orders": "Orders",
+      "receipts": "Goods receipts",
+      "open": "Open quantities",
+      "scorecard": "Scorecard",
+      "empty": "No orders yet"
+    },
+    "perf": {
+      "trend": "Trend",
+      "explain": "Derivation",
+      "sources": "{n} documents",
+      "close": "Close"
+    },
+    "ana": {
+      "history": "Order history",
+      "priceTrend": "Purchase price",
+      "poPick": "Choose an order",
+      "itemPick": "Choose an item",
+      "order": "Order",
+      "price_list": "Price list",
+      "empty": "No data"
+    },
+    "error": {
+      "price_breaks_off": "Quantity breaks are switched off. Switch them on in the settings.",
+      "price_valid_to_off": "End dates for prices are switched off. Switch them on in the settings.",
+      "price_import_off": "Importing price lists is switched off. Switch it on in the settings.",
+      "po_import_off": "Importing orders is switched off. Switch it on in the settings.",
+      "import_has_errors": "The file has refused rows. Nothing was imported.",
+      "import_order_refused": "An order in the file was refused. Nothing was imported.",
+      "invalid_reference": "The supplier or the item is unknown.",
+      "invalid_input": "A value is not valid."
+    }
+  }
+}

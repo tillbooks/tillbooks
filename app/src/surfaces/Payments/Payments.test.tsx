@@ -330,12 +330,14 @@ describe('S3: the payment detail', () => {
     expect(screen.queryByText(/Quelle: manual/)).not.toBeInTheDocument();
   });
 
-  it('C3: names the actor that recorded the payment, verbatim from the read model', async () => {
+  it('C3: names the actor that recorded the payment through the roster, never the raw seat id', async () => {
     renderPayments();
     await screen.findByText('Muster AG');
     await openFirstPayment();
-    // `createdBy: 'user_1'` on a `manual` source reads as a human hand, named verbatim.
-    expect(await screen.findByText(/Erfasst durch user_1/)).toBeInTheDocument();
+    // `createdBy: 'user_1'` on a `manual` source reads as a human hand. With no roster in the test the shared
+    // Provenance line names the seat as "Person 1" (UI pass sweep class i), and the raw id never shows.
+    expect(await screen.findByText(/Erfasst durch Person 1/)).toBeInTheDocument();
+    expect(screen.queryByText(/user_1/)).not.toBeInTheDocument();
   });
 
   it('C3: shows the neutral form and no fabricated name when the payment has no actor', async () => {

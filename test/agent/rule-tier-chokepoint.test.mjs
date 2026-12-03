@@ -294,7 +294,7 @@ test('sibling: retry_automation_run re-drives a stuck post_entry firing only at 
   deps.store.db.prepare("UPDATE automation_run SET status = 'running', error_code = NULL, action_input = ? WHERE id = ?").run(JSON.stringify(input), run.id);
 
   setDial(deps, workspaceId, { customize: 'auto' });
-  const retried = mcp(deps, 'retry_automation_run', { workspaceId, runId: run.id });
+  const retried = mcp(deps, 'retry_automation_run', { workspaceId, runId: run.id, idempotencyKey: 'rtc-r12-3' });
   assert.equal(retried.drafted, true, JSON.stringify(retried));
   assert.equal(retried.dialCapability, 'post');
   assert.equal(posted(deps, workspaceId), 1, 'the retry posted with no Vorschlag');

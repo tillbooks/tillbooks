@@ -53,10 +53,10 @@ function transmitUnderMark(/** @type {() => { ok: boolean, reason?: string }} */
   r.grant();
   must(connectBankChannel(ctx, { channelKind: 'managed_blink', connectionId: c1.connectionId, confirm: true, idempotencyKey: `${seed}-conn2` }), 'advance');
   const vendor = must(createContact(ctx, { partyRole: 'vendor', name: `Lief ${seed}`, idempotencyKey: `v-${seed}` }), 'contact').contact.id;
-  const bill = must(createVendorBill(ctx, { vendorId: vendor, billDate: '2026-03-01', vendorReference: `LG-${seed}`, amountMinor: 100000, expenseAccountId: t.acc('6500'), idempotencyKey: `bill-${seed}` }), 'bill');
+  const bill = must(createVendorBill(ctx, { taxCode: 'none', vendorId: vendor, billDate: '2026-03-01', vendorReference: `LG-${seed}`, amountMinor: 100000, expenseAccountId: t.acc('6500'), idempotencyKey: `bill-${seed}` }), 'bill');
   must(postVendorBill(ctx, { vendorBillId: bill.vendorBillId, idempotencyKey: `post-${seed}` }), 'post');
   must(setCreditorBankProfile(ctx, { vendorId: vendor, iban: PLAIN_IBAN, idempotencyKey: `cbp-${seed}` }), 'creditor');
-  const batch = must(createPaymentBatch(ctx, { bankAccountId, itemIds: [bill.vendorBillId], executionDate: '2026-03-20', idempotencyKey: `batch-${seed}` }), 'batch');
+  const batch = must(createPaymentBatch(ctx, { bankAccountId, itemIds: [bill.vendorBillId], executionDate: '2027-01-11', idempotencyKey: `batch-${seed}` }), 'batch');
   must(generatePain001(ctx, { batchId: batch.batchId, idempotencyKey: `gen-${seed}` }), 'generate');
   /** @type {boolean[]} */
   const marks = [];
@@ -109,10 +109,10 @@ test('D165 R3-2: an approved managed-rail transmit whose relay threw settles exe
   r.grant();
   must(connectBankChannel(ctx, { channelKind: 'managed_blink', connectionId: c1.connectionId, confirm: true, idempotencyKey: `${seed}-conn2` }), 'advance');
   const vendor = must(createContact(ctx, { partyRole: 'vendor', name: `Lief ${seed}`, idempotencyKey: `v-${seed}` }), 'contact').contact.id;
-  const bill = must(createVendorBill(ctx, { vendorId: vendor, billDate: '2026-03-01', vendorReference: `LG-${seed}`, amountMinor: 100000, expenseAccountId: t.acc('6500'), idempotencyKey: `bill-${seed}` }), 'bill');
+  const bill = must(createVendorBill(ctx, { taxCode: 'none', vendorId: vendor, billDate: '2026-03-01', vendorReference: `LG-${seed}`, amountMinor: 100000, expenseAccountId: t.acc('6500'), idempotencyKey: `bill-${seed}` }), 'bill');
   must(postVendorBill(ctx, { vendorBillId: bill.vendorBillId, idempotencyKey: `post-${seed}` }), 'post');
   must(setCreditorBankProfile(ctx, { vendorId: vendor, iban: PLAIN_IBAN, idempotencyKey: `cbp-${seed}` }), 'creditor');
-  const batch = must(createPaymentBatch(ctx, { bankAccountId, itemIds: [bill.vendorBillId], executionDate: '2026-03-20', idempotencyKey: `batch-${seed}` }), 'batch');
+  const batch = must(createPaymentBatch(ctx, { bankAccountId, itemIds: [bill.vendorBillId], executionDate: '2027-01-11', idempotencyKey: `batch-${seed}` }), 'batch');
   must(generatePain001(ctx, { batchId: batch.batchId, idempotencyKey: `gen-${seed}` }), 'generate');
 
   const drafted = /** @type {any} */ (handleRest('payment_batch_transmit', { workspaceId: t.workspaceId, batchId: batch.batchId, confirm: true, idempotencyKey: `${seed}-agent` }, { ...deps, actor: 'agent' }).body);

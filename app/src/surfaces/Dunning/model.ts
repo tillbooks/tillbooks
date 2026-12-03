@@ -30,6 +30,8 @@ export interface DunningLevelConfig {
    * Level 1 is never interval-gated. Defaults to 10 for a config that predates the field.
    */
   minIntervalDays: number;
+  /** D233 (US-A15.8): the payment window the letter names (letter date plus these days). Defaults to 10. */
+  deadlineDays: number;
   /** A positive fee always BOOKS (C6: the letter demands exactly what books). */
   feeMinor: number;
   bookFee: boolean;
@@ -112,6 +114,15 @@ export interface DunningDebtorGroup {
   reissuedWithoutFee: boolean;
   /** D174 (Q9): the date this letter carries; differs from the run date only when re-issued under `today`. */
   letterDate: string | null;
+  /** D233 (US-A15.8): the payment deadline the letter names (the latest of its items), or null. */
+  payByDate: string | null;
+  /** D233 (US-A15.7): true when the party blocks were frozen at issue ("Stand bei Ausstellung"). */
+  partiesFrozen: boolean;
+  /**
+   * C00 x D233: the frozen blocks exist but are withheld from this caller (the debtor was erased; only a person
+   * holding export reads them). Read from `snapshotRefused`, never inferred from a null snapshot.
+   */
+  partiesWithheld: boolean;
 }
 
 export interface DunningRunView {
@@ -167,10 +178,12 @@ function parseLevel(value: unknown): DunningLevelConfig | null {
   // K-60: a response from before this field existed omits it; read it as the shipped default (10)
   // rather than rejecting the whole config.
   const minIntervalDays = num(raw.minIntervalDays) ?? 10;
+  const deadlineDays = num(raw.deadlineDays) ?? 10;
   return {
     level,
     daysOverdue,
     minIntervalDays,
+    deadlineDays,
     feeMinor,
     bookFee: raw.bookFee === true,
     feeIncomeAccountId: str(raw.feeIncomeAccountId),
@@ -271,7 +284,17 @@ function parseGroup(value: unknown): DunningDebtorGroup | null {
     changedDocumentIds,
     reissuedWithoutFee: raw.reissuedWithoutFee === true,
     letterDate: str(raw.letterDate),
+    payByDate: str(raw.payByDate),
+    // An erased debtor's snapshot is null WITH `snapshotRefused`: still frozen at issue, only withheld, so the
+    // letter never reads as "Stand heute" (integration critic r2, minor 4b).
+    partiesFrozen: (raw.snapshot !== null && typeof raw.snapshot === 'object') || isRefusal(raw.snapshotRefused),
+    partiesWithheld: isRefusal(raw.snapshotRefused),
   };
+}
+
+/** `snapshotRefused` on a run view's debtor group: the engine's refusal object, or anything else (none). */
+function isRefusal(v: unknown): boolean {
+  return v !== null && typeof v === 'object' && typeof (v as { error?: unknown }).error === 'string';
 }
 
 export function parseRun(body: Record<string, unknown>): DunningRunView | null {

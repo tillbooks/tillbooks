@@ -19,6 +19,7 @@
 import type { WorkspaceContext } from '../context.js';
 import { err } from '../result.js';
 import type { Result } from '../result.js';
+import { isMoneyAccount, moneyAccountsRule } from '../cash/book/moneyAccounts.js';
 
 /** The posting roles A14 needs. Each maps to exactly one KMU account number. */
 export type AccountRole =
@@ -170,5 +171,36 @@ export function resolveBankAccount(
   if (RESERVED_CASH_ACCOUNTS.has(row.number)) {
     return err('needs_bank_account', { reason: 'reserved_account', accountNumber: row.number });
   }
+  // D243 R01 ka-use-pay-account: the money lands on a MONEY account, the ledger account of a Bankkonto or a
+  // Kasse (`listMoneyAccounts`, the same rule the Studio's Konto picker reads), never on 1200 Vorräte or 1500
+  // Maschinen. `payments.money_accounts=any_asset` keeps the rule before D243 (D172).
+  if (moneyAccountsRule(ctx) === 'registered' && !isMoneyAccount(ctx, row.id)) {
+    return err('needs_bank_account', { reason: 'not_a_money_account', accountNumber: row.number });
+  }
   return { id: row.id, number: row.number, label: row.name };
+}
+
+/** US-A14.13 (D233 decision 5): the chart's bank-charges numbers, in the order a fee falls back through them. */
+export const PAYMENT_FEE_ROLE_NUMBERS: readonly string[] = ['6940', '6900'];
+
+/**
+ * US-A14.13: the account a fee the payer's bank deducted from an incoming payment is booked to. The setting
+ * `bank.fee_account` (an account number) when it names a live expense account of this workspace, else 6940
+ * Bankspesen, else the core seed's 6900 Finanzaufwand (the ladder the bank line's fee split reads,
+ * `bankProposals.ts`). None of them live: `needs_account` naming 6900. §H-TENANT on every lookup.
+ */
+export function resolveFeeAccount(ctx: WorkspaceContext, configuredNumber: string): ResolvedAccount | Result {
+  const usable = (number: string): ResolvedAccount | null => {
+    const row = ctx.store.db
+      .prepare('SELECT id, number, name, archived, type FROM account WHERE workspace_id = ? AND number = ?')
+      .get(ctx.workspaceId, number) as (AccountRow & { type: string }) | undefined;
+    if (row === undefined || row.archived === 1 || row.type !== 'expense') return null;
+    return { id: row.id, number: row.number, label: row.name };
+  };
+  const configured = configuredNumber.trim();
+  for (const number of configured === '' ? PAYMENT_FEE_ROLE_NUMBERS : [configured, ...PAYMENT_FEE_ROLE_NUMBERS]) {
+    const hit = usable(number);
+    if (hit !== null) return hit;
+  }
+  return err('needs_account', { role: 'bankFee', number: '6900', reason: 'missing' });
 }

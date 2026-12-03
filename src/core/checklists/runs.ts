@@ -48,6 +48,8 @@ import { evaluateProbe, type ProbeResult } from './probes.js';
 import { evaluateValidation, type ValidationResult } from './validations.js';
 import { fiscalYearOf, hardCloseYear } from '../ledger/index.js';
 import { automationRuleIdOfKey } from '../automation/fire.js';
+// Q04 (D242): the Lohn checklists' derived answers (a leaf read over E02 and the payroll profile).
+import { payrollDeriveAnswer } from '../payroll/checklistDerive.js';
 import { booksStartOf, fiscalYearBounds, periodPredatesBooks, fiscalYearStartOf, resolveChecklistPeriod, yearSealedOf, type ChecklistPeriod } from './periods.js';
 import {
   prerequisitesOf,
@@ -354,6 +356,12 @@ function deriveChoice(ctx: WorkspaceContext, key: ChecklistDeriveKey, period: Ch
           .get(ctx.workspaceId) as { n: number };
         return admits(row.n > 0 ? 'yes' : 'no');
       }
+      case 'payroll_new_person':
+      case 'payroll_exit':
+      case 'payroll_source_tax':
+      case 'payroll_elm_manual':
+      case 'payroll_check_2270':
+        return admits(payrollDeriveAnswer(ctx, key, period));
     }
   } catch {
     return null;

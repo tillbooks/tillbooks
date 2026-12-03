@@ -11,7 +11,9 @@
  *   1. THE SECRET FLOOR (D-ENV-5): `neutralizeSecrets` strips every live access secret from the target
  *      regardless of sanitization level, so a copy can never touch a real bank or move real money. Only
  *      the owner-only `retainSecrets` override (gated in the api layer) lifts it.
- *   2. SANITIZATION (`applySanitization`): raw / pseudonymize / structure_synthetic.
+ *   2. SANITIZATION (`applySanitization`): raw / pseudonymize / structure_synthetic. D258: how a copy may
+ *      move data out is decided by ONE gate, `copyLevelRefusal` (masked levels off until every moved
+ *      workspace switches them on; a raw or secret-keeping copy is a person's).
  *   3. CROSS-CHANNEL MIGRATION (finding #6): a copy REFUSES when the source schema generation is newer
  *      than this (target) build, and otherwise the target is rebuilt at the current generation.
  *
@@ -25,7 +27,7 @@
  */
 
 import Database from 'better-sqlite3';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 
 import { ok, err, type Result } from '../result.js';
@@ -40,7 +42,9 @@ import { writeLandscape, LandscapeIntegrityError } from './controlFile.js';
 import { type Environment, type LandscapeControlFile, type Sanitization } from './model.js';
 import { canCopyDown, resolveTierRank } from './tierRank.js';
 import { applySanitization, workspaceScope } from './sanitize.js';
+import { MaskWriteError } from './maskShape.js';
 import { neutralizeSecrets, type NeutralizeSummary } from './secrets.js';
+import { resolveCopyMaskPolicy, forGovernedSeat, namesMaskingOverride, maskingAuditDetail, type CopyMaskPolicy, type ResolvedMaskPolicy } from './maskPolicy.js';
 // FINDING #2 (a copy never inherits an ON egress dial or the source's stream epoch): the rule lives in
 // sync/, beside `remintEpoch`, and G04 `restoreBackup` applies the same function to its own workspace.
 import { resetPublishDial, type PublishResetSummary } from '../sync/publishReset.js';
@@ -51,7 +55,16 @@ import { readOrBootstrap, confineDataRoot, type LandscapeDeps } from './operatio
 
 // --- inputs ------------------------------------------------------------------------------------
 
-interface CopyInput {
+/** D253 (D259): the per-copy overrides of the `copies.*` settings and the reason an override needs. */
+interface MaskingOverrides {
+  maskScope?: unknown;
+  storedFiles?: unknown;
+  pseudonymKey?: unknown;
+  ahvNumbers?: unknown;
+  maskingReason?: unknown;
+}
+
+interface CopyInput extends MaskingOverrides {
   source?: unknown;
   target?: unknown;
   scope?: unknown;
@@ -62,7 +75,7 @@ interface CopyInput {
   confirmed?: unknown;
 }
 
-interface CreateCopyInput {
+interface CreateCopyInput extends MaskingOverrides {
   name?: unknown;
   source?: unknown;
   scope?: unknown;
@@ -82,7 +95,7 @@ interface ResetCopyInput {
   confirmed?: unknown;
 }
 
-type CopyScope = { kind: 'instance' } | { kind: 'mandate'; workspaceId: string };
+export type CopyScope = { kind: 'instance' } | { kind: 'mandate'; workspaceId: string };
 
 const SANITIZE_LEVELS: readonly Sanitization[] = ['raw', 'pseudonymize', 'structure_synthetic'];
 
@@ -257,6 +270,12 @@ function gateDbFile(dbPath: string): void {
   try {
     const fk = db.pragma('foreign_key_check') as unknown[];
     if (fk.length > 0) throw new GateError('referential_integrity');
+    // D253 rebuild: the file was rebuilt (`compactBuild`), so no page is free; one would be a page nothing rewrote.
+    if ((db.pragma('freelist_count', { simple: true }) as number) !== 0) throw new GateError('free_pages_left');
+    // An `ANALYZE` statistics table samples real index keys: a copy carries none (`compactBuild` empties them).
+    for (const { name } of db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'sqlite_stat%'").all() as { name: string }[]) {
+      if (db.prepare(`SELECT 1 FROM "${name}" LIMIT 1`).get() !== undefined) throw new GateError('statistics_rows_left');
+    }
     const entries = db.prepare("SELECT id FROM \"journal_entry\" WHERE status = 'posted'").all() as { id: string }[];
     for (const entry of entries) {
       const sums = db
@@ -269,6 +288,46 @@ function gateDbFile(dbPath: string): void {
   } finally {
     db.close();
   }
+}
+
+/**
+ * D253 rebuild: REBUILD THE BUILT FILE so no freed page keeps a value the copy deleted or overwrote. SQLite keeps an
+ * overwritten or deleted value in a freed page, or in the free space inside a page, until that space is reused, so a
+ * copy that masked every cell (or a mandate refresh that dropped an earlier raw copy) can still carry the source's
+ * names, IBANs and stored files in its raw bytes.
+ *
+ * `VACUUM INTO` writes a NEW file (a fresh inode that never held an old page) from the live b-trees, with temp data
+ * held in memory (`temp_store = MEMORY`, so no temp file on disk carries a page either). The new file is switched to
+ * a rollback journal (`journal_mode = DELETE`), so it has no `-wal` or `-shm` beside it; the old build file and its
+ * sidecars are removed and the new one takes its name. The caller's gate then reads the rebuilt file, and the swap
+ * moves exactly it. A failure leaves the caller's build-then-swap to drop both files. Every copy runs it, raw too.
+ */
+function compactBuild(building: string): void {
+  const vacuumed = `${building}.vacuum`;
+  removeDbFiles(vacuumed);
+  const src = new Database(building);
+  applyDurableSync(src);
+  try {
+    src.pragma('temp_store = MEMORY');
+    // Nothing in TILL runs ANALYZE, but a tool may have: its statistics sample real index keys.
+    for (const { name } of src.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'sqlite_stat%'").all() as { name: string }[]) {
+      src.exec(`DELETE FROM "${name}"`);
+    }
+    src.prepare('VACUUM INTO ?').run(vacuumed);
+  } finally {
+    src.close();
+  }
+  const out = new Database(vacuumed);
+  applyDurableSync(out);
+  try {
+    out.pragma('temp_store = MEMORY');
+    out.pragma('journal_mode = DELETE');
+  } finally {
+    out.close();
+  }
+  removeDbFiles(building);
+  for (const suffix of ['-wal', '-shm', '-journal']) rmSync(vacuumed + suffix, { force: true });
+  renameSync(vacuumed, building);
 }
 
 /**
@@ -378,6 +437,8 @@ interface CopyPlanOpts {
   readonly sanitize: Sanitization;
   readonly retainSecrets: boolean;
   readonly scaleFactor?: number | undefined;
+  /** D253 (D259): how a masked copy masks (absent for a raw copy). */
+  readonly policy?: CopyMaskPolicy | undefined;
   /**
    * The target env`s recorded copy provenance (SOURCE workspace id -> the TARGET workspace id its last
    * copy produced), so a mandate refresh can drop the prior copy BY ID rather than by the maskable name.
@@ -411,6 +472,68 @@ interface CopyRunResult {
  * ever READ (byte-copied to scratch first). `phaseOnError` names where a failure happened, for the
  * four-phase progress the api surfaces.
  */
+/** A copy's leftovers older than this are abandoned whatever their marker says (a reused pid). */
+const STALE_LEFTOVER_MS = 6 * 60 * 60 * 1000;
+
+function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+function olderThan(path: string, ms: number): boolean {
+  try {
+    return Date.now() - statSync(path).mtimeMs > ms;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * D253 rebuild (D259, paper critic M7): A CRASHED COPY LEAVES NOTHING OF THE BOOKS BEHIND for long. A copy that is killed never
+ * runs its `finally`, so its scratch directory (`.copy-*`: the byte copy of the source and the backup bundles) and the
+ * target's `.building` / `.vacuum` files (the data before or during masking) would stay. Before every copy, a scratch
+ * directory whose owner process is dead, or that is older than six hours, is removed, and so is a build file beside
+ * any environment's ledger that is older than six hours. Best effort: a sweep never fails a copy.
+ */
+function sweepCopyLeftovers(supportDir: string, ledgerPaths: readonly string[]): void {
+  let names: string[] = [];
+  try {
+    names = readdirSync(supportDir);
+  } catch {
+    names = [];
+  }
+  for (const name of names) {
+    if (!name.startsWith('.copy-')) continue;
+    const dir = join(supportDir, name);
+    let stale = olderThan(dir, STALE_LEFTOVER_MS);
+    try {
+      const pid = Number(readFileSync(join(dir, 'owner.pid'), 'utf8').trim());
+      if (Number.isInteger(pid) && pid > 0 && !processAlive(pid)) stale = true;
+    } catch {
+      // no marker yet: only the age decides
+    }
+    if (stale) rmSync(dir, { recursive: true, force: true });
+  }
+  for (const ledger of ledgerPaths) {
+    for (const base of [`${ledger}.building`, `${ledger}.vacuum`]) {
+      if (existsSync(base) && olderThan(base, STALE_LEFTOVER_MS)) removeDbFiles(base);
+    }
+  }
+}
+
+/** Every environment's ledger path the control file names (empty when it cannot be read). */
+function ledgerPathsOf(deps: LandscapeDeps): string[] {
+  try {
+    return Object.values(readOrBootstrap(deps).environments).map((e) => e.db_path);
+  } catch {
+    return [];
+  }
+}
+
 function runCopy(deps: LandscapeDeps, srcEnv: Environment, tgtEnv: Environment, opts: CopyPlanOpts): Result {
   const ids = deps.ids;
   const clock = deps.clock;
@@ -418,9 +541,18 @@ function runCopy(deps: LandscapeDeps, srcEnv: Environment, tgtEnv: Environment, 
     // A programming error, not a user one: the api layer always supplies these.
     return err('landscape_copy_unconfigured', { reason: 'copy requires ids and clock deps' });
   }
+  // D258: the one caller of `applySanitization` re-asserts the copy-level gate before any file is touched.
+  const levelRefusal = copyLevelRefusal(deps, { level: opts.sanitize, retainSecrets: opts.retainSecrets, sourceDbPath: srcEnv.db_path, scope: opts.scope });
+  if (levelRefusal !== undefined) return levelRefusal;
 
   mkdirSync(deps.supportDir, { recursive: true });
+  try {
+    sweepCopyLeftovers(deps.supportDir, ledgerPathsOf(deps));
+  } catch {
+    // best effort
+  }
   const scratch = mkdtempSync(join(deps.supportDir, '.copy-'));
+  writeFileSync(join(scratch, 'owner.pid'), String(process.pid));
   const srcCopyPath = join(scratch, 'source.db');
   const bundleDir = join(scratch, 'bundles');
   const building = tgtEnv.db_path + '.building';
@@ -435,6 +567,8 @@ function runCopy(deps: LandscapeDeps, srcEnv: Environment, tgtEnv: Environment, 
     // PHASE 1 snapshot: byte-copy the source (never mutate it), open a throwaway store over the copy.
     copyDbFiles(srcEnv.db_path, srcCopyPath);
     srcStore = new SqliteStore({ location: srcCopyPath });
+    // D253 rebuild: no temp file on disk carries a page of the real books (sorts, temp b-trees stay in memory).
+    srcStore.db.pragma('temp_store = MEMORY');
     srcStore.checkpoint();
 
     let sources: { id: string; name: string }[];
@@ -466,6 +600,7 @@ function runCopy(deps: LandscapeDeps, srcEnv: Environment, tgtEnv: Environment, 
       copyDbFiles(tgtEnv.db_path, building);
     }
     buildingStore = new SqliteStore({ location: building });
+    buildingStore.db.pragma('temp_store = MEMORY');
     buildingStore.checkpoint();
 
     if (opts.scope.kind === 'mandate') {
@@ -573,7 +708,7 @@ function runCopy(deps: LandscapeDeps, srcEnv: Environment, tgtEnv: Environment, 
     // block still discards the whole building file (build-then-swap), so nothing partial can ship.
     const db = buildingStore.db;
     const { sanitize, secrets } = withImmutabilitySuspended(db, () => {
-      const san = applySanitization(db, { level: opts.sanitize, workspaceIds: scopeIds, scaleFactor: opts.scaleFactor });
+      const san = applySanitization(db, { level: opts.sanitize, workspaceIds: scopeIds, scaleFactor: opts.scaleFactor, policy: opts.policy });
       let sec: NeutralizeSummary = { columnsProcessed: 0, rowsNeutralized: 0, perColumn: {} };
       if (!opts.retainSecrets) sec = neutralizeSecrets(db, scopeIds);
       return { sanitize: san, secrets: sec };
@@ -600,7 +735,11 @@ function runCopy(deps: LandscapeDeps, srcEnv: Environment, tgtEnv: Environment, 
     if (builtGeneration !== SCHEMA_GENERATION) {
       return err('copy_schema_generation_mismatch', { built: builtGeneration, expected: SCHEMA_GENERATION });
     }
+    compactBuild(building);
     gateDbFile(building); // throws GateError -> caught below
+    // D253 rebuild: the REBUILT file is the one swapped in, so its generation is checked too (paper critic minor).
+    const rebuiltGeneration = rawSchemaGeneration(building);
+    if (rebuiltGeneration !== SCHEMA_GENERATION) return err('copy_schema_generation_mismatch', { built: rebuiltGeneration, expected: SCHEMA_GENERATION });
 
     // An instance copy replaces the whole target, so it is a rebuild: a target that is not a ledger
     // at all is replaced. A mandate copy merges into the target and never reaches here with one.
@@ -633,6 +772,9 @@ function runCopy(deps: LandscapeDeps, srcEnv: Environment, tgtEnv: Environment, 
     if (e instanceof LandscapeSwapError) {
       return err('copy_swap_refused', { reason: e.reason, target: tgtEnv.name });
     }
+    if (e instanceof MaskWriteError) {
+      return err('copy_mask_failed', { table: e.table, columns: e.columns, reason: e.reason });
+    }
     throw e;
   } finally {
     try {
@@ -645,7 +787,10 @@ function runCopy(deps: LandscapeDeps, srcEnv: Environment, tgtEnv: Environment, 
     } catch {
       // best effort
     }
-    if (!swapped) removeDbFiles(building);
+    if (!swapped) {
+      removeDbFiles(building);
+      removeDbFiles(`${building}.vacuum`);
+    }
     try {
       rmSync(scratch, { recursive: true, force: true });
     } catch {
@@ -683,6 +828,155 @@ function resolveSanitize(sanitize: unknown): Sanitization | undefined {
   if (sanitize === undefined || sanitize === null) return 'raw';
   if (SANITIZE_LEVELS.includes(sanitize as Sanitization)) return sanitize as Sanitization;
   return undefined;
+}
+
+/** D258: the workspace setting that brings the masked copy levels back. */
+export const MASKED_COPIES_SETTING = 'environments.masked_copies';
+
+/** What the copy-level gate judges: the level, the secret override, and the workspaces whose data moves. */
+export interface CopyLevelAsk {
+  readonly level: Sanitization;
+  readonly retainSecrets: boolean;
+  /** The SOURCE environment's ledger file: the workspaces in scope and their settings are read from it. */
+  readonly sourceDbPath: string;
+  readonly scope: CopyScope;
+}
+
+/**
+ * D258: the workspaces of `scope` in the SOURCE ledger whose `environments.masked_copies` is not `on`.
+ * Read-only, from the source file, because that is where the data that moves lives and where its owner set
+ * the switch: an `instance` copy names every workspace there, a `mandate:<id>` copy the one it names (absent
+ * from the source, it reads `off`). A ledger without the settings table, or one that cannot be read, reads
+ * every workspace `off` (fail closed).
+ */
+function workspacesWithoutMaskedCopies(sourceDbPath: string, scope: CopyScope): string[] {
+  if (!ledgerFilePresent(sourceDbPath)) return scope.kind === 'mandate' ? [scope.workspaceId] : [];
+  let db: Database.Database | undefined;
+  try {
+    db = new Database(sourceDbPath, { readonly: true });
+    const ids =
+      scope.kind === 'mandate'
+        ? [scope.workspaceId]
+        : (db.prepare('SELECT id FROM "workspace" ORDER BY id').all() as { id: string }[]).map((r) => r.id);
+    const hasTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workspace_setting'").get() !== undefined;
+    if (!hasTable) return ids;
+    const read = db.prepare('SELECT value_json FROM workspace_setting WHERE workspace_id = ? AND key = ?');
+    return ids.filter((id) => {
+      const row = read.get(id, MASKED_COPIES_SETTING) as { value_json: string } | undefined;
+      if (row === undefined) return true;
+      try {
+        return JSON.parse(row.value_json) !== 'on';
+      } catch {
+        return true;
+      }
+    });
+  } catch {
+    return scope.kind === 'mandate' ? [scope.workspaceId] : ['*'];
+  } finally {
+    db?.close();
+  }
+}
+
+/**
+ * D258 (owner, 30.11.2026): THE COPY-LEVEL GATE, the one rule over how a copy may move data out of an
+ * environment. Every copy path reaches it before it returns a plan (P8) and before it writes anything:
+ * `env_copy`, `env_create policy=copy`, and `env_reset` of a copy-policy environment, whose level is the
+ * STORED `sanitization` (the bootstrap `test` tier stores `pseudonymize`). `runCopy`, the only caller of
+ * `applySanitization`, asserts it again before it touches a file, so no future path can skip it.
+ *
+ *  1. A GOVERNED SEAT (`isGovernedSeat`: the local agent, a served agent member, a plugin call) never moves
+ *     data out unmasked or with secrets, whatever any setting says: `retainSecrets` is refused
+ *     `retain_secrets_needs_person` (a clone that keeps live bank and EBICS secrets can move real money),
+ *     and a RAW copy `raw_copy_needs_person` (it carries the real books verbatim). The `retainSecrets` A24
+ *     sub-gate cannot do this alone: `seatFirstOwner` seats the local agent as owner, so a capability never
+ *     told the agent from the person. This is the human-only rule (D183), not a setting.
+ *  2. A MASKED level (`pseudonymize`, `structure_synthetic`) is refused `masked_copy_unavailable` unless
+ *     EVERY workspace whose data moves set `environments.masked_copies` to `on`, read from the SOURCE
+ *     ledger (`workspacesWithoutMaskedCopies`), the most restrictive answer wins, as the instance-wide dial
+ *     does for the env verbs (`INSTANCE_WIDE_DIAL_ACTIONS`). The masking still leaks real data (D253: free
+ *     text, stored files, camt.053 payer names and amounts in `content_hash` / `entry_key`, raw file pages
+ *     without VACUUM) and returns with the D253 rebuild. Fails closed: an unread switch is `off`.
+ */
+export function copyLevelRefusal(deps: LandscapeDeps, ask: CopyLevelAsk): Result | undefined {
+  if (deps.governedSeat === true && ask.retainSecrets) {
+    return err('retain_secrets_needs_person', {
+      reason: 'a copy that keeps live bank and access secrets can reach a real bank, so only a person may make one',
+    });
+  }
+  if (deps.governedSeat === true && ask.level === 'raw') {
+    return err('raw_copy_needs_person', {
+      sanitize: 'raw',
+      reason: 'a raw copy carries the real books verbatim, so only a person may make one',
+    });
+  }
+  if (ask.level !== 'raw') {
+    const off = workspacesWithoutMaskedCopies(ask.sourceDbPath, ask.scope);
+    if (off.length > 0) {
+      return err('masked_copy_unavailable', {
+        sanitize: ask.level,
+        setting: MASKED_COPIES_SETTING,
+        workspacesOff: off,
+        reason: 'masked environment copies are off for a workspace whose data would move: they can still carry real data, and they return with the D253 rebuild. Copy raw as a person, or a person sets environments.masked_copies to on in every workspace the copy moves',
+      });
+    }
+  }
+  return undefined;
+}
+
+/** The SOURCE workspaces a copy of `scope` moves, read from the source ledger (empty when it cannot be read). */
+function sourceWorkspaceIds(sourceDbPath: string, scope: CopyScope): string[] {
+  if (scope.kind === 'mandate') return [scope.workspaceId];
+  if (!ledgerFilePresent(sourceDbPath)) return [];
+  let db: Database.Database | undefined;
+  try {
+    db = new Database(sourceDbPath, { readonly: true });
+    return (db.prepare('SELECT id FROM "workspace" ORDER BY id').all() as { id: string }[]).map((r) => r.id);
+  } catch {
+    return [];
+  } finally {
+    db?.close();
+  }
+}
+
+/**
+ * D253 rebuild (D259): HOW THIS COPY MASKS. The copied books' own `copies.*` settings, read from the SOURCE ledger
+ * (the most protective value wins across books), and the request's per-copy overrides with their reason. A GOVERNED
+ * SEAT never overrides (`masking_override_needs_person`) and always gets the more protective of the default and the
+ * book's setting per field (paper critic M6), so neither an override nor a loosened setting is the way round the
+ * human-only rule. Null for a raw copy (nothing is masked). Read only; called before the plan (P8).
+ */
+export function resolveCopyMasking(
+  deps: LandscapeDeps,
+  ask: { level: Sanitization; sourceDbPath: string; scope: CopyScope; input: Record<string, unknown> },
+): ResolvedMaskPolicy | null | Result {
+  if (ask.level === 'raw') return null;
+  if (deps.governedSeat === true && namesMaskingOverride(ask.input)) {
+    return err('masking_override_needs_person', {
+      reason: 'how a copy masks is a person\'s setting (copies.*), so only a person may override it for one copy',
+    });
+  }
+  let db: Database.Database | undefined;
+  try {
+    db = new Database(ask.sourceDbPath, { readonly: true });
+    const resolved = resolveCopyMaskPolicy(db, sourceWorkspaceIds(ask.sourceDbPath, ask.scope), ask.input);
+    if ('error' in resolved) return err('invalid_input', resolved.detail);
+    return deps.governedSeat === true ? forGovernedSeat(resolved) : resolved;
+  } catch {
+    // An unreadable source: the most protective policy (fails closed), no override honoured.
+    return {
+      policy: { maskScope: 'all_text', storedFiles: 'drop', pseudonymKey: 'row', ahvNumbers: 'blank' },
+      sources: { maskScope: 'setting', storedFiles: 'setting', pseudonymKey: 'setting', ahvNumbers: 'setting' },
+      settings: { maskScope: 'all_text', storedFiles: 'drop', pseudonymKey: 'row', ahvNumbers: 'blank' },
+      overridden: [],
+      reason: null,
+    };
+  } finally {
+    db?.close();
+  }
+}
+
+function isResult(x: unknown): x is Result {
+  return x !== null && typeof x === 'object' && 'ok' in (x as Record<string, unknown>);
 }
 
 /** The secrets action string for a plan / result: neutralized (the floor) or owner-retained. */
@@ -782,6 +1076,14 @@ export function envCopy(deps: LandscapeDeps, input: CopyInput): Result {
     });
   }
 
+  // D258: the copy-level gate, before the plan so an unconfirmed call shows the refusal too.
+  const levelRefusal = copyLevelRefusal(deps, { level: sanitize, retainSecrets, sourceDbPath: srcEnv.db_path, scope });
+  if (levelRefusal !== undefined) return levelRefusal;
+  // D253 (D259): how the copy masks, also before the plan.
+  const masking = resolveCopyMasking(deps, { level: sanitize, sourceDbPath: srcEnv.db_path, scope, input: input as Record<string, unknown> });
+  if (isResult(masking)) return masking;
+  const maskingDetail = masking === null ? undefined : maskingAuditDetail(masking);
+
   const affected = scope.kind === 'mandate' ? 1 : countWorkspaces(srcEnv.db_path);
 
   // P8: an unconfirmed call returns the exact plan and changes nothing.
@@ -795,12 +1097,13 @@ export function envCopy(deps: LandscapeDeps, input: CopyInput): Result {
         sanitize,
         workspacesAffected: affected,
         secrets: secretsAction(retainSecrets),
+        ...(maskingDetail ?? {}),
       },
     });
   }
 
   const priorProvenance = tgtEnv.copy_provenance ?? {};
-  const copied = runCopy(deps, srcEnv, tgtEnv, { scope, sanitize, retainSecrets, scaleFactor, priorProvenance });
+  const copied = runCopy(deps, srcEnv, tgtEnv, { scope, sanitize, retainSecrets, scaleFactor, priorProvenance, policy: masking?.policy });
   if (!copied.ok) return copied;
   const run = (copied as unknown as { run: CopyRunResult }).run;
 
@@ -822,7 +1125,7 @@ export function envCopy(deps: LandscapeDeps, input: CopyInput): Result {
     writeLandscape(
       deps.supportDir,
       { version: 1, environments: { ...file.environments, [targetName]: updated }, active: file.active },
-      { at: now, actor: deps.actor, action: 'env_copy', target: targetName, outcome: 'copied' },
+      { at: now, actor: deps.actor, action: 'env_copy', target: targetName, outcome: 'copied', ...(maskingDetail !== undefined ? { detail: maskingDetail } : {}) },
       file.audit_head,
     );
   } catch (e) {
@@ -843,6 +1146,10 @@ export function envCopy(deps: LandscapeDeps, input: CopyInput): Result {
       ibansReplaced: run.sanitize.ibansReplaced,
       freeTextRedacted: run.sanitize.freeTextRedacted,
       amountsScaled: run.sanitize.amountsScaled,
+      ...(run.sanitize.maskScope !== undefined
+        ? { maskScope: run.sanitize.maskScope, filesDropped: run.sanitize.filesDropped, auditChainsResealed: run.sanitize.auditChainsResealed, shapeMismatches: run.sanitize.shapeMismatches }
+        : {}),
+      ...(maskingDetail ?? {}),
       secretColumnsProcessed: run.secrets.columnsProcessed,
       secretRowsNeutralized: run.secrets.rowsNeutralized,
       secretsPerColumn: run.secrets.perColumn,
@@ -943,6 +1250,13 @@ export function envCreateCopy(deps: LandscapeDeps, input: CreateCopyInput): Resu
   if (targetGuard !== undefined) return targetGuard;
   const srcGuard = guardSource(srcEnv);
   if (srcGuard !== undefined) return srcGuard;
+  // D258: the copy-level gate, before the plan and before the new data root is written.
+  const levelRefusal = copyLevelRefusal(deps, { level: sanitize, retainSecrets, sourceDbPath: srcEnv.db_path, scope });
+  if (levelRefusal !== undefined) return levelRefusal;
+  // D253 (D259): how the copy masks, also before the plan.
+  const masking = resolveCopyMasking(deps, { level: sanitize, sourceDbPath: srcEnv.db_path, scope, input: input as Record<string, unknown> });
+  if (isResult(masking)) return masking;
+  const maskingDetail = masking === null ? undefined : maskingAuditDetail(masking);
 
   const affected = scope.kind === 'mandate' ? 1 : countWorkspaces(srcEnv.db_path);
 
@@ -960,11 +1274,12 @@ export function envCreateCopy(deps: LandscapeDeps, input: CreateCopyInput): Resu
         runtimeTarget,
         workspacesAffected: affected,
         secrets: secretsAction(retainSecrets),
+        ...(maskingDetail ?? {}),
       },
     });
   }
 
-  const copied = runCopy(deps, srcEnv, tgtEnv, { scope, sanitize, retainSecrets, scaleFactor, priorProvenance: {} });
+  const copied = runCopy(deps, srcEnv, tgtEnv, { scope, sanitize, retainSecrets, scaleFactor, priorProvenance: {}, policy: masking?.policy });
   if (!copied.ok) return copied;
   const run = (copied as unknown as { run: CopyRunResult }).run;
 
@@ -975,7 +1290,7 @@ export function envCreateCopy(deps: LandscapeDeps, input: CreateCopyInput): Resu
     writeLandscape(
       deps.supportDir,
       { version: 1, environments: { ...file.environments, [name]: created }, active: file.active },
-      { at: now, actor: deps.actor, action: 'env_create', target: name, outcome: 'created' },
+      { at: now, actor: deps.actor, action: 'env_create', target: name, outcome: 'created', ...(maskingDetail !== undefined ? { detail: maskingDetail } : {}) },
       file.audit_head,
     );
   } catch (e) {
@@ -1040,6 +1355,19 @@ export function envResetCopy(deps: LandscapeDeps, input: ResetCopyInput): Result
   if (targetGuard !== undefined) return targetGuard;
   const srcGuard = guardSource(srcEnv);
   if (srcGuard !== undefined) return srcGuard;
+  // D258: a reset re-copies at the environment's STORED level (the bootstrap `test` tier stores
+  // pseudonymize), so the same copy-level gate decides it, plan included.
+  const levelRefusal = copyLevelRefusal(deps, { level: sanitize, retainSecrets: false, sourceDbPath: srcEnv.db_path, scope });
+  if (levelRefusal !== undefined) return levelRefusal;
+  // D253 rebuild (D259, security review): a raw reset refreshes the real books into the environment, the owner's act
+  // as a raw env_copy is (the A24 boundary cannot see the stored level, so the engine asks the caller's grant).
+  if (sanitize === 'raw' && deps.ownerActs === false) {
+    return err('permission_denied', { capability: 'landscape.retain_secrets', reason: 'a raw copy carries the real books verbatim, so the owner makes it' });
+  }
+  // D253 (D259): a reset masks by the source books' settings as they stand now (no per-copy override).
+  const masking = resolveCopyMasking(deps, { level: sanitize, sourceDbPath: srcEnv.db_path, scope, input: {} });
+  if (isResult(masking)) return masking;
+  const maskingDetail = masking === null ? undefined : maskingAuditDetail(masking);
 
   if (input.confirmed !== true) {
     return ok({
@@ -1056,7 +1384,7 @@ export function envResetCopy(deps: LandscapeDeps, input: ResetCopyInput): Result
     });
   }
 
-  const copied = runCopy(deps, srcEnv, env, { scope, sanitize, retainSecrets: false, priorProvenance: env.copy_provenance ?? {} });
+  const copied = runCopy(deps, srcEnv, env, { scope, sanitize, retainSecrets: false, priorProvenance: env.copy_provenance ?? {}, policy: masking?.policy });
   if (!copied.ok) return copied;
   const run = (copied as unknown as { run: CopyRunResult }).run;
 
@@ -1067,7 +1395,7 @@ export function envResetCopy(deps: LandscapeDeps, input: ResetCopyInput): Result
     writeLandscape(
       deps.supportDir,
       { version: 1, environments: { ...file.environments, [name]: updated }, active: file.active },
-      { at: now, actor: deps.actor, action: 'env_reset', target: name, outcome: 'reset' },
+      { at: now, actor: deps.actor, action: 'env_reset', target: name, outcome: 'reset', ...(maskingDetail !== undefined ? { detail: maskingDetail } : {}) },
       file.audit_head,
     );
   } catch (e) {

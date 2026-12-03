@@ -73,20 +73,52 @@ import {
 import { previewPaymentRequest, recordPaymentRequest, allocatePaymentRequest, type AllocationRequest } from './intent';
 import { parseAmountToMinor, minorToInput } from './amount';
 import { useIdempotencyKey } from '../../lib/idempotency';
-import { shouldConfirmPost, setConfirmPostSuppressed } from './confirm-preference';
+import { useConfirmPost } from './confirm-preference';
 import { PaymentError, paymentErrorMessage, blockerAsErr } from './PaymentError';
 import { PostConfirmDialog } from './PostConfirmDialog';
 import { ConfirmDialog } from './ConfirmDialog';
 import './Payments.css';
+
+/**
+ * US-A14.11: whether `bank.anzahlung_vat` is on, so the Werkbank asks "Guthaben oder Anzahlung?". Read once per
+ * workspace through `settings_get`; an error or an older engine reads as off (the question is not shown).
+ */
+function useAnzahlungVatOn(): boolean {
+  const client = useClient();
+  const workspaceId = useWorkspaceId();
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    if (workspaceId === null) return undefined;
+    let live = true;
+    void client.call('settings_get', { workspaceId, key: 'bank.anzahlung_vat' }).then(
+      ({ body }) => {
+        const setting = !isErr(body) && body !== null && typeof body === 'object' ? (body as { setting?: { value?: unknown } }).setting : undefined;
+        if (live) setOn(setting?.value === true);
+      },
+      () => {
+        if (live) setOn(false);
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [client, workspaceId]);
+  return on;
+}
 
 /** What the user has typed against one candidate row. Raw strings until the engine is asked. */
 interface RowInput {
   amount: string;
   skonto: string;
   writeOff: string;
+  /** US-A14.13: the Bankspesen the payer's bank deducted (an incoming invoice only). */
+  fee: string;
+  /** D249: the write-off's VAT override ('' none chosen, 'none', or a class-3 account id) and its reason. */
+  vatChoice?: string;
+  vatReason?: string;
 }
 
-const EMPTY_ROW: RowInput = { amount: '', skonto: '', writeOff: '' };
+const EMPTY_ROW: RowInput = { amount: '', skonto: '', writeOff: '', fee: '' };
 
 /** One post as it was shown to the person: the question, the request it sends, and what was pre-assigned. */
 interface PostSnapshot {
@@ -122,6 +154,8 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
   const t = useT();
   const client = useClient();
   const workspaceId = useWorkspaceId();
+  // D213 (R19): whether to ask before posting, from the per-person preference (once the browser copy).
+  const confirmPost = useConfirmPost(workspaceId);
 
   // The money side. Typed, not fetched, so it renders immediately with no loading state of its own.
   const [direction, setDirection] = useState(prefill?.direction ?? 'incoming');
@@ -137,6 +171,11 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
   const [counterpartyId, setCounterpartyId] = useState(prefill?.counterpartyId ?? '');
 
   const [accounts, setAccounts] = useState<BankAccountOption[]>([]);
+  // D249: the class-3 accounts a write-off's net may book to by override (the engine checks the rest).
+  const [correctionAccounts, setCorrectionAccounts] = useState<BankAccountOption[]>([]);
+  // The accounts the engine's override accepted when it last asked for a decision: kept after the person picks one,
+  // when the blocker is gone, so the picker never widens to accounts the engine refuses (code critic round 2 N4).
+  const [acceptedAccountIds, setAcceptedAccountIds] = useState<string[] | null>(null);
   const [bankLinks, setBankLinks] = useState<BankAccountLink[]>([]);
   const [baseCurrency, setBaseCurrency] = useState<string | null>(null);
   const [accountsLoading, setAccountsLoading] = useState(true);
@@ -180,6 +219,9 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
    */
   const [onAccount, setOnAccount] = useState('');
   const [showOnAccount, setShowOnAccount] = useState(false);
+  /** US-A14.11: the answer to "Guthaben oder Anzahlung?", and whether the setting asks it at all. */
+  const [anzahlungKind, setAnzahlungKind] = useState<'guthaben' | 'anzahlung'>('guthaben');
+  const anzahlungAsked = useAnzahlungVatOn();
   const [showLegs, setShowLegs] = useState(false);
   /** The disclosure holding every open item that is not a suggestion. Closed until the person opens it. */
   const [showAll, setShowAll] = useState(false);
@@ -266,11 +308,14 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
       setAccountsLoading(true);
       // The Bankkonten and the base currency feed the Konto DEFAULT only. Either read failing (a
       // missing capability, a transport error) leaves the picker asking, never falling back to Kasse.
-      const [accountsResp, contactsResp, banksResp, profileResp] = await Promise.all([
+      const [accountsResp, contactsResp, banksResp, profileResp, moneyResp] = await Promise.all([
         client.call('list_accounts', { workspaceId }),
         client.call('list_contacts', { workspaceId }),
         client.call('list_bank_accounts', { workspaceId }),
         client.call('get_company_profile', { workspaceId }),
+        // D243 R01 ka-use-pay-account: the engine's one money-account rule (the Bankkonten plus the Kassen,
+        // `payments.money_accounts`), the same rule record_payment enforces for the agent.
+        client.call('list_money_accounts', { workspaceId }),
       ]);
       if (!live) return;
       if (!isErr(accountsResp.body)) {
@@ -279,7 +324,10 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
         // The ORDER is the chart's, and it is NOT a default: 1000 Kassenbestand sorts first, and
         // preselecting it booked bank money on the till whenever nobody read the picker.
         const all = asArray<BankAccountOption>(accountsResp.body.accounts);
-        setAccounts(all.filter((a) => /^10[0-2]/.test(a.number)));
+        // The engine's rule when it answers; the 10xx range only where the read is missing (an older engine).
+        const money = isErr(moneyResp.body) ? null : new Set(asArray<{ id: string }>(moneyResp.body.accounts).map((a) => a.id));
+        setAccounts(all.filter((a) => (money === null ? /^10[0-2]/.test(a.number) : money.has(a.id))));
+        setCorrectionAccounts(all.filter((a) => /^3/.test(a.number) && !a.archived));
       }
       if (!isErr(banksResp.body)) {
         setBankLinks(asArray<BankAccountLink>(banksResp.body.bankAccounts));
@@ -421,6 +469,7 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
       if (minor === null || minor <= 0) continue;
       const skonto = parseAmountToMinor(input.skonto);
       const writeOff = parseAmountToMinor(input.writeOff);
+      const fee = parseAmountToMinor(input.fee ?? '');
       const kind = kindByTarget.get(documentId);
       out.push({
         documentId,
@@ -432,6 +481,13 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
         amountMinor: minor,
         ...(skonto === null || skonto === 0 ? {} : { skontoMinor: skonto }),
         ...(writeOff === null || writeOff === 0 ? {} : { writeOffMinor: writeOff }),
+        ...(fee === null || fee === 0 ? {} : { feeMinor: fee }),
+        // D249: an override travels only beside a write-off and only with its reason (the engine refuses either alone).
+        ...(writeOff !== null && writeOff > 0 && (input.vatChoice ?? '') !== '' && (input.vatReason ?? '').trim() !== ''
+          ? input.vatChoice === 'none'
+            ? { writeOffVat: 'none' as const, writeOffReason: (input.vatReason ?? '').trim() }
+            : { writeOffNetAccountId: input.vatChoice as string, writeOffReason: (input.vatReason ?? '').trim() }
+          : {}),
       });
     }
     return out;
@@ -456,6 +512,12 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
         : (inferredAccountId ?? '');
 
   const onAccountMinor = parseAmountToMinor(onAccount);
+  // US-A14.11: what the parked remainder is. Asked only for an incoming customer Guthaben that is the whole
+  // payment (the engine refuses an Anzahlung beside an allocation, as the bank line books it whole).
+  const onAccountKind: 'guthaben' | 'anzahlung' | null =
+    mode === 'record' && direction === 'incoming' && onAccountMinor !== null && onAccountMinor > 0 && allocations.length === 0 && anzahlungAsked
+      ? anzahlungKind
+      : null;
 
   /**
    * ONE key per QUESTION, not one per drawer session (§4 rule 6). The question is stated as EXACTLY
@@ -476,6 +538,7 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
           reference,
           allocations,
           onAccountMinor,
+          onAccountKind,
         ],
   );
 
@@ -506,6 +569,7 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
           : {
               reference: reference === '' ? null : reference,
               ...(onAccountMinor === null ? {} : { onAccountMinor }),
+              ...(onAccountKind === null ? {} : { onAccountKind }),
             }),
     });
   }, [
@@ -520,6 +584,7 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
     reference,
     allocations,
     onAccountMinor,
+    onAccountKind,
   ]);
   const previewKey = previewRequest === null ? null : JSON.stringify(previewRequest);
 
@@ -575,9 +640,10 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
               reference,
               allocations,
               onAccountMinor,
+              onAccountKind,
             ],
       ),
-    [mode, workspaceId, paymentId, direction, date, amountMinor, bankAccountId, counterpartyId, reference, allocations, onAccountMinor],
+    [mode, workspaceId, paymentId, direction, date, amountMinor, bankAccountId, counterpartyId, reference, allocations, onAccountMinor, onAccountKind],
   );
 
   /** Build the request a snapshot names. The intent is the builder's, never a parameter (P9). */
@@ -602,6 +668,7 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
                     reference: reference === '' ? null : reference,
                     allocations,
                     ...(onAccountMinor === null ? {} : { onAccountMinor }),
+                    ...(onAccountKind === null ? {} : { onAccountKind }),
                     idempotencyKey,
                   }),
           },
@@ -620,6 +687,7 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
       counterpartyId,
       reference,
       onAccountMinor,
+      onAccountKind,
     ],
   );
 
@@ -666,6 +734,10 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
   });
 
   const blocker = preview?.error ?? null;
+  useEffect(() => {
+    const accepted = (blocker as { acceptedAccountIds?: unknown } | null)?.acceptedAccountIds;
+    if (Array.isArray(accepted)) setAcceptedAccountIds(accepted.filter((x): x is string => typeof x === 'string'));
+  }, [blocker]);
   const remainderMinor = preview?.remainderMinor ?? null;
 
   /**
@@ -715,13 +787,13 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
     const snapshot = snapshotNow();
     if (snapshot === null) return;
     setConfirmNotice(null);
-    if (shouldConfirmPost(workspaceId)) {
+    if (confirmPost.confirm) {
       setConfirmSnapshot(snapshot);
       setConfirming(true);
       return;
     }
     void post(snapshot);
-  }, [canPost, workspaceId, snapshotNow, post]);
+  }, [canPost, confirmPost.confirm, snapshotNow, post]);
 
   /**
    * Zahlung buchen is ABSENT, not disabled, while what unlocks it sits beside it (D152 rule 3): a
@@ -1039,6 +1111,7 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
                           candidate={candidate}
                           editable={isEditable(candidate)}
                           settlementTerms={mode === 'record'}
+                          feeAllowed={direction === 'incoming'}
                           preAssigned={candidate.targetId === preAssignedId}
                           onUndoPreAssign={() =>
                             setDeclined((now) => new Set(now).add(exactKey(candidate.targetId)))
@@ -1095,6 +1168,44 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
               <>
                 {/* A blocker still renders the plan; the refusal above does not. */}
                 {blocker !== null && <PaymentError error={blockerAsErr(blocker)} currency={currency} />}
+                {/* D249: the two ways out of a write-off whose VAT TILL cannot correct by itself. */}
+                {Object.entries(effectiveRows)
+                  .filter(
+                    ([id, input]) =>
+                      (blocker !== null && blocker.code === 'write_off_vat_needs_decision' && (blocker.documentId === id || blocker.dunningItemId === id)) ||
+                      ((input.vatChoice ?? '') !== '' && (parseAmountToMinor(input.writeOff) ?? 0) > 0),
+                  )
+                  .map(([id, input]) => (
+                    <div key={`vat-${id}`} className="pay-writeoff-vat">
+                      <Field label={t('payment.writeOff.vat')} className="pay-field">
+                        <Select
+                          value={input.vatChoice ?? ''}
+                          onChange={(value) => setRows((rowsNow) => ({ ...rowsNow, [id]: { ...(rowsNow[id] ?? input), vatChoice: value } }))}
+                          options={[
+                            { value: '', label: t('payment.writeOff.vatChoose') },
+                            { value: 'none', label: t('payment.writeOff.vatNone') },
+                            // Only the accounts the engine's override accepts on this date (the blocker names them).
+                            ...correctionAccounts
+                              .filter((a) => acceptedAccountIds === null || acceptedAccountIds.includes(a.id))
+                              .map((a) => ({ value: a.id, label: `${a.number} ${a.name}` })),
+                          ]}
+                          ariaLabel={t('payment.writeOff.vat')}
+                        />
+                      </Field>
+                      <Field label={t('payment.writeOff.vatReason')} className="pay-field">
+                        <input
+                          className="field"
+                          value={input.vatReason ?? ''}
+                          maxLength={500}
+                          onChange={(event) => {
+                            const value = event.target.value;
+                            setRows((rowsNow) => ({ ...rowsNow, [id]: { ...(rowsNow[id] ?? input), vatReason: value } }));
+                          }}
+                          aria-label={t('payment.writeOff.vatReason')}
+                        />
+                      </Field>
+                    </div>
+                  ))}
 
                 {/* The Zuteilung statement: one line per settlement term, every figure the engine's. */}
                 <div className="pay-statement" aria-label={t('payment.statement.label')}>
@@ -1210,17 +1321,62 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
                       : t('payment.remainder.over', { amount: formatMoney(Math.abs(remainderMinor), currency) })}
               </span>
 
+              {mode === 'record' &&
+                remainderMinor !== null &&
+                remainderMinor > 0 &&
+                (current?.distribution?.length ?? 0) > 0 && (
+                  // US-A14.14: fills the Zuweisen fields with the engine's proposal (oldest due first, a
+                  // Mahngebühr before or after its invoice by `payments.fees_first`). It posts nothing.
+                  <button
+                    type="button"
+                    className="btn btn--ghost"
+                    title={t('payment.distributeOldest')}
+                    onClick={() =>
+                      // The proposal distributes the WHOLE payment, so it replaces what was typed.
+                      setRows(() => {
+                        const next: Record<string, RowInput> = {};
+                        for (const step of current?.distribution ?? []) {
+                          next[step.targetId] = { ...EMPTY_ROW, amount: minorToInput(step.amountMinor) };
+                        }
+                        return next;
+                      })
+                    }
+                  >
+                    {t('payment.distribute')}
+                  </button>
+                )}
+
               {showOnAccount ? (
                 // The field stays on screen once revealed, even when the remainder later reaches zero.
                 // Unmounting it while it still held a value would put a figure on the wire that nothing
                 // on screen accounts for.
-                <Field label={t('payment.onAccount.field')} className="pay-field pay-field--inline">
-                  <input className="field"
-                    inputMode="decimal"
-                    value={onAccount}
-                    onChange={(event) => setOnAccount(event.target.value)}
-                  />
-                </Field>
+                <>
+                  <Field label={t('payment.onAccount.field')} className="pay-field pay-field--inline">
+                    <input className="field"
+                      inputMode="decimal"
+                      value={onAccount}
+                      onChange={(event) => setOnAccount(event.target.value)}
+                    />
+                  </Field>
+                  {mode === 'record' && direction === 'incoming' && anzahlungAsked && allocations.length === 0 && (
+                    // US-A14.11 (D233 decision 16): asked once, beside the Guthaben. Only while VAT on
+                    // prepayments is on (`bank.anzahlung_vat`): with it off both kinds book alike.
+                    <span className="pay-onaccount-kind" role="radiogroup" aria-label={t('payment.onAccount.kindQuestion')}>
+                      {(['guthaben', 'anzahlung'] as const).map((k) => (
+                        <button
+                          key={k}
+                          type="button"
+                          role="radio"
+                          aria-checked={anzahlungKind === k}
+                          className={anzahlungKind === k ? 'btn btn--secondary' : 'btn btn--ghost'}
+                          onClick={() => setAnzahlungKind(k)}
+                        >
+                          {t(`payment.onAccount.kind.${k}`)}
+                        </button>
+                      ))}
+                    </span>
+                  )}
+                </>
               ) : mode === 'record' && remainderMinor !== null && remainderMinor > 0 && counterpartyId !== '' ? (
                 // Fills the field. It does not post, and it is not a second write control. P12b: a
                 // Guthaben belongs to somebody, so the chip is ABSENT until the Gegenpartei is picked
@@ -1281,7 +1437,7 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
           busy={posting}
           onConfirm={(suppress) => {
             // The preference is recorded, and it changes ONLY whether this dialog appears again.
-            if (suppress) setConfirmPostSuppressed(workspaceId, true);
+            if (suppress) confirmPost.suppress();
             // Critic F3: post the snapshot only while it is STILL the question on screen and its plan
             // is settled and postable. Otherwise nothing posts: the dialog closes, every value stays,
             // and the person is told the Zuteilung moved under them.
@@ -1333,6 +1489,12 @@ function StatementLines({ row, currency }: { row: PreviewRow; currency: string }
           <td className="pay-num t-money">{formatMoney(row.skontoMinor + row.skontoVatMinor, currency)}</td>
         </tr>
       )}
+      {(row.feeMinor ?? 0) > 0 && (
+        <tr className="pay-statement-term">
+          <td>{t('payment.fee.field')}</td>
+          <td className="pay-num t-money">{formatMoney(row.feeMinor ?? 0, currency)}</td>
+        </tr>
+      )}
       {row.writeOffMinor > 0 && (
         <tr className="pay-statement-term">
           <td>{t('payment.writeOff.noun')}</td>
@@ -1359,6 +1521,7 @@ function CandidateRow({
   candidate,
   editable,
   settlementTerms,
+  feeAllowed,
   preAssigned,
   onUndoPreAssign,
   onPick,
@@ -1379,6 +1542,8 @@ function CandidateRow({
    * ledger effect and `allocate_payment` posts nothing, so the engine refuses them there.
    */
   settlementTerms: boolean;
+  /** US-A14.13: an incoming payment, so a deducted fee may be stated. */
+  feeAllowed: boolean;
   preAssigned: boolean;
   onUndoPreAssign: () => void;
   onPick: () => void;
@@ -1394,6 +1559,7 @@ function CandidateRow({
 }) {
   const t = useT();
   const [showSkonto, setShowSkonto] = useState(false);
+  const [showFee, setShowFee] = useState(false);
 
   // P4: the one-click offer appears only within the threshold, INCLUSIVE at the boundary. Beyond it
   // the chip is ABSENT rather than disabled, and a larger Ausbuchung stays typeable. Nothing here
@@ -1405,6 +1571,8 @@ function CandidateRow({
   // carries one (or already holds a Skonto), never on every row at rest.
   const allocated = (parseAmountToMinor(input.amount) ?? 0) > 0;
   const offerSkonto = settlementTerms && (allocated || input.skonto !== '');
+  // US-A14.13: Bankspesen ride an incoming INVOICE allocation only (the engine refuses them elsewhere).
+  const offerFee = settlementTerms && feeAllowed && candidate.targetKind === 'document' && (allocated || (input.fee ?? '') !== '');
 
   const label = candidate.number ?? (candidate.targetKind === 'vendor_bill' ? t('payment.candidate.vendorBill') : '');
 
@@ -1527,6 +1695,21 @@ function CandidateRow({
                   ) : (
                     <button type="button" className="btn btn--ghost" onClick={() => setShowSkonto(true)}>
                       {`+ ${t('payment.skonto')}`}
+                    </button>
+                  ))}
+
+                {offerFee &&
+                  (showFee || (input.fee ?? '') !== '' ? (
+                    <Field label={t('payment.fee.field')} className="pay-field pay-field--inline">
+                      <input className="field"
+                        inputMode="decimal"
+                        value={input.fee ?? ''}
+                        onChange={(event) => onChange({ ...input, fee: event.target.value })}
+                      />
+                    </Field>
+                  ) : (
+                    <button type="button" className="btn btn--ghost" onClick={() => setShowFee(true)}>
+                      {`+ ${t('payment.fee.field')}`}
                     </button>
                   ))}
 

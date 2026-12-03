@@ -9,7 +9,7 @@
  * against the ledger. The open creditors are A17's `list_vendor_bills`, the open tasks `tasks_list`.
  * Nothing here adds, rounds or reclassifies a figure; the charts only draw what the engine answered.
  */
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
@@ -26,19 +26,32 @@ import { HelpHint } from '../../components/HelpHint';
 import { Segmented } from '../../components/Segmented';
 import { usePref } from '../../lib/prefs';
 import type { CompareMode, OverviewWidgetId } from './layout';
+import { Fill } from './Fill';
 
 // --- the reads ------------------------------------------------------------------------------------
 
-export type Load<T> = { state: 'loading' } | { state: 'error'; denied: boolean } | { state: 'ready'; data: T };
+/**
+ * A read's state. `refreshing` (D215 point 11): a ready read asked again for the same workspace keeps its figures
+ * on screen while the new ones load, so no card opens, folds or moves; the page shows the wait in the figures'
+ * own shape (`overview.loading`).
+ */
+export type Load<T> = { state: 'loading' } | { state: 'error'; denied: boolean } | { state: 'ready'; data: T; refreshing?: boolean };
 
-/** One read with its states. `run` answers the raw body; `parse` reads it or answers null (a failed read). */
-function useRead<T>(run: (() => Promise<{ body: unknown }>) | null, parse: (body: unknown) => T | null): [Load<T>, () => void] {
+/**
+ * One read with its states. `run` answers the raw body; `parse` reads it or answers null (a failed read).
+ * `keepKey` (D215 point 11): while it is unchanged, a new run keeps the last figures as `refreshing` instead of
+ * going back to `loading`. A different key (another workspace) never shows the old figures.
+ */
+function useRead<T>(run: (() => Promise<{ body: unknown }>) | null, parse: (body: unknown) => T | null, keepKey: string | null = null): [Load<T>, () => void] {
   const [load, setLoad] = useState<Load<T>>({ state: 'loading' });
   const [tick, setTick] = useState(0);
+  const readKey = useRef<string | null>(null);
   useEffect(() => {
     if (run === null) return undefined;
     let live = true;
-    setLoad({ state: 'loading' });
+    const keep = keepKey !== null && readKey.current === keepKey;
+    readKey.current = keepKey;
+    setLoad((cur) => (keep && cur.state === 'ready' ? { ...cur, refreshing: true } : { state: 'loading' }));
     void run().then(({ body }) => {
       if (!live) return;
       if (isErr(body as never)) {
@@ -53,7 +66,7 @@ function useRead<T>(run: (() => Promise<{ body: unknown }>) | null, parse: (body
     };
     // `parse` is a module-level function; `run` changes with what it asks.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [run, tick]);
+  }, [run, tick, keepKey]);
   return [load, useCallback(() => setTick((n) => n + 1), [])];
 }
 
@@ -114,7 +127,8 @@ export function useSeries(workspaceId: string, span: { from: string; to: string 
     () => (needed ? () => client.call('dashboard_series', { workspaceId, from: span.from, to: span.to }) : null),
     [client, workspaceId, span.from, span.to, needed],
   );
-  return useRead(run, parseSeries);
+  // D215 point 11: a new window for the same workspace keeps the charts in place while it loads.
+  return useRead(run, parseSeries, workspaceId);
 }
 
 interface BillRow {
@@ -165,6 +179,9 @@ function parseTasks(body: unknown): TaskRow[] | null {
 
 /** How many rows a list widget shows; the link under it opens the whole list. */
 const LIST_ROWS = 5;
+
+/** D215 point 9: at most this many further rows fill a list card its row made taller; the ones that fit whole show. */
+const FILL_ROWS = 10;
 
 // --- the card -------------------------------------------------------------------------------------
 
@@ -265,7 +282,7 @@ function ExpenseParts({ series, reload, form }: SeriesWidgetProps & { form: 'don
             }}
           />
         ) : (
-          <RankBars rows={parts} currency={s.currency} label={t('dashboard.widget.expenses.title')} />
+          <RankBars rows={parts} currency={s.currency} label={t('dashboard.widget.expenses.title')} tone="out" />
         );
       body = chart;
     }
@@ -451,22 +468,12 @@ function CashFlow({ series, reload }: SeriesWidgetProps) {
   );
 }
 
-function OpenCreditors({ workspaceId }: { workspaceId: string }) {
+function OpenCreditors({ workspaceId, fill = false }: { workspaceId: string; fill?: boolean }) {
   const { t } = useI18n();
   const client = useClient();
   const run = useMemo(() => () => client.call('list_vendor_bills', { workspaceId }), [client, workspaceId]);
   const [load, reload] = useRead(run, parseCreditors);
-  const state = useStateBody(load, reload, <Skeleton rows={LIST_ROWS} height={24} />);
-  let body = state;
-  if (body === null && load.state === 'ready') {
-    const v = load.data;
-    body =
-      v.bills.length === 0 ? (
-        <EmptyState title={t('dashboard.widget.creditors.empty')} hint={t('dashboard.widget.creditors.emptyHint')} action={{ label: t('dashboard.widget.creditors.capture'), to: '/bills' }} />
-      ) : (
-        <>
-          <ul className="uebersicht-list">
-            {v.bills.slice(0, LIST_ROWS).map((b) => (
+  const billRow = (b: BillRow): ReactNode => (
               <li key={b.id}>
                 <Link to={`/bills?bill=${encodeURIComponent(b.id)}`} className="uebersicht-list__name">
                   {b.vendorName ?? t('dashboard.widget.creditors.unnamed')}
@@ -476,8 +483,23 @@ function OpenCreditors({ workspaceId }: { workspaceId: string }) {
                 </span>
                 <span className="uebersicht-list__amount t-money">{formatMoney(b.openMinor, b.currency)}</span>
               </li>
-            ))}
-          </ul>
+  );
+  const state = useStateBody(load, reload, <Skeleton rows={LIST_ROWS} height={24} />);
+  let body = state;
+  if (body === null && load.state === 'ready') {
+    const v = load.data;
+    body =
+      v.bills.length === 0 ? (
+        <EmptyState title={t('dashboard.widget.creditors.empty')} hint={t('dashboard.widget.creditors.emptyHint')} action={{ label: t('dashboard.widget.creditors.capture'), to: '/bills' }} />
+      ) : (
+        <>
+          <ul className="uebersicht-list">{v.bills.slice(0, LIST_ROWS).map(billRow)}</ul>
+          {/* D215 point 9: further bills in the room a taller row gives the card. */}
+          {fill && v.bills.length > LIST_ROWS ? (
+            <Fill as="ul" align="start" className="uebersicht-list">
+              {v.bills.slice(LIST_ROWS, LIST_ROWS + FILL_ROWS).map(billRow)}
+            </Fill>
+          ) : null}
           <p className="uebersicht-widget__foot">
             <span>
               {t('dashboard.widget.creditors.total')} <span className="t-money">{formatMoney(v.totalMinor, v.currency)}</span>
@@ -494,11 +516,21 @@ function OpenCreditors({ workspaceId }: { workspaceId: string }) {
   );
 }
 
-function OpenTasks({ workspaceId }: { workspaceId: string }) {
+function OpenTasks({ workspaceId, fill = false }: { workspaceId: string; fill?: boolean }) {
   const { t } = useI18n();
   const client = useClient();
   const run = useMemo(() => () => client.call('tasks_list', { workspaceId }), [client, workspaceId]);
   const [load, reload] = useRead(run, parseTasks);
+  const taskRow = (task: TaskRow): ReactNode => (
+              <li key={task.id}>
+                <Link to="/tasks" className="uebersicht-list__name">
+                  {task.title}
+                </Link>
+                <span className={task.bucket === 'overdue' ? 'uebersicht-list__meta is-overdue' : 'uebersicht-list__meta'}>
+                  {task.dueAt === null ? '' : task.bucket === 'overdue' ? t('dashboard.widget.overdueSince', { date: formatDate(task.dueAt.slice(0, 10)) }) : task.bucket === 'today' ? t('dashboard.widget.tasks.today') : t('dashboard.widget.dueOn', { date: formatDate(task.dueAt.slice(0, 10)) })}
+                </span>
+              </li>
+  );
   const state = useStateBody(load, reload, <Skeleton rows={LIST_ROWS} height={24} />);
   let body = state;
   if (body === null && load.state === 'ready') {
@@ -508,18 +540,13 @@ function OpenTasks({ workspaceId }: { workspaceId: string }) {
         <EmptyState title={t('dashboard.widget.tasks.empty')} hint={t('dashboard.widget.tasks.emptyHint')} action={{ label: t('dashboard.widget.tasks.create'), to: '/tasks' }} />
       ) : (
         <>
-          <ul className="uebersicht-list">
-            {rows.slice(0, LIST_ROWS).map((task) => (
-              <li key={task.id}>
-                <Link to="/tasks" className="uebersicht-list__name">
-                  {task.title}
-                </Link>
-                <span className={task.bucket === 'overdue' ? 'uebersicht-list__meta is-overdue' : 'uebersicht-list__meta'}>
-                  {task.dueAt === null ? '' : task.bucket === 'overdue' ? t('dashboard.widget.overdueSince', { date: formatDate(task.dueAt.slice(0, 10)) }) : task.bucket === 'today' ? t('dashboard.widget.tasks.today') : t('dashboard.widget.dueOn', { date: formatDate(task.dueAt.slice(0, 10)) })}
-                </span>
-              </li>
-            ))}
-          </ul>
+          <ul className="uebersicht-list">{rows.slice(0, LIST_ROWS).map(taskRow)}</ul>
+          {/* D215 point 9: further tasks in the room a taller row gives the card. */}
+          {fill && rows.length > LIST_ROWS ? (
+            <Fill as="ul" align="start" className="uebersicht-list">
+              {rows.slice(LIST_ROWS, LIST_ROWS + FILL_ROWS).map(taskRow)}
+            </Fill>
+          ) : null}
           <p className="uebersicht-widget__foot">
             <span />
             <Link to="/tasks">{t('dashboard.widget.tasks.all', { count: rows.length })}</Link>
@@ -545,6 +572,7 @@ export function OverviewWidget({
   reloadSeries,
   compare = 'previous_year',
   estimateMinor = 0,
+  fill = false,
 }: {
   id: OverviewWidgetId;
   workspaceId: string;
@@ -552,6 +580,8 @@ export function OverviewWidget({
   reloadSeries: () => void;
   compare?: CompareMode;
   estimateMinor?: number;
+  /** D215 point 9 (`overview.item_height = row_filled`): a list card its row made taller shows further rows. */
+  fill?: boolean;
 }) {
   switch (id) {
     case 'revenue_months':
@@ -567,9 +597,9 @@ export function OverviewWidget({
     case 'cash_flow':
       return <CashFlow series={series} reload={reloadSeries} />;
     case 'open_creditors':
-      return <OpenCreditors workspaceId={workspaceId} />;
+      return <OpenCreditors workspaceId={workspaceId} fill={fill} />;
     case 'open_tasks':
-      return <OpenTasks workspaceId={workspaceId} />;
+      return <OpenTasks workspaceId={workspaceId} fill={fill} />;
     default:
       return null;
   }

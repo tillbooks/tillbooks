@@ -97,7 +97,10 @@
       "currency_conflict": "Betrag und Währung dieses Belegs widersprechen sich. Korrigiere den Betrag oder die Währung, bevor du übernimmst.",
       "qr_payload_invalid": "Dieser QR-Code hält die Regeln der QR-Rechnung nicht ein, darum wurde kein Feld ausgefüllt:",
       "receipt_already_booked": "Dieser Beleg ist schon gebucht. Ein zweites Übernehmen würde ihn doppelt buchen.",
-      "document_already_linked": "Dieser Beleg hängt schon an einem anderen Eintrag und wird dort nicht weggenommen."
+      "document_already_linked": "Dieser Beleg hängt schon an einem anderen Eintrag und wird dort nicht weggenommen.",
+      "needs_employee_link": "Dein Login ist mit keiner Person verknüpft, darum gibt es keine eigene Spesenabrechnung. Bitte die Personalverwaltung, dich unter Personal zu verknüpfen.",
+      "needs_split": "Diese Rechnung hat mehr als einen MWST-Satz: Erfasse eine Rechnung je Satz, wie unten vorgeschlagen.",
+      "needs_bill_date": "Auf dem Beleg steht kein Rechnungsdatum: Gib es an."
     },
     "discarded": {
       "title": "Korrektur zur vorherigen Rechnung verworfen",
@@ -112,7 +115,11 @@
       "noAccount": "Kein Konto passt zur Eingabe.",
       "tax": "Vorsteuer",
       "taxChoose": "Code wählen",
-      "taxNone": "Keine MWST"
+      "taxNone": "Keine MWST",
+      "category": "Kategorie",
+      "categoryChoose": "Kategorie wählen",
+      "billDate": "Rechnungsdatum",
+      "billDateWhy": "Auf dem Beleg steht kein Rechnungsdatum. Es bestimmt Kurs, MWST-Periode und Fälligkeit, darum fragt TILL nach, statt das heutige Datum zu buchen."
     },
     "postRefused": "Die Rechnung ist als Entwurf angelegt, aber noch nicht gebucht. Buche sie unter Kreditoren.",
     "committed": {
@@ -170,7 +177,8 @@
         "eur_qrr_ig_v24": "Ab dem 14.11.2026 sieht die Version 2.4 der Richtlinien EUR nur noch mit IBAN und SCOR-Referenz oder ohne Referenz vor. Die Version 2.3, nach der diese Rechnung gültig ist, gilt noch bis November 2027.",
         "notification": "Die Rechnung ist eine Mitteilung: Der Betrag wird per Lastschrift oder eBill bezahlt. Gib ihn von Hand ein.",
         "country_user_assigned": "XK (Kosovo) ist kein Code nach ISO 3166-1, und SIX führt ihn nicht auf. Prüf die Adresse, bevor du übernimmst."
-      }
+      },
+      "paste": "QR-Inhalt einfügen"
     },
     "alreadyBooked": "Dieser Beleg ist schon gebucht. Er wurde nicht nochmals in die Liste aufgenommen.",
     "bankLine": {
@@ -178,7 +186,11 @@
       "open": "Bankzeile öffnen",
       "several": "Passt zu {count} Bankzeilen"
     },
-    "rowActions": "Aktionen für Beleg vom {row}"
+    "rowActions": "Aktionen für Beleg vom {row}",
+    "split": {
+      "title": "Vorschlag: eine Rechnung je MWST-Satz",
+      "rate": "{rate} %"
+    }
   },
   "help": {
     "Capture": {

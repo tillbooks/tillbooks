@@ -18,9 +18,11 @@
  * never cached against the key: a retry with corrected input under the same key is a real retry.
  */
 
+import { isMethodEnabled } from './depreciation/service.js';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
+import { assetsSetupDenied } from './setupRight.js';
 
 /**
  * The registered depreciation methods (§H-ENUM). The single source of truth: `defineField`-style
@@ -33,7 +35,12 @@ export const DEPRECIATION_METHODS = [
   'declining_balance',
   'units_of_production',
   'none',
+  // D241 an-meth-immediate: the Sofortabschreibung, switched off until the workspace enables it.
+  'immediate',
 ] as const;
+
+/** D241: methods a workspace sees only once it switched them on (absence of a setting row = off). */
+export const DEFAULT_OFF_METHODS: ReadonlySet<string> = new Set(['immediate']);
 
 export type DepreciationMethod = (typeof DEPRECIATION_METHODS)[number];
 
@@ -57,6 +64,12 @@ interface CategoryRow {
   gl_depr_expense_account_id: string;
   default_cost_center_id: string | null;
   active: number;
+  // D241 (anSchema.ts), nullable.
+  declining_rate_bp?: number | null;
+  vat_property_kind?: string | null;
+  saldo_rate_bp?: number | null;
+  estv_class?: string | null;
+  tax_max_rate_bp?: number | null;
   created_at: string;
   updated_at: string;
   created_by: string | null;
@@ -84,6 +97,11 @@ function mapCategory(row: CategoryRow) {
     glAccumDeprAccountId: row.gl_accum_depr_account_id,
     glDeprExpenseAccountId: row.gl_depr_expense_account_id,
     defaultCostCenterId: row.default_cost_center_id,
+    decliningRateBp: row.declining_rate_bp ?? null,
+    vatPropertyKind: row.vat_property_kind ?? null,
+    saldoRateBp: row.saldo_rate_bp ?? null,
+    estvClass: row.estv_class ?? null,
+    taxMaxRateBp: row.tax_max_rate_bp ?? null,
     active: row.active === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -212,7 +230,48 @@ function validateDepreciation(input: {
   return undefined;
 }
 
+/** D241: the category's degressive rate, VAT property kind, Saldo rate and ESTV class (an-cat-rate,
+ * an-cat-property-kind, an-ch-saldo, an-cat-seed). Validated here, written after the base row. */
+const CATEGORY_D241: readonly { key: string; col: string; kind: 'bp' | 'property' | 'text' }[] = [
+  { key: 'decliningRateBp', col: 'declining_rate_bp', kind: 'bp' },
+  { key: 'vatPropertyKind', col: 'vat_property_kind', kind: 'property' },
+  { key: 'saldoRateBp', col: 'saldo_rate_bp', kind: 'bp' },
+  { key: 'estvClass', col: 'estv_class', kind: 'text' },
+  { key: 'taxMaxRateBp', col: 'tax_max_rate_bp', kind: 'bp' },
+];
+
+function categoryD241(source: Record<string, unknown>): { sets: { col: string; value: string | number | null }[] } | { error: Result } {
+  const sets: { col: string; value: string | number | null }[] = [];
+  for (const f of CATEGORY_D241) {
+    const raw = source[f.key];
+    if (raw === undefined) continue;
+    if (raw === null || raw === '') {
+      sets.push({ col: f.col, value: null });
+      continue;
+    }
+    if (f.kind === 'bp' && !(typeof raw === 'number' && Number.isInteger(raw) && raw >= 0 && raw <= 10_000)) {
+      return { error: err('invalid_input', { field: f.key }) };
+    }
+    if (f.kind === 'property' && raw !== 'movable' && raw !== 'immovable') return { error: err('invalid_input', { field: f.key }) };
+    if (f.kind === 'text' && typeof raw !== 'string') return { error: err('invalid_input', { field: f.key }) };
+    sets.push({ col: f.col, value: f.kind === 'text' ? String(raw).trim().slice(0, 60) : (raw as string | number) });
+  }
+  return { sets };
+}
+
+function writeCategoryD241(ctx: WorkspaceContext, id: string, sets: { col: string; value: string | number | null }[]): void {
+  if (sets.length === 0) return;
+  ctx.store.db
+    .prepare(`UPDATE asset_category SET ${sets.map((e) => `${e.col} = ?`).join(', ')} WHERE workspace_id = ? AND id = ?`)
+    .run(...sets.map((e) => e.value), ctx.workspaceId, id);
+}
+
 export interface CreateAssetCategoryInput {
+  decliningRateBp?: number | null;
+  vatPropertyKind?: string | null;
+  saldoRateBp?: number | null;
+  estvClass?: string | null;
+  taxMaxRateBp?: number | null;
   code?: string;
   name?: string;
   description?: string | null;
@@ -228,6 +287,7 @@ export interface CreateAssetCategoryInput {
 }
 
 export function createAssetCategory(ctx: WorkspaceContext, input: CreateAssetCategoryInput): Result {
+  const setupDenied = assetsSetupDenied(ctx); if (setupDenied !== undefined) return setupDenied; // D241 an-perm-setup
   // Replay a completed create BEFORE the duplicate-code guard (§H-IDEMPOTENT), the order
   // `createCostCenter` and `postEntry` use. Without it, a plain retry under the same key would fire
   // the duplicate guard on the very row the first call wrote and come back as `duplicate_code`.
@@ -249,6 +309,8 @@ export function createAssetCategory(ctx: WorkspaceContext, input: CreateAssetCat
     residualValueRappen: input.residualValueRappen,
   });
   if (deprErr !== undefined) return deprErr;
+  // D241: a method the workspace switched off (the Sofortabschreibung until enabled) is refused.
+  if (!isMethodEnabled(ctx, method)) return err('method_disabled', { depreciationMethod: method });
 
   if (
     typeof input.glAssetAccountId !== 'string' ||
@@ -266,6 +328,8 @@ export function createAssetCategory(ctx: WorkspaceContext, input: CreateAssetCat
   if (isResult(accounts)) return accounts;
 
   if (codeTaken(ctx, code)) return err('duplicate_code', { code });
+  const d241 = categoryD241(input as Record<string, unknown>);
+  if ('error' in d241) return d241.error;
 
   const run = (): Result => {
     // Re-check inside the transaction: two writers that both passed the read above cannot both seat
@@ -300,6 +364,7 @@ export function createAssetCategory(ctx: WorkspaceContext, input: CreateAssetCat
         now,
         ctx.actor,
       );
+    writeCategoryD241(ctx, id, d241.sets);
     return ok({ category: mapCategory(readCategory(ctx, id) as CategoryRow) });
   };
 
@@ -322,11 +387,17 @@ export interface UpdateAssetCategoryInput {
     glAccumDeprAccountId?: string;
     glDeprExpenseAccountId?: string;
     defaultCostCenterId?: string | null;
+    decliningRateBp?: number | null;
+    vatPropertyKind?: string | null;
+    saldoRateBp?: number | null;
+    estvClass?: string | null;
+    taxMaxRateBp?: number | null;
   };
   idempotencyKey?: string;
 }
 
 export function updateAssetCategory(ctx: WorkspaceContext, input: UpdateAssetCategoryInput): Result {
+  const setupDenied = assetsSetupDenied(ctx); if (setupDenied !== undefined) return setupDenied; // D241 an-perm-setup
   if (typeof input.categoryId !== 'string' || input.categoryId.length === 0) {
     return err('invalid_input', { field: 'categoryId' });
   }
@@ -338,6 +409,9 @@ export function updateAssetCategory(ctx: WorkspaceContext, input: UpdateAssetCat
   if (name.length === 0) return err('invalid_input', { field: 'name' });
 
   const method = patch.depreciationMethod ?? current.depreciation_method;
+  if (method !== current.depreciation_method && !isMethodEnabled(ctx, method)) {
+    return err('method_disabled', { depreciationMethod: method });
+  }
   const usefulLifeMonths =
     patch.usefulLifeMonths !== undefined ? patch.usefulLifeMonths : current.useful_life_months;
   const residualValuePct =
@@ -356,6 +430,8 @@ export function updateAssetCategory(ctx: WorkspaceContext, input: UpdateAssetCat
   if (isResult(accounts)) return accounts;
 
   const description = patch.description !== undefined ? patch.description : current.description;
+  const d241 = categoryD241(patch as Record<string, unknown>);
+  if ('error' in d241) return d241.error;
 
   const run = (): Result => {
     ctx.store.db
@@ -382,6 +458,7 @@ export function updateAssetCategory(ctx: WorkspaceContext, input: UpdateAssetCat
         ctx.workspaceId,
         input.categoryId,
       );
+    writeCategoryD241(ctx, input.categoryId as string, d241.sets);
     return ok({ category: mapCategory(readCategory(ctx, input.categoryId as string) as CategoryRow) });
   };
 
@@ -395,6 +472,7 @@ export function archiveAssetCategory(
   ctx: WorkspaceContext,
   input: { categoryId?: string; idempotencyKey?: string },
 ): Result {
+  const setupDenied = assetsSetupDenied(ctx); if (setupDenied !== undefined) return setupDenied; // D241 an-perm-setup
   if (typeof input.categoryId !== 'string' || input.categoryId.length === 0) {
     return err('invalid_input', { field: 'categoryId' });
   }

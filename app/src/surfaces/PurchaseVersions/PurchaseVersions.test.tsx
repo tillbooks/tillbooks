@@ -115,6 +115,32 @@ describe('PurchaseVersions, the version timeline', () => {
   });
 });
 
+describe('PurchaseVersions, ek-amd-fx', () => {
+  it('shows the rate a foreign-currency amendment uses', async () => {
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    const canned: Canned = {
+      ...baseCanned(),
+      po_amendment_start: ok({ amendment: { id: 'amd_1', status: 'draft' } }),
+      po_amendment_update_lines: ok({ amendment: { id: 'amd_1' }, changeCount: 1 }),
+      po_amendment_preview: ok({
+        amendmentId: 'amd_1',
+        poId: 'po_1',
+        fxRate: '0.9412',
+        impact: { lines: [], committedValueDeltaRappen: 30000, violations: [], applicable: true },
+      }),
+    };
+    const user = userEvent.setup();
+    renderSurface(canned, 'ws_test', asked);
+    await user.click(await screen.findByText('PO-0001'));
+    await user.click(await screen.findByText(de.poVersions.action.amend));
+    const qty = await screen.findByLabelText(`${de.poVersions.amend.qty} 1`);
+    await user.clear(qty);
+    await user.type(qty, '9');
+    await user.click(screen.getByText(de.poVersions.action.preview));
+    expect((await screen.findByTestId('pov-fx-rate')).textContent).toContain('0.9412');
+  });
+});
+
 describe('PurchaseVersions, the amend flow', () => {
   it('starts an amendment, previews the impact, and applies with the right OP14 verbs', async () => {
     const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
@@ -144,6 +170,8 @@ describe('PurchaseVersions, the amend flow', () => {
 
     // The committed-value delta is shown from the preview.
     expect(await screen.findByText('+CHF 300.00')).toBeInTheDocument();
+    // ek-amd-fx: a base-currency order states no rate.
+    expect(screen.queryByTestId('pov-fx-rate')).not.toBeInTheDocument();
 
     // Apply is enabled once the preview says applicable.
     await user.click(screen.getByText(de.poVersions.action.apply));
@@ -152,7 +180,7 @@ describe('PurchaseVersions, the amend flow', () => {
     const upd = asked.find((a) => a.action === 'po_amendment_update_lines');
     const changes = upd?.input.changes as Array<Record<string, unknown>>;
     expect(changes[0].op).toBe('change');
-    expect(changes[0].qty).toBe(9);
+    expect(changes[0].qtyMilli).toBe(9000);
     expect(asked.find((a) => a.action === 'po_amendment_apply')?.input.idempotencyKey).toBeTypeOf('string');
   });
 
@@ -178,5 +206,57 @@ describe('PurchaseVersions, the amend flow', () => {
     await user.click(screen.getByText(de.poVersions.action.preview));
     expect(await screen.findByText(de.poVersions.violation.qty_below_received)).toBeInTheDocument();
     expect(screen.getByText(de.poVersions.action.apply)).toBeDisabled();
+  });
+});
+
+describe('PurchaseVersions, D236 (ek-amd-stuck, ek-amd-lines, ek-amd-reason, ek-amd-reject)', () => {
+  const PREVIEW = ok({
+    amendmentId: 'amd_9',
+    poId: 'po_1',
+    impact: { lines: [{ poLineId: 'pl_1', op: 'change', beforeQty: 6, afterQty: 8, beforeUnitPriceRappen: 10000, afterUnitPriceRappen: 10000, violation: null }], committedValueDeltaRappen: 20000, violations: [], applicable: true },
+  });
+
+  it('finds an open amendment again when the order is opened, with its reason and its values', async () => {
+    const user = userEvent.setup();
+    renderSurface({
+      ...baseCanned(),
+      po_amendment_list: ok({ poId: 'po_1', openAmendmentId: 'amd_9', amendments: [{ id: 'amd_9', status: 'draft', reason: 'Termin verschoben' }] }),
+      po_amendment_preview: PREVIEW,
+    });
+    await user.click(await screen.findByText('PO-0001'));
+    expect(await screen.findByDisplayValue('Termin verschoben')).toBeInTheDocument();
+    expect(await screen.findByDisplayValue('8')).toBeInTheDocument();
+    expect(screen.queryByText(de.poVersions.action.amend)).not.toBeInTheDocument();
+  });
+
+  it('adds a free-text line and sends the reason with submit', async () => {
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    const user = userEvent.setup();
+    renderSurface(
+      {
+        ...baseCanned(),
+        po_amendment_start: ok({ amendment: { id: 'amd_1', status: 'draft' } }),
+        po_amendment_update_lines: ok({ amendment: { id: 'amd_1' }, changeCount: 2 }),
+        po_amendment_preview: PREVIEW,
+        po_amendment_submit: ok({ amendment: { id: 'amd_1', status: 'pending_approval' } }),
+      },
+      'ws_test',
+      asked,
+    );
+    await user.click(await screen.findByText('PO-0001'));
+    await user.click(await screen.findByText(de.poVersions.action.amend));
+    await user.type(await screen.findByLabelText(de.poVersions.amend.reason), 'Fracht dazu');
+    await user.click(screen.getByRole('button', { name: 'Hinzufügen' }));
+    await user.type(await screen.findByLabelText(de.poVersions.d236.text + ' 2'), 'Fracht');
+    await user.type(screen.getByLabelText(de.poVersions.amend.unitPrice + ' 2'), '45,50');
+    await user.click(screen.getByText(de.poVersions.action.preview));
+    await waitFor(() => expect(asked.some((a) => a.action === 'po_amendment_preview')).toBe(true));
+    const changes = asked.find((a) => a.action === 'po_amendment_update_lines')?.input.changes as Array<Record<string, unknown>>;
+    expect(changes[1]).toEqual({ op: 'add', description: 'Fracht', qtyMilli: 1000, unitPriceMicro: 45_500_000 });
+    await user.click(screen.getByText(de.poVersions.action.submit));
+    await waitFor(() => expect(asked.some((a) => a.action === 'po_amendment_submit')).toBe(true));
+    expect(asked.find((a) => a.action === 'po_amendment_submit')?.input.reason).toBe('Fracht dazu');
+    // A submitted change is rejected or applied by the approver.
+    expect(await screen.findByText(de.poVersions.d236.reject)).toBeInTheDocument();
   });
 });

@@ -193,18 +193,15 @@ export function FactsCard({ line, lookups, titleId, showAccount, onReceipts }: F
   }
   const code = facts?.bankCode ?? null;
   const codeText = code === null ? null : bankCodeText(code);
-  if (code !== null && (code.label !== null || codeText !== null)) {
-    const label = code.label === null ? null : locale === 'en' ? code.label.en : code.label['de-CH'];
+  // Judge round 4, round 2 (W5): the payment type in words or not at all; the ISO codes ("PMNT / ICDT / AUTT") are a
+  // bank's, never the person's (they stay on the words' hover for whoever traces a line).
+  const codeLabel = code === null || code.label === null ? null : locale === 'en' ? code.label.en : code.label['de-CH'];
+  if (codeLabel !== null) {
     rows.push({
       key: 'code',
       glyph: <TagGlyph size={16} />,
       name: t('bankInbox.facts.code'),
-      value: (
-        <>
-          {label ?? codeText}
-          {label !== null && codeText !== null && <span className="bank-fact__dim"> ({codeText})</span>}
-        </>
-      ),
+      value: <span title={codeText ?? undefined}>{codeLabel}</span>,
     });
   }
   if (facts !== null && hasFxFacts(facts)) {

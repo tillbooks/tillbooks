@@ -240,7 +240,7 @@ export interface DefineFieldInput {
  * this through A26's approval dial; A26 is not built, and a draft with no confirmer would be a field
  * that could never be used, so the confirmer is an explicit verb held by `manage_custom_fields`.
  */
-export function defineField(ctx: WorkspaceContext, input: DefineFieldInput): Result {
+export function defineField(ctx: WorkspaceContext, input: DefineFieldInput, mode: 'write' | 'screen' = 'write'): Result {
   const run = (): Result => {
     const entity = entityKindDef(input.entityKind);
     if (entity === undefined) {
@@ -312,6 +312,8 @@ export function defineField(ctx: WorkspaceContext, input: DefineFieldInput): Res
           return err('type_immutable', { key, storedType: existing.type, values: valueCount });
         }
       }
+      // G23: the configuration package's pure screen stops before the first write (every G00 check ran).
+      if (mode === 'screen') return ok({ screened: true, created: false });
       ctx.store.db
         .prepare(
           `UPDATE custom_field_def
@@ -334,6 +336,7 @@ export function defineField(ctx: WorkspaceContext, input: DefineFieldInput): Res
     if (liveCount >= MAX_FIELDS_PER_KIND) {
       return err('too_many_fields', { entityKind: entity.kind, max: MAX_FIELDS_PER_KIND });
     }
+    if (mode === 'screen') return ok({ screened: true, created: true });
 
     // P8. The actor IS the dial until A26 ships one: 'agent' is the D13 actor every MCP client that
     // is not the Studio resolves to, so an agent reshaping the schema stages the change and a human
@@ -367,7 +370,7 @@ export function defineField(ctx: WorkspaceContext, input: DefineFieldInput): Res
     return ok({ fieldDef: mapDef(readDefById(ctx, id) as FieldDefRow), created: true });
   };
 
-  if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
+  if (mode === 'write' && typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
     return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'define_field', run);
   }
   return run();

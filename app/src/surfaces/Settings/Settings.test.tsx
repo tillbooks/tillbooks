@@ -5,7 +5,7 @@
  * as one multi-select and the row's Änderungen. SYNTHETIC BY CONSTRUCTION: the catalogue below is invented,
  * except the last suite, which reads the engine's own registry (definitions, never a book).
  */
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
@@ -13,7 +13,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { TillClientProvider } from '../../lib/client-context';
 import { TillClient, type RestResponse, type Transport } from '../../lib/client';
 import { WorkspaceProvider } from '../../app/workspace';
-import { I18nProvider } from '../../i18n';
+import { I18nProvider, resetFormatPrefs, setFormatPrefs } from '../../i18n';
 import { CapabilitiesContext, ALLOW_ALL } from '../../lib/capabilities';
 import { resetSettingsCatalogForTests, type SettingEntryView, type SettingsAreaEntry } from '../../lib/settings-index';
 import { realSettingsListBody } from '../../lib/settings-test-kit';
@@ -81,14 +81,14 @@ const SECTIONS = setting(
 
 type Call = { action: string; input: Record<string, unknown> };
 
-function engine(opts: { refuseSet?: string } = {}) {
+function engine(opts: { refuseSet?: string; areas?: SettingsAreaEntry[] } = {}) {
   const rows = new Map([FX, ROW_APPROVE, SECTIONS].map((s) => [s.key, { ...s }]));
   const calls: Call[] = [];
   const history: Record<string, unknown>[] = [];
   const transport: Transport = async (action, input): Promise<RestResponse> => {
     calls.push({ action, input });
     if (action === 'settings_list') {
-      const areas = AREAS.map((a) => ({ ...a, agentMayChange: String(rows.get('agent.settings_sections')!.value).split(',').includes(a.id) }));
+      const areas = (opts.areas ?? AREAS).map((a) => ({ ...a, agentMayChange: String(rows.get('agent.settings_sections')!.value).split(',').includes(a.id) }));
       return { status: 200, body: { ok: true, settings: [...rows.values()], unanswered: [], areas } };
     }
     if (action === 'settings_set' && opts.refuseSet !== undefined) {
@@ -143,9 +143,11 @@ describe('Einstellungen (D202)', () => {
     const e = engine();
     renderAt('/settings', e.transport);
     const rail = await screen.findByRole('navigation', { name: 'Bereiche' });
-    expect(within(rail).getAllByRole('link').map((a) => a.textContent)).toEqual(['Bank', 'Agent und Automatik', 'Firma']);
+    // D216 E3: Meine Einstellungen leads the rail of the one settings shell.
+    expect(within(rail).getAllByRole('link').map((a) => a.textContent)).toEqual(['Meine Einstellungen', 'Bank', 'Agent und Automatik', 'Firma']);
     expect(within(rail).getByRole('link', { name: 'Bank' })).toHaveAttribute('aria-current', 'page');
-    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Einstellungen');
+    // D216 E3: the title is the chosen entry.
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Bank');
     await waitFor(() => expect(rowOf('bank.fx_mode')).not.toBeNull());
     expect(document.querySelector('.settings-tiles, .settings-recent, .settings-open-questions')).toBeNull();
     expect(document.body.textContent).not.toMatch(/geändert|Zuletzt|Seite\b/);
@@ -166,7 +168,8 @@ describe('Einstellungen (D202)', () => {
     const e = engine();
     renderAt('/settings/firma', e.transport);
     const field = await screen.findByRole('searchbox', { name: 'Einstellung suchen' });
-    expect(field).toHaveAttribute('placeholder', 'Suchen');
+    // D216 E3: one placeholder on both settings pages.
+    expect(field).toHaveAttribute('placeholder', 'Einstellung suchen');
     await user.type(field, 'zahlungsanbieter');
     const results = await screen.findByRole('region', { name: 'Treffer' });
     expect(within(results).getByRole('heading', { name: 'Bank' })).toBeInTheDocument();
@@ -175,7 +178,8 @@ describe('Einstellungen (D202)', () => {
     expect(within(rowOf('bank.fx_mode')).getByRole('radio', { name: 'Nur Fakten' })).toBeInTheDocument();
     await user.clear(field);
     await user.type(field, 'firmenprofil');
-    expect(await screen.findByRole('heading', { name: 'Firma' })).toBeInTheDocument();
+    // D216 E3: the title says the chosen area (Firma) too, so the results' own heading is found inside them.
+    expect(await within(await screen.findByRole('region', { name: 'Treffer' })).findByRole('heading', { name: 'Firma' })).toBeInTheDocument();
     expect(rowOf('page:setup')).not.toBeNull();
     await user.clear(field);
     await user.type(field, 'mondfinsternis');
@@ -327,6 +331,60 @@ describe('Einstellungen (D202)', () => {
     await user.click(within(rowOf('bank.fx_mode')).getByRole('button', { name: /Änderungen/ }));
     const list = await within(rowOf('bank.fx_mode')).findByRole('list', { name: 'Änderungen' });
     await waitFor(() => expect(list).toHaveTextContent('Erweiterung, erlaubt von Anna Muster'));
+  });
+});
+
+describe('Einstellungen, round 3 (D214 rules)', () => {
+  afterEach(() => resetFormatPrefs());
+
+  it('S1: /settings opens on the first area that holds a setting, never on an area of page links only', async () => {
+    const firmaFirst = [AREAS[2]!, AREAS[0]!, AREAS[1]!];
+    renderAt('/settings', engine({ areas: firmaFirst }).transport);
+    const rail = await screen.findByRole('navigation', { name: 'Bereiche' });
+    expect(within(rail).getAllByRole('link').map((a) => a.textContent)).toEqual(['Meine Einstellungen', 'Firma', 'Bank', 'Agent und Automatik']);
+    await waitFor(() => expect(within(rail).getByRole('link', { name: 'Bank' })).toHaveAttribute('aria-current', 'page'));
+    expect(within(rail).getByRole('link', { name: 'Firma' })).not.toHaveAttribute('aria-current');
+    await waitFor(() => expect(rowOf('bank.fx_mode')).not.toBeNull());
+    expect(rowOf('page:setup')).toBeNull();
+  });
+
+  it('S2: a page link is the word itself, never a word plus an Öffnen button', async () => {
+    renderAt('/settings/firma', engine().transport);
+    await waitFor(() => expect(rowOf('page:setup')).not.toBeNull());
+    const row = within(rowOf('page:setup'));
+    expect(row.getByRole('link', { name: 'Firmenprofil' })).toHaveAttribute('href', '/setup');
+    expect(row.queryByRole('button')).toBeNull();
+    expect(rowOf('page:setup').querySelector('svg')).toBeNull();
+  });
+
+  it('S6: the reset and the history sit beside the control, never beside or over the label', async () => {
+    renderAt('/settings/bank', engine().transport);
+    await waitFor(() => expect(rowOf('bank.row_approve')).not.toBeNull());
+    const row = rowOf('bank.row_approve');
+    const name = row.querySelector('.setting-row-name') as HTMLElement;
+    const control = row.querySelector('.setting-row-control') as HTMLElement;
+    expect(within(name).queryByRole('button')).toBeNull();
+    const reset = within(control).getByRole('button', { name: /Auf Standard zurück/ });
+    const history = within(control).getByRole('button', { name: /Änderungen/ });
+    const group = within(control).getByRole('radiogroup');
+    // In reading order: the glyphs first, then the control they belong to.
+    for (const glyph of [reset, history]) {
+      expect(glyph.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+  });
+
+  it('D4: a change\'s day reads in the person\'s own date format, like every date in the Studio', async () => {
+    const user = userEvent.setup();
+    const e = engine();
+    renderAt('/settings/bank', e.transport);
+    await waitFor(() => expect(rowOf('bank.fx_mode')).not.toBeNull());
+    await user.click(within(rowOf('bank.fx_mode')).getByRole('radio', { name: 'Nur Fakten' }));
+    await waitFor(() => expect(e.calls.some((c) => c.action === 'settings_set')).toBe(true));
+    setFormatPrefs({ dateFormat: 'iso' });
+    await user.click(within(rowOf('bank.fx_mode')).getByRole('button', { name: /Änderungen/ }));
+    const list = await within(rowOf('bank.fx_mode')).findByRole('list', { name: 'Änderungen' });
+    expect(list).toHaveTextContent('2026-11-16');
+    expect(list).not.toHaveTextContent('16.11.2026');
   });
 });
 

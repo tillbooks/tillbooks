@@ -28,6 +28,7 @@ import { createWorkspace } from '../../dist/core/setup/workspace.js';
 import { systemIdGen } from '../../dist/core/ids.js';
 import { envCreate, envCopy, applySanitization, findUnclassifiedSecretColumns } from '../../dist/core/landscape/index.js';
 import { freshDeps, mintWorkspace } from '../api/support.mjs';
+import { withMaskedCopiesOn } from './masked-copies-support.mjs';
 
 const TOOL_DDL =
   'CREATE TABLE _tool_state (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, amount_minor INTEGER, notes TEXT, api_token TEXT)';
@@ -112,7 +113,7 @@ test('tool table: an env_copy mandate refresh into a target carrying a tool tabl
       if (!ws.ok) throw new Error(`seed ${name} failed`);
       s.close();
     };
-    const deps = {
+    const deps = withMaskedCopiesOn({
       supportDir: dir,
       environmentsRoot: join(dir, 'environments'),
       mainDbPath: join(dir, 'main', 'till.db'),
@@ -121,7 +122,7 @@ test('tool table: an env_copy mandate refresh into a target carrying a tool tabl
       seeders: { source: seedWith('Quelle AG'), keeper: seedWith('Keeper AG') },
       ids: systemIdGen,
       clock: { now: at },
-    };
+    });
     assert.equal(envCreate(deps, { name: 'src', policy: 'synthetic', seed: 'source', tierRank: 250, confirmed: true }).ok, true);
     assert.equal(envCreate(deps, { name: 'dst', policy: 'synthetic', seed: 'keeper', tierRank: 40, confirmed: true }).ok, true);
     const srcPath = join(dir, 'environments', 'src', 'till.db');

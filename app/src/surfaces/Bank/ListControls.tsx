@@ -8,9 +8,10 @@
  * chip says what choosing it would list, and "1 bis 200 von 437" is the whole filtered list, never the
  * loaded page. The Studio narrows nothing itself.
  */
-import { useId } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 
-import { useT } from '../../i18n';
+import { formatDate, useT } from '../../i18n';
+import { CalendarGlyph } from '../../components/icons';
 import { Segmented } from '../../components/Segmented';
 import { DateField } from '../../components/DateField';
 
@@ -68,19 +69,62 @@ export function PeriodFilter({ from, to, onChange }: { from: string | null; to: 
 
 export function DirectionFilter({ value, counts, onChange }: { value: DirectionValue; counts: { in: number; out: number } | null; onChange: (next: DirectionValue) => void }) {
   const t = useT();
-  const label = (key: 'in' | 'out') => (counts === null ? t(`bankInbox.direction.${key}`) : t(`bankInbox.direction.${key}Count`, { count: counts[key] }));
+  // D216 B1: the counts muted after the word, without brackets, in the tabs' style.
+  const count = (key: 'in' | 'out') => (counts === null ? {} : { count: counts[key] });
   return (
     <Segmented<DirectionValue>
       className="bank-direction"
       label={t('bankInbox.direction.label')}
       options={[
-        { value: 'all', label: counts === null ? t('bankInbox.direction.all') : t('bankInbox.direction.allCount', { count: counts.in + counts.out }) },
-        { value: 'in', label: label('in') },
-        { value: 'out', label: label('out') },
+        // D216 B1: "34" is said once, in the tab: Alle carries no count of its own.
+        { value: 'all', label: t('bankInbox.direction.all') },
+        { value: 'in', label: t('bankInbox.direction.in'), ...count('in') },
+        { value: 'out', label: t('bankInbox.direction.out'), ...count('out') },
       ]}
       value={value}
       onChange={onChange}
     />
+  );
+}
+
+/**
+ * D216 B1: the Zeitraum behind one button in the toolbar row: its glyph and "Zeitraum" (or the chosen dates), the two
+ * date fields in a small card below it. An inverted range keeps the card open with its reason.
+ */
+export function PeriodToggle({ from, to, onChange }: { from: string | null; to: string | null; onChange: (from: string | null, to: string | null) => void }) {
+  const t = useT();
+  const id = useId();
+  const [open, setOpen] = useState(false);
+  const wrap = useRef<HTMLSpanElement | null>(null);
+  const inverted = periodInverted(from, to);
+  const shown = open || inverted;
+  useEffect(() => {
+    if (!open) return undefined;
+    const onDown = (event: MouseEvent) => {
+      if (wrap.current !== null && !wrap.current.contains(event.target as Node)) setOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+  const set = from !== null || to !== null;
+  const words = set ? `${from !== null ? formatDate(from) : ''}\u2013${to !== null ? formatDate(to) : ''}` : t('bankInbox.period.legend');
+  return (
+    <span className="bank-period-toggle" ref={wrap}>
+      <button type="button" className={`btn btn--secondary btn--sm bank-period-toggle__btn${set ? ' bank-period-toggle__btn--set' : ''}`} aria-expanded={shown} aria-controls={`${id}-card`} onClick={() => setOpen((x) => !x)}>
+        <CalendarGlyph size={16} />
+        <span className="bank-period-toggle__words t-num">{words}</span>
+      </button>
+      <span id={`${id}-card`} className="bank-period-toggle__card" hidden={!shown}>
+        <PeriodFilter from={from} to={to} onChange={onChange} />
+      </span>
+    </span>
   );
 }
 

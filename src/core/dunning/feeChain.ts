@@ -1,0 +1,51 @@
+/**
+ * D169 / D174: WHETHER A RUN'S MAHNGEBÜHR STANDS, AND WHO REVERSED IT. One source of truth.
+ *
+ * A leaf module (it imports the workspace context type only). The run engine (`./run.ts`: the fee reversal and a
+ * send's lazy re-freeze of a fee a raw Storno reversed before D169), the read model (`./reads.ts`) and the content pin
+ * of an agent proposal (`../agent/vorschlagPin.ts`, D252: a send that will re-issue its unsent letters pins the
+ * re-issue rules) read the same three functions, so the pin can never decide "this send re-issues" differently from
+ * the send itself (D252 critic F5).
+ */
+
+import type { WorkspaceContext } from '../context.js';
+
+/**
+ * D169: the chain of POSTED mirrors from a run's fee entry: F, its reversal R1, R1's reversal R2, and
+ * so on. Before D169 the raw `reverse_entry` could reverse F (and a later raw call its mirror). An ODD
+ * chain means the fee is gone and `last` is the mirror that took it out; an EVEN chain (0 included)
+ * means it stands, and `last` is the newest link standing in F's direction. §H-TENANT on every hop;
+ * the bound is a guard, the chain is short by construction (owned since D169, so it stops growing).
+ */
+export function feePostingChain(ctx: WorkspaceContext, feeEntryId: string): { links: number; last: string } {
+  let last = feeEntryId;
+  let links = 0;
+  for (let hops = 0; hops < 16; hops += 1) {
+    const next = ctx.store.db
+      .prepare("SELECT id FROM journal_entry WHERE workspace_id = ? AND reverses_entry_id = ? AND status = 'posted' ORDER BY rowid LIMIT 1")
+      .get(ctx.workspaceId, last) as { id: string } | undefined;
+    if (next === undefined) break;
+    last = next.id;
+    links += 1;
+  }
+  return { links, last };
+}
+
+/** The mirror that took a run's fee out, or null while the fee stands (or none ever booked). D169. */
+export function feeReversalOf(ctx: WorkspaceContext, run: { readonly fee_entry_id: string | null }): string | null {
+  if (run.fee_entry_id === null) return null;
+  const chain = feePostingChain(ctx, run.fee_entry_id);
+  return chain.links % 2 === 1 ? chain.last : null;
+}
+
+/** D174: whether this run's fee was reversed by `dunning_fee_reverse` (not a legacy raw Storno). */
+// Its `workspace_id` predicate is defence in depth: run ids are unique across books, so it is unobservable.
+export function reversedByVerb(ctx: WorkspaceContext, runId: string): boolean {
+  return (
+    ctx.store.db
+      .prepare(
+        "SELECT 1 FROM audit_log WHERE workspace_id = ? AND entity_kind = 'dunning_run' AND entity_id = ? AND action = 'fee_reverse' LIMIT 1",
+      )
+      .get(ctx.workspaceId, runId) !== undefined
+  );
+}

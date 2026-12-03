@@ -1,0 +1,52 @@
+/* UI pilot: the gear's menu on the Pendenzen header (ViewMenu.tsx), below the gear in the overlay layer. One
+   segmented control per view choice, its words above it; the reset and the way to every setting at the foot. */
+.att-view {
+  display: inline-flex;
+}
+
+.overflow-menu-list--portal.att-view__panel {
+  width: max-content;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 96px);
+  overflow: auto;
+  gap: 10px;
+  padding: var(--t-space-1);
+}
+
+.att-view__choice {
+  display: grid;
+  gap: 4px;
+}
+
+.att-view__label {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  font-weight: 500;
+}
+
+/* Side-by-side round 1, items 2 and 10: each control as wide as its choices (never stretched), wrapping onto a
+   second line inside a narrow window instead of overlapping its words. */
+.att-view__choice .segmented {
+  justify-self: start;
+  display: flex;
+  flex-wrap: wrap;
+  height: auto;
+  max-width: 100%;
+}
+
+.att-view__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--t-border);
+}
+
+.att-view__all {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  text-decoration: none;
+}

@@ -417,8 +417,22 @@ export function writeLineLink(ctx: WorkspaceContext, input: WriteLineLinkInput):
 /** D177: the reason a pending Vorschlag carries once its line was decided by anyone. */
 export const DRAFT_LINE_DECIDED_REASON = 'Zeile entschieden';
 
-/** D177: the bank-line verbs whose pending Vorschläge a decision of their line resolves. */
-const LINE_DRAFT_TOOLS: readonly string[] = ['book_bank_line', 'ignore_bank_line'];
+/**
+ * D177: the bank-line verbs whose pending Vorschläge a decision of their line resolves. The A20 wrappers
+ * (`create_entry_for_txn`, `confirm_match`) decide one line too (18.11.2026 finding: the Studio lists them as the
+ * bank-line decision they stand for, so a person may book the line with edits instead): resolved alike, and an
+ * undo of that decision gives them back (`reviveLineDraftsOnReopen`).
+ */
+const LINE_DRAFT_TOOLS: readonly string[] = ['book_bank_line', 'ignore_bank_line', 'create_entry_for_txn', 'confirm_match'];
+
+/**
+ * THE BATCH REACH (`BATCHABLE_VERBS` in `../attention/vorschlaege.ts`, defined here so the bank inbox reads it
+ * without importing the attention module): the decisions on a bank line, each still approved one row at a time.
+ */
+export const BANK_BATCHABLE_VERBS: readonly string[] = ['book_bank_line', 'ignore_bank_line', 'confirm_match'];
+
+/** The A20 wrappers whose drafted call reads as the `book_bank_line` decision it stands for (`bankLineViewOf`). */
+export const BANK_LINE_WRAPPERS: readonly string[] = ['create_entry_for_txn', 'confirm_match'];
 
 /**
  * D177 (A39 §16.1, critic D177-C6, owner ruling): when a bank line is DECIDED (booked, matched or ignored,
@@ -737,7 +751,8 @@ export function claimedLegs(ctx: WorkspaceContext): ClaimedLegs {
 // --- The booking target (spec §4.3), shared by `book_bank_line` and the proposals ---------------------
 
 /** What remains of a settlement that did not match the open amount exactly (spec §0.1 D-A39.2). */
-export const BANK_LINE_REMAINDER_MODES = ['leave_open', 'write_off', 'on_account'] as const;
+/** `fee` (US-A14.13, D233): an invoice's shortfall booked as Bankspesen the payer's bank deducted. */
+export const BANK_LINE_REMAINDER_MODES = ['leave_open', 'write_off', 'on_account', 'fee'] as const;
 export type BankLineRemainderMode = (typeof BANK_LINE_REMAINDER_MODES)[number];
 
 /**
@@ -758,6 +773,25 @@ export interface BankLineLeg {
   description?: string;
   /** D178 E3: a counter-leg in the transaction currency (behind the `fx_counter_leg` acknowledgement). */
   fx?: BankLineLegFx;
+  /**
+   * D216 W3: the VAT the settlement feed STATES for this leg (positive Rappen), on a payout breakdown only
+   * (`settlement` on the target): the booking books exactly this VAT, never one recomputed from the gross.
+   */
+  taxAmountMinor?: number;
+}
+
+/** D216 W3: the payout an `accounts` target books with all its parts (`settlement/payoutBreakdown.ts`). */
+export interface BankLinePayoutRef {
+  system: string;
+  processor: string;
+  payoutEventId: string;
+  /** The plan the person saw; the booking re-plans and refuses `payout_breakdown_changed` when it differs. */
+  planSha256: string;
+  /**
+   * D218: parts booked on another account (`settlement/payoutLegOverrides.ts`), by the leg's index in `legs`. D221:
+   * a payout rule's proposal carries its kept account changes here (`settlement/payoutRule.ts`).
+   */
+  overrides?: readonly { leg: number; accountId: string; reason?: string }[];
 }
 
 /** D178 E3 (A39 §17.2): one document of a several-document settlement, and the cash applied to it. */
@@ -831,6 +865,12 @@ export type BookBankLineTarget =
       viaAccountId?: string;
       /** D178 E3 (A39 §17.4): the caller's acknowledgement of the `fx_counter_leg` consequence. */
       acknowledgeFx?: boolean;
+      /**
+       * D216 W3: a processor payout booked with all its parts. The legs are the plan's (`planPayout`), the
+       * booking re-plans, books the members' own lines with their stated VAT, and marks the members it booked
+       * handled outside the import in the same transaction.
+       */
+      settlement?: BankLinePayoutRef;
     }
   | {
       /**

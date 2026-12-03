@@ -29,7 +29,8 @@ import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useClient } from '../../lib/client-context';
 import { isErr } from '../../lib/client';
 import { useWorkspaceId } from '../../app/workspace';
-import { useT } from '../../i18n';
+import { formatDate, formatMoney, useI18n, useT } from '../../i18n';
+import { searchSettings, useSearchOptions, useSettingsIndex, type Locale } from '../../lib/settings-index';
 import { useCapabilities } from '../../lib/capabilities';
 import { EmptyState, ErrorBanner, NoWorkspaceState, Skeleton } from '../../components/states';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
@@ -72,6 +73,14 @@ export function Search() {
 
   const q = params.get('q') ?? '';
   const kinds = useMemo(() => kindsFromParam(params.get('kinds')), [params]);
+  // D216 W1: the settings and the person's preferences, by the one matcher the settings field and Cmd K use.
+  const { locale } = useI18n();
+  const settingsIndex = useSettingsIndex(workspaceId, locale as Locale);
+  const { typos } = useSearchOptions();
+  const settingHits = useMemo(
+    () => (q.trim().length === 0 ? [] : searchSettings(settingsIndex, q, { typos }).filter((h) => h.entry.kind === 'setting').slice(0, 8)),
+    [settingsIndex, q, typos],
+  );
 
   /** Open the one omnibox, on the current query when there is one (K-04). */
   const openPalette = useCallback(() => keyboard?.openPalette(q), [keyboard, q]);
@@ -264,6 +273,26 @@ export function Search() {
         </p>
       )}
 
+      {/* D216 W1: the settings whose words the query names, above the records (a hit opens its row). */}
+      {settingHits.length > 0 && kinds.length === 0 && (
+        <section className="search-group search-group--settings" aria-label={t('search.settings')}>
+          <h2 className="search-group-title">
+            <NavIcon name="setup" className="search-group-icon" size={16} />
+            {t('search.settings')}
+          </h2>
+          <ul className="search-hit-list">
+            {settingHits.map(({ entry }) => (
+              <li key={`setting-${entry.id}`}>
+                <button type="button" className="search-hit" onClick={() => navigate(entry.route)}>
+                  <span className="search-hit-title">{`${entry.areaLabel} · ${entry.label}`}</span>
+                  {entry.current !== '' && <span className="search-hit-snippet">{entry.current}</span>}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       {/* K-33: a facet that hides every hit is a FILTERED empty state (clear the facets); an empty
           search over every kind offers to change the search. */}
       {isEmpty &&
@@ -298,6 +327,12 @@ export function Search() {
                       onClick={() => navigate(`${hit.route}?focus=${encodeURIComponent(hit.entityId)}`)}
                     >
                       <span className="search-hit-title">{hit.title}</span>
+                      {(hit.date !== undefined || hit.amountMinor !== undefined) && (
+                        <span className="search-hit-facts">
+                          {hit.date !== undefined && <span>{formatDate(hit.date)}</span>}
+                          {hit.amountMinor !== undefined && <span>{formatMoney(hit.amountMinor, hit.currency ?? 'CHF', { signed: true })}</span>}
+                        </span>
+                      )}
                       {hit.snippet !== undefined && (
                         <span className="search-hit-snippet">
                           {hit.matchedVia === 'custom_field'

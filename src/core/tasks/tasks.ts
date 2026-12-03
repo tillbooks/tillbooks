@@ -22,6 +22,10 @@ import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { entityKindDef, ENTITY_KIND_IDS, tenantColumnOf } from '../customization/entities.js';
+import { isSetupStepId } from '../onboarding/setupCatalog.js';
+
+/** A task on a step of the Einrichten hub: an agent's question to a person (`setup_status` lists them). */
+export const SETUP_STEP_ENTITY_KIND = 'setup_step';
 import { applySavedView } from '../customization/views.js';
 import { logActivity } from '../sales/contactActivity.js';
 import { isTaskBucket, isTaskStatus, TASK_STATUSES } from './enums.js';
@@ -181,9 +185,15 @@ function checkRecurrence(rule: string, dueAt: string | null): { parsed?: TaskRec
  * The column names are interpolated from G00's compile-time registry row, never from the caller.
  */
 function checkEntityLink(ctx: WorkspaceContext, entityKind: string, entityId: unknown): Result | undefined {
+  // The Einrichten hub (owner, 02.12.2026): an agent's question to a person is a task on a setup step. A step is
+  // a catalog id, not a row (it is derived on every read), so it is checked against the catalog, not a table.
+  if (entityKind === SETUP_STEP_ENTITY_KIND) {
+    if (typeof entityId !== 'string' || entityId.length === 0) return err('invalid_input', { field: 'entityId' });
+    return isSetupStepId(entityId) ? undefined : err('entity_not_found', { entityKind, entityId });
+  }
   const def = entityKindDef(entityKind);
   if (def === undefined) {
-    return err('unknown_entity_kind', { entityKind, known: [...ENTITY_KIND_IDS] });
+    return err('unknown_entity_kind', { entityKind, known: [...ENTITY_KIND_IDS, SETUP_STEP_ENTITY_KIND] });
   }
   if (typeof entityId !== 'string' || entityId.length === 0) {
     return err('invalid_input', { field: 'entityId' });

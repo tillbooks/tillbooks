@@ -8,12 +8,18 @@
  * (drill-down). A "Run check" button calls the hard `asset_reconciliation_check` for the selected
  * period, surfacing the same balanced / drift answer period-close will see.
  *
+ * D241 (area 11, row an-rec-drift-fix, Studio half): a drifting account names the entries that caused it (posted
+ * straight on the control account with no asset movement, `driftEntries`), each one link to its journal entry, so
+ * the difference is explained or corrected through an ordinary reversal there.
+ *
  * Drift is a destructive status (glyph + label + the danger token, never colour alone: WCAG 2.2 AA),
  * and no new colour token is minted (design-canon: reuses --t-accent / --t-danger). This is a pure
  * read surface: it posts nothing. `whoami` gates the view as a convenience and fails open; the engine
  * is the real gate (the standing Studio rule).
  */
+import { MonthField } from './MonthField';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
 import { isErr } from '../../lib/client';
@@ -25,8 +31,9 @@ import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { DataTable, type DataTableColumn } from '../../components/DataTable';
 import { Status } from '../../components/Status';
 import { useCalendarFormat } from '../../lib/format';
-import { DetailDrawer } from '../../components/DetailDrawer';
+import { fillColumns } from '../../lib/fillColumns';
 import './FixedAssets.css';
+import { ASSET_SETTINGS_HREF } from './assetSettings';
 
 const num = (v: unknown): number => (typeof v === 'number' ? v : 0);
 // K-71: format through the shared `formatMoney` so de-CH thousands grouping is applied once, in one
@@ -51,6 +58,30 @@ interface ReconAccount {
   deltaRappen: number;
   status: 'balanced' | 'drift';
   assets: ReconAsset[];
+  /** D241: the entries on this control account that no asset movement explains. */
+  driftEntries: DriftEntry[];
+}
+
+export interface DriftEntry {
+  entryId: string;
+  date: string;
+  accountId: string;
+  amountRappen: number;
+  /** The entry's own text, as the engine reads it (null when it has none). */
+  description: string | null;
+}
+
+export function parseDriftEntries(rows: unknown): DriftEntry[] {
+  if (!Array.isArray(rows)) return [];
+  return rows
+    .filter((r): r is Record<string, unknown> => r !== null && typeof r === 'object' && typeof r.entryId === 'string' && r.entryId !== '')
+    .map((r) => ({
+      entryId: String(r.entryId),
+      date: String(r.date ?? ''),
+      accountId: String(r.accountId ?? ''),
+      amountRappen: num(r.amountRappen),
+      description: typeof r.description === 'string' && r.description !== '' ? r.description : null,
+    }));
 }
 
 interface Report {
@@ -88,6 +119,7 @@ function parseReport(body: unknown): Report | null {
       deltaRappen: num(r.deltaRappen),
       status: r.status === 'drift' ? 'drift' : 'balanced',
       assets: parseAssets(r.assets),
+      driftEntries: parseDriftEntries(r.driftEntries),
     }));
   const summary = (o.summary ?? {}) as Record<string, unknown>;
   return {
@@ -114,6 +146,7 @@ type CheckState =
 
 export function AssetReconciliation() {
   const t = useT();
+  const navigate = useNavigate();
   const cal = useCalendarFormat();
   const client = useClient();
   const workspaceId = useWorkspaceId();
@@ -124,6 +157,8 @@ export function AssetReconciliation() {
   const [failed, setFailed] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [check, setCheck] = useState<CheckState>({ kind: 'idle' });
+  // Round 3 (new 4): the Beleg of a drift entry is its journal number, read from the engine (`get_entry`).
+  const [entryNumbers, setEntryNumbers] = useState<ReadonlyMap<string, string>>(new Map());
 
   const load = useCallback(async () => {
     if (workspaceId === null) {
@@ -169,6 +204,32 @@ export function AssetReconciliation() {
 
   const accounts = report?.accounts ?? [];
 
+  useEffect(() => {
+    if (workspaceId === null || expanded === null) return undefined;
+    const open = accounts.find((a) => `${a.accountId}:${a.role}` === expanded);
+    const ids = (open?.driftEntries ?? []).map((e) => e.entryId).filter((id) => !entryNumbers.has(id));
+    if (ids.length === 0) return undefined;
+    let live = true;
+    void Promise.all(
+      ids.map(async (id) => {
+        const res = await client.call('get_entry', { workspaceId, entryId: id });
+        const entry = isErr(res.body) ? undefined : (res.body as { entry?: { number?: unknown } } | null)?.entry;
+        return [id, typeof entry?.number === 'string' ? entry.number : ''] as const;
+      }),
+    ).then((pairs) => {
+      if (!live) return;
+      setEntryNumbers((cur) => {
+        const next = new Map(cur);
+        for (const [id, label] of pairs) next.set(id, label);
+        return next;
+      });
+    });
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client, workspaceId, expanded, report]);
+
   const roleLabel = useMemo(
     () => (role: ReconAccount['role']) =>
       role === 'cost' ? t('assets.reconciliation.role.cost') : t('assets.reconciliation.role.accum'),
@@ -176,17 +237,22 @@ export function AssetReconciliation() {
   );
 
   const keyOf = (a: ReconAccount): string => `${a.accountId}:${a.role}`;
-  const openAccount = accounts.find((a) => keyOf(a) === expanded) ?? null;
 
   // Every figure is the engine's: sub-ledger, GL balance and delta render VERBATIM from
   // asset_reconciliation_report. Drift is flagged by the shared Status word (glyph plus word, K-22) and
   // the delta figure in danger ink, never by a filled red row (DESIGN.md: only the figure is tinted).
-  // Opening a row drills into its contributing assets in the shared DetailDrawer.
+  // UI pass 25.11.2026 (pick A): a row opens below itself: first the entries that hit the GL without an asset
+  // movement (the cause of a difference), then the contributing assets.
   const columns: DataTableColumn<ReconAccount>[] = [
     {
       key: 'account',
       header: t('assets.reconciliation.col.account'),
-      render: (a) => `${a.accountNumber} ${a.accountName}`,
+      fill: true,
+      render: (a) => (
+        <span title={`${a.accountNumber} ${a.accountName}`}>
+          {`${a.accountNumber} ${a.accountName}`}
+        </span>
+      ),
     },
     { key: 'role', header: t('assets.reconciliation.col.role'), render: (a) => roleLabel(a.role) },
     { key: 'subLedger', header: t('assets.reconciliation.col.subLedger'), numeric: true, render: (a) => money(a.subLedgerRappen) },
@@ -206,18 +272,66 @@ export function AssetReconciliation() {
     },
   ];
 
+  // Round 3 (new 4): a drift entry reads Datum, Beleg (its journal number, a quiet button to the entry), Text and its
+  // effect on the row's Differenz (the engine's GL amount with the Differenz's sign, so the line and the row agree),
+  // each column as wide as its content. The engine offers no act that clears a drift entry from here: the entry is
+  // corrected by an ordinary reversal on the journal entry, which the Beleg opens.
+  const drill = (a: ReconAccount) => (
+    <div className="fa-part-stack">
+      {a.driftEntries.length > 0 && (
+        <section aria-label={t('assets.reconciliation.driftEntries')}>
+          <h3 className="fa-drawer-subtitle">{t('assets.reconciliation.driftEntries')}</h3>
+          <div className="fa-recon-lines" style={{ gridTemplateColumns: fillColumns(4, 2, 'var(--fa-recon-fill-min)') }}>
+            {a.driftEntries.map((e) => (
+              <div className="fa-recon-drill-row" key={e.entryId}>
+                <span>{cal.date(e.date)}</span>
+                <Link
+                  className="fa-ref fa-code"
+                  to={`/journal?entry=${encodeURIComponent(e.entryId)}`}
+                  title={t('assets.reconciliation.driftEntry', { date: cal.date(e.date) })}
+                >
+                  {entryNumbers.get(e.entryId) || t('assets.ledger.openEntry')}
+                </Link>
+                <span className="fa-recon-fill" title={e.description ?? ''}>
+                  {e.description ?? ''}
+                </span>
+                <span className="fa-num t-money fa-loss">{money(-e.amountRappen)}</span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+      {a.assets.length === 0 ? (
+        <p className="fa-mute">{t('assets.reconciliation.noAssets')}</p>
+      ) : (
+        <div className="fa-recon-lines" style={{ gridTemplateColumns: fillColumns(3, 1, 'var(--fa-recon-fill-min)') }}>
+          {a.assets.map((as) => (
+            <div className="fa-recon-drill-row" key={as.assetId}>
+              <span className="fa-code">{as.assetNumber}</span>
+              <span className="fa-recon-fill" title={as.name}>
+                {as.name}
+              </span>
+              <span className="fa-num t-money">{money(as.amountRappen)}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+
   if (workspaceId === null) return <NoWorkspaceState body={t('assets.reconciliation.noWorkspace')} />;
 
   return (
     <div className="fa">
       <SurfaceHeader
         title={t('assets.reconciliation.title')}
-        subtitle={t('assets.reconciliation.explainer')}
+        settingsHref={ASSET_SETTINGS_HREF}
+        settingsContext={t('assets.settings.context')}
         help={<SurfaceHelp surface="FixedAssets" />}
         actions={
           <button
             type="button"
-            className="btn btn--primary"
+            className="btn btn--secondary"
             onClick={() => void runCheck()}
             disabled={loading || check.kind === 'running'}
           >
@@ -227,14 +341,7 @@ export function AssetReconciliation() {
         toolbar={
           <>
             <label htmlFor="fa-recon-period">{t('assets.reconciliation.period')}</label>
-            <input
-              className="field"
-              id="fa-recon-period"
-              type="month"
-              value={period}
-              aria-label={t('assets.reconciliation.period')}
-              onChange={(e) => setPeriod(e.target.value)}
-            />
+            <MonthField id="fa-recon-period" value={period} onChange={(v) => setPeriod(v)} ariaLabel={t('assets.reconciliation.period')} />
           </>
         }
       />
@@ -276,32 +383,16 @@ export function AssetReconciliation() {
           rowKey={keyOf}
           caption={t('assets.reconciliation.title')}
           loading={loading}
-          onRowClick={(a) => setExpanded(keyOf(a))}
-          rowLabel={(a) => `${a.accountNumber} ${a.accountName}`}
-          emptyState={<EmptyState title={t('assets.reconciliation.empty.title')} hint={t('assets.reconciliation.empty.hint')} />}
+          expand={{
+            render: (a) => drill(a),
+            label: (a) => `${a.accountNumber} ${a.accountName}`,
+            openKey: expanded,
+            onOpenChange: setExpanded,
+          }}
+          emptyState={<EmptyState title={t('assets.reconciliation.empty.title')} hint={t('assets.reconciliation.empty.hint')} action={{ label: t('assets.register.new'), onClick: () => navigate('/assets') }} />}
         />
       )}
 
-      <DetailDrawer
-        open={openAccount !== null}
-        onClose={() => setExpanded(null)}
-        title={openAccount === null ? '' : `${openAccount.accountNumber} ${openAccount.accountName}`}
-        closeLabel={t('assets.common.close')}
-      >
-        {openAccount !== null && openAccount.assets.length === 0 ? (
-          <p className="fa-hint">{t('assets.reconciliation.noAssets')}</p>
-        ) : (
-          openAccount !== null &&
-          openAccount.assets.map((as) => (
-            <div className="fa-recon-drill-row" key={as.assetId}>
-              <span>
-                {as.assetNumber} {as.name}
-              </span>
-              <span className="fa-num t-money">{money(as.amountRappen)}</span>
-            </div>
-          ))
-        )}
-      </DetailDrawer>
     </div>
   );
 }

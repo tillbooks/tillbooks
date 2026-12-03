@@ -22,6 +22,7 @@ import {
   interestMinor,
   daysBetween,
 } from '../../dist/core/liquidity/index.js';
+import { pinLegacyIssue } from '../fixtures/s1a-legacy-pin.mjs';
 
 const IBAN_A = 'CH93 0076 2011 6238 5295 7';
 const IBAN_B = 'CH56 0483 5012 3456 7800 9';
@@ -33,6 +34,7 @@ function depsAt(iso = '2026-07-16T08:00:00.000Z') {
 
 function book(deps = depsAt(), capitalMinor = 5_000_000) {
   const res = getAction('create_workspace').run(deps, { name: 'Beispiel Atelier GmbH', idempotencyKey: 'ws' });
+  pinLegacyIssue(deps.store.db, res.workspaceId); // Verkauf S1a (D232): an existing book (U3), this suite is not about the preflight
   const workspaceId = res.workspaceId;
   const accId = (n) => deps.store.db.prepare('SELECT id FROM account WHERE workspace_id = ? AND number = ?').get(workspaceId, n).id;
   const call = (n, i = {}) => getAction(n).run(deps, { workspaceId, ...i });
@@ -434,6 +436,7 @@ test('R2-M2: a planned flow counts on the account it names; one naming none is c
   assert.equal(eur.error, 'invalid_input');
   assert.equal(eur.field, 'bankAccountId');
   const ws2 = getAction('create_workspace').run(w.deps, { name: 'Andere Firma GmbH', idempotencyKey: 'ws2' }).workspaceId;
+  pinLegacyIssue(w.deps.store.db, ws2); // Verkauf S1a (D232): an existing book (U3), this suite is not about the preflight
   const led2 = w.deps.store.db.prepare('SELECT id FROM account WHERE workspace_id = ? AND number = ?').get(ws2, '1020').id;
   const foreign = getAction('create_bank_account').run(w.deps, { workspaceId: ws2, name: 'Fremd', iban: IBAN_B, currency: 'CHF', ledgerAccountId: led2, idempotencyKey: 'fb' });
   assert.equal(foreign.ok, true, JSON.stringify(foreign));
@@ -521,6 +524,7 @@ test('R2-L1: a rule on every field of A18\'s own payload (input and result.batch
 test('R2-L2: a FILED Saldo period past its due date is named with the figure its return states; an unfiled one stays overdue', () => {
   const may = depsAt('2026-05-12T08:00:00.000Z');
   const workspaceId = getAction('create_workspace').run(may, { name: 'Saldo Atelier GmbH', idempotencyKey: 'ws' }).workspaceId;
+  pinLegacyIssue(may.store.db, workspaceId); // Verkauf S1a (D232): an existing book (U3), this suite is not about the preflight
   const run = (deps, n, i = {}) => getAction(n).run(deps, { workspaceId, ...i });
   const accId = (n) => may.store.db.prepare('SELECT id FROM account WHERE workspace_id = ? AND number = ?').get(workspaceId, n).id;
   run(may, 'vat_seed_defaults');

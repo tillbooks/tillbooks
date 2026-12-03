@@ -58,9 +58,20 @@ test('Claude connects to the local Studio over HTTP; Cursor starts the pinned se
   assert.equal(server.command, 'npx');
   assert.deepEqual(server.args, ['-y', `${pkg.name}@${pkg.version}`, 'mcp'], 'an exact pin, never a dist-tag or a range');
   assert.equal(server.env, undefined, 'no environment is required (TILL_DB_PATH and TILL_SUPPORT_DIR are optional)');
-  // Every pin the plugin README prints is the same version.
-  for (const m of read(`${PLUGIN}/README.md`).matchAll(/tillbooks@([0-9A-Za-z.-]+)/g)) {
+  // Every pin the plugin README prints is the same version. `tillbooks@tillbooks` is the plugin's
+  // install id (plugin@marketplace, both named tillbooks), not a package pin.
+  const readme = read(`${PLUGIN}/README.md`);
+  for (const m of readme.matchAll(/tillbooks@(?!tillbooks\b)([0-9A-Za-z.-]+)/g)) {
     assert.equal(m[1], pkg.version, `plugin README pins tillbooks@${m[1]}`);
+  }
+  // The install line is the documented two-step form (marketplace add, then plugin@marketplace), and the
+  // marketplace it names is the one .claude-plugin/marketplace.json registers.
+  const marketplace = json('.claude-plugin/marketplace.json').name;
+  for (const rel of ['README.md', `${PLUGIN}/README.md`]) {
+    const text = read(rel);
+    assert.ok(text.includes('/plugin marketplace add tillbooks/tillbooks'), `${rel} lost the marketplace add line`);
+    assert.ok(text.includes(`/plugin install tillbooks@${marketplace}`), `${rel} does not install tillbooks@${marketplace}`);
+    assert.doesNotMatch(text, /--marketplace\b/, `${rel} uses the --marketplace shortcut, which older Claude Code rejects`);
   }
 });
 

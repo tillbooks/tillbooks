@@ -34,7 +34,8 @@ vi.mock('../../components/SortableList', async (importOriginal) => {
   return {
     ...actual,
     SortableList: (props: SortableListProps) => {
-      reorders.set(props.className, props.onReorder);
+      // Keyed by the list's first class: D214 adds modifiers (`uebersicht-grid--fit`) after it.
+      reorders.set(props.className.split(' ')[0] ?? props.className, props.onReorder);
       return actual.SortableList(props);
     },
   };
@@ -313,9 +314,10 @@ describe('Uebersicht: the tile wall states', () => {
     // `to` (the current-period end), so this stays hermetic against the clock. A concrete
     // near-term date (e.g. the current month end) would momentarily form a VALID range while
     // `to` still holds its default, firing a spurious read on whichever month the test runs in.
-    await userEvent.type(from, '2099-12-31');
+    // D215 point 12: the fields take the person's Swiss format and read the date on Enter (the shared DateField).
+    await userEvent.type(from, '31.12.2099{Enter}');
     await userEvent.clear(to);
-    await userEvent.type(to, '2026-01-01');
+    await userEvent.type(to, '01.01.2026{Enter}');
     expect(await screen.findByRole('alert')).toHaveTextContent('Enddatum liegt vor dem Startdatum.');
     expect(seen.some((s) => s === 'dashboard_overview:2099-12-31')).toBe(false);
   });
@@ -454,18 +456,32 @@ describe('Uebersicht: the tile wall states', () => {
     expect(await axe(container)).toHaveNoViolations();
   });
 
-  it('a fresh, data-less workspace shows the K-13 setup card above the wall', async () => {
-    window.localStorage.clear();
-    renderSurface(freshCanned());
-    expect(await screen.findByRole('heading', { name: 'Ersteinrichtung' })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /Firmenprofil vervollständigen/ })).toHaveAttribute('href', '/setup');
+  // 02.12.2026: the one Einrichten row replaced the K-13 setup card. It shows while something is open
+  // (`setup.overview_row = while_open`, the default) and links to the step suggested next.
+  const SETUP_OPEN = ok({
+    book: { betriebsart: null, source: 'fresh', mover: false, areas: [], vatRegistered: false },
+    outcomes: [],
+    areas: [],
+    steps: [{ id: 'F2', area: 'firma', label: { 'de-CH': 'Adresse', en: 'Address' }, state: 'open', skipped: false }],
+    questions: [],
+    asked: [],
+    proposals: [],
+    next: 'F2',
+    openCount: 3,
   });
 
-  it('an established workspace with real data never shows the setup card', async () => {
-    window.localStorage.clear();
-    renderSurface(happyCanned());
+  it('a workspace with open setup steps shows the one Einrichten row above the wall', async () => {
+    renderSurface({ ...freshCanned(), setup_status: SETUP_OPEN });
+    const row = await screen.findByTestId('einrichten-row');
+    expect(row).toHaveAttribute('href', '/einrichten?area=firma&step=F2');
+    expect(row.textContent).toContain('3 offen');
+    expect(row.textContent).toContain('Adresse');
+  });
+
+  it('a workspace with nothing open shows no Einrichten row', async () => {
+    renderSurface({ ...happyCanned(), setup_status: ok({ ...(SETUP_OPEN.body as Record<string, unknown>), next: null, openCount: 0 }) });
     await screen.findByText("CHF 12'500.00");
-    expect(screen.queryByRole('heading', { name: 'Ersteinrichtung' })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('einrichten-row')).not.toBeInTheDocument();
   });
 });
 
@@ -547,8 +563,10 @@ describe('Uebersicht: round 2 (K-09, K-11, K-12, K-34, K-35)', () => {
 
   it('a money tile value is a money cell (tabular, never wrapped)', async () => {
     renderSurface(fakeTransport(happyCanned()));
+    // D216 U3: the figure shows without its code; its full words ride a hidden line inside the money cell.
     const value = await screen.findByText("CHF 12'500.00");
-    expect(value).toHaveClass('t-money');
+    expect(value.closest('.uebersicht-value')).toHaveClass('t-money');
+    expect(value.closest('.uebersicht-value')).toHaveTextContent("12'500.00");
   });
 });
 
@@ -614,13 +632,15 @@ describe('D142: the Bankeingang band on the wall, and drills that keep their par
     const canned = happyCanned();
     canned.dashboard_overview = ok({ workspaceId: 'ws_test', tiles: [...TILES, { ...BANK_TILE, waiting: 2 }], omitted: [] });
     renderSurface(canned);
-    const button = await screen.findByRole('link', { name: 'Bankzeilen buchen' });
+    // D216 U4: on the tile the button says the act in one word beside the count.
+    const button = await screen.findByRole('link', { name: 'Buchen' });
     expect(button).toHaveAttribute('href', '/bank');
     expect(button).toHaveClass('btn', 'btn--secondary');
     const grid = document.querySelector('.uebersicht-grid') as HTMLElement;
     expect(within(grid).getByRole('heading', { name: /Bank/ })).toBeInTheDocument();
     // B5: ONE figure, stated once.
-    expect(within(grid).getByText('5 offen')).toBeInTheDocument();
+    // D216 X4: one bold figure, the count; its word beside it.
+    expect(grid.querySelector('.uebersicht-bank__figure')).toHaveTextContent('5 offen');
     expect(grid.querySelector('.uebersicht-bank')?.textContent?.match(/5/g)).toHaveLength(1);
     expect(grid.querySelector('.uebersicht-bank.is-waiting')).not.toBeNull();
     // The D142 band is the third place, not the default: no band above the wall.
@@ -631,7 +651,7 @@ describe('D142: the Bankeingang band on the wall, and drills that keep their par
     const canned = happyCanned();
     canned.dashboard_overview = ok({ workspaceId: 'ws_test', tiles: [...TILES, { ...BANK_TILE, open: 0, waiting: 0 }], omitted: [] });
     renderSurface(canned);
-    expect(await screen.findByText('0 offen')).toBeInTheDocument();
+    await waitFor(() => expect(document.querySelector('.uebersicht-bank__figure')).toHaveTextContent('0 offen'));
     expect(screen.getByRole('link', { name: 'Zur Bank' })).toHaveClass('btn--ghost');
     expect(document.querySelector('.uebersicht-bank.is-waiting')).toBeNull();
   });
@@ -939,7 +959,7 @@ describe('D180: the edit mode, in place (D201: behind overview.customize = edit_
     renderSurface(withBank(), {});
     await startEditing();
     expect(tiles()[0]).toBe('bank_inbox');
-    await userEvent.click(screen.getByRole('button', { name: 'Grösse ändern: Bankeingang' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Grösse ändern: Bankzeilen' }));
     expect(screen.getByRole('menuitemradio', { name: 'Kachel' })).toHaveAttribute('aria-checked', 'true');
     await userEvent.click(screen.getByRole('menuitemradio', { name: 'Schmale Leiste' }));
     expect(live()).toBe('Bank jetzt als schmale Leiste.');
@@ -1056,7 +1076,7 @@ describe('D180: the edit mode, in place (D201: behind overview.customize = edit_
     await userEvent.click(screen.getByRole('option', { name: 'Nur Umsatz' }));
     await waitFor(() => expect(screen.getByRole('radio', { name: 'Jahr' })).toBeChecked());
     expect(tiles()).toEqual(['revenue', 'cash', 'bank_inbox', 'ar_aging', 'utilisation']);
-    expect(screen.getByRole('link', { name: 'Bankzeilen buchen' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Buchen' })).toBeInTheDocument();
   });
 
   it('a custom period round-trips through a saved view', async () => {
@@ -1072,9 +1092,9 @@ describe('D180: the edit mode, in place (D201: behind overview.customize = edit_
     const from = screen.getByLabelText('Von');
     const to = screen.getByLabelText('Bis');
     await userEvent.clear(to);
-    await userEvent.type(to, '2026-04-30');
+    await userEvent.type(to, '30.04.2026{Enter}');
     await userEvent.clear(from);
-    await userEvent.type(from, '2026-02-01');
+    await userEvent.type(from, '01.02.2026{Enter}');
     await userEvent.click(screen.getByRole('button', { name: 'Mehr zur Übersicht' }));
     await userEvent.click(screen.getByRole('menuitem', { name: 'Als Ansicht speichern' }));
     await userEvent.type(screen.getByLabelText('Name'), 'Frühling{Enter}');
@@ -1121,8 +1141,8 @@ describe('D180: the edit mode, in place (D201: behind overview.customize = edit_
   it('the bank size menu has no axe violations while it is open', async () => {
     const { container } = renderSurface(withBank(), {});
     await startEditing();
-    await userEvent.click(screen.getByRole('button', { name: 'Grösse ändern: Bankeingang' }));
-    expect(screen.getAllByRole('menuitemradio')).toHaveLength(3);
+    await userEvent.click(screen.getByRole('button', { name: 'Grösse ändern: Bankzeilen' }));
+    expect(screen.getAllByRole('menuitemradio')).toHaveLength(4); // Kachel, Karte oben, Schmale Leiste and, since D214, Letzte Zeile der Bankkarte.
     await settle();
     // The open menu is portalled onto the body, so the whole body is checked. `region` is the one rule
     // left out: it asks a full page for landmarks, and this harness mounts a bare surface plus a probe.
@@ -1218,31 +1238,49 @@ describe('D186: the money on the bank, the estimate, comparisons and the key-fig
     [...document.querySelectorAll('.uebersicht-grid > li[data-slot]')].map((li) => li.getAttribute('data-slot')).filter((id) => id !== 'suggestions');
 
   it('the bank figure leads at double width: one number per Bankkonto, and Gebucht, Offen and Buchen only where lines wait', async () => {
-    const view = renderSurface(canned(true), {});
+    // D216 U3: the accounts side by side are `overview.bank_tile = tiles`; the table (the default) is tested below.
+    const view = renderSurface(canned(true), { 'overview.bank_tile': 'tiles' });
     const tile = await screen.findByRole('region', { name: 'Auf der Bank' });
     expect(tiles()[0]).toBe('bank_balance');
     expect(document.querySelector('[data-slot="bank_balance"]')).toHaveClass('uebersicht-item--double');
     expect(within(tile).getByText('Geschäftskonto ·· 2957')).toBeInTheDocument();
     expect(within(tile).getByText("CHF 48'312.40")).toBeInTheDocument();
     expect(within(tile).getByText('Gebucht')).toBeInTheDocument();
-    expect(within(tile).getByText("CHF 45'960.15")).toBeInTheDocument();
-    expect(within(tile).getByText("CHF 2'352.25")).toBeInTheDocument();
+    // D214 U8: the breakdown names CHF once over its figures; each figure still reads "CHF ..." to a screen reader.
+    const figures = [...tile.querySelectorAll('.uebersicht-account__diff dd')].map((dd) => dd.textContent);
+    expect(figures).toEqual(["CHF 45'960.15", "CHF 2'352.25"]);
+    expect(tile.querySelector('.uebersicht-account__cur')).toHaveTextContent('CHF');
     // One door to the open lines: with the Bankeingang off the page, the bank tile carries it.
     expect(within(tile).getByRole('link', { name: 'Bankzeilen buchen' })).toHaveAttribute('href', '/bank?status=open');
     expect(within(tile).getByText('Stand 06.11.2026')).toBeInTheDocument();
     // The books' cash figure yields to the bank figure by default.
     expect(tiles()).not.toContain('cash');
     view.unmount();
-    renderSurface(canned(false), {});
+    renderSurface(canned(false), { 'overview.bank_tile': 'tiles' });
     const reconciled = await screen.findByRole('region', { name: 'Auf der Bank' });
     expect(within(reconciled).getByText('Abgestimmt')).toBeInTheDocument();
     expect(within(reconciled).queryByText('Gebucht')).toBeNull();
     expect(within(reconciled).queryByRole('link', { name: 'Bankzeilen buchen' })).toBeNull();
   });
 
+  it('D216 U3 (overview.bank_tile = table, the default): the accounts as one table, Konto to Stand, the base figures bare', async () => {
+    renderSurface(canned(true), {});
+    const tile = await screen.findByRole('region', { name: 'Auf der Bank' });
+    const table = within(tile).getByRole('table', { name: 'Konten auf der Bank' });
+    expect(within(table).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Konto', 'Saldo', 'Gebucht', 'Offen', 'Ungeklärt', 'Stand']);
+    const row = within(table).getByRole('rowheader', { name: 'Geschäftskonto ·· 2957' }).closest('tr') as HTMLElement;
+    // The base currency is said nowhere on a row, a screen reader still hears it with every figure.
+    expect(row).toHaveTextContent("48'312.40");
+    expect(row.querySelector('.uebersicht-acct__date')).toHaveTextContent('06.11.');
+    // The one door to the open lines stays.
+    expect(within(tile).getByRole('link', { name: 'Bankzeilen buchen' })).toHaveAttribute('href', '/bank?status=open');
+    expect(tile.querySelector('.uebersicht-account__diff')).toBeNull();
+  });
+
   it('the turnover carries ONE estimate line and the comparison the header picks; Kein Vergleich drops it', async () => {
     renderSurface(canned(), {});
-    expect(await screen.findByText("+ CHF 1'422.14 geschätzt")).toBeInTheDocument();
+    // D216, judge round 4 (U3): a detail line says no "CHF", as the big figure above it.
+    expect(await screen.findByText("+ 1'422.14 geschätzt")).toBeInTheDocument();
     // Vorjahr is the standard: -12.5 % against the same days a year earlier.
     expect(screen.getByLabelText('-12.5 % gegenüber Vorjahr')).toHaveTextContent('▼');
     await userEvent.click(screen.getByRole('combobox', { name: 'Vergleich' }));
@@ -1268,7 +1306,9 @@ describe('D186: the money on the bank, the estimate, comparisons and the key-fig
   });
 
   it('a figure\'s size, comparison and line sit on its own toolbar and Mehr, written at once (D201)', async () => {
-    renderSurface(canned(), {});
+    // D216 U3 made the line the default for every key figure with a trend; this suite switches it on per card, the
+    // `overview.figure_trend = hidden` value (the D186 default) keeps that path.
+    renderSurface(canned(), { 'overview.figure_trend': 'hidden' });
     await screen.findByRole('region', { name: 'Auf der Bank' });
     // Grösse ändern: the turnover goes double width.
     await userEvent.click(screen.getByRole('button', { name: 'Grösse ändern', description: 'Umsatz: doppelt breit' }));
@@ -1281,6 +1321,18 @@ describe('D186: the money on the bank, the estimate, comparisons and the key-fig
     await userEvent.click(screen.getByRole('menuitem', { name: 'Verlauf zeigen' }));
     expect((lastStore?.value('overview.tiles') as { id: string; trend?: boolean }[]).find((s) => s.id === 'revenue')).toMatchObject({ trend: true });
     expect(document.querySelector('[data-slot="revenue"]')).toHaveClass('uebersicht-item--double');
+  });
+
+  it('D216 U3: by default every key figure with a trend carries its line, and a card switches its own off in its Mehr', async () => {
+    renderSurface(canned(), {});
+    await screen.findByRole('region', { name: 'Auf der Bank' });
+    await userEvent.click(screen.getByRole('button', { name: 'Mehr zu Umsatz' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Verlauf ausblenden' }));
+    expect((lastStore?.value('overview.tiles') as { id: string; trend?: boolean }[]).find((s) => s.id === 'revenue')).toMatchObject({ trend: false });
+    // Switched on again it matches the default, so the card stores nothing of its own.
+    await userEvent.click(screen.getByRole('button', { name: 'Mehr zu Umsatz' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Verlauf zeigen' }));
+    expect((lastStore?.value('overview.tiles') as { id: string; trend?: boolean }[]).find((s) => s.id === 'revenue')).not.toHaveProperty('trend');
   });
 
   it('D204: + Karte opens the card sheet over the live page; a switch shows the figure behind it at once, saved, no Speichern', async () => {

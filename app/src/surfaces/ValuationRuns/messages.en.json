@@ -76,8 +76,11 @@
     },
     "search": "Search cut-off or method",
     "emptyFiltered": "No runs match this filter.",
-    "filter": { "clear": "Clear filters" },
-    "rowActions": "Actions for the run as of {asOf}"
+    "filter": {
+      "clear": "Clear filters"
+    },
+    "rowActions": "Actions for the run as of {asOf}",
+    "toStock": "Go to stock"
   },
   "help": {
     "ValuationRuns": {

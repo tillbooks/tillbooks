@@ -61,6 +61,7 @@
   ],
   "totalOpenMinor": 407500,
   "baseTotalOpenMinor": 407500,
+  "baseOverdueMinor": 322400,
   "baseCurrency": "CHF",
   "receivablesBalanceMinor": 407500,
   "reconciled": true,

@@ -49,7 +49,7 @@ test('R1-H2 probe: a clean EUR QR-bill committed from a capture lands as a EUR b
 
   const commit = captureCommit(t.ctx, {
     captureId,
-    target: { kind: 'vendor_bill', vendorId: vendor.contact.id, billDate: '2026-03-01', expenseAccountId: t.acc('6500') },
+    target: { taxCode: 'none', kind: 'vendor_bill', vendorId: vendor.contact.id, billDate: '2026-03-01', expenseAccountId: t.acc('6500') },
     idempotencyKey: 'c',
   });
   // Either a clean refusal or a EUR bill is acceptable; CHF 100.00 is a wrong amount.

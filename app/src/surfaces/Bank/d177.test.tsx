@@ -1089,7 +1089,9 @@ describe('D177 UX judge round 2', () => {
   it('12: the rules sheet says its intro and what a Vorlage is behind (i), never as printed prose', async () => {
     renderBank(recording(canned([BOND])).transport);
     await rulesRead('bt_bond');
-    await userEvent.click(screen.getByRole('button', { name: /^Buchungsregeln/ }));
+    // D216 B1: the rules live in the title's ⋯ menu.
+    await userEvent.click(await screen.findByRole('button', { name: 'Weitere Aktionen für die Bank' }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: /^Buchungsregeln/ }));
     const sheet = await present('.bank-rules__group');
     const drawer = sheet.closest('.drawer-body') ?? document.body;
     expect(visibleProse(drawer as HTMLElement).join(' ')).not.toMatch(/schlägt nur vor|wiederkehrenden Buchungssatz/);
@@ -1170,7 +1172,7 @@ describe('D177 final judge', () => {
     fireEvent.scroll(scroll);
     await waitFor(() => expect(scroll).not.toHaveAttribute('data-more'));
     const css = readFileSync(resolve(process.cwd(), 'src/surfaces/Bank/Bank.css'), 'utf8');
-    expect(/\.bank-panel__scroll\[data-more='true'\] \{([^}]*)\}/.exec(css)?.[1] ?? '').toMatch(/mask-image: linear-gradient\(to bottom, var\(--t-bg-elev\) calc\(100% - var\(--t-space-4\)\)/);
+    expect(/\.bank-panel__scroll\[data-more='true'\] \{([^}]*)\}/.exec(css)?.[1] ?? '').toMatch(/mask-image: linear-gradient\(to bottom, var\(--t-bg-elev\) calc\(100% - var\(--t-space-1\)\)/);
     // Polish 2: the foot's hairline steps up while there is more, a clear cue without a shadow.
     expect(css).toMatch(/\.bank-panel__body:has\(\.bank-panel__scroll\[data-more='true'\]\) \.bank-panel__foot \{\s*border-top-color: var\(--t-border-strong\);/);
     // The 1280x800 fit: the middle breathes at 8px, a preview row 2px above and below.

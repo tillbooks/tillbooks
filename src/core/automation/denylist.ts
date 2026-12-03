@@ -143,11 +143,13 @@
  * is walked back by an A02 reversing entry plus a fresh claim), it is NOT a statutory statement to any
  * authority (not (b)), and the two controls a stored-input `confirm:true` might seem to bypass both
  * still bind on every firing: the `self_approval` refusal (a firing runs as its rule author, so a
- * rule cannot approve its author`s own claim) and the `spesen.approve` capability re-checked live
+ * rule cannot approve its author`s own claim; D240: a governed seat never approves, and an unlinked claimant
+ * needs a person`s confirmation) and the `spesen.approve` capability re-checked live
  * against that author. `expense_claim_reimburse` is NOT leg (f): it changes NO payment destination
- * (the payee is the claim`s own employee contact, fixed at approval, and the verb names no IBAN), and
+ * (the payee is the claim`s own employee contact, FIXED AT APPROVAL in `payee_contact_id` (D240, sp-use-snap-payee):
+ * a contact changed since is refused `payee_changed` unless a person confirms, never a rule), and the verb names no IBAN), and
  * in the OSS core it TRANSMITS NOTHING (`transmitted:false, reason:'cloud_tier'`), so an automated
- * reimburse books a reversible 2000 Kreditoren settlement and prepares a LOCAL file a human must
+ * reimburse books a reversible 2260 (employee payable) settlement and prepares a LOCAL file a human must
  * still transmit: no money leaves the business unattended. It is also idempotent (paid at most once).
  * The other ten writes are reversible drafts/records over personnel data, gated by `hr.manage`/
  * `spesen.submit` re-checked against the firing`s author. `mark_batch_paid`-style money movement, the
@@ -196,6 +198,9 @@ export const NOT_AUTOMATABLE: ReadonlySet<string> = new Set([
   'vat_mark_filed',
   'vat_saldo_declaration_basis',
   'unlock_period',
+  // (b) D239 B01: lifting an approval or the lock of the ArG working-time record is the time twin of
+  // `unlock_period`, a human judgment with a required reason; a stored rule never reopens hours.
+  'time_reopen',
   // (b) A25: the Treuhänder's sign-off on a checked entry. It discharges no statute by itself, but
   // it is the judgment the A03 lock and the filing exports then stand on, and a stored template
   // approving entries at 03:00 is exactly the "self-review fails toward whatever fired last"
@@ -229,6 +234,19 @@ export const NOT_AUTOMATABLE: ReadonlySet<string> = new Set([
   // and `generate_pain001` stay automatable (§6b): neither posts, and generating is the dispatch a
   // human then reviews before the confirm, exactly D77's "dispatch confirmation" half.
   'mark_batch_paid',
+  // (c) D237 (kr-appr-release): the release is the second pair of eyes on a large run; a rule that released it
+  // would be the first pair releasing itself, unattended.
+  'release_payment_batch',
+  // (c) D237 (kr-appr-threshold): the approval is the second person on a large bill; a rule approving it would be
+  // the drafter approving their own bill, unattended.
+  'approve_vendor_bill',
+  // (c) D237 (kr-pay-status-report): the report is a fact the bank states about money it did not move; a stored
+  // rule replaying a report would reverse payments with nobody having seen the bank's file.
+  'import_pain002',
+  // (e) D237 (kr-rec-series): a recurring supplier bill is a standing unattended writer, the A12 argument verbatim:
+  // a rule must not mint a series no person approved, nor re-drive the generator from inside a firing.
+  'create_bill_series',
+  'run_due_bill_series',
   // (c) A33, EBICS bank channel (spec §5/§6b, tripwire 4). `payment_batch_transmit` moves REAL-WORLD
   // money to the bank: it must never fire from a stored predicate, the exact reasoning `mark_batch_paid`
   // gives one line up. `bank_channel_connect` and `bank_channel_disconnect` are a key ceremony and its
@@ -298,6 +316,8 @@ export const NOT_AUTOMATABLE: ReadonlySet<string> = new Set([
   'retry_automation_run',
   // (e) continued: A12's unattended generator (see the module note above; D66 keeps pause/resume/end out)
   'create_recurring_schedule',
+  // D234 W3 (US-A12.16): a copy mints a generator, as create does.
+  'duplicate_recurring_schedule',
   'update_recurring_schedule',
   'run_due_recurring',
   // (e) continued: B04's retainer tick, the `run_due_recurring` shape one capability over.
@@ -349,6 +369,8 @@ export const NOT_AUTOMATABLE: ReadonlySet<string> = new Set([
   'set_creditor_profile',
   'update_bank_account',
   'set_creditor_bank_profile',
+  // D237: confirming a waiting supplier IBAN is the act that makes it a payment destination.
+  'confirm_creditor_iban',
   // (b) A22's period-end statutory valuation. `post_fx_revaluation` posts the OR Art. 960a
   // closing-rate revaluation of every open FC position and dates its own auto-reversal: a period-end
   // Bilanzstichtag act a human owns and confirms per occasion (Pattern P8, spec §6b), never a
@@ -388,6 +410,16 @@ export const NOT_AUTOMATABLE: ReadonlySet<string> = new Set([
   // (b) A34's undo (D171): it walks the posted wage journal back, a correction a person decides on a
   // specific month's booking (the `landed_cost_reverse` reasoning), never a rule firing unattended.
   'wage_journal_reverse',
+  // (b) Q01 (D242): a payroll settlement posts a statement into the ledger, a booking a person confirms.
+  'payroll_settlement_post',
+  'payroll_accrual_post',
+  // (c)+(f) Q02 (D242): `payroll_net_pay` and `payroll_advance_post` hand out a payment file and book the
+  // money leaving the business for named people, a person's judgment per run (the `mark_batch_paid` shape);
+  // `payroll_payout_profile_set` decides where a person's pay goes (D65 leg f, the `set_creditor_bank_profile`
+  // shape). The slip store and the reads stay automatable.
+  'payroll_net_pay',
+  'payroll_advance_post',
+  'payroll_payout_profile_set',
   // (e) A26's own oversight surface is the safety rail, and a rail a rule can operate is no rail.
   // `set_agent_dial` arms or disarms unattended agent execution: a rule flipping it to `auto` would
   // let the safety valve disable itself (§6b Fixed, verbatim). `approve_drafted_action` holds an
@@ -481,6 +513,15 @@ export const NOT_AUTOMATABLE: ReadonlySet<string> = new Set([
   // reopen leg is A24-gated and audit-logged, so a rule cannot move anything a human cannot see and
   // undo.
   'project_delete',
+  // D239 (pj-perm-reopen): reopening a closed project is a person's act with a reason, never a stored rule.
+  'project_reopen',
+  // (a) D236 ek-list-delete: the hard delete of a draft order and its lines (purchasing.allow_delete_draft, off),
+  // the `project_delete` shape: no verb brings the order back, so a stored predicate never fires it.
+  'po_delete',
+  // (a) D235 W5 (C01 US-C01.11, .19): the deal erase pair, each off by its own setting. A hard delete and a merge
+  // with no unmerge are human acts, never a stored predicate firing at 03:00 (C01 §10).
+  'deals_delete',
+  'deals_merge',
   // (b) D01's period-end statutory acts (spec §5/§6b), the `post_fx_revaluation` shape. `stock_run_valuation`
   // posts the OR Art. 960c inventory delta through A02 at a Bilanzstichtag and reverses the prior run:
   // a human owns and confirms the valuation per occasion (P8), never a template at 03:00.
@@ -490,6 +531,12 @@ export const NOT_AUTOMATABLE: ReadonlySet<string> = new Set([
   // `stock_location_upsert` are the accepted actions, so a low-stock rule can draft a movement.
   'stock_run_valuation',
   'stock_stocktake_commit',
+  // (b) J06's valuation run (Lager lg-val-automatable, decision e17, 24.11.2026): `inventory_valuation_post`
+  // books the OR 960c stock change into the ledger at a Bilanzstichtag and `inventory_valuation_reverse`
+  // walks it back. The `stock_run_valuation` reasoning, now for the run that actually posts: a person
+  // confirms the valuation per occasion, never a stored rule.
+  'inventory_valuation_post',
+  'inventory_valuation_reverse',
   // J04's enhanced stocktake commit, the `stock_stocktake_commit` shape exactly: it seals the OR 958c
   // Abs. 2 Bestandesnachweis and mints every counted variance as an OP13 / J02 adjustment. The count
   // is a physical human act, so a rule committing it unattended would file an Inventur nobody
@@ -642,6 +689,8 @@ export const NOT_AUTOMATABLE: ReadonlySet<string> = new Set([
   // source decides where those facts come from and stores a credential.
   'pull_settlement',
   'set_settlement_source',
+  // D216 W3: booking a payout's parts asserts the feed's processor facts and books them (legs (c) and (e)).
+  'book_settlement_payout',
   // D198 re-cut R6: whether a settlement event is a test, booked elsewhere or not to book is a person's
   // judgment with an audited reason, never a rule's (legs (c) and (e), like the import).
   'resolve_settlement_event',
@@ -669,6 +718,12 @@ export const NOT_AUTOMATABLE: ReadonlySet<string> = new Set([
   // commit, so no stored rule can predate the denial and no data migration accompanies it.
   'settings_set',
   'settings_reset',
+  // (e) G23 (D230): a form layout and a configuration package are the workspace's setup, the D172 settings
+  // reasoning; config_apply is person only besides. The verbs land in this commit, so no stored rule can
+  // predate the denial and no data migration accompanies it.
+  'forms_set',
+  'forms_reset',
+  'config_apply',
   // (d) D178 point 7, the per-person preferences: a `person`-scope preference (the colour scheme, the
   // density) is ONE value for the actor in every workspace of the book, so a rule firing the write reaches
   // beyond the tenant it lives in and the fire path's tenant overwrite cannot bind it. A stored rule has no
@@ -685,6 +740,61 @@ export const NOT_AUTOMATABLE: ReadonlySet<string> = new Set([
   // rule can predate the denial and no data migration accompanies it.
   'hausbuch_note_set',
   'hausbuch_note_archive',
+  // --- R01, the Kassenbuch (D243). Denied verbs between this banner and its end marker. -------------------------------------------------
+  // A cash entry records money a person handled at the Kasse (ESTV MWST-Info 16 Ziff. 1.6.3: from whom, to whom,
+  // what for): a stored rule firing it unattended would book cash nobody counted, the `record_payment` reasoning.
+  // The import books a person's file. The Gründe are the cash book's configuration, the `hausbuch_note_set`
+  // reasoning. The verbs land in this commit, so no stored rule can predate the denial.
+  'book_cash_entry',
+  'import_cash_book',
+  'set_cash_reason',
+  'archive_cash_reason',
+  // (R01 end)
+
+  // --- R02, Kassensturz und Tagesabschluss (D243). Denied verbs between this banner and its end marker. -------------------------------------------------
+  // ka-mcp-denylist (k14): counting the cash and closing a Kassentag are a person's act. A count states what a
+  // person found in the drawer and books its difference; a confirmation is the second person's word; a close seals
+  // a day against further posting and issues a numbered Z report; a reopen undoes that seal. A stored rule doing
+  // any of them would book a figure nobody counted or seal a day nobody looked at. All four are denied.
+  'record_cash_count',
+  'confirm_cash_count',
+  'reverse_cash_count',
+  'close_cash_day',
+  'reopen_cash_day',
+  // (R02 end)
+
+  // --- R03, the Tagesumsatz (D243). Denied verbs between this banner and its end marker. -------------------------------------------------
+  // (b) ka-mcp-denylist: the day's takings are the register recap a person owes the books (MI 16 Ziff. 1.6.3); a
+  // stored rule firing at 03:00 would book a day nobody counted. A rule may react to cash.takings_posted, never cause it.
+  'post_cash_takings',
+  // (R03 end)
+
+  // --- R04, the counter sale, receipts and returns (D243). Denied verbs between this banner and its end marker. -------------------------------------------------
+  // A rule never rings up a sale, pays back a return or voids a sale unattended: money changes hands at the
+  // counter only with a person in front of it, and a sale no person made is a receipt "outside the till" (BVGer
+  // A-5892/2018 E. 3.1). Nor does it mail a receipt (an outward send to a customer). The reprint, the fiscal
+  // signature (a plugin's own call) and the payment Quittung move no money and stay automatable.
+  'pos_sale_post',
+  'pos_refund_post',
+  'pos_sale_void',
+  'pos_receipt_email',
+  // (R04 end)
+
+  // --- R05, vouchers (D243). Denied verbs between this banner and its end marker. -------------------------------------------------
+  // (b) a voucher sale books money a customer handed over; a rule has no customer in front of it.
+  'sell_voucher',
+  // (R05 end)
+
+  // --- R06, several Kassen, people and rights (D243). Denied verbs between this banner and its end marker. -------------------------------------------------
+  // `transfer_cash` asserts that cash physically moved from one Kasse to another, a fact no stored
+  // predicate can know (the `record_incoming_credit` reasoning, leg (c)). The Kasse set-up verbs stay
+  // automatable: they post nothing and a person sees every Kasse on the Kassen tab.
+  'transfer_cash',
+  // (R06 end)
+
+  // --- R07, reports, procedure and agent (D243). Denied verbs between this banner and its end marker. -------------------------------------------------
+  // (R07 end)
+
   // (e) N01: the batch verbs and the dispatcher hold the governed dispatch (`governedRun`), the
   // `run_due_automations` shape: a stored rule firing one would re-drive many acts, or any verb by name,
   // from inside a firing. The batch approval is the oversight surface itself (`approve_drafted_action`).
@@ -717,6 +827,26 @@ export const NOT_AUTOMATABLE: ReadonlySet<string> = new Set([
   'release_beleg',
   'assign_beleg_file',
   'confirm_capture_figures',
+  // (a, c) P00 (D229): the shop module's outward acts. Connecting stores a person's app credentials (leg (c)); a push
+  // writes the public shop and a disconnect deletes the credential, neither undone by another verb (leg (a)). The
+  // verbs land in this commit, so no stored rule can predate the denial and no data migration accompanies it.
+  'shop_connect_shopify',
+  'shop_push',
+  'shop_disconnect',
+  // (e) D236 Einkauf (REQ): the Einkauf scheduler step, the `retainer_run_due` shape: a bulk loop over every
+  // reorder line and short sales-order line, minting drafts unattended, which is a human-or-cron act. The
+  // single-supplier `po_draft_from_candidates` stays automatable (bounded, drafts only, never sends).
+  'procurement_run_due',
+  // (b) D236 Einkauf, match slice (ek-match-auto): overriding a match past its tolerance and reversing one are
+  // money judgments on a Vorsteuer-bearing bill (the `match_bill` reasoning above), so judgement on money stays
+  // with a person. `match_three_way_create` stays automatable: inside the tolerance it decides nothing.
+  'match_three_way_override',
+  'match_three_way_reverse',
+  // (b) D236 Einkauf (A55 supplier returns): the reversal puts goods back into stock and takes the quantity off the
+  // order again, the one return act a later reader cannot tell from "nothing was sent back" (the
+  // `goods_receipt_reverse` reasoning). Create, send, link and close stay automatable: each adds a fact a person can
+  // see and undo.
+  'supplier_return_reverse',
 ]);
 
 /**
@@ -751,6 +881,8 @@ export const NOT_AUTOMATABLE_LEGS: Readonly<Record<string, readonly DenylistLeg[
   delete_cost_center: ['a'],
   delete_draft: ['a'],
   delete_item: ['a'],
+  deals_delete: ['a'],
+  deals_merge: ['a'],
   item_categories_delete: ['a'],
   price_lists_delete: ['a'],
   price_lists_unset_price: ['a'],
@@ -762,6 +894,7 @@ export const NOT_AUTOMATABLE_LEGS: Readonly<Record<string, readonly DenylistLeg[
   vat_mark_filed: ['b'],
   vat_saldo_declaration_basis: ['b'],
   unlock_period: ['b'],
+  time_reopen: ['b'],
   approve_entry: ['b'],
   // (c) who may act, and the money judgments (D77)
   revoke_member: ['c'],
@@ -771,6 +904,13 @@ export const NOT_AUTOMATABLE_LEGS: Readonly<Record<string, readonly DenylistLeg[
   apply_qr_match: ['c'],
   override_qr_match: ['c'],
   mark_batch_paid: ['c'],
+  payroll_net_pay: ['c'],
+  payroll_advance_post: ['c'],
+  release_payment_batch: ['c'],
+  approve_vendor_bill: ['c'],
+  import_pain002: ['c'],
+  create_bill_series: ['e'],
+  run_due_bill_series: ['e'],
   payment_batch_transmit: ['c'],
   bank_channel_connect: ['c'],
   bank_channel_disconnect: ['c'],
@@ -795,6 +935,8 @@ export const NOT_AUTOMATABLE_LEGS: Readonly<Record<string, readonly DenylistLeg[
   run_due_automations: ['e'],
   retry_automation_run: ['e'],
   create_recurring_schedule: ['e'],
+  // D234 W3 (US-A12.16, the fold's choice 6): a copy mints an invoice generator, as create does.
+  duplicate_recurring_schedule: ['e'],
   update_recurring_schedule: ['e'],
   run_due_recurring: ['e'],
   retainer_run_due: ['e'],
@@ -811,6 +953,8 @@ export const NOT_AUTOMATABLE_LEGS: Readonly<Record<string, readonly DenylistLeg[
   set_creditor_profile: ['f'],
   update_bank_account: ['f'],
   set_creditor_bank_profile: ['f'],
+  payroll_payout_profile_set: ['f'],
+  confirm_creditor_iban: ['f'],
   // (b) period-end statutory valuations and postings
   post_fx_revaluation: ['b'],
   accrual_create: ['b'],
@@ -828,6 +972,8 @@ export const NOT_AUTOMATABLE_LEGS: Readonly<Record<string, readonly DenylistLeg[
   vat_settlement_reverse: ['b'],
   wage_journal_post: ['b'],
   wage_journal_reverse: ['b'],
+  payroll_settlement_post: ['b'],
+  payroll_accrual_post: ['b'],
   // (e) A26/A35's own oversight surface; the prose delete also erases for good (a)
   set_agent_dial: ['e'],
   approve_drafted_action: ['e'],
@@ -859,9 +1005,14 @@ export const NOT_AUTOMATABLE_LEGS: Readonly<Record<string, readonly DenylistLeg[
   create_demo_workspace: ['d'],
   discard_demo_workspace: ['a'],
   project_delete: ['a'],
+  // D239 pj-perm-reopen: the reopen of a closed project, the time_reopen shape (a person's act with a reason).
+  project_reopen: ['b'],
+  po_delete: ['a'],
   // (b) inventory and purchasing judgments
   stock_run_valuation: ['b'],
   stock_stocktake_commit: ['b'],
+  inventory_valuation_post: ['b'],
+  inventory_valuation_reverse: ['b'],
   inventory_stocktake_commit: ['b'],
   match_bill: ['b', 'c'],
   goods_receipt_reverse: ['b'],
@@ -902,6 +1053,7 @@ export const NOT_AUTOMATABLE_LEGS: Readonly<Record<string, readonly DenylistLeg[
   set_settlement_template: ['c'],
   set_settlement_table_mapping: ['c'],
   pull_settlement: ['c', 'e'],
+  book_settlement_payout: ['c', 'e'],
   set_settlement_source: ['c', 'e'],
   resolve_settlement_event: ['c', 'e'],
   set_settlement_event_ignored: ['c', 'e'],
@@ -914,6 +1066,9 @@ export const NOT_AUTOMATABLE_LEGS: Readonly<Record<string, readonly DenylistLeg[
   // (e) D172: a rule never rewrites the settings it runs under
   settings_set: ['e'],
   settings_reset: ['e'],
+  forms_set: ['e'],
+  forms_reset: ['e'],
+  config_apply: ['e'],
   // (d) D178 point 7: a person-scope preference reaches beyond the rule's tenant
   prefs_set: ['d'],
   prefs_reset: ['d'],
@@ -935,6 +1090,41 @@ export const NOT_AUTOMATABLE_LEGS: Readonly<Record<string, readonly DenylistLeg[
   release_beleg: ['e'],
   assign_beleg_file: ['e'],
   confirm_capture_figures: ['e'],
+  // (a, c) P00 (D229): a person's credentials, an outward write to a public shop, the credential's deletion
+  shop_connect_shopify: ['c'],
+  shop_push: ['a'],
+  shop_disconnect: ['a'],
+  // D243 R01 (c, e): a cash entry and the import record money a person handled, the record_payment legs; the
+  // Gründe are the cash book's configuration, the hausbuch legs.
+  book_cash_entry: ['c', 'e'],
+  import_cash_book: ['c', 'e'],
+  set_cash_reason: ['e'],
+  archive_cash_reason: ['e'],
+  // D243 R03 / R05 (b): the day's takings and a voucher sale are a person's register recap
+  post_cash_takings: ['b'],
+  sell_voucher: ['b'],
+  // D243 R06: a stored rule never asserts that cash moved between Kassen
+  transfer_cash: ['c'],
+  // D243 R02 (b): the count and the close are the cash book's regular check (MWST-Info 16 Ziff. 1.6.3), a duty
+  // a person owns; the confirmation is the second person's word
+  record_cash_count: ['b'],
+  confirm_cash_count: ['b'],
+  reverse_cash_count: ['b'],
+  close_cash_day: ['b'],
+  reopen_cash_day: ['b'],
+  // D243 R04 (b, zero-egress): a sale, a refund and a void are the till's record a person makes at the counter; the
+  // receipt mail is an outward send
+  pos_sale_post: ['b'],
+  pos_refund_post: ['b'],
+  pos_sale_void: ['b'],
+  pos_receipt_email: ['zero-egress'],
+  // (e) D236 Einkauf (REQ): the Einkauf scheduler step
+  procurement_run_due: ['e'],
+  // (b) D236 Einkauf, match slice: the override and the reverse of a three-way match
+  match_three_way_override: ['b'],
+  match_three_way_reverse: ['b'],
+  // (b) D236 Einkauf (A55 supplier returns): the reversal of a sent return
+  supplier_return_reverse: ['b'],
 };
 
 /** The denylisted verbs tagged with `leg`, in `NOT_AUTOMATABLE_LEGS` order. */
@@ -955,8 +1145,19 @@ export function isNotAutomatable(tool: unknown): boolean {
 // is started deliberately. The same shape as `NOT_AUTOMATABLE`, one level down; kept import-free like
 // the set above, and mirrored by `NOT_AUTOMATABLE_TEMPLATE_IDS` in `src/core/checklists/autostart.ts`
 // (a test asserts the two agree).
+// D234 W2 (review finding 1): the value `*` denies the field whatever it holds. `pause_recurring_schedule` stays a
+// stop button a rule may press, but a pause with `resumeOn` schedules a RESUME, which bills the missed periods, so a
+// rule may not carry it.
 export const NOT_AUTOMATABLE_INPUTS: Readonly<Record<string, Readonly<Record<string, ReadonlySet<string>>>>> = {
   checklist_start: { templateId: new Set(['year_close']) },
+  pause_recurring_schedule: { resumeOn: new Set(['*']) },
+  // D236 Einkauf (slice RCV, ek-gr-cost-override): a receipt line valued at a cost other than the order's is a
+  // money judgment a person makes; a stored rule may fill a draft receipt, never with the cost override.
+  goods_receipt_upsert_lines: { costOverride: new Set(['*']) },
+  // G09 critic round 4 (R11): releasing a migration tie-out hold is a person's audited act (D172). A rule fires
+  // as its author, so a person-authored rule would release the hold with no person present; it may still
+  // reverse an entry, never with the override.
+  reverse_entry: { overrideReason: new Set(['*']) },
 };
 
 /** The input field and value a rule may never fire `tool` with, or undefined when the input is admissible. */
@@ -966,6 +1167,7 @@ export function notAutomatableInput(tool: unknown, input: unknown): { field: str
   if (fields === undefined) return undefined;
   for (const [field, denied] of Object.entries(fields)) {
     const value = (input as Record<string, unknown>)[field];
+    if (denied.has('*') && value !== undefined && value !== null) return { field, value: String(value) };
     if (typeof value === 'string' && denied.has(value)) return { field, value };
   }
   return undefined;

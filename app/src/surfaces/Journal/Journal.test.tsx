@@ -596,6 +596,9 @@ describe('EntryDrawer, reverse and drafts', () => {
     ['dunning_fee_reverse', {}, 'This entry holds a reminder run\'s fees: reverse the fees on the run under Dunning.', 'Go to dunning', '/dunning'],
     ['asset_transaction_reverse', {}, "This entry belongs to an asset in the register: reverse it from the asset's ledger in the Asset register.", 'Go to the asset register', '/assets'],
     ['wage_journal_reverse', {}, 'This entry is a wage journal from your payroll: reverse it on the Payroll tab under HR.', 'Go to HR', '/personal'],
+    ['migration_rollback_step', { stepIds: ['step_1'], dataClasses: ['inventory'] }, 'The stock data migration tied its balances out against this entry. Roll that step back under Data migration first, then you can reverse the entry.', 'Go to data migration', '/migration'],
+    ['migration_rollback_step', { stepIds: ['step_1', 'step_2'], dataClasses: ['fixed_assets', 'inventory'] }, 'The asset / stock data migration tied its balances out against this entry. Roll that step back under Data migration first, then you can reverse the entry.', 'Go to data migration', '/migration'],
+    ['migration_rollback_step', {}, 'The stock or asset data migration tied its balances out against this entry. Roll that step back under Data migration first, then you can reverse the entry.', 'Go to data migration', '/migration'],
   ])('A39 lean critic L4: an entry %s owns is refused with that owner named and where to undo it', async (verb, facts, sentence, linkName, href) => {
     const handlers = reverseHandlers([]);
     handlers.reverse_entry = { status: 422, body: { ok: false, error: 'owned_by', verb, entryId: 'je_1', ...facts } };

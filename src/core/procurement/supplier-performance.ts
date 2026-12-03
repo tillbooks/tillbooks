@@ -14,16 +14,14 @@
  *     (`goods_receipt_doc` + `goods_receipt_doc_line`), joined to the D02 `po_line` for the ordered
  *     quantity and to `purchase_order` for the expected date fallback. Only POSTED receipts count; a
  *     draft, reversed or cancelled receipt is excluded by construction.
- *   - Price fidelity and override behaviour derive from the SHIPPED three-way-match trail, D02's
- *     append-only `po_match` row (`price_variance_rappen`, `expected_base_rappen`, `status`,
- *     `overridden_by`), which every A17 bill match already writes. The parity-lane I04 module was
- *     being built concurrently and is not imported here; when it lands a richer per-line match, the
- *     two `loadMatches*` readers below are the ONE place that changes.
+ *   - Price fidelity and override behaviour derive from the three-way-match trail (D236 ek-perf-source):
+ *     every active I04 `three_way_match` header plus every legacy D02 `po_match` row with no I04 twin
+ *     on the same bill and PO (`MATCH_SOURCE_SQL`), so each match counts exactly once.
  *
  * CONFIGURATION is a default constant (`DEFAULT_PERFORMANCE_CONFIG`, the spec §4 values) plus an
- * optional per-call `configOverride` for what-if evaluation. A pure read that owns no write path
- * cannot persist workspace weights without becoming a writer; a persisted config surface, if wanted,
- * is a later additive capability and does not change these reads.
+ * optional per-call `configOverride` for what-if evaluation. D236 ek-perf-config: the workspace's grace
+ * days, weights and alert thresholds are settings (`supplier_performance.*`, defaults = the constants),
+ * read here and written only by the settings verbs, so this module stays a pure read.
  *
  * §H-TENANT: every query filters `workspace_id = ctx.workspaceId`, and a supplier id that belongs to
  * another tenant is simply invisible (the scorecard reader returns `not_found`, which IS the tenant
@@ -37,6 +35,8 @@
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
+import { resolveContactRef, mergeIdentityRows } from '../sales/contact.js';
+import { getSetting } from '../settings/settings.js';
 
 /** The stable metric vocabulary (§H-ENUM). The Studio mirror reads this exact list. */
 export const PERFORMANCE_METRICS = [
@@ -121,8 +121,32 @@ export type PerformanceConfigOverride = {
     : PerformanceConfig[K];
 };
 
-function resolveConfig(override: PerformanceConfigOverride | undefined): PerformanceConfig {
-  const base = DEFAULT_PERFORMANCE_CONFIG;
+/**
+ * D236 ek-perf-config: the workspace's own grace days, weights and alert thresholds, read from the settings
+ * registry (`supplier_performance.*`). The registry defaults ARE `DEFAULT_PERFORMANCE_CONFIG`, so a book that
+ * never touched them scores exactly as before. A per-call `configOverride` still wins (what-if).
+ */
+export function workspacePerformanceConfig(ctx: WorkspaceContext): PerformanceConfig {
+  const d = DEFAULT_PERFORMANCE_CONFIG;
+  return {
+    ...d,
+    onTimeToleranceDays: getSetting<number>(ctx, 'supplier_performance.grace_days'),
+    weights: {
+      otif_pct: getSetting<number>(ctx, 'supplier_performance.weight_otif'),
+      price_variance_pct: getSetting<number>(ctx, 'supplier_performance.weight_price'),
+      match_override_rate: getSetting<number>(ctx, 'supplier_performance.weight_override'),
+      rejection_rate: getSetting<number>(ctx, 'supplier_performance.weight_rejection'),
+      avg_delay_days: getSetting<number>(ctx, 'supplier_performance.weight_delay'),
+    },
+    alertThresholds: {
+      overall_score: getSetting<number>(ctx, 'supplier_performance.alert_score'),
+      otif_pct: getSetting<number>(ctx, 'supplier_performance.alert_otif'),
+    },
+  };
+}
+
+function resolveConfig(ctx: WorkspaceContext, override: PerformanceConfigOverride | undefined): PerformanceConfig {
+  const base = workspacePerformanceConfig(ctx);
   if (override === undefined || override === null || typeof override !== 'object') return base;
   return {
     evaluationWindowDays: numOr(override.evaluationWindowDays, base.evaluationWindowDays),
@@ -224,6 +248,7 @@ interface ReceiptLineRow {
   qty: number;
   ordered_qty: number;
   unit_cost_rappen: number;
+  value_rappen: number | null;
   inspection_status: string;
 }
 
@@ -233,24 +258,27 @@ interface ReceiptLineRow {
  * "a reversed GR leaves the calculation" true by construction (spec §7).
  */
 function loadReceiptLines(ctx: WorkspaceContext, supplierId: string, w: Window): ReceiptLineRow[] {
+  // Over the merge IDENTITY (US-C00.8, K1 critic finding 11): a posted receipt is stock provenance and
+  // keeps naming a merged-away supplier, so a filter on one id split the survivor's record in two.
+  const identity = mergeIdentityRows(ctx, resolveContactRef(ctx, supplierId)?.id ?? supplierId);
   return ctx.store.db
     .prepare(
       `SELECT d.id AS gr_id, d.number AS gr_number, d.po_id AS po_id, l.po_line_id AS po_line_id,
               d.received_at AS received_at,
               COALESCE(d.expected_at, po.expected_on) AS expected_at,
-              l.qty AS qty, pl.qty AS ordered_qty, l.unit_cost_rappen AS unit_cost_rappen,
+              l.qty AS qty, pl.qty AS ordered_qty, l.unit_cost_rappen AS unit_cost_rappen, l.value_rappen AS value_rappen,
               l.inspection_status AS inspection_status
          FROM goods_receipt_doc d
          JOIN goods_receipt_doc_line l ON l.workspace_id = d.workspace_id AND l.gr_id = d.id
          JOIN po_line pl ON pl.workspace_id = d.workspace_id AND pl.id = l.po_line_id
          JOIN purchase_order po ON po.workspace_id = d.workspace_id AND po.id = d.po_id
         WHERE d.workspace_id = ?
-          AND d.supplier_contact_id = ?
+          AND d.supplier_contact_id IN (${identity.map(() => '?').join(', ')})
           AND d.status = 'posted'
           AND d.received_at >= ? AND d.received_at <= ?
         ORDER BY d.received_at, d.id, l.line_no`,
     )
-    .all(ctx.workspaceId, supplierId, w.from, w.to) as ReceiptLineRow[];
+    .all(ctx.workspaceId, ...identity, w.from, w.to) as ReceiptLineRow[];
 }
 
 interface MatchRow {
@@ -262,27 +290,52 @@ interface MatchRow {
   expected_base_rappen: number;
   overridden_by: string | null;
   matched_at: string;
+  /** D236 ek-perf-source: which table the match came from (`i04` three_way_match, `d02` legacy po_match). */
+  source: 'i04' | 'd02';
 }
 
 /**
- * Every D02 three-way-match row for a supplier inside the window. Matched at `matched_at`; joined
- * through the PO to the supplier. All three statuses (matched | variance | overridden) count: a
- * variance that persisted is exactly the exception this metric is meant to surface.
+ * The ONE match source the scorecard reads (D236 ek-perf-source). Every match is counted exactly once:
+ *   - every ACTIVE I04 `three_way_match` header (the bill editor and the exceptions screen write it): a
+ *     reversed original (`reversing_match_id` set) and the compensating `reversed` record both drop out,
+ *     so an undone match leaves the calculation the way a reversed receipt does;
+ *   - every legacy D02 `po_match` row that has NO I04 twin (no `three_way_match` row, of any status, on
+ *     the same bill and PO), so a book matched before I04 keeps its history and nothing counts twice.
+ * Both halves filter `workspace_id` (§H-TENANT). The supplier filter runs over the merge identity, the
+ * same rule the receipt loader follows.
  */
+const MATCH_SOURCE_SQL = `
+       SELECT t.id AS id, t.po_id AS po_id, t.bill_id AS bill_id, t.status AS status,
+              t.price_variance_rappen AS price_variance_rappen, t.total_expected_rappen AS expected_base_rappen,
+              t.overridden_by AS overridden_by, t.created_at AS matched_at, 'i04' AS source,
+              t.workspace_id AS workspace_id
+         FROM three_way_match t
+        WHERE t.workspace_id = ? AND t.status <> 'reversed' AND t.reversing_match_id IS NULL
+        UNION ALL
+       SELECT m.id AS id, m.po_id AS po_id, m.bill_id AS bill_id, m.status AS status,
+              m.price_variance_rappen AS price_variance_rappen, m.expected_base_rappen AS expected_base_rappen,
+              m.overridden_by AS overridden_by, m.matched_at AS matched_at, 'd02' AS source,
+              m.workspace_id AS workspace_id
+         FROM po_match m
+        WHERE m.workspace_id = ?
+          AND NOT EXISTS (SELECT 1 FROM three_way_match x
+                           WHERE x.workspace_id = m.workspace_id AND x.bill_id = m.bill_id AND x.po_id = m.po_id)`;
+
 function loadMatches(ctx: WorkspaceContext, supplierId: string, w: Window): MatchRow[] {
+  const identity = mergeIdentityRows(ctx, resolveContactRef(ctx, supplierId)?.id ?? supplierId);
   return ctx.store.db
     .prepare(
-      `SELECT m.id AS id, m.po_id AS po_id, m.bill_id AS bill_id, m.status AS status,
-              m.price_variance_rappen AS price_variance_rappen, m.expected_base_rappen AS expected_base_rappen,
-              m.overridden_by AS overridden_by, m.matched_at AS matched_at
-         FROM po_match m
-         JOIN purchase_order po ON po.workspace_id = m.workspace_id AND po.id = m.po_id
-        WHERE m.workspace_id = ?
-          AND po.supplier_contact_id = ?
-          AND m.matched_at >= ? AND m.matched_at <= ?
-        ORDER BY m.matched_at, m.id`,
+      `SELECT a.id AS id, a.po_id AS po_id, a.bill_id AS bill_id, a.status AS status,
+              a.price_variance_rappen AS price_variance_rappen, a.expected_base_rappen AS expected_base_rappen,
+              a.overridden_by AS overridden_by, a.matched_at AS matched_at, a.source AS source
+         FROM (${MATCH_SOURCE_SQL}) a
+         JOIN purchase_order po ON po.workspace_id = a.workspace_id AND po.id = a.po_id
+        WHERE po.workspace_id = ?
+          AND po.supplier_contact_id IN (${identity.map(() => '?').join(', ')})
+          AND a.matched_at >= ? AND a.matched_at <= ?
+        ORDER BY a.matched_at, a.id`,
     )
-    .all(ctx.workspaceId, supplierId, w.from, `${w.to}T23:59:59Z`) as MatchRow[];
+    .all(ctx.workspaceId, ctx.workspaceId, ctx.workspaceId, ...identity, w.from, `${w.to}T23:59:59Z`) as MatchRow[];
 }
 
 /** The distinct suppliers with any posted receipt OR any match inside the window (for rank / alerts). */
@@ -292,12 +345,13 @@ function loadActiveSupplierIds(ctx: WorkspaceContext, w: Window): string[] {
       `SELECT DISTINCT supplier_contact_id AS id FROM goods_receipt_doc
         WHERE workspace_id = ? AND status = 'posted' AND received_at >= ? AND received_at <= ?
         UNION
-       SELECT DISTINCT po.supplier_contact_id AS id FROM po_match m
-         JOIN purchase_order po ON po.workspace_id = m.workspace_id AND po.id = m.po_id
-        WHERE m.workspace_id = ? AND m.matched_at >= ? AND m.matched_at <= ?`,
+       SELECT DISTINCT po.supplier_contact_id AS id FROM (${MATCH_SOURCE_SQL}) a
+         JOIN purchase_order po ON po.workspace_id = a.workspace_id AND po.id = a.po_id
+        WHERE po.workspace_id = ? AND a.matched_at >= ? AND a.matched_at <= ?`,
     )
-    .all(ctx.workspaceId, w.from, w.to, ctx.workspaceId, w.from, `${w.to}T23:59:59Z`) as { id: string }[];
-  return rows.map((r) => r.id);
+    .all(ctx.workspaceId, w.from, w.to, ctx.workspaceId, ctx.workspaceId, ctx.workspaceId, w.from, `${w.to}T23:59:59Z`) as { id: string }[];
+  // A posted receipt keeps naming a merged-away supplier: each id is ranked as its SURVIVOR, once.
+  return [...new Set(rows.map((r) => resolveContactRef(ctx, r.id)?.id ?? r.id))];
 }
 
 // --- Metric computation (pure over the loaded rows) -------------------------------------------------
@@ -374,7 +428,7 @@ export function computeMetrics(lines: ReceiptLineRow[], matches: MatchRow[], cfg
   );
   const overridden = matches.filter((m) => m.status === 'overridden' || m.overridden_by !== null).length;
 
-  const spendRappen = evaluated.reduce((s, l) => s + l.qty * l.unit_cost_rappen, 0);
+  const spendRappen = evaluated.reduce((s, l) => s + (l.value_rappen ?? l.qty * l.unit_cost_rappen), 0);
 
   const values: Record<MetricId, number | null> = {
     otif_pct: pct1(otif, withDue.length),
@@ -553,7 +607,7 @@ export interface ScorecardInput {
 export function supplierScorecardGet(ctx: WorkspaceContext, input: ScorecardInput): Result {
   const supplierId = typeof input.supplierId === 'string' ? input.supplierId : '';
   if (supplierId.length === 0) return err('invalid_input', { field: 'supplierId' });
-  const cfg = resolveConfig(input.configOverride);
+  const cfg = resolveConfig(ctx, input.configOverride);
   const supplier = loadSupplier(ctx, supplierId);
   if (supplier === undefined) return err('not_found', { supplierId }); // §H-TENANT: a foreign id is invisible.
   const w = resolveWindow(ctx, input, cfg);
@@ -613,7 +667,7 @@ export interface RankInput {
  */
 export function supplierPerformanceRank(ctx: WorkspaceContext, input: RankInput): Result {
   const metric: MetricId = isMetricId(input.metric) ? input.metric : 'overall_score';
-  const cfg = resolveConfig(input.configOverride);
+  const cfg = resolveConfig(ctx, input.configOverride);
   const w = resolveWindow(ctx, input, cfg);
   if (!w.ok) return w;
   const { window } = w;
@@ -689,7 +743,7 @@ export function supplierPerformanceTrend(ctx: WorkspaceContext, input: TrendInpu
   const supplierId = typeof input.supplierId === 'string' ? input.supplierId : '';
   if (supplierId.length === 0) return err('invalid_input', { field: 'supplierId' });
   const metric: MetricId = isMetricId(input.metric) ? input.metric : 'overall_score';
-  const cfg = resolveConfig(input.configOverride);
+  const cfg = resolveConfig(ctx, input.configOverride);
   const supplier = loadSupplier(ctx, supplierId);
   if (supplier === undefined) return err('not_found', { supplierId });
   const periods = clamp(Math.trunc(numOr(input.periods, 6)), 1, 36);
@@ -740,7 +794,7 @@ export function supplierPerformanceExplain(ctx: WorkspaceContext, input: Explain
   if (supplierId.length === 0) return err('invalid_input', { field: 'supplierId' });
   if (!isMetricId(input.metric)) return err('invalid_input', { field: 'metric' });
   const metric = input.metric;
-  const cfg = resolveConfig(input.configOverride);
+  const cfg = resolveConfig(ctx, input.configOverride);
   const supplier = loadSupplier(ctx, supplierId);
   if (supplier === undefined) return err('not_found', { supplierId });
   const w = resolveWindow(ctx, input, cfg);
@@ -760,6 +814,7 @@ export function supplierPerformanceExplain(ctx: WorkspaceContext, input: Explain
         poId: m.po_id,
         billId: m.bill_id,
         status: m.status,
+        source: m.source,
         priceVarianceRappen: m.price_variance_rappen,
         expectedBaseRappen: m.expected_base_rappen,
       });
@@ -811,7 +866,7 @@ export interface AlertsInput {
  * deep-link supplier id). Alerts are DERIVED, not stored: the next read recomputes them.
  */
 export function supplierPerformanceAlerts(ctx: WorkspaceContext, input: AlertsInput): Result {
-  const cfg = resolveConfig(input.configOverride);
+  const cfg = resolveConfig(ctx, input.configOverride);
   const w = resolveWindow(ctx, { windowDays: input.windowDays, asOf: input.asOf }, cfg);
   if (!w.ok) return w;
   const { window } = w;

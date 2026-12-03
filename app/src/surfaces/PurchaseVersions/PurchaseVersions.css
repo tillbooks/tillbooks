@@ -84,3 +84,7 @@
   padding: 0;
   list-style: none;
 }
+
+/* D236 Einkauf, slice PO: a removed line in the amend workspace, the version diff. */
+.pov-edit-line--removed .pov-edit-desc { text-decoration: line-through; color: var(--t-text-dim); }
+.pov-diff ul { margin: 0; padding-left: var(--t-space-3); }

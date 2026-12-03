@@ -35,11 +35,17 @@ import {
   issueInvoice,
   buildQrBill,
   validateQrBill,
-  encodeSwissQrPayload,
+  buildQrBillPayload as buildQrBillPayloadS1a,
   buildQrrReference,
   isQrPermittedCodePoint,
   firstDisallowedQrChar,
 } from '../../dist/core/sales/index.js';
+
+// Verkauf S1a (D232): the payload builder takes the workspace it judges against (guard 2); a fresh store holds no
+// frozen invoice, so the encoding under test is unchanged.
+import { SqliteStore as S1aStore } from '../../dist/core/store/sqlite-store.js';
+const S1A_GUARD = { workspaceId: 'ws_s1a_none', store: new S1aStore() };
+const encodeSwissQrPayload = (input) => buildQrBillPayloadS1a(S1A_GUARD, input).swissQrPayload;
 
 const AT = '2026-07-16T00:00:00.000Z';
 
@@ -196,13 +202,14 @@ test('BLOCKER: a CR+LF in the STORED creditor town makes buildQrBill refuse, not
     currency: 'CHF',
     lines: [{ description: 'Beratung', unitPriceMinor: 100000, taxCode: 'UST81' }],
   });
+  // Verkauf S1a (D232): the payload is built once, AT ISSUE, so the injected town is refused there (the issue
+  // preflight, `invoices.issue_without_payment_part = refuse` in a new workspace) and no number is consumed.
   const issued = issueInvoice(ctx, { invoiceId: doc.document.id });
-  assert.ok(issued.ok, JSON.stringify(issued));
-
+  assert.equal(issued.ok, false, 'an injected creditor town must NEVER yield a payload');
+  assert.equal(issued.error, 'needs_creditor_address');
+  assert.equal(issued.reason, 'illegal_character');
   const qr = buildQrBill(ctx, doc.document.id);
-  assert.equal(qr.ok, false, 'an injected creditor town must NEVER yield a payload');
-  assert.equal(qr.error, 'needs_creditor_address');
-  assert.equal(qr.reason, 'illegal_character');
+  assert.equal(qr.ok, false, 'the draft has no QR-bill either');
 });
 
 // --- Ingress: the bad data never lands in the store in the first place ---------------------------

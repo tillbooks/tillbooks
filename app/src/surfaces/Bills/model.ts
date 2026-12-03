@@ -38,6 +38,9 @@ export interface VendorBill {
   billDate: string;
   dueDate: string | null;
   supplyDate: string | null;
+  /** D237 (kr-head-note): the bill's title and internal note. */
+  title: string | null;
+  note: string | null;
   vendorReference: string | null;
   currency: string;
   amountIsGross: boolean;
@@ -64,6 +67,12 @@ export interface VendorBill {
   settlementStatus: VendorBillSettlementStatus;
   displayStatus: string;
   entryId: string | null;
+  /** D237 (kr-head-own-number): the bill's own voucher number, once posted. */
+  entryNumber: string | null;
+  /** D237 (kr-line-retention): the Garantierückbehalt withheld, its live release bill, or the bill a release carries. */
+  retentionMinor: number;
+  retentionReleaseBillId: string | null;
+  retentionSourceBillId: string | null;
   reversalEntryId: string | null;
   voidReason: string | null;
   daysOverdue: number;
@@ -71,6 +80,40 @@ export interface VendorBill {
   bucket: string;
   createdAt: string;
   postedAt: string | null;
+  /**
+   * D237: `native` or `migrated` (G21, carried forward at the cutover). A migrated bill has no entry
+   * of its own to reverse, so its storno is the Ausbuchung (`write_off_migrated_vendor_bill`). Absent
+   * on an answer that predates D237, read as `native`.
+   */
+  origin?: string;
+  /** D237 (kr-pay-hold-bill): the Zahlungssperre's reason, null when the bill is not held. */
+  holdReason?: string | null;
+  /**
+   * D237 (kr-pay-double): the draft or generated payment run holding the bill, or null. A bill in a
+   * live run is paid by that run, so its row says "im Lauf" instead of offering "Zahlung erfassen".
+   */
+  liveBatchId?: string | null;
+  /** D237 (kr-use-reclass, kr-use-vat-correct): true once a posted bill was corrected in place. */
+  corrected?: boolean;
+  /** D237 (kr-appr-reject): the reason a second person sent the draft back with, null when none. */
+  rejectedReason?: string | null;
+  /** D237 (kr-appr-threshold): who approved the bill, null when nobody did. */
+  approvedBy?: string | null;
+  /** D237 (kr-use-ref-fix): the payment reference a run sends (qrr, scor, none), and the message. */
+  paymentReferenceKind?: string | null;
+  paymentReference?: string | null;
+  paymentMessage?: string | null;
+}
+
+/**
+ * kr-list-aging: one tile of the aging line, the ENGINE's figure for one of its buckets
+ * (`bucketKeys` with `bucketTotals`, base currency). `label` is the i18n key and its parameters, so no
+ * machine key such as `61-90` reaches the screen. Never summed in the browser.
+ */
+export interface AgingBand {
+  key: string;
+  label: { key: string; params: Record<string, number> };
+  minor: number;
 }
 
 /** What `list_vendor_bills` answers with. */
@@ -78,11 +121,15 @@ export interface BillsView {
   asOf: string;
   bills: VendorBill[];
   truncated: boolean;
+  /** The row ceiling the read loads to; `truncated` says the answer was cut there. */
+  ceiling: number;
   total: number;
   baseCurrency: string;
   boundariesDays: number[];
   bucketKeys: string[];
   bucketTotals: Record<string, number>;
+  /** D237 (kr-list-aging): the open part not yet due, inside the first bucket; null from an older engine. */
+  notDueMinor: number | null;
   baseTotalOpenMinor: number;
   workspaceBaseTotalOpenMinor: number;
   onAccountMinor: number;
@@ -102,6 +149,11 @@ export interface VendorOption {
    * Fällig default is read from (`defaultDueDate`).
    */
   paymentTermsDays: number | null;
+  /**
+   * kr-head-currency: the vendor's own currency (`contact.defaultCurrency`), or null when the read
+   * carries none. A new bill for this vendor starts in it (D152 rule 1), visible and changeable.
+   */
+  defaultCurrency?: string | null;
 }
 
 /** One option in the expense-account picker, from `list_accounts`. */
@@ -221,6 +273,8 @@ export function parseBill(value: unknown): VendorBill | null {
     billDate,
     dueDate: str(value.dueDate),
     supplyDate: str(value.supplyDate),
+    title: str(value.title),
+    note: str(value.note),
     vendorReference: str(value.vendorReference),
     currency,
     amountIsGross: value.amountIsGross === true,
@@ -247,6 +301,10 @@ export function parseBill(value: unknown): VendorBill | null {
     settlementStatus: settlementStatus as VendorBillSettlementStatus,
     displayStatus,
     entryId: str(value.entryId),
+    entryNumber: str(value.entryNumber),
+    retentionMinor: num(value.retentionMinor) ?? 0,
+    retentionReleaseBillId: str(value.retentionReleaseBillId),
+    retentionSourceBillId: str(value.retentionSourceBillId),
     reversalEntryId: str(value.reversalEntryId),
     voidReason: str(value.voidReason),
     daysOverdue,
@@ -254,6 +312,17 @@ export function parseBill(value: unknown): VendorBill | null {
     bucket,
     createdAt,
     postedAt: str(value.postedAt),
+    ...(typeof value.origin === 'string' ? { origin: value.origin } : {}),
+    ...(value.holdReason === null || typeof value.holdReason === 'string' ? { holdReason: value.holdReason } : {}),
+    ...(value.liveBatchId === null || typeof value.liveBatchId === 'string' ? { liveBatchId: value.liveBatchId } : {}),
+    ...(typeof value.corrected === 'boolean' ? { corrected: value.corrected } : {}),
+    ...(value.rejectedReason === null || typeof value.rejectedReason === 'string' ? { rejectedReason: value.rejectedReason } : {}),
+    ...(value.approvedBy === null || typeof value.approvedBy === 'string' ? { approvedBy: value.approvedBy } : {}),
+    ...(value.paymentReferenceKind === null || typeof value.paymentReferenceKind === 'string'
+      ? { paymentReferenceKind: value.paymentReferenceKind }
+      : {}),
+    ...(value.paymentReference === null || typeof value.paymentReference === 'string' ? { paymentReference: value.paymentReference } : {}),
+    ...(value.paymentMessage === null || typeof value.paymentMessage === 'string' ? { paymentMessage: value.paymentMessage } : {}),
   };
 }
 
@@ -289,11 +358,13 @@ export function parseBills(value: unknown): BillsView | null {
     asOf,
     bills,
     truncated: value.truncated === true,
+    ceiling: num(value.ceiling) ?? bills.length,
     total: num(value.total) ?? bills.length,
     baseCurrency,
     boundariesDays: Array.isArray(value.boundariesDays) ? (value.boundariesDays as number[]) : [],
     bucketKeys: Array.isArray(value.bucketKeys) ? (value.bucketKeys as string[]) : [],
     bucketTotals: isObject(value.bucketTotals) ? (value.bucketTotals as Record<string, number>) : {},
+    notDueMinor: num(value.notDueMinor),
     baseTotalOpenMinor,
     workspaceBaseTotalOpenMinor,
     onAccountMinor,
@@ -303,6 +374,125 @@ export function parseBills(value: unknown): BillsView | null {
     filtered: value.filtered === true,
   };
 }
+
+/**
+ * kr-list-aging: the engine's buckets as tiles, in the engine's order. The first bucket also holds the
+ * bills not yet due (the engine files an age of 0 there, the A16 rule), so it reads "Bis 30 Tage".
+ * Strict: a bucket the answer names without a figure drops the whole line, because a tile showing
+ * `CHF 0.00` for a figure the engine never sent would read as "nothing overdue".
+ */
+export function agingBands(view: Pick<BillsView, 'boundariesDays' | 'bucketKeys' | 'bucketTotals'> & { notDueMinor?: number | null }): AgingBand[] {
+  const { boundariesDays: bounds, bucketKeys: keys, bucketTotals: totals } = view;
+  const notDue = view.notDueMinor ?? null;
+  if (keys.length === 0 || keys.length !== bounds.length + 1) return [];
+  const bands: AgingBand[] = [];
+  for (const [index, key] of keys.entries()) {
+    const minor = num(totals[key]);
+    if (minor === null) return [];
+    const label: AgingBand['label'] =
+      index === 0
+        ? { key: 'bills.aging.upTo', params: { days: bounds[0] ?? 0 } }
+        : index >= bounds.length
+          ? { key: 'bills.aging.over', params: { days: bounds[bounds.length - 1] ?? 0 } }
+          : { key: 'bills.aging.range', params: { from: (bounds[index - 1] ?? 0) + 1, to: bounds[index] ?? 0 } };
+    // D237: with the engine's not-yet-due figure the first bucket splits: "Nicht fällig" and "1 bis 30 Tage".
+    if (index === 0 && notDue !== null && notDue <= minor) {
+      bands.push({ key: 'not_due', label: { key: 'bills.aging.notDue', params: {} }, minor: notDue });
+      bands.push({ key, label: { key: 'bills.aging.range', params: { from: 1, to: bounds[0] ?? 0 } }, minor: minor - notDue });
+      continue;
+    }
+    bands.push({ key, label, minor });
+  }
+  return bands;
+}
+
+/**
+ * UI pass 25.11.2026 (area 7, the aging tiles of layout A): how many answered bills each band holds, a COUNT of rows
+ * and never a sum of money. A posted bill with an open amount counts in its engine `bucket`; with the not-yet-due
+ * split (`not_due`), the first bucket's bills that are not overdue count there instead.
+ */
+export function bandCounts(bills: readonly VendorBill[], bands: readonly AgingBand[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const band of bands) counts[band.key] = 0;
+  const split = bands.some((band) => band.key === 'not_due');
+  const firstBucket = bands.find((band) => band.key !== 'not_due')?.key;
+  for (const bill of bills) {
+    if (bill.status !== 'posted' || bill.openMinor <= 0) continue;
+    const key = split && bill.bucket === firstBucket && !bill.overdue ? 'not_due' : bill.bucket;
+    if (key in counts) counts[key] = (counts[key] ?? 0) + 1;
+  }
+  return counts;
+}
+
+/**
+ * kr-list-tabs: the list tabs after "Alle". Each is a partition of the rows the engine answered: the
+ * drafts, the posted bills with an open amount ("Zu zahlen"), those of them past due, the paid ones.
+ * Read off the engine's own row fields (`status`, `openMinor`, `overdue`, `settlementStatus`).
+ */
+export const BILLS_TABS = ['to_pay', 'overdue', 'held', 'draft', 'paid'] as const;
+export type BillsTab = (typeof BILLS_TABS)[number];
+
+export function inTab(bill: VendorBill, tab: BillsTab | null): boolean {
+  switch (tab) {
+    case 'draft':
+      return bill.status === 'draft';
+    case 'to_pay':
+      return bill.status === 'posted' && bill.openMinor > 0;
+    case 'overdue':
+      return bill.status === 'posted' && bill.openMinor > 0 && bill.overdue;
+    // UI pass 25.11.2026 (area 7, view "Gesperrt"): a posted bill under a Zahlungssperre (`holdReason`).
+    case 'held':
+      return bill.status === 'posted' && bill.holdReason != null && bill.holdReason !== '';
+    case 'paid':
+      return bill.status === 'posted' && bill.settlementStatus === 'paid';
+    default:
+      return true;
+  }
+}
+
+/** How many of the answered rows each tab holds: a count of rows, never a sum of money. */
+export function tabCounts(bills: readonly VendorBill[]): Record<BillsTab | 'all', number> {
+  const counts = { all: bills.length, draft: 0, to_pay: 0, overdue: 0, held: 0, paid: 0 };
+  for (const bill of bills) {
+    for (const tab of BILLS_TABS) if (inTab(bill, tab)) counts[tab] += 1;
+  }
+  return counts;
+}
+
+/**
+ * kr-list-sort: the list's order by due date, amount or supplier (and the bill date). An ORDER of the
+ * answered rows, compared on the engine's own fields; a bill with no due date sorts last either way.
+ * Stable: equal rows keep the engine's order (newest first).
+ */
+export type BillSortKey = 'dueDate' | 'gross' | 'vendor' | 'billDate';
+export const SORTABLE_COLUMNS: readonly string[] = ['dueDate', 'gross', 'vendor', 'billDate'];
+
+export function sortBills(bills: readonly VendorBill[], key: BillSortKey, direction: 'asc' | 'desc'): VendorBill[] {
+  const sign = direction === 'asc' ? 1 : -1;
+  const compare = (a: VendorBill, b: VendorBill): number => {
+    switch (key) {
+      case 'dueDate':
+        if (a.dueDate === b.dueDate) return 0;
+        if (a.dueDate === null) return 1;
+        if (b.dueDate === null) return -1;
+        return sign * a.dueDate.localeCompare(b.dueDate);
+      case 'billDate':
+        return sign * a.billDate.localeCompare(b.billDate);
+      case 'gross':
+        // An order of two figures, never a conversion: a EUR bill sorts by its own amount.
+        return sign * Math.sign(a.grossMinor - b.grossMinor);
+      case 'vendor':
+        return sign * (a.vendorName ?? '').localeCompare(b.vendorName ?? '', 'de-CH');
+    }
+  };
+  return bills
+    .map((bill, index) => ({ bill, index }))
+    .sort((x, y) => compare(x.bill, y.bill) || x.index - y.index)
+    .map((x) => x.bill);
+}
+
+/** The gross floors the "Betrag ab" filter offers, in minor units (kr-list-views: "offen über CHF 5'000"). */
+export const MIN_AMOUNT_FLOORS = [100000, 500000, 1000000, 5000000] as const;
 
 /** Parse `vat_preview`'s answer for the editor's live split. */
 export function parseVatPreview(value: unknown): VatPreview | null {

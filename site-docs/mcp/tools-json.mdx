@@ -1,0 +1,52 @@
+---
+title: "tools.json"
+description: "Every tool TILL's MCP server advertises, with who may run it, in one file per release."
+---
+
+`schemas/tools.json` in the repository lists every tool exactly as the MCP server advertises it in
+`tools/list` under the `full` profile, plus what the code says about who may run it. An agent sees fewer by
+default: `till mcp` and the Studio's HTTP door list the essentials, which the file's profile fields name. It is
+generated from the built server for each release, and a test holds it to the server, so it says what a client
+sees.
+
+Read it before you connect an agent, compare it between two releases, or build a client that knows in
+advance which calls become proposals.
+
+## The top
+
+| Field | What it holds |
+|---|---|
+| `version` | The TILL release the file belongs to. |
+| `mcp.protocolVersions` | The MCP protocol revisions the server answers: the 2025-era handshake and the stateless revision. |
+| `mcp.protocolModes`, `mcp.protocolModeDefault`, `mcp.protocolEnv` | Which revisions a server process accepts, and the variable that sets it. |
+| `mcp.profiles`, `mcp.profileDefault`, `mcp.profileEnv` | The tool lists a server can advertise (`essentials` or `full`), the default per door, and the variable that sets it. Every tool answers a call whatever the profile lists. |
+| `mcp.descriptionBudget`, `mcp.verbResource` | The longest description a tool advertises, and the resource that holds the whole text. |
+| `dialFamilies` | Every dial family with its default, whether it is a strong default, whether the agent's grant (`agent.decide_proposals`) can approve a Vorschlag in it (`grantApproves`), whether the owner's word is excluded from it by default, and what a write in it does. |
+| `toolCount`, `tools` | Every tool, sorted by name. |
+
+## A tool
+
+The first fields are the MCP `Tool` as `tools/list` sends it, unchanged:
+
+| Field | What it holds |
+|---|---|
+| `name`, `title` | The tool name and its human title. |
+| `description` | The description as advertised, within the budget. |
+| `fullDescription` | The whole text, present only where the advertised one is cut. |
+| `annotations` | `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint` and the title. |
+| `inputSchema` | The JSON Schema of the input. Where an agent must pass `idempotencyKey`, it is in `required`. |
+| `_meta` | On a write: its consequence tag and class, and the consequence sentence in English and German where TILL has one. |
+
+The rest is derived from the code:
+
+| Field | What it holds |
+|---|---|
+| `kind` | `read` or `write`. |
+| `essentials` | Whether the `essentials` profile lists it. |
+| `consequenceTag`, `reversibility` | What a write touches, and whether it can be corrected, reversed, or not at all. |
+| `capabilities` | The role capabilities a caller needs. `dependsOnInput` marks a rule that reads the input; `required` is then its minimum. |
+| `dial` | On a write a call can place in a dial family: `families`, and `keyedBy` (`name`, `input`, `book`: what places a call in a family). `attachAdds` names the family a linked Beleg adds, so `families` may be empty when only an attachment governs the write; `instanceWide` marks a write judged against every workspace of the book. `null` for a write no call can place in a family. |
+| `release` | On a write in a dial family, who can release its Vorschlag. `click`: a person, always. `grant`: the agent under `agent.decide_proposals` = `decide`, judged against the default grant families (`agent.decide_proposals_families` = `bank`). `grantFamily`: the grant family the verb belongs to, `bank` or `settlement`, so you see which value of that setting opens it. `ownerWord`: the agent on the owner's word under `agent.approve_on_owner_word`, with the default exclusions. `true` means the grant's or the owner's word's rules exclude no call, `false` that they exclude every call, and `"some"` that it depends on the call. Either way the release replays the call as the agent, so the agent's role and the verb's own person checks still apply. A person's act (`human-only`) is `false` for both, since the grant and the owner's word replay it as the agent. A field that depends on the book is left out. |
+| `preview` | The preview and commit pairing for digests: `role` and the other side of the pair. |
+
+What a field cannot say statically, `explain_permission` answers per call. See [Permissions](/mcp/permissions).

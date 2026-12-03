@@ -177,7 +177,10 @@
       "payment_terms": "Payment terms",
       "bank_accounts": "Bank accounts",
       "documents": "Documents",
-      "gl_history": "Ledger history"
+      "gl_history": "Ledger history",
+      "inventory": "Stock on hand",
+      "fixed_assets": "Fixed assets",
+      "payroll_master": "Employees and payroll master data"
     },
     "intake": {
       "stepsLabel": "Data migration steps",
@@ -499,7 +502,9 @@
       "vatBalanceAtCutover": "VAT position at the transfer date",
       "rowCount": "Row count",
       "documentIntegrity": "Source file integrity",
-      "sourceAsAt": "Export date against the transfer date"
+      "sourceAsAt": "Export date against the transfer date",
+      "stockControl": "Stock against the stock account",
+      "assetControl": "Asset register against the asset accounts"
     },
     "declared": "Declared",
     "computed": "Computed",

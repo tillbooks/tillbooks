@@ -325,7 +325,8 @@ test('verify_backup and restore_backup refuse a bundle whose snapshot is newer, 
     assert.equal(verify.path, snapshot);
 
     for (const confirmed of [false, true]) {
-      const restore = getAction('restore_backup').run(deps, {
+      // D258: a bundle this book did not record is restored by a person (an agent seat is refused raw_copy_needs_person).
+      const restore = getAction('restore_backup').run({ ...deps, actor: 'studio' }, {
         source,
         newWorkspaceName: 'Wiederhergestellt',
         confirmed,
@@ -1048,7 +1049,8 @@ test('F6: a backup whose snapshot is OLDER than its manifest is refused by exact
     assert.equal(verify.error, 'incompatible_schema_version', 'verify holds the snapshot file to the exact generation');
     assert.equal(verify.artifactSchemaVersion, SCHEMA_GENERATION - 1);
     assert.equal(verify.currentSchemaVersion, SCHEMA_GENERATION);
-    const restore = getAction('restore_backup').run(target, {
+    // D258: another book's bundle, so a person restores it (an agent seat is refused raw_copy_needs_person).
+    const restore = getAction('restore_backup').run({ ...target, actor: 'studio' }, {
       source: backup.artifactRef,
       newWorkspaceName: 'Wiederhergestellt',
       confirmed: true,

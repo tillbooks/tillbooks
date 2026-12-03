@@ -93,6 +93,17 @@ test('an explicit document currency still wins over the base one', () => {
   store.close();
 });
 
+test('a malformed document currency is refused with invalid_currency and writes no row', () => {
+  const { ctx, store } = books('CHF');
+  for (const bad of ['', 'chf', 'EURO', 'E1R', 12]) {
+    const res = createDocument(ctx, { type: 'invoice', currency: bad });
+    assert.equal(res.ok, false, JSON.stringify(bad));
+    assert.equal(res.error, 'invalid_currency');
+  }
+  assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM document').get().n, 0);
+  store.close();
+});
+
 test('a CHF book is unchanged: an unnamed document currency is still CHF', () => {
   const { ctx, store } = books('CHF');
   assert.equal(docRow(store, newDocument(ctx)).currency, 'CHF');

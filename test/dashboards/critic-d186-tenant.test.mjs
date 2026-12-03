@@ -34,7 +34,7 @@ test('critic D186-7: workspace B moves none of workspace A\'s D186 figures', () 
   const bank = must(createBankAccount(b.ctx, { name: 'B-Konto', iban: TELCO_IBAN, currency: 'CHF', ledgerAccountId: b.bankId, idempotencyKey: 'b-bank' })).bankAccountId;
   const inv = issueInvoice(b.ctx, { contactId: b.customerId, key: 'b-inv' });
   const vendor = must(createContact(b.ctx, { partyRole: 'vendor', name: 'Lieferant Zweig GmbH', idempotencyKey: 'b-v' })).contact.id;
-  const bill = must(createVendorBill(b.ctx, { vendorId: vendor, billDate: '2026-07-02', dueDate: '2026-07-30', amountMinor: 40000, expenseAccountId: b.acc('6500'), idempotencyKey: 'b-bill' }));
+  const bill = must(createVendorBill(b.ctx, { taxCode: 'none', vendorId: vendor, billDate: '2026-07-02', dueDate: '2026-07-30', amountMinor: 40000, expenseAccountId: b.acc('6500'), idempotencyKey: 'b-bill' }));
   must(postVendorBill(b.ctx, { vendorBillId: bill.vendorBillId, idempotencyKey: 'b-post' }));
   const imp = must(importCamt(b.ctx, { bankAccountId: bank, xml: camt({ statementId: 'B1', iban: TELCO_IBAN, openingMinor: 900000, entries: [
     { ref: 'BP', amountMinor: 7000, cd: 'CRDT', name: 'Zahlwerk Beispiel Ltd', ustrd: 'AUSZAHLUNG A' },

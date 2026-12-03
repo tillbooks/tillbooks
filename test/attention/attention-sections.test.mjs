@@ -249,6 +249,13 @@ test('every registered queue declares a kind; the registration guard refuses one
     agent_action: ['system', 'approve'],
     qr_match: ['bank', 'note'],
     review_flag: ['accounting', 'note'],
+    retainer_attention: ['sales', 'do'],
+    recurring_attention: ['sales', 'do'],
+    // D241 (area 11 Anlagen): a warranty that ends soon is a note; a prepared depreciation run waits to be posted.
+    asset_warranty_due: ['accounting', 'note'],
+    asset_run_prepared: ['accounting', 'do'],
+    // D236 Einkauf (slice LC, ek-ch-evv): the missing Veranlagungsverfügung.
+    landed_cost_evv: ['accounting', 'do'],
     dunning_run: ['sales', 'approve'],
     checklist_items_due: ['accounting', 'do'],
     // D210: the due Aufgaben, one queue of the Erledigen section.
@@ -258,7 +265,24 @@ test('every registered queue declares a kind; the registration guard refuses one
     bank_fetch_failed: ['bank', 'do'],
     bank_statement_gap: ['bank', 'do'],
     bank_lines_waiting: ['bank', 'do'],
+    // D216 W3: a payout of 0.00 and the open events no bank line carries, booked with all their parts.
+    settlement_payout_open: ['bank', 'do'],
     autopilot: ['bank', 'note'],
+    // D232 S3a (A10 US-A10.7, U3): sales lines a book already held with an input-side VAT code.
+    sales_line_wrong_vat_direction: ['sales', 'do'],
+    // D243 R02 (ka-count-frequency): the Kasse count reminder.
+    cash_count_due: ['accounting', 'do'],
+    // D243 R01 (ka-book-stale): the quiet-Kasse reminder.
+    cash_book_stale: ['accounting', 'do'],
+    // D236 Einkauf (REQ): the approvals the actor may decide, and items below their reorder point.
+    requisition_approvals: ['purchasing', 'do'],
+    reorder_due: ['purchasing', 'do'],
+    // D236 Einkauf (slice C2): an overdue delivery, the expected Einfuhrsteuer and the Bezugsteuer threshold.
+    po_overdue: ['purchasing', 'do'],
+    import_vat_expected: ['accounting', 'do'],
+    bezug_threshold: ['accounting', 'do'],
+    // Einrichten (02.12.2026): the running year's turnover nears the MWST duty; a hint, never a gate.
+    setup_vat_hint: ['accounting', 'note'],
   });
   assert.deepEqual(ATTENTION_PROVIDERS.filter((p) => p.lead === true).map((p) => p.queueId), ['bank_lines_waiting']);
 });

@@ -1,13 +1,31 @@
 /**
  * D177 point 7 (A39 §16.3 story 12): the bank table's columns are dragged, remembered per person, and
  * reset by a double-click. The handle is the window-splitter pattern, so the keyboard does the same. The
- * counterparty flexes until the person gives it a width.
+ * counterparty flexes until the person gives it a width. D213 (R19): the memory is the person preference
+ * `bank.column_widths`, and the old browser copy is imported once.
  */
 import { afterEach, describe, expect, it } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { ReactNode } from 'react';
 
 import { ColumnResizer } from './ColumnResizer';
-import { DEFAULT_COLUMN_WIDTHS, MIN_COLUMN_WIDTHS, columnStorageKey, readColumnWidths, useColumnWidths, type ResizableColumn } from './columns';
+import { COLUMN_WIDTHS_PREF, DEFAULT_COLUMN_WIDTHS, MIN_COLUMN_WIDTHS, columnStorageKey, readColumnWidths, useColumnWidths, type ResizableColumn } from './columns';
+import { fakePrefsEngine, type FakePrefsEngine } from '../../app/rail-test-kit';
+import { TillClientProvider } from '../../lib/client-context';
+import { TillClient } from '../../lib/client';
+import { WorkspaceProvider } from '../../app/workspace';
+import { PrefsProvider, resetPrefsModuleForTests } from '../../lib/prefs';
+
+/** The Studio's one preference store over a fake engine, the way the Shell mounts it. */
+function withPrefs(engine: FakePrefsEngine, children: ReactNode) {
+  return (
+    <TillClientProvider client={new TillClient(engine.transport)}>
+      <WorkspaceProvider initialId="ws_a">
+        <PrefsProvider>{children}</PrefsProvider>
+      </WorkspaceProvider>
+    </TillClientProvider>
+  );
+}
 
 function Harness({ actor, column = 'amount' }: { actor: string; column?: ResizableColumn }) {
   const cols = useColumnWidths(actor);
@@ -39,19 +57,34 @@ function Harness({ actor, column = 'amount' }: { actor: string; column?: Resizab
 const handle = () => screen.getByRole('separator', { name: /^Breite: / });
 
 describe('resizable columns (D177 point 7)', () => {
-  afterEach(() => window.localStorage.clear());
+  afterEach(() => {
+    window.localStorage.clear();
+    resetPrefsModuleForTests();
+  });
 
-  it('a drag sets the width, the release remembers it per person, and a fresh mount reads it back', () => {
-    const { unmount } = render(<Harness actor="seat_a" />);
+  it('a drag sets the width, the release writes the person preference, and a fresh mount reads it back', async () => {
+    const engine = fakePrefsEngine();
+    const { unmount } = render(withPrefs(engine, <Harness actor="seat_a" />));
+    await waitFor(() => expect(engine.calls.some((c) => c.action === 'prefs_list')).toBe(true));
     expect(handle()).toHaveAttribute('aria-valuenow', String(DEFAULT_COLUMN_WIDTHS.amount));
     fireEvent.pointerDown(handle(), { button: 0, clientX: 100, pointerId: 1 });
     fireEvent.pointerMove(handle(), { clientX: 160, pointerId: 1 });
     fireEvent.pointerUp(handle(), { clientX: 160, pointerId: 1 });
     expect(screen.getByTestId('col')).toHaveStyle({ width: `${DEFAULT_COLUMN_WIDTHS.amount + 60}px` });
-    expect(JSON.parse(window.localStorage.getItem(columnStorageKey('seat_a')) ?? '{}')).toEqual({ amount: DEFAULT_COLUMN_WIDTHS.amount + 60 });
+    await waitFor(() => expect(engine.get('ws_a', COLUMN_WIDTHS_PREF)).toEqual({ amount: DEFAULT_COLUMN_WIDTHS.amount + 60 }));
+    expect(window.localStorage.getItem(columnStorageKey('seat_a'))).toBeNull();
     unmount();
-    render(<Harness actor="seat_a" />);
-    expect(handle()).toHaveAttribute('aria-valuenow', String(DEFAULT_COLUMN_WIDTHS.amount + 60));
+    render(withPrefs(engine, <Harness actor="seat_a" />));
+    await waitFor(() => expect(handle()).toHaveAttribute('aria-valuenow', String(DEFAULT_COLUMN_WIDTHS.amount + 60)));
+  });
+
+  it('the old browser copy is imported into the preference once, then cleared', async () => {
+    window.localStorage.setItem(columnStorageKey('seat_a'), JSON.stringify({ amount: 300, vat: 'wide' }));
+    const engine = fakePrefsEngine();
+    render(withPrefs(engine, <Harness actor="seat_a" />));
+    await waitFor(() => expect(engine.get('ws_a', COLUMN_WIDTHS_PREF)).toEqual({ amount: 300 }));
+    expect(window.localStorage.getItem(columnStorageKey('seat_a'))).toBeNull();
+    await waitFor(() => expect(handle()).toHaveAttribute('aria-valuenow', '300'));
   });
 
   it('the grip carries a test id per column, so a flow drags the table\'s grip and never the rail\'s', () => {
@@ -73,13 +106,14 @@ describe('resizable columns (D177 point 7)', () => {
     expect(handle()).toHaveAttribute('aria-valuenow', String(MIN_COLUMN_WIDTHS.amount));
   });
 
-  it('a double-click resets the column to its default and forgets the stored width', () => {
-    window.localStorage.setItem(columnStorageKey('seat_a'), JSON.stringify({ amount: 260 }));
-    render(<Harness actor="seat_a" />);
-    expect(handle()).toHaveAttribute('aria-valuenow', '260');
+  it('a double-click resets the column to its default and forgets the stored width', async () => {
+    const engine = fakePrefsEngine();
+    engine.put('ws_a', COLUMN_WIDTHS_PREF, { amount: 260, date: 90 });
+    render(withPrefs(engine, <Harness actor="seat_a" />));
+    await waitFor(() => expect(handle()).toHaveAttribute('aria-valuenow', '260'));
     fireEvent.doubleClick(handle());
     expect(handle()).toHaveAttribute('aria-valuenow', String(DEFAULT_COLUMN_WIDTHS.amount));
-    expect(window.localStorage.getItem(columnStorageKey('seat_a'))).toBeNull();
+    await waitFor(() => expect(engine.get('ws_a', COLUMN_WIDTHS_PREF)).toEqual({ date: 90 }));
   });
 
   it('the counterparty flexes until the person drags it, and a reset makes it flex again', () => {

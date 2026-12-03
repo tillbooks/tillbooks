@@ -27,6 +27,13 @@ export const SEARCHABLE_KIND_IDS = [
   'vendor_bill',
   'sales_order',
   'po',
+  // D212 phase C (D216 W2): the records, found by an amount, a date or a word.
+  'bank_line',
+  'journal_entry',
+  'account',
+  'bank_rule',
+  'settlement_event',
+  'vorschlag',
 ] as const;
 
 export type SearchableKind = (typeof SEARCHABLE_KIND_IDS)[number];
@@ -47,6 +54,12 @@ export const KIND_DISPLAY: Record<SearchableKind, KindDisplay> = {
   vendor_bill: { labelKey: 'search.kind.vendor_bill', icon: 'bills', readCapability: 'read_books' },
   sales_order: { labelKey: 'search.kind.sales_order', icon: 'documents', readCapability: 'read_sales' },
   po: { labelKey: 'search.kind.po', icon: 'bills', readCapability: 'read_master_data' },
+  bank_line: { labelKey: 'search.kind.bank_line', icon: 'reconciliation', readCapability: 'read_sales' },
+  journal_entry: { labelKey: 'search.kind.journal_entry', icon: 'journal', readCapability: 'read_books' },
+  account: { labelKey: 'search.kind.account', icon: 'accounts', readCapability: 'read_books' },
+  bank_rule: { labelKey: 'search.kind.bank_rule', icon: 'automations', readCapability: 'read_sales' },
+  settlement_event: { labelKey: 'search.kind.settlement_event', icon: 'payments', readCapability: 'read_books' },
+  vorschlag: { labelKey: 'search.kind.vorschlag', icon: 'agent', readCapability: 'read_books' },
 };
 
 /** One result row, as `search_global` answers it. Parsed defensively at the read site. */
@@ -57,6 +70,10 @@ export interface SearchHit {
   snippet?: string;
   matchedVia: 'field' | 'custom_field';
   route: string;
+  /** D212 phase C: a record's own day (ISO), signed amount and currency, when the engine sends them. */
+  date?: string;
+  amountMinor?: number;
+  currency?: string;
 }
 
 /** Narrow an unknown payload row to a hit this surface can render. */
@@ -74,6 +91,9 @@ export function parseHit(row: unknown): SearchHit | null {
     route: r.route,
   };
   if (typeof r.snippet === 'string') hit.snippet = r.snippet;
+  if (typeof r.date === 'string') hit.date = r.date;
+  if (typeof r.amountMinor === 'number' && Number.isSafeInteger(r.amountMinor)) hit.amountMinor = r.amountMinor;
+  if (typeof r.currency === 'string') hit.currency = r.currency;
   return hit;
 }
 

@@ -32,6 +32,20 @@
  *    one-liner (`line`, the default) or nothing, the card stepping out of the grid (`hide`).
  *  - `overview.waiting_list` (D201): the older "Wartet auf dich" list of every waiting item under the
  *    key figures, which the suggestions card replaced. `hidden` (the default) or `shown`.
+ *  - `overview.area_figures` (D211 point 5, 18.11.2026): whether the area overview pages (`/area/<navId>`)
+ *    show each page's key figure from `area_figures` (`shown`, the default: the pages with a figure as
+ *    large tiles, the rest as a compact row) or the plain D201 tiles (`hidden`). `person` scope like every
+ *    look here: how one person likes to read an area, kept across mandates. Where the tiles sit is
+ *    `area.layout` (`prefDefs/area.ts`).
+ *  - D214 (owner, 20.11.2026): the cards fit their content. `overview.layout` (`grid` default, `zones`,
+ *    `figures_first`), `overview.item_height` (`content` default, `row` keeps D178 B5's equal rows),
+ *    `overview.suggestions_frame` (`card` default, `none` keeps D208's frameless card), `overview.tile_date`
+ *    (`shown` with its word, `hover`, `hidden`), `overview.unset_tiles` (`hide` until a source exists, `setup`
+ *    with a link), and `overview.bank_action` gains `footer` (the bank card's last line).
+ *  - D215 (owner, 20.11.2026, the Übersicht round 3): `overview.item_height` gains `row_filled` as the default
+ *    (equal heights per row, the room filled with content), `overview.bank_button` (`beside` default, `below`),
+ *    `overview.figures_toggle` (`icon` default, `heading`, `segments`) with `overview.figures_folded` (the
+ *    folded state, per person), and `overview.loading` (`skeleton` default, `keep_dim`, `instant`).
  *  - `appearance.motion` (point 14): Lively (default), Standard, Calm, Off. The OS reduce-motion setting
  *    beats every level (brand/DESIGN.md, Motion levels). It sits in the Darstellung area beside the theme
  *    and the density; it is declared here, in the area file of the node that built it, with the
@@ -111,7 +125,8 @@ export const MOTION_PREFS: readonly PrefDef[] = [
 export const OVERVIEW_PREFS: readonly PrefDef[] = [
   {
     key: 'overview.bank_action',
-    schema: { type: 'enum', values: ['tile', 'card', 'bar'] },
+    // D214 point 6: `footer` puts the waiting count and Bankzeilen buchen on the bank card's last line.
+    schema: { type: 'enum', values: ['tile', 'card', 'bar', 'footer'] },
     default: 'tile',
     scope: 'person',
     area: OVERVIEW,
@@ -123,7 +138,8 @@ export const OVERVIEW_PREFS: readonly PrefDef[] = [
     valueLabels: {
       tile: { en: 'Tile', 'de-CH': 'Kachel' },
       card: { en: 'Card on top', 'de-CH': 'Karte oben' },
-      bar: { en: 'Slim bar', 'de-CH': 'Schmale Leiste' },
+      bar: { en: 'Bar', 'de-CH': 'Leiste' },
+      footer: { en: 'Bank card', 'de-CH': 'Bankkarte' },
     },
   },
   {
@@ -138,7 +154,7 @@ export const OVERVIEW_PREFS: readonly PrefDef[] = [
       'de-CH': 'Mit welchen Karten die Übersicht beginnt.',
     },
     valueLabels: {
-      bexio: { en: 'Charts and lists', 'de-CH': 'Diagramme und Listen' },
+      bexio: { en: 'Charts', 'de-CH': 'Diagramme' },
       trends: { en: 'Trends', 'de-CH': 'Verlauf' },
       figures: { en: 'Figures only', 'de-CH': 'Nur Kennzahlen' },
     },
@@ -197,7 +213,7 @@ export const OVERVIEW_PREFS: readonly PrefDef[] = [
       'de-CH': 'Bis zum gleichen Tag vergleicht den 1. bis 9. mit dem 1. bis 9., Ganze Periode mit der ganzen früheren.',
     },
     valueLabels: {
-      same_day: { en: 'Up to the same day', 'de-CH': 'Bis zum gleichen Tag' },
+      same_day: { en: 'Same day', 'de-CH': 'Gleicher Tag' },
       whole_period: { en: 'Whole period', 'de-CH': 'Ganze Periode' },
     },
   },
@@ -247,8 +263,8 @@ export const OVERVIEW_PREFS: readonly PrefDef[] = [
       'de-CH': 'Karten direkt anordnen, mit den Werkzeugen, die eine Karte beim Darüberfahren zeigt, oder in einem eigenen Modus.',
     },
     valueLabels: {
-      inline: { en: 'Directly on the card', 'de-CH': 'Direkt auf der Karte' },
-      edit_mode: { en: 'Arranging mode', 'de-CH': 'Modus zum Anordnen' },
+      inline: { en: 'Directly', 'de-CH': 'Direkt' },
+      edit_mode: { en: 'Own mode', 'de-CH': 'Eigener Modus' },
     },
   },
   {
@@ -300,6 +316,22 @@ export const OVERVIEW_PREFS: readonly PrefDef[] = [
     },
   },
   {
+    key: 'overview.area_figures',
+    schema: { type: 'enum', values: ['shown', 'hidden'] },
+    default: 'shown',
+    scope: 'person',
+    area: OVERVIEW,
+    label: { en: 'Key figures on the area pages', 'de-CH': 'Kennzahlen auf den Bereichsseiten' },
+    description: {
+      en: 'Whether the tiles of an area page show the key figure of each page, or only its icon and name.',
+      'de-CH': 'Ob die Kacheln einer Bereichsseite die Kennzahl jeder Seite zeigen, oder nur Symbol und Name.',
+    },
+    valueLabels: {
+      shown: { en: 'Shown', 'de-CH': 'Angezeigt' },
+      hidden: { en: 'Hidden', 'de-CH': 'Ausgeblendet' },
+    },
+  },
+  {
     key: 'overview.expense_by',
     schema: { type: 'enum', values: ['account', 'vendor'] },
     default: 'account',
@@ -313,6 +345,296 @@ export const OVERVIEW_PREFS: readonly PrefDef[] = [
     valueLabels: {
       account: { en: 'Account', 'de-CH': 'Konto' },
       vendor: { en: 'Vendor', 'de-CH': 'Lieferant' },
+    },
+  },
+  // D214 (owner, 20.11.2026): the Übersicht as cards that fit their content. Every pick is the default, every
+  // option the owner saw stays a value (D172).
+  {
+    key: 'overview.layout',
+    // D219 (owner, 22.11.2026): `sections` orders the page by question (Zu tun, Geld, Geschäft) and is the switch
+    // "Nach Fragen ordnen" in the page's own gear; `strip` sets the key figures as one strip above the work.
+    schema: { type: 'enum', values: ['grid', 'zones', 'figures_first', 'sections', 'strip'] },
+    default: 'grid',
+    scope: 'person',
+    area: OVERVIEW,
+    label: { en: 'Overview layout', 'de-CH': 'Anordnung der Übersicht' },
+    description: {
+      en: 'One grid in your order; two zones, suggestions left and the bank right with the key figures below; the key figures first; ordered by question (to do, money, business); or the key figures as one strip.',
+      'de-CH': 'Ein Raster in deiner Reihenfolge; zwei Zonen, links die Vorschläge und rechts die Bank, darunter die Kennzahlen; die Kennzahlen zuerst; nach Fragen geordnet (Zu tun, Geld, Geschäft); oder die Kennzahlen als Leiste.',
+    },
+    valueLabels: {
+      grid: { en: 'One grid', 'de-CH': 'Ein Raster' },
+      zones: { en: 'Two zones', 'de-CH': 'Zwei Zonen' },
+      figures_first: { en: 'Key figures first', 'de-CH': 'Kennzahlen zuerst' },
+      sections: { en: 'By question', 'de-CH': 'Nach Fragen' },
+      strip: { en: 'Strip', 'de-CH': 'Leiste' },
+    },
+  },
+  {
+    key: 'overview.item_height',
+    // D215 point 9 (amends D214 point 1): `row_filled`, the cards of one row equally tall, a shorter card filling
+    // its room with more of its own content (the bank card its balance line, a list more rows), never an empty
+    // stretch. `content` keeps D214's cards as tall as their content, `row` D178 B5's stretched rows.
+    schema: { type: 'enum', values: ['row_filled', 'content', 'row'] },
+    default: 'row_filled',
+    scope: 'person',
+    area: OVERVIEW,
+    label: { en: 'Card height', 'de-CH': 'Höhe der Karten' },
+    description: {
+      en: 'Every card in a row equally tall with the room filled by more of its content, each card as tall as what it shows, or every card stretched to the tallest.',
+      'de-CH': 'Alle Karten einer Reihe gleich hoch und der Platz mit mehr Inhalt gefüllt, jede Karte so hoch wie ihr Inhalt, oder alle Karten auf die höchste gestreckt.',
+    },
+    valueLabels: {
+      row_filled: { en: 'Filled', 'de-CH': 'Gefüllt' },
+      content: { en: 'Content', 'de-CH': 'Inhalt' },
+      row: { en: 'Equal', 'de-CH': 'Gleich hoch' },
+    },
+  },
+  {
+    key: 'overview.suggestions_frame',
+    schema: { type: 'enum', values: ['card', 'none'] },
+    default: 'card',
+    scope: 'person',
+    area: OVERVIEW,
+    label: { en: 'Suggestions card frame', 'de-CH': 'Rahmen der Vorschläge' },
+    description: {
+      en: 'The suggestions as a card like every other, or without a frame on the page ground.',
+      'de-CH': 'Die Vorschläge als Karte wie alle anderen, oder ohne Rahmen auf dem Seitengrund.',
+    },
+    valueLabels: {
+      card: { en: 'Card', 'de-CH': 'Karte' },
+      none: { en: 'No frame', 'de-CH': 'Ohne Rahmen' },
+    },
+  },
+  {
+    key: 'overview.tile_date',
+    schema: { type: 'enum', values: ['shown', 'hover', 'hidden'] },
+    default: 'shown',
+    scope: 'person',
+    area: OVERVIEW,
+    label: { en: 'Date under a key figure', 'de-CH': 'Datum unter Kennzahlen' },
+    description: {
+      en: 'The date a figure stands at, with its word (as of, closing date, period until), only on hover, or not at all.',
+      'de-CH': 'Das Datum einer Kennzahl mit seinem Wort (Stand, Stichtag, Periode bis), nur beim Darüberfahren, oder gar nicht.',
+    },
+    valueLabels: {
+      shown: { en: 'With word', 'de-CH': 'Mit Wort' },
+      hover: { en: 'On hover', 'de-CH': 'Beim Überfahren' },
+      hidden: { en: 'Hidden', 'de-CH': 'Ausgeblendet' },
+    },
+  },
+  {
+    key: 'overview.unset_tiles',
+    schema: { type: 'enum', values: ['hide', 'setup'] },
+    default: 'hide',
+    scope: 'person',
+    area: OVERVIEW,
+    label: { en: 'Key figures without a source', 'de-CH': 'Kennzahlen ohne Quelle' },
+    description: {
+      en: 'A figure whose source is not set up yet is hidden until it has one, or shown with a link to set it up. A real zero always shows.',
+      'de-CH': 'Eine Kennzahl, deren Quelle noch nicht eingerichtet ist, bleibt ausgeblendet, bis sie eine hat, oder zeigt einen Link zum Einrichten. Eine echte Null zeigt sie immer.',
+    },
+    valueLabels: {
+      hide: { en: 'Hidden', 'de-CH': 'Ausgeblendet' },
+      setup: { en: 'With link', 'de-CH': 'Mit Link' },
+    },
+  },
+  // D215 (owner, 20.11.2026): the Übersicht, round 3. Every pick is the default, every option the owner saw
+  // stays a value (D172); the rules-decided fixes are settings too (every issue fix configurable).
+  {
+    // D215 point 12: "Bankzeilen buchen" beside "13 offen" when the tile has room, under it only when it has
+    // not (the tile's own width, a container query); `below` keeps the button under the count always.
+    key: 'overview.bank_button',
+    schema: { type: 'enum', values: ['beside', 'below'] },
+    default: 'beside',
+    scope: 'person',
+    area: OVERVIEW,
+    label: { en: 'Book bank lines button', 'de-CH': 'Knopf Bankzeilen buchen' },
+    description: {
+      en: 'Beside the open count when the tile has room, otherwise under it, or always under it.',
+      'de-CH': 'Neben der Zahl offener Zeilen, wenn die Kachel Platz hat, sonst darunter, oder immer darunter.',
+    },
+    valueLabels: {
+      beside: { en: 'Beside', 'de-CH': 'Daneben' },
+      below: { en: 'Below', 'de-CH': 'Darunter' },
+    },
+  },
+  {
+    // D215 point 10 (pick C): the key figures fold away by one icon at the end of the control row; `heading`
+    // is a quiet heading with a chevron, `segments` a Kennzahlen / Grafiken switch.
+    key: 'overview.figures_toggle',
+    schema: { type: 'enum', values: ['icon', 'heading', 'segments'] },
+    default: 'icon',
+    scope: 'person',
+    area: OVERVIEW,
+    label: { en: 'Folding the key figures', 'de-CH': 'Kennzahlen einklappen' },
+    description: {
+      en: 'One icon, a heading with an arrow, or a switch between the key figures and the charts.',
+      'de-CH': 'Ein Symbol, eine Überschrift mit Pfeil, oder ein Umschalter zwischen Kennzahlen und Grafiken.',
+    },
+    valueLabels: {
+      icon: { en: 'Icon', 'de-CH': 'Symbol' },
+      heading: { en: 'Heading', 'de-CH': 'Überschrift' },
+      segments: { en: 'Segment', 'de-CH': 'Segment' },
+    },
+  },
+  {
+    // D215 point 10: the folded state, remembered per person (the one store every look of this page uses).
+    key: 'overview.figures_folded',
+    schema: { type: 'boolean' },
+    default: false,
+    scope: 'person',
+    area: OVERVIEW,
+    label: { en: 'Key figures folded', 'de-CH': 'Kennzahlen eingeklappt' },
+    description: {
+      en: 'Whether the overview opens with the key figures folded away, so the charts come first.',
+      'de-CH': 'Ob die Übersicht mit eingeklappten Kennzahlen öffnet, sodass die Grafiken zuerst kommen.',
+    },
+  },
+  {
+    // D215 point 11 (pick B): switching Monat, Quartal or Jahr opens, folds or moves no card; the figures become
+    // calm bars in exactly their size until the new ones arrive. `keep_dim` dims the old figures, `instant`
+    // shows no loading state and swaps the figures when they arrive.
+    key: 'overview.loading',
+    schema: { type: 'enum', values: ['skeleton', 'keep_dim', 'instant'] },
+    default: 'skeleton',
+    scope: 'person',
+    area: OVERVIEW,
+    label: { en: 'While figures load', 'de-CH': 'Während Zahlen laden' },
+    description: {
+      en: 'When the period changes, every card stays in place: its figures become bars of their size, dim, or simply change.',
+      'de-CH': 'Wenn die Periode wechselt, bleibt jede Karte an ihrem Platz: ihre Zahlen werden zu Balken in ihrer Grösse, dimmen, oder wechseln einfach.',
+    },
+    valueLabels: {
+      skeleton: { en: 'Bars', 'de-CH': 'Balken' },
+      keep_dim: { en: 'Dimmed', 'de-CH': 'Gedimmt' },
+      instant: { en: 'Instant', 'de-CH': 'Sofort' },
+    },
+  },
+  {
+    // D216 U1 (owner, 20.11.2026): the title, the period, the comparison and the page tools on ONE row, the period's
+    // dates as quiet text beside them; `two_rows` keeps the controls on a row of their own under the title.
+    key: 'overview.header',
+    schema: { type: 'enum', values: ['one_row', 'two_rows'] },
+    default: 'one_row',
+    scope: 'person',
+    area: OVERVIEW,
+    label: { en: 'Header of the Übersicht', 'de-CH': 'Kopf der Übersicht' },
+    description: {
+      en: 'The title and the period controls on one row, or the controls on a row under the title.',
+      'de-CH': 'Titel und Zeitraum auf einer Zeile, oder die Steuerung auf einer Zeile unter dem Titel.',
+    },
+    valueLabels: {
+      one_row: { en: 'One row', 'de-CH': 'Eine Zeile' },
+      two_rows: { en: 'Two rows', 'de-CH': 'Zwei Zeilen' },
+    },
+  },
+  {
+    // D216 U3 (the owner confirmed the preview, 21.11.2026): every key figure that has a trend carries its
+    // twelve-month line by default; a card can still switch its own off in its Mehr (D186), and `hidden` makes off
+    // the default for every card, as before.
+    key: 'overview.figure_trend',
+    schema: { type: 'enum', values: ['shown', 'hidden'] },
+    default: 'shown',
+    scope: 'person',
+    area: OVERVIEW,
+    label: { en: 'Line under key figures', 'de-CH': 'Linie unter Kennzahlen' },
+    description: {
+      en: 'Every key figure with a trend shows its twelve-month line, or only the cards you switch it on for.',
+      'de-CH': 'Jede Kennzahl mit Verlauf zeigt ihre Linie über zwölf Monate, oder nur die Karten, bei denen du sie einschaltest.',
+    },
+    valueLabels: {
+      shown: { en: 'Shown', 'de-CH': 'Angezeigt' },
+      hidden: { en: 'Per card', 'de-CH': 'Pro Karte' },
+    },
+  },
+  {
+    // D216 U3 (version A): the bank accounts as one table (Konto, Saldo, Gebucht, Offen, Ungeklärt, Stand) with a
+    // total, so the accounts compare down a column; `tiles` keeps each account as its own block beside the others.
+    key: 'overview.bank_tile',
+    schema: { type: 'enum', values: ['table', 'tiles'] },
+    default: 'table',
+    scope: 'person',
+    area: OVERVIEW,
+    label: { en: 'Bank accounts', 'de-CH': 'Bankkonten' },
+    description: {
+      en: 'The accounts on the bank as a table with a total, or each account as its own block.',
+      'de-CH': 'Die Konten auf der Bank als Tabelle mit Total, oder jedes Konto als eigener Block.',
+    },
+    valueLabels: {
+      table: { en: 'Table', 'de-CH': 'Tabelle' },
+      tiles: { en: 'Side by side', 'de-CH': 'Nebeneinander' },
+    },
+  },
+  {
+    // D216 U7 (version B): on a phone the period is one segment (Monat, Quartal, Jahr, the calendar for a custom
+    // range) and the comparison moves into the page's Mehr; `selects` keeps two selects side by side.
+    key: 'overview.phone_period',
+    schema: { type: 'enum', values: ['segment', 'selects'] },
+    default: 'segment',
+    scope: 'person',
+    area: OVERVIEW,
+    label: { en: 'Period on a phone', 'de-CH': 'Zeitraum auf dem Telefon' },
+    description: {
+      en: 'On a phone: the period as one segment with the comparison in Mehr, or the period and the comparison as two selects.',
+      'de-CH': 'Auf dem Telefon: der Zeitraum als Segment und der Vergleich im Mehr, oder Zeitraum und Vergleich als zwei Auswahlen.',
+    },
+    valueLabels: {
+      segment: { en: 'Segment', 'de-CH': 'Segment' },
+      selects: { en: 'Two selects', 'de-CH': 'Zwei Auswahlen' },
+    },
+  },
+  {
+    // D216 X5: a card's own tools (hide, size, Mehr) appear only while the pointer is on the card's head, never
+    // because a line inside the card took the focus, so nothing in the head jumps; on touch they live in the card's
+    // Mehr. `always` shows them at rest.
+    key: 'overview.card_tools',
+    schema: { type: 'enum', values: ['head_hover', 'always'] },
+    default: 'head_hover',
+    scope: 'person',
+    area: OVERVIEW,
+    label: { en: 'Card tools', 'de-CH': 'Werkzeuge der Karten' },
+    description: {
+      en: 'A card shows its tools while the pointer is on its head, or always.',
+      'de-CH': 'Eine Karte zeigt ihre Werkzeuge, solange der Zeiger auf ihrem Kopf steht, oder immer.',
+    },
+    valueLabels: {
+      head_hover: { en: 'On the head', 'de-CH': 'Beim Kopf' },
+      always: { en: 'Always', 'de-CH': 'Immer' },
+    },
+  },
+  // D219 (owner, 22.11.2026): the Übersicht picked as A; how many Vorschläge the card shows and where one opens.
+  {
+    key: 'overview.suggestion_rows',
+    schema: { type: 'enum', values: ['fill', '5', '10'] },
+    default: 'fill',
+    scope: 'person',
+    area: OVERVIEW,
+    label: { en: 'Rows in the suggestions', 'de-CH': 'Zeilen in den Vorschlägen' },
+    description: {
+      en: 'As many suggestions as the card has room for, or always 5 or 10.',
+      'de-CH': 'So viele Vorschläge, wie die Karte Platz hat, oder immer 5 oder 10.',
+    },
+    valueLabels: {
+      fill: { en: 'By room', 'de-CH': 'Nach Platz' },
+      '5': { en: '5', 'de-CH': '5' },
+      '10': { en: '10', 'de-CH': '10' },
+    },
+  },
+  {
+    key: 'overview.open_in_card',
+    schema: { type: 'enum', values: ['in_card', 'pendenzen'] },
+    default: 'in_card',
+    scope: 'person',
+    area: OVERVIEW,
+    label: { en: 'Open a suggestion', 'de-CH': 'Vorschlag öffnen' },
+    description: {
+      en: 'A suggestion opens below its row in the card, or on Pendenzen at that row.',
+      'de-CH': 'Ein Vorschlag öffnet sich unter seiner Zeile in der Karte, oder auf Pendenzen bei dieser Zeile.',
+    },
+    valueLabels: {
+      in_card: { en: 'In the card', 'de-CH': 'In der Karte' },
+      pendenzen: { en: 'On Pendenzen', 'de-CH': 'Auf Pendenzen' },
     },
   },
 ];

@@ -113,3 +113,14 @@ span.facet-chip-value {
   color: var(--t-text);
   border-color: var(--t-text-dim);
 }
+
+/* D216 P1: "+ Filter" as the filter glyph alone, an icon button as tall as the controls beside it (32px). */
+.facet-chip-add--icon {
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--t-border-strong);
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-elev);
+}

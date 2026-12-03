@@ -21,8 +21,20 @@
 
 import type { ActionDef, ActionInput, JsonSchema, ApiDeps } from './registry.js';
 import type { WorkspaceContext } from '../core/context.js';
-import type { Result } from '../core/result.js';
+import type { Err, Result } from '../core/result.js';
 import { err } from '../core/result.js';
+import {
+  CATALOG_MATCH_MODES,
+  CATALOG_SYNONYM_DEFAULT,
+  CATALOG_SYNONYM_MODES,
+  CATALOG_TYPO_MODES,
+  rankTools,
+  searchSettingsCatalog,
+  type CatalogHit,
+  type CatalogMatchMode,
+  type CatalogSynonymMode,
+  type CatalogTypoMode,
+} from '../core/search/catalogSearch.js';
 import type { PortDeps, CatalogAction } from '../core/data/index.js';
 import {
   exportWorkspace,
@@ -35,6 +47,7 @@ import {
   listRestorableBackups,
 } from '../core/data/index.js';
 import { resolveBackupDir } from './db-path.js';
+import { isGovernedSeat } from '../core/access/capability.js';
 import { applySavedView } from '../core/customization/index.js';
 import type { ActionKind } from './actionKind.js';
 
@@ -61,23 +74,48 @@ export interface DataActionHelpers {
   catalogActions: () => CatalogAction[];
 }
 
+/** What `get_api_catalog`'s filters keep: the tool rows (ranked under a query) and, under a query, every hit. */
+export interface CatalogSearchAnswer {
+  rows: CatalogAction[];
+  /** Present only when a query was given: tools, settings and preferences, best first. */
+  hits?: CatalogHit[];
+}
+
 /**
- * N01 US-N01.9 (D183: `get_api_catalog` gains filters instead of a `find_tools` verb): the catalog rows a
- * caller asked for. `query` is split on whitespace and EVERY word must appear in the tool's name or summary
- * (case-insensitive; `_` and space are the same); `names` keeps exactly those tools; `kind` keeps reads or
- * writes. No filter keeps everything, as before.
+ * N01 US-N01.9 (D183: `get_api_catalog` gains filters instead of a `find_tools` verb), R8 of the MCP-first audit
+ * (with the agent half of R6): what a caller asked for.
+ *
+ * `query` searches tools (name with `_` as a space, plus summary), workspace settings and person preferences
+ * (labels, descriptions, keywords and value labels in both locales) with the ONE matcher the Studio's settings
+ * field, Cmd K and /search use (`src/core/search/matcher.ts`): every word must hit, the tools come back ranked, and
+ * `hits` lists all three kinds best first with a score. D172: `match` (`ranked` default | `all_words`, the rule
+ * before R8: every word a substring) and `typos` (`one` default | `off`, as `search.typo_tolerance`) are per-call
+ * choices. `names` keeps exactly those tools, settings or preferences; `kind` keeps reads or writes (tools only)
+ * or settings or prefs (hits only). No filter keeps every tool, as before, and adds no `hits`.
+ *
+ * F11 of the AEO audit: `synonyms` (`on` default | `off`) widens the tool ranking to the words of the trade
+ * (`src/core/search/catalogSynonyms.ts`), a per-call choice like `match` and `typos`.
  */
-export function filterCatalog(rows: readonly CatalogAction[], input: ActionInput): CatalogAction[] {
-  const words = typeof input.query === 'string' ? input.query.toLowerCase().replace(/_/g, ' ').split(/\s+/).filter((w) => w.length > 0) : [];
+export function searchCatalog(rows: readonly CatalogAction[], input: ActionInput): CatalogSearchAnswer | Err {
+  const match = input.match ?? 'ranked';
+  if (!(CATALOG_MATCH_MODES as readonly unknown[]).includes(match)) return err('invalid_input', { field: 'match', allowed: [...CATALOG_MATCH_MODES] }) as Err;
+  const typos = input.typos ?? 'one';
+  if (!(CATALOG_TYPO_MODES as readonly unknown[]).includes(typos)) return err('invalid_input', { field: 'typos', allowed: [...CATALOG_TYPO_MODES] }) as Err;
+  const synonyms = input.synonyms ?? CATALOG_SYNONYM_DEFAULT;
+  if (!(CATALOG_SYNONYM_MODES as readonly unknown[]).includes(synonyms)) return err('invalid_input', { field: 'synonyms', allowed: [...CATALOG_SYNONYM_MODES] }) as Err;
+  const options = { match: match as CatalogMatchMode, typos: typos as CatalogTypoMode, synonyms: synonyms as CatalogSynonymMode };
+  const query = typeof input.query === 'string' ? input.query : '';
   const names = Array.isArray(input.names) ? new Set(input.names.filter((n): n is string => typeof n === 'string')) : undefined;
-  const kind = input.kind === 'read' || input.kind === 'write' ? input.kind : undefined;
-  return rows.filter((row) => {
-    if (names !== undefined && !names.has(row.name)) return false;
-    if (kind !== undefined && row.kind !== kind) return false;
-    if (words.length === 0) return true;
-    const text = `${row.name.replace(/_/g, ' ')} ${row.summary}`.toLowerCase();
-    return words.every((w) => text.includes(w));
-  });
+  const kind = ['read', 'write', 'setting', 'pref'].includes(input.kind as string) ? (input.kind as 'read' | 'write' | 'setting' | 'pref') : undefined;
+  const toolsWanted = kind === undefined || kind === 'read' || kind === 'write';
+  const kept = rows.filter((row) => (names === undefined || names.has(row.name)) && (kind === undefined || !toolsWanted || row.kind === kind));
+  if (query.trim() === '') return { rows: toolsWanted ? kept : [] };
+  const tools = toolsWanted ? rankTools(kept, query, options) : [];
+  const settings = kind === undefined || kind === 'setting' || kind === 'pref' ? searchSettingsCatalog(query, options).filter((h) => (kind === undefined || h.kind === kind) && (names === undefined || names.has(h.key))) : [];
+  const toolHits: CatalogHit[] = tools.map((t) => ({ kind: 'tool', name: t.row.name, score: t.score }));
+  // One list, best first; at an equal score a tool before a setting, each kind in its own order.
+  const hits = [...toolHits, ...settings].map((h, i) => ({ h, i })).sort((a, b) => b.h.score - a.h.score || a.i - b.i).map((x) => x.h);
+  return { rows: tools.map((t) => t.row), hits };
 }
 
 /** The A24 capability gating the four workspace-scoped artifact verbs. */
@@ -204,19 +242,39 @@ export function dataActions(h: DataActionHelpers): readonly ActionDef[] {
     depsAction(
       'restore_backup',
       'write:correctable:pre-workspace',
-      'Restore a .tillbackup into a brand-new workspace: composes create_workspace, bulk-loads every table preserving ids, and re-verifies balance + referential integrity before commit (all-or-nothing). Agent-staged: pass confirmed:true to proceed, else it returns a plan and writes nothing. Never overwrites an existing workspace. Portal links come back closed (D161.2): every customer and supplier link that was live in the backup lands as a draft until a person hands it over again with portal_grant_send, and portalLinksAwaitingHandover says how many.',
+      'Restore a .tillbackup into a brand-new workspace: composes create_workspace, bulk-loads every table preserving ids, and re-verifies balance + referential integrity before commit (all-or-nothing). Agent-staged: pass confirmed:true to proceed, else it returns a plan and writes nothing. Never overwrites an existing workspace. An agent seat restores only a bundle this book recorded (create_backup); any other bundle is a raw copy of other books and answers raw_copy_needs_person (D258). Portal links come back closed (D161.2): every customer and supplier link that was live in the backup lands as a draft until a person hands it over again with portal_grant_send, and portalLinksAwaitingHandover says how many.',
       depsSchema({ source: STR, newWorkspaceName: STR, idempotencyKey: STR, confirmed: BOOL }, [
         'source',
         'newWorkspaceName',
       ]),
-      (deps, input) => refuseServedRestore(deps) ?? restoreBackup(fromDeps(deps), input as never),
+      // D258 (critic r1 #4): a bundle this book did not record is a raw copy across environments: a person's.
+      // D258 (critic r1 #4): the engine refuses a governed seat a bundle this book did not record, before it
+      // reads the bundle, and binds the decision to its one verify.
+      (deps, input) =>
+        refuseServedRestore(deps) ??
+        restoreBackup({ ...fromDeps(deps), governedSeat: isGovernedSeat(deps.store, deps.actor) }, input as never),
     ),
     depsAction(
       'get_api_catalog',
       'read',
-      'Return an OpenAPI 3.x document of every MCP tool and its REST twin (route, input shape, read/write, required capability), generated from the live registry. Describes the software contract, not workspace data. N01: narrow it with query (words that must all appear in a tool name or description, e.g. "bank line book"), names (exact tool names) and kind (read | write); with the essentials tool profile, find a tool here and run it with call_tool.',
-      depsSchema({ query: STR, names: { type: 'array', items: STR }, kind: { type: 'string', enum: ['read', 'write'] } }, []),
-      (_deps, input) => getApiCatalog(filterCatalog(catalogActions(), input)),
+      'Return an OpenAPI 3.x document of every MCP tool and its REST twin (route, input shape, read/write, required capability), generated from the live registry. query finds tools, settings and prefs by the words the Studio shows (both locales, ranked, the Studio\'s own matcher); then hits lists them best first: { kind: tool, name } or { kind: setting | pref, key, label, verb }. names: exact names or keys. kind: read | write | setting | pref. match: ranked | all_words. typos: one | off. synonyms: on | off (on: German, French and Italian words of the trade also find tools). With the essentials profile, run a found tool with call_tool.',
+      depsSchema(
+        {
+          query: STR,
+          names: { type: 'array', items: STR },
+          kind: { type: 'string', enum: ['read', 'write', 'setting', 'pref'] },
+          match: { type: 'string', enum: [...CATALOG_MATCH_MODES] },
+          typos: { type: 'string', enum: [...CATALOG_TYPO_MODES] },
+          synonyms: { type: 'string', enum: [...CATALOG_SYNONYM_MODES] },
+        },
+        [],
+      ),
+      (_deps, input) => {
+        const found = searchCatalog(catalogActions(), input);
+        if ('ok' in found) return found;
+        const answer = getApiCatalog(found.rows);
+        return answer.ok && found.hits !== undefined ? { ...answer, hits: found.hits } : answer;
+      },
     ),
   ];
 }

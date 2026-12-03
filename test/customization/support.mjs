@@ -32,6 +32,32 @@ function must(res, what) {
   return res;
 }
 
+/** Q02: an invented employee with a payout profile (a synthetic mod-97 IBAN). */
+function q02Employee(deps, workspaceId, seed) {
+  const employeeId = must(
+    call(deps, 'hr_employee_upsert', {
+      workspaceId,
+      employee: { firstName: 'Lena', lastName: `Beispiel ${seed}`, employmentPct: 80, startsOn: '2026-01-01' },
+      idempotencyKey: `${seed}-q02-emp`,
+    }),
+    'hr_employee_upsert',
+  ).employeeId;
+  must(call(deps, 'payroll_payout_profile_set', { workspaceId, employeeId, iban: 'CH8600762000000100001', idempotencyKey: `${seed}-q02-prof` }), 'payroll_payout_profile_set');
+  return employeeId;
+}
+
+/** Q02: the workspace's CHF bank account, minted only when none exists (no IBAN ever collides). */
+function q02Bank(deps, workspaceId, seed, accId) {
+  const existing = deps.store.db.prepare("SELECT id FROM bank_account WHERE workspace_id = ? AND archived = 0 AND currency = 'CHF' AND is_qr_iban = 0 LIMIT 1").get(workspaceId);
+  return (
+    existing?.id ??
+    must(
+      call(deps, 'create_bank_account', { workspaceId, name: 'Lohnkonto', iban: 'CH93 0076 2011 6238 5295 7', currency: 'CHF', ledgerAccountId: accId('1020'), idempotencyKey: `${seed}-q02-ba` }),
+      'create_bank_account',
+    ).bankAccountId
+  );
+}
+
 /**
  * The G20 shared open project: only one may be open per workspace, and the registry test seeds every
  * kind in ONE workspace, so the three G20 factories find-or-create rather than each minting one.
@@ -165,7 +191,7 @@ export const RECORD_FACTORIES = {
       'create_contact',
     ).contact.id;
     return must(
-      call(deps, 'create_vendor_bill', {
+      call(deps, 'create_vendor_bill', { taxCode: 'none',
         workspaceId,
         vendorId,
         billDate: '2026-03-01',
@@ -282,7 +308,7 @@ export const RECORD_FACTORIES = {
       'create_contact',
     ).contact.id;
     const billId = must(
-      call(deps, 'create_vendor_bill', {
+      call(deps, 'create_vendor_bill', { taxCode: 'none',
         workspaceId,
         vendorId,
         billDate: '2026-03-01',
@@ -325,7 +351,7 @@ export const RECORD_FACTORIES = {
         workspaceId,
         bankAccountId,
         itemIds: [billId],
-        executionDate: '2026-03-15',
+        executionDate: '2027-01-11',
         idempotencyKey: `${seed}-batch`,
       }),
       'create_payment_batch',
@@ -756,7 +782,8 @@ export const RECORD_FACTORIES = {
 
   stocktake: (deps, workspaceId, seed) => {
     const item = must(
-      call(deps, 'create_item', { workspaceId, name: 'Widget', defaultUnitPriceMinor: 5000, idempotencyKey: `${seed}-item` }),
+      // Stock-tracked: D01's stock_move refuses a non-stockable item since lg-use-two-engines (24.11.2026).
+      call(deps, 'create_item', { workspaceId, name: 'Widget', defaultUnitPriceMinor: 5000, trackStock: true, idempotencyKey: `${seed}-item` }),
       'create_item',
     ).item.id;
     const loc = must(
@@ -1263,12 +1290,18 @@ export const RECORD_FACTORIES = {
   // A34: a payroll hand-off export record. One employee is enough for a non-empty roster (the export
   // refuses `no_employees` on an empty one); `payroll_handoff_export` then lands one
   // `payroll_handoff_exports` row, which is the OP7 annotation surface (spec §6b). No AHV column is
-  // needed for the custom-field target, so the minimal roster row (no ahvNr) is deliberate.
+  // needed for the custom-field target. The hand-off refuses a roster with a missing AHV number (D253,
+  // `payroll.export_missing_ahv` = refuse), and the shared world holds other employees without one, so this
+  // fixture sets the key to `allow`: it is about the export record, not the AHV check.
   payroll_handoff: (deps, workspaceId, seed) => {
+    must(
+      call(deps, 'settings_set', { workspaceId, key: 'payroll.export_missing_ahv', value: 'allow', reason: 'G00 fixture: the export record only', idempotencyKey: `${seed}-ahv-allow` }),
+      'settings_set payroll.export_missing_ahv',
+    );
     must(
       call(deps, 'hr_employee_upsert', {
         workspaceId,
-        employee: { firstName: 'Alex', lastName: 'Muster', employmentPct: 80, startsOn: '2026-01-01' },
+        employee: { firstName: 'Alex', lastName: 'Muster', ahvNr: '756.1234.5678.97', employmentPct: 80, startsOn: '2026-01-01' },
         idempotencyKey: `${seed}-emp`,
       }),
       'hr_employee_upsert',
@@ -1277,6 +1310,70 @@ export const RECORD_FACTORIES = {
       call(deps, 'payroll_handoff_export', { workspaceId, idempotencyKey: `${seed}-exp` }),
       'payroll_handoff_export',
     ).exportId;
+  },
+  // Q02 (D242): the net-pay run, the salary advance and the filed slip. SYNTHETIC: an invented person and a
+  // mod-97 IBAN on the published clearing number 00762. Each call takes its own payroll month (one run
+  // stands per month), reuses the workspace's bank account and creates 1140 only when the chart lacks it.
+  payroll_net_pay_run: (deps, workspaceId, seed, accId) => {
+    const employeeId = q02Employee(deps, workspaceId, seed);
+    must(call(deps, 'settings_set', { workspaceId, key: 'payroll.pay_net', value: 'on', idempotencyKey: `${seed}-q02-on` }), 'settings_set');
+    const n = deps.store.db.prepare('SELECT COUNT(*) AS n FROM payroll_net_pay_runs WHERE workspace_id = ?').get(workspaceId).n;
+    return must(
+      call(deps, 'payroll_net_pay', {
+        workspaceId,
+        runMonth: `2025-${String((n % 12) + 1).padStart(2, '0')}`,
+        bankAccountId: q02Bank(deps, workspaceId, seed, accId),
+        lines: [{ employeeId, netMinor: 400000 }],
+        confirm: true,
+        idempotencyKey: `${seed}-q02-run`,
+      }),
+      'payroll_net_pay',
+    ).runId;
+  },
+  payroll_advance: (deps, workspaceId, seed, accId) => {
+    const employeeId = q02Employee(deps, workspaceId, seed);
+    if (deps.store.db.prepare("SELECT 1 FROM account WHERE workspace_id = ? AND number = '1140'").get(workspaceId) === undefined) {
+      must(call(deps, 'create_account', { workspaceId, number: '1140', name: 'Vorschüsse und Darlehen', type: 'asset', idempotencyKey: `${seed}-q02-1140` }), 'create_account');
+    }
+    must(call(deps, 'settings_set', { workspaceId, key: 'payroll.advances', value: 'on', idempotencyKey: `${seed}-q02-adv-on` }), 'settings_set');
+    return must(
+      call(deps, 'payroll_advance_post', {
+        workspaceId,
+        employeeId,
+        amountMinor: 50000,
+        date: '2026-06-10',
+        bankAccountId: q02Bank(deps, workspaceId, seed, accId),
+        confirm: true,
+        idempotencyKey: `${seed}-q02-adv`,
+      }),
+      'payroll_advance_post',
+    ).advanceId;
+  },
+  // Q01 (D242): the gated wage-file record, one `payroll_wage_files` row per upload.
+  payroll_wage_file: (deps, workspaceId, seed) =>
+    must(
+      call(deps, 'wage_file_upload', {
+        workspaceId,
+        contentBase64: Buffer.from(`account_number,debit_rappen,credit_rappen\n5000,100,0\n2260,0,100\n# ${seed}\n`, 'utf8').toString('base64'),
+        filename: `lohn-${seed}.csv`,
+        idempotencyKey: `${seed}-q01-wf`,
+      }),
+      'wage_file_upload',
+    ).wageFileId,
+  payroll_slip: (deps, workspaceId, seed) => {
+    const employeeId = q02Employee(deps, workspaceId, seed);
+    must(call(deps, 'settings_set', { workspaceId, key: 'payroll.store_slips', value: 'on', idempotencyKey: `${seed}-q02-slips-on` }), 'settings_set');
+    return must(
+      call(deps, 'payroll_slip_file', {
+        workspaceId,
+        employeeId,
+        kind: 'payslip',
+        period: '2026-06',
+        contentBase64: Buffer.from(`%PDF-1.4 synthetic payslip ${seed}`).toString('base64'),
+        idempotencyKey: `${seed}-q02-slip`,
+      }),
+      'payroll_slip_file',
+    ).slipId;
   },
   // A33: an EBICS connection is the OP7 annotation target (a contract number, the relationship
   // manager as a contact_ref, spec §6b). connect over a registered bank account, no transport wired,

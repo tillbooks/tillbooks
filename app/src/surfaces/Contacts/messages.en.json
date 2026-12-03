@@ -197,7 +197,7 @@
     },
     "import": {
       "paste": "Paste CSV content",
-      "hint": "The first line names the columns: name, rolle, art, email, mwst, plz, ort.",
+      "hint": "The first line names the columns: name, rolle, art, email, mwst, strasse, hausnummer, plz, ort, land, währung, zahlungsfrist, sprache.",
       "parsed": "{n} rows recognised",
       "action": "Import",
       "emptyHint": "Paste CSV content with a header row first.",

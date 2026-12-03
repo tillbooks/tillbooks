@@ -2,12 +2,71 @@
   "groupOverview": {
     "search": "Search {area}",
     "searchPlaceholder": "Find a page",
-    "overview": "Area overview"
+    "overview": "Area overview",
+    "figures": "With a key figure",
+    "pages": "More pages",
+    "settings": "Key figures and menu",
+    "nothingLocked": "Nothing locked",
+    "nothingLogged": "Nothing logged",
+    "sub": {
+      "open": "open",
+      "to_deliver": "to deliver",
+      "drafts": "drafts",
+      "ready": "ready",
+      "awaiting_approval": "to approve",
+      "exceptions": "exceptions",
+      "to_review": "to review",
+      "payable": "payable",
+      "unmatched": "unmatched",
+      "flagged": "flagged",
+      "locked_through": "locked",
+      "due": "due",
+      "since_jan": "since January",
+      "reconciled": "reconciled",
+      "drift": "difference",
+      "never_posted": "never posted",
+      "proposals": "proposals",
+      "this_month": "this month",
+      "gap": "gap",
+      "overdue": "overdue",
+      "filed": "filed",
+      "unfiled": "not filed",
+      "critical": "critical",
+      "difference": "difference",
+      "billable": "billable"
+    },
+    "subValue": {
+      "proposals": "{value} with a proposal",
+      "this_month": "Month {value}",
+      "gap": "Statement gaps: {value}",
+      "open": "{value} open",
+      "overdue": "{value} overdue",
+      "flagged": "{value} flagged",
+      "filed": "{value} filed",
+      "unfiled": "{value} not filed",
+      "critical": "{value} critical",
+      "difference": "Accounts with a difference: {value}",
+      "billable": "billable, {value}"
+    },
+    "edit": {
+      "customize": "Arrange the tiles",
+      "done": "Stop arranging",
+      "more": "More for {area}",
+      "moreTip": "Back to the order of the menu",
+      "reset": "Reset",
+      "resetDone": "Back to the order of the menu.",
+      "large": "{name}: large",
+      "small": "{name}: small",
+      "announce": {
+        "large": "{name} now large.",
+        "small": "{name} now small."
+      }
+    }
   },
   "help": {
     "GroupOverview": {
       "title": "Area overview",
-      "body": "The area overview shows every page of a menu area as a tile. A click on a tile opens its page, and from there the arrow above the title brings you back here. The search on top finds a page as you start to type. Which pages an area shows, and in which order, you set under Customise the menu: the overview follows your menu.",
+      "body": "The area overview shows every page of a menu area as a tile. A page with a key figure shows as a large tile with its value, the other pages sit as slim tiles below. A click on a tile opens its page, and from there the arrow above the title brings you back here. The search on top finds a page as you start to type. With Arrange (the icon with two sliders) you move tiles, hide them or show them large or small; Reset brings back the order of your menu. Whether the key figures show, you set in My settings.",
       "concepts": [],
       "docsPath": "introduction"
     }

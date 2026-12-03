@@ -98,15 +98,94 @@
       "permissionDenied": {
         "read": "You lack the permission to see the pipeline.",
         "write": "You lack the permission to edit deals."
-      }
+      },
+      "stage_has_deals": "This stage still holds open deals. Move them first.",
+      "has_links": "This deal has links. Archive it instead.",
+      "merge_disabled": "Merging is switched off in the settings.",
+      "already_merged": "This deal was already merged."
     },
     "unknownContact": "Unknown contact",
-    "emptyHint": "Deals appear here once you record a sales opportunity."
+    "emptyHint": "Deals appear here once you record a sales opportunity.",
+    "w3": {
+      "edit": "Edit deal",
+      "duplicate": "Copy deal",
+      "archive": "Archive deal",
+      "unarchive": "Restore deal",
+      "unpin": "Back to the stage probability",
+      "pinned": "set by hand",
+      "export": "Export CSV",
+      "closedWon": "Won on",
+      "closedLost": "Lost on",
+      "nextTask": "Next activity",
+      "nothingPlanned": "Nothing planned",
+      "history": "History",
+      "timeline": "Timeline",
+      "noActivity": "No activity yet",
+      "chain": "Chain",
+      "orders": "Orders",
+      "invoices": "Invoices",
+      "showArchived": "Archived",
+      "emptyArchived": "No archived deals",
+      "emptySearch": "No deals found",
+      "viewBoard": "Board",
+      "viewList": "Table",
+      "viewLabel": "Show as",
+      "reasonPick": "Reason",
+      "reasonOther": "Other reason",
+      "reasonText": "Own text",
+      "col": {
+        "contact": "Contact",
+        "stage": "Stage",
+        "value": "Value",
+        "weighted": "Weighted",
+        "expectedClose": "Expected close",
+        "closedAt": "Closed on",
+        "nextTask": "Next activity",
+        "title": "Title"
+      },
+      "field": {
+        "stageId": "Stage",
+        "valueMinor": "Value",
+        "currency": "Currency",
+        "probability": "Probability",
+        "probabilityPinned": "Probability set by hand",
+        "expectedCloseOn": "Expected close",
+        "contactId": "Contact",
+        "title": "Title",
+        "status": "Status",
+        "closedAt": "Closed on",
+        "archived": "Archived",
+        "labels": "Labels"
+      },
+      "archiveStage": "Archive stage",
+      "archivePipeline": "Archive pipeline",
+      "addPipeline": "Add pipeline",
+      "pipelineName": "Pipeline name",
+      "labels": "Labels"
+    },
+    "contact": {
+      "title": "Deals",
+      "prospect": "Prospect",
+      "customerSince": "Customer since {since}"
+    },
+    "w5": {
+      "idle": "In this stage for {days} days",
+      "source": "Source",
+      "merge": "Merge deals",
+      "mergeWith": "Merge with",
+      "mergeReason": "Reason",
+      "delete": "Delete deal",
+      "deleteConfirm": "Delete “{title}” for good?",
+      "toPipeline": "Move to pipeline",
+      "convert": "Move",
+      "rotDays": "Days until idle in {stage}",
+      "weighted": "Sum weighted"
+    }
   },
   "help": {
     "Deals": {
       "title": "Pipeline",
-      "body": "The pipeline shows your open deals as columns per stage, with the weighted total in the header. A card changes stage through its stage picker; won or lost runs through its own closing step, with a reason collected on a loss. With no open deals the total shows a dash rather than a fabricated zero.",
+      "body": "The pipeline shows your open sales opportunities as columns per stage (or as a table), with the weighted total at the top. Drag a card to another stage or use its stage picker; won or lost runs through its own closing step, with a reason from your list where you keep one. A deal can be edited, copied and archived; its history and its next activity sit in its detail. With no open opportunities the total shows a dash instead of an invented zero.",
       "concepts": [],
       "docsPath": "introduction"
     }

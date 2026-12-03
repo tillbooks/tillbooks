@@ -133,10 +133,34 @@
       "inUse": true
     },
     {
+      "id": "acc_64",
+      "workspaceId": "ws_1",
+      "number": "1509",
+      "name": "Wertberichtigung Maschinen und Produktionsanlagen",
+      "type": "asset",
+      "vatCodeDefault": null,
+      "costCenterAllowed": false,
+      "archived": false,
+      "statementIsVoucher": false,
+      "inUse": false
+    },
+    {
       "id": "acc_12",
       "workspaceId": "ws_1",
       "number": "1510",
       "name": "Betriebseinrichtungen und Mobiliar",
+      "type": "asset",
+      "vatCodeDefault": null,
+      "costCenterAllowed": false,
+      "archived": false,
+      "statementIsVoucher": false,
+      "inUse": false
+    },
+    {
+      "id": "acc_65",
+      "workspaceId": "ws_1",
+      "number": "1519",
+      "name": "Wertberichtigung Betriebseinrichtungen und Mobiliar",
       "type": "asset",
       "vatCodeDefault": null,
       "costCenterAllowed": false,
@@ -157,10 +181,106 @@
       "inUse": false
     },
     {
+      "id": "acc_66",
+      "workspaceId": "ws_1",
+      "number": "1529",
+      "name": "Wertberichtigung Informatik- und Kommunikationsanlagen",
+      "type": "asset",
+      "vatCodeDefault": null,
+      "costCenterAllowed": false,
+      "archived": false,
+      "statementIsVoucher": false,
+      "inUse": false
+    },
+    {
       "id": "acc_14",
       "workspaceId": "ws_1",
       "number": "1530",
       "name": "Fahrzeuge",
+      "type": "asset",
+      "vatCodeDefault": null,
+      "costCenterAllowed": false,
+      "archived": false,
+      "statementIsVoucher": false,
+      "inUse": false
+    },
+    {
+      "id": "acc_67",
+      "workspaceId": "ws_1",
+      "number": "1539",
+      "name": "Wertberichtigung Fahrzeuge",
+      "type": "asset",
+      "vatCodeDefault": null,
+      "costCenterAllowed": false,
+      "archived": false,
+      "statementIsVoucher": false,
+      "inUse": false
+    },
+    {
+      "id": "acc_68",
+      "workspaceId": "ws_1",
+      "number": "1540",
+      "name": "Werkzeuge und Geräte",
+      "type": "asset",
+      "vatCodeDefault": null,
+      "costCenterAllowed": false,
+      "archived": false,
+      "statementIsVoucher": false,
+      "inUse": false
+    },
+    {
+      "id": "acc_69",
+      "workspaceId": "ws_1",
+      "number": "1549",
+      "name": "Wertberichtigung Werkzeuge und Geräte",
+      "type": "asset",
+      "vatCodeDefault": null,
+      "costCenterAllowed": false,
+      "archived": false,
+      "statementIsVoucher": false,
+      "inUse": false
+    },
+    {
+      "id": "acc_70",
+      "workspaceId": "ws_1",
+      "number": "1600",
+      "name": "Geschäftsliegenschaften",
+      "type": "asset",
+      "vatCodeDefault": null,
+      "costCenterAllowed": false,
+      "archived": false,
+      "statementIsVoucher": false,
+      "inUse": false
+    },
+    {
+      "id": "acc_71",
+      "workspaceId": "ws_1",
+      "number": "1609",
+      "name": "Wertberichtigung Geschäftsliegenschaften",
+      "type": "asset",
+      "vatCodeDefault": null,
+      "costCenterAllowed": false,
+      "archived": false,
+      "statementIsVoucher": false,
+      "inUse": false
+    },
+    {
+      "id": "acc_72",
+      "workspaceId": "ws_1",
+      "number": "1700",
+      "name": "Immaterielle Werte",
+      "type": "asset",
+      "vatCodeDefault": null,
+      "costCenterAllowed": false,
+      "archived": false,
+      "statementIsVoucher": false,
+      "inUse": false
+    },
+    {
+      "id": "acc_73",
+      "workspaceId": "ws_1",
+      "number": "1709",
+      "name": "Wertberichtigung immaterielle Werte",
       "type": "asset",
       "vatCodeDefault": null,
       "costCenterAllowed": false,
@@ -231,6 +351,30 @@
     {
       "id": "acc_20",
       "workspaceId": "ws_1",
+      "number": "2270",
+      "name": "Sozialversicherungen und Vorsorgeeinrichtungen",
+      "type": "liability",
+      "vatCodeDefault": null,
+      "costCenterAllowed": false,
+      "archived": false,
+      "statementIsVoucher": false,
+      "inUse": false
+    },
+    {
+      "id": "acc_21",
+      "workspaceId": "ws_1",
+      "number": "2279",
+      "name": "Quellensteuer",
+      "type": "liability",
+      "vatCodeDefault": null,
+      "costCenterAllowed": false,
+      "archived": false,
+      "statementIsVoucher": false,
+      "inUse": false
+    },
+    {
+      "id": "acc_22",
+      "workspaceId": "ws_1",
       "number": "2300",
       "name": "Passive Rechnungsabgrenzung",
       "type": "liability",
@@ -241,7 +385,7 @@
       "inUse": false
     },
     {
-      "id": "acc_21",
+      "id": "acc_23",
       "workspaceId": "ws_1",
       "number": "2330",
       "name": "Kurzfristige Rückstellungen",
@@ -253,7 +397,7 @@
       "inUse": false
     },
     {
-      "id": "acc_22",
+      "id": "acc_24",
       "workspaceId": "ws_1",
       "number": "2400",
       "name": "Langfristige Bankschulden",
@@ -265,7 +409,7 @@
       "inUse": true
     },
     {
-      "id": "acc_23",
+      "id": "acc_25",
       "workspaceId": "ws_1",
       "number": "2450",
       "name": "Langfristige Darlehen",
@@ -277,7 +421,7 @@
       "inUse": false
     },
     {
-      "id": "acc_24",
+      "id": "acc_26",
       "workspaceId": "ws_1",
       "number": "2600",
       "name": "Rückstellungen",
@@ -289,7 +433,7 @@
       "inUse": false
     },
     {
-      "id": "acc_25",
+      "id": "acc_27",
       "workspaceId": "ws_1",
       "number": "2800",
       "name": "Grund-, Gesellschafter- oder Stiftungskapital",
@@ -301,7 +445,7 @@
       "inUse": true
     },
     {
-      "id": "acc_26",
+      "id": "acc_28",
       "workspaceId": "ws_1",
       "number": "2850",
       "name": "Privatkonto",
@@ -313,7 +457,7 @@
       "inUse": false
     },
     {
-      "id": "acc_27",
+      "id": "acc_29",
       "workspaceId": "ws_1",
       "number": "2970",
       "name": "Gewinnvortrag oder Verlustvortrag",
@@ -325,7 +469,7 @@
       "inUse": false
     },
     {
-      "id": "acc_28",
+      "id": "acc_30",
       "workspaceId": "ws_1",
       "number": "2979",
       "name": "Jahresgewinn oder Jahresverlust",
@@ -337,7 +481,7 @@
       "inUse": false
     },
     {
-      "id": "acc_29",
+      "id": "acc_31",
       "workspaceId": "ws_1",
       "number": "3000",
       "name": "Erlöse aus eigener Produktion",
@@ -349,7 +493,7 @@
       "inUse": false
     },
     {
-      "id": "acc_30",
+      "id": "acc_32",
       "workspaceId": "ws_1",
       "number": "3200",
       "name": "Erlöse aus Handelswaren",
@@ -361,7 +505,7 @@
       "inUse": true
     },
     {
-      "id": "acc_31",
+      "id": "acc_33",
       "workspaceId": "ws_1",
       "number": "3400",
       "name": "Erlöse aus Dienstleistungen",
@@ -373,7 +517,7 @@
       "inUse": true
     },
     {
-      "id": "acc_32",
+      "id": "acc_34",
       "workspaceId": "ws_1",
       "number": "3600",
       "name": "Übrige betriebliche Erlöse",
@@ -385,7 +529,7 @@
       "inUse": false
     },
     {
-      "id": "acc_33",
+      "id": "acc_35",
       "workspaceId": "ws_1",
       "number": "3800",
       "name": "Rabatte, Skonti und Gutschriften",
@@ -397,7 +541,7 @@
       "inUse": true
     },
     {
-      "id": "acc_34",
+      "id": "acc_36",
       "workspaceId": "ws_1",
       "number": "3805",
       "name": "Verluste aus Forderungen und Veränderung der Wertberichtigung",
@@ -409,7 +553,7 @@
       "inUse": false
     },
     {
-      "id": "acc_35",
+      "id": "acc_37",
       "workspaceId": "ws_1",
       "number": "3806",
       "name": "Kursdifferenzen auf Forderungen",
@@ -421,7 +565,7 @@
       "inUse": false
     },
     {
-      "id": "acc_36",
+      "id": "acc_38",
       "workspaceId": "ws_1",
       "number": "3809",
       "name": "Ertragsminderung MWST Saldosteuersatz",
@@ -433,7 +577,7 @@
       "inUse": false
     },
     {
-      "id": "acc_37",
+      "id": "acc_39",
       "workspaceId": "ws_1",
       "number": "4000",
       "name": "Materialaufwand Fertigung",
@@ -445,7 +589,7 @@
       "inUse": false
     },
     {
-      "id": "acc_38",
+      "id": "acc_40",
       "workspaceId": "ws_1",
       "number": "4200",
       "name": "Einkauf Handelswaren",
@@ -457,7 +601,7 @@
       "inUse": false
     },
     {
-      "id": "acc_39",
+      "id": "acc_41",
       "workspaceId": "ws_1",
       "number": "4400",
       "name": "Bezogene Fremdleistungen",
@@ -469,7 +613,7 @@
       "inUse": false
     },
     {
-      "id": "acc_40",
+      "id": "acc_42",
       "workspaceId": "ws_1",
       "number": "4900",
       "name": "Erhaltene Rabatte und Skonti",
@@ -481,7 +625,7 @@
       "inUse": true
     },
     {
-      "id": "acc_41",
+      "id": "acc_43",
       "workspaceId": "ws_1",
       "number": "4906",
       "name": "Kursdifferenzen auf Verbindlichkeiten",
@@ -493,7 +637,7 @@
       "inUse": false
     },
     {
-      "id": "acc_42",
+      "id": "acc_44",
       "workspaceId": "ws_1",
       "number": "5000",
       "name": "Löhne und Gehälter",
@@ -505,7 +649,7 @@
       "inUse": true
     },
     {
-      "id": "acc_43",
+      "id": "acc_45",
       "workspaceId": "ws_1",
       "number": "5700",
       "name": "Sozialversicherungsbeiträge Arbeitgeber",
@@ -517,7 +661,55 @@
       "inUse": false
     },
     {
-      "id": "acc_44",
+      "id": "acc_46",
+      "workspaceId": "ws_1",
+      "number": "5710",
+      "name": "FAK-Beiträge",
+      "type": "expense",
+      "vatCodeDefault": null,
+      "costCenterAllowed": true,
+      "archived": false,
+      "statementIsVoucher": false,
+      "inUse": false
+    },
+    {
+      "id": "acc_47",
+      "workspaceId": "ws_1",
+      "number": "5720",
+      "name": "Vorsorgeeinrichtungen",
+      "type": "expense",
+      "vatCodeDefault": null,
+      "costCenterAllowed": true,
+      "archived": false,
+      "statementIsVoucher": false,
+      "inUse": false
+    },
+    {
+      "id": "acc_48",
+      "workspaceId": "ws_1",
+      "number": "5730",
+      "name": "Unfallversicherung",
+      "type": "expense",
+      "vatCodeDefault": null,
+      "costCenterAllowed": true,
+      "archived": false,
+      "statementIsVoucher": false,
+      "inUse": false
+    },
+    {
+      "id": "acc_49",
+      "workspaceId": "ws_1",
+      "number": "5740",
+      "name": "Krankentaggeldversicherung",
+      "type": "expense",
+      "vatCodeDefault": null,
+      "costCenterAllowed": true,
+      "archived": false,
+      "statementIsVoucher": false,
+      "inUse": false
+    },
+    {
+      "id": "acc_50",
       "workspaceId": "ws_1",
       "number": "5800",
       "name": "Übrige Personalkosten",
@@ -529,7 +721,7 @@
       "inUse": false
     },
     {
-      "id": "acc_45",
+      "id": "acc_51",
       "workspaceId": "ws_1",
       "number": "6000",
       "name": "Miete und Nebenkosten Geschäftsräume",
@@ -541,7 +733,7 @@
       "inUse": false
     },
     {
-      "id": "acc_46",
+      "id": "acc_52",
       "workspaceId": "ws_1",
       "number": "6100",
       "name": "Unterhalt und Reparaturen an Anlagen",
@@ -553,7 +745,7 @@
       "inUse": false
     },
     {
-      "id": "acc_47",
+      "id": "acc_53",
       "workspaceId": "ws_1",
       "number": "6200",
       "name": "Fahrzeug- und Transportkosten",
@@ -565,7 +757,7 @@
       "inUse": false
     },
     {
-      "id": "acc_48",
+      "id": "acc_54",
       "workspaceId": "ws_1",
       "number": "6300",
       "name": "Versicherungen, Gebühren und Bewilligungen",
@@ -577,7 +769,7 @@
       "inUse": false
     },
     {
-      "id": "acc_49",
+      "id": "acc_55",
       "workspaceId": "ws_1",
       "number": "6400",
       "name": "Energie und Entsorgung",
@@ -589,7 +781,7 @@
       "inUse": false
     },
     {
-      "id": "acc_50",
+      "id": "acc_56",
       "workspaceId": "ws_1",
       "number": "6500",
       "name": "Verwaltungs- und Bürokosten",
@@ -601,7 +793,7 @@
       "inUse": true
     },
     {
-      "id": "acc_51",
+      "id": "acc_57",
       "workspaceId": "ws_1",
       "number": "6570",
       "name": "Informatik, Software und Lizenzen",
@@ -613,7 +805,7 @@
       "inUse": false
     },
     {
-      "id": "acc_52",
+      "id": "acc_58",
       "workspaceId": "ws_1",
       "number": "6600",
       "name": "Werbung und Marketing",
@@ -625,7 +817,7 @@
       "inUse": false
     },
     {
-      "id": "acc_53",
+      "id": "acc_59",
       "workspaceId": "ws_1",
       "number": "6700",
       "name": "Übriger betrieblicher Aufwand",
@@ -637,7 +829,7 @@
       "inUse": false
     },
     {
-      "id": "acc_54",
+      "id": "acc_60",
       "workspaceId": "ws_1",
       "number": "6800",
       "name": "Abschreibungen und Wertberichtigungen auf Positionen des Anlagevermögens",
@@ -649,7 +841,7 @@
       "inUse": true
     },
     {
-      "id": "acc_55",
+      "id": "acc_61",
       "workspaceId": "ws_1",
       "number": "6900",
       "name": "Finanzaufwand",
@@ -661,7 +853,7 @@
       "inUse": true
     },
     {
-      "id": "acc_56",
+      "id": "acc_62",
       "workspaceId": "ws_1",
       "number": "6949",
       "name": "Währungsverluste",
@@ -673,7 +865,19 @@
       "inUse": false
     },
     {
-      "id": "acc_57",
+      "id": "acc_74",
+      "workspaceId": "ws_1",
+      "number": "8514",
+      "name": "Gewinn aus Veräusserung von Anlagevermögen",
+      "type": "income",
+      "vatCodeDefault": null,
+      "costCenterAllowed": true,
+      "archived": false,
+      "statementIsVoucher": false,
+      "inUse": false
+    },
+    {
+      "id": "acc_63",
       "workspaceId": "ws_1",
       "number": "8900",
       "name": "Direkte Steuern",

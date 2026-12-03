@@ -5,7 +5,7 @@
   "help": {
     "Environments": {
       "title": "Environments",
-      "body": "An environment is a self-contained copy of TILL with its own data and its own code channel. It lets you work against realistic data without ever touching the real books.\n\nData flows down only (from main into test, from test into develop), code flows up only. main is the live environment and is protected against reset, overwrite and deletion.\n\nOn any copy out of main, names, addresses and IBANs are pseudonymised and bank and access secrets are neutralised. A copy can therefore never trigger real payments.",
+      "body": "An environment is a self-contained copy of TILL with its own data and its own code channel. It lets you work against realistic data without ever touching the real books.\n\nData flows down only (from main into test, from test into develop), code flows up only. main is the live environment and is protected against reset, overwrite and deletion.\n\nA copy out of main is a raw, unmasked copy with real personal data, so only a person can make one. Bank and access secrets are neutralised unless the owner keeps them, so a copy cannot trigger real payments by default. Pseudonymised copies return once the masking is rebuilt.",
       "docsPath": "self-hosting/served-access"
     }
   },
@@ -63,7 +63,7 @@
     "sanitizeBadge": {
       "raw": "raw (1:1)",
       "pseudonymize": "pseudonymised",
-      "structure_synthetic": "anonymised (synthetic)"
+      "structure_synthetic": "masked, amounts scaled"
     },
     "row": {
       "open": "Open",
@@ -107,6 +107,8 @@
       "target_in_use": "“{name}” is open right now. If it is the active environment, switch to another environment first; otherwise quit the program using it and try again. Nothing was changed.",
       "target_data_missing": "The ledger of “{name}” is missing. Rebuild the environment with Reset or a full copy, then copy the mandate.",
       "copy_gate_failed": "The copy failed its final check and was discarded. The target is unchanged.",
+      "masked_copy_unavailable": "Masked copies are switched off, because they can still carry real data. They return once the masking is rebuilt. Copy raw, or switch them on in the settings. Nothing was changed.",
+      "raw_copy_needs_person": "A raw copy carries the real books verbatim. Only a person can make one, not the agent. Nothing was changed.",
       "generic": "The action could not be completed. Nothing was changed."
     },
     "create_dialog": {
@@ -154,8 +156,8 @@
       "lead": "The data from “{source}” replaces “{target}”. {sanitizeSentence}",
       "sanitizeSentence": {
         "raw": "Names, addresses and IBANs are copied as-is. Bank and access secrets are still neutralised.",
-        "pseudonymize": "Names, addresses and IBANs are pseudonymised. Bank and access secrets are neutralised.",
-        "structure_synthetic": "All personal data is replaced with synthetic data. Bank and access secrets are neutralised."
+        "pseudonymize": "Every text is masked and stored files are left out. Bank and access secrets are neutralised.",
+        "structure_synthetic": "Every text is masked and every amount is multiplied by 7, so proportions stay visible. Bank and access secrets are neutralised."
       },
       "oneWay": "This is one-way: the data in “{target}” is replaced. On failure, “{target}” stays unchanged.",
       "source": {
@@ -174,16 +176,16 @@
         "mandatePlaceholder": "Choose a mandate"
       },
       "sanitize": {
-        "label": "Sanitization",
+        "label": "Masking",
         "raw": "Raw (1:1 copy)",
         "pseudonymize": "Pseudonymised (recommended)",
-        "structure_synthetic": "Synthetic (anonymised)"
+        "structure_synthetic": "Masked, amounts scaled"
       },
       "phases": {
         "label": "Sequence",
         "snapshot": "Snapshot the source",
         "restore": "Restore into the target",
-        "sanitize": "Sanitize",
+        "sanitize": "Mask",
         "verify": "Verify",
         "pending": "pending",
         "running": "running",
@@ -200,7 +202,7 @@
       "submit": "Copy and replace",
       "cancel": "Cancel",
       "running": "Copying",
-      "summary": "{workspaces} workspaces copied, {masked} fields sanitized.",
+      "summary": "{workspaces} workspaces copied, {masked} fields masked.",
       "toTarget": "To “{target}”"
     },
     "reset_dialog": {
@@ -230,7 +232,7 @@
       "runtime": "Runtime",
       "tierRank": "Rank",
       "source": "Source",
-      "sanitization": "Sanitization",
+      "sanitization": "Masking",
       "seed": "Seed",
       "created": "Created",
       "lastRefresh": "Last refreshed",
@@ -242,9 +244,9 @@
         "drifted": "Drifted: built from “{built}”",
         "unknown": "Unknown"
       },
-      "verifyTitle": "Verify sanitization",
-      "verifyHint": "Copy again with sanitization if this environment might hold real personal data from main.",
-      "verifyAction": "Refresh and sanitize",
+      "verifyTitle": "Check the masking",
+      "verifyHint": "Copy again masked if this environment might hold real personal data from main.",
+      "verifyAction": "Refresh and mask",
       "switch": "Set active",
       "readOnlyNote": "This environment is read-only.",
       "close": "Close",

@@ -126,7 +126,10 @@
       "createCustomer": "Kunde anlegen",
       "newCustomerCancel": "Abbrechen",
       "customerCreated": "{name} ist als Kunde angelegt und ausgewählt.",
-      "customerCreateFailed": "Der Kunde konnte nicht angelegt werden. Versuch es noch einmal oder lege ihn unter Kontakte an."
+      "customerCreateFailed": "Der Kunde konnte nicht angelegt werden. Versuch es noch einmal oder lege ihn unter Kontakte an.",
+      "linePeriodEnd": "bis",
+      "linePeriodEndAria": "Position {number}: Leistung bis",
+      "linePeriodEndRead": "bis {date}"
     },
     "detail": {
       "timeline": "Statusverlauf",
@@ -148,7 +151,11 @@
       "issuedAndSentAck": "{number} ist ausgestellt und an {email} versendet.",
       "issuedNotSentAck": "{number} ist ausgestellt, aber noch nicht an {email} versendet.",
       "vatPosted": "MWST auf diesem Beleg: {tax}",
-      "clearedByDisposal": "Eine Gutschrift auf eine Rechnung, die der Abgang der Anlage {asset} vom {date} ausgeglichen hat: Sie bleibt auf ihrem Konto, der Gewinn des Abgangs ist vor ihr ausgewiesen."
+      "clearedByDisposal": "Eine Gutschrift auf eine Rechnung, die der Abgang der Anlage {asset} vom {date} ausgeglichen hat: Sie bleibt auf ihrem Konto, der Gewinn des Abgangs ist vor ihr ausgewiesen.",
+      "frozenIssued": "Stand bei Ausstellung",
+      "frozenIssuedHint": "Name, Adresse, Sprache und Konto, wie die Rechnung ausgestellt wurde. Spätere Änderungen am Kontakt oder an der Bank ändern sie nicht.",
+      "frozenToday": "Stand heute",
+      "frozenTodayHint": "Vor der Festschreibung ausgestellt: PDF und QR-Rechnung zeigen die heutigen Angaben."
     },
     "issue": {
       "title": "Beleg ausstellen",
@@ -193,6 +200,12 @@
       "needsIban": "Für diesen Arbeitsbereich ist keine IBAN hinterlegt, darum gibt es keinen QR-Zahlteil.",
       "needsCreditorAddress": "Deine eigene Adresse fehlt noch, darum gibt es keinen QR-Zahlteil.",
       "toSetup": "IBAN hinterlegen",
+      "toBankAccounts": "Bankkonten öffnen",
+      "mappedAccount": {
+        "archived": "Das Konto für {currency} ist archiviert, darum wird das Ausstellen abgelehnt.",
+        "currency": "Das Konto für {currency} führt eine andere Währung, darum wird das Ausstellen abgelehnt.",
+        "iban": "Das Konto für {currency} hat keine Schweizer IBAN, darum wird das Ausstellen abgelehnt."
+      },
       "unsupportedCurrency": "In {currency} gibt es keinen QR-Zahlteil.",
       "qrIbanChfOnly": "Ab dem {date} trägt deine QR-IBAN nur noch CHF, also gibt es für {currency} keinen Zahlteil.",
       "field": {
@@ -347,6 +360,9 @@
       "needsCreditorAddress": "Deine eigene Adresse ist unvollständig, darum lässt sich der QR-Zahlteil nicht erstellen.",
       "needsCustomerAddress": "Die Kundenadresse ist unvollständig, darum lässt sich der QR-Zahlteil nicht erstellen.",
       "needsCustomer": "Wähle zuerst einen Kunden.",
+      "exceedsOrder": "Eine Position verrechnet mehr, als der Auftrag noch erlaubt. Passe die Menge an.",
+      "orderLineDiffers": "Preis oder MWST-Code weichen vom Auftrag ab. Gib einen Grund an oder übernimm die Werte des Auftrags.",
+      "alreadyRebilled": "Diese Menge wurde nach der Gutschrift erneut verrechnet. Storniere zuerst die spätere Rechnung oder schreibe sie gut.",
       "needsCustomerEmail": "Für diesen Kunden ist keine E-Mail hinterlegt. Trage eine ein oder lade das PDF herunter.",
       "needsEmailConfig": "Es ist kein E-Mail-Versand eingerichtet. Lade das PDF herunter und sende es von Hand, oder richte den Versand ein.",
       "needsEmailTransport": "Der E-Mail-Versand ist zwar eingerichtet, aber diese Installation kann nicht senden. Lade das PDF herunter und sende es von Hand.",
@@ -440,5 +456,11 @@
       ],
       "docsPath": "swiss/qr-bill"
     }
+  },
+  "itemPicker": {
+    "list": "Artikel",
+    "create": "Artikel anlegen",
+    "codeMissing": "Der Artikel hat den MWST-Code {code}, diese Position keinen.",
+    "codeMissingName": "MWST-Code fehlt"
   }
 }

@@ -131,6 +131,9 @@ test('d167 is generation 11 and d170 is generation 12, registered in that order;
   });
 });
 
+/** Generations 30 (D237) and 32 (D253 item 5) pin vendors.iban_change_confirm = direct and payroll.export_missing_ahv = allow in every existing workspace: one setting row and one change row each. Not a loss, not part of this migration. */
+const GEN30_PIN_ROWS = { workspace_setting: 2, workspace_setting_change: 2 };
+
 test('(a) a live generation-10 book runs the d167 seed, then d170, in one open, and loses nothing', () => {
   excuseClaimInvariant();
   inTemp((file) => {
@@ -160,7 +163,7 @@ test('(a) a live generation-10 book runs the d167 seed, then d170, in one open, 
     assert.deepEqual(vstCodes(db, ws), [...D167_INPUT_CODES].sort(), 'the four VST codes are seeded, once each');
     const after = rowCounts(db);
     for (const [table, n] of Object.entries(before)) {
-      const expected = table === 'tax_code' ? n + D167_INPUT_CODES.length : n;
+      const expected = table === 'tax_code' ? n + D167_INPUT_CODES.length : n + (GEN30_PIN_ROWS[table] ?? 0);
       assert.equal(after[table], expected, `${table}: no row lost or invented`);
     }
     store.close();
@@ -185,7 +188,8 @@ test('(b) a generation-11 book gets d170 and nothing else: the seed is not re-ap
     assert.equal(idx(store.db), undefined);
     assert.ok(trg(store.db));
     assert.deepEqual(vstCodes(store.db, ws), ['VST-I26', 'VST-M26', 'VST-M38'], 'generation 11 did not run again');
-    assert.deepEqual(rowCounts(store.db), before, 'no row changed in count');
+    const expectedCounts = Object.fromEntries(Object.entries(before).map(([table, n]) => [table, n + (GEN30_PIN_ROWS[table] ?? 0)]));
+    assert.deepEqual(rowCounts(store.db), expectedCounts, 'no row changed in count beyond the generation-30 default pin');
     store.close();
   });
 });

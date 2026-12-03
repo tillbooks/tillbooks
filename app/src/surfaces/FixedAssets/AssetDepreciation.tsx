@@ -13,7 +13,9 @@
  * for those two methods the screen exposes an optional input and passes it as a per-call override. The
  * permission gate on the Methods toggles is a convenience (`whoami` fails open); the engine is the gate.
  */
+import { MonthField } from './MonthField';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
@@ -29,6 +31,7 @@ import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { DataTable, type DataTableColumn } from '../../components/DataTable';
 import { useCalendarFormat } from '../../lib/format';
 import './FixedAssets.css';
+import { ASSET_SETTINGS_HREF } from './assetSettings';
 
 const newKey = () => crypto.randomUUID();
 // K-71: format through the shared `formatMoney` so de-CH thousands grouping is applied once, in one
@@ -116,6 +119,7 @@ function parseMethods(body: unknown): MethodDescriptor[] {
 
 export function AssetDepreciation() {
   const t = useT();
+  const navigate = useNavigate();
   const cal = useCalendarFormat();
   const client = useClient();
   const workspaceId = useWorkspaceId();
@@ -297,6 +301,8 @@ export function AssetDepreciation() {
     <div className="fa">
       <SurfaceHeader
         title={t('assets.depreciation.title')}
+        settingsHref={ASSET_SETTINGS_HREF}
+        settingsContext={t('assets.settings.context')}
         help={
           <>
             <SurfaceHelp surface="FixedAssets" />
@@ -318,13 +324,7 @@ export function AssetDepreciation() {
                   />
                 </Field>
                 <Field label={t('assets.depreciation.period')} size="date">
-                  <input
-                    className="field"
-                    type="month"
-                    aria-label={t('assets.depreciation.period')}
-                    value={period}
-                    onChange={(e) => setPeriod(e.target.value)}
-                  />
+                  <MonthField value={period} onChange={(v) => setPeriod(v)} ariaLabel={t('assets.depreciation.period')} />
                 </Field>
                 {showUnits && (
                   <Field label={t('assets.depreciation.unitsThisPeriod')} size="amount">
@@ -359,7 +359,7 @@ export function AssetDepreciation() {
       {loading ? (
         <Skeleton rows={4} />
       ) : assets.length === 0 ? (
-        <EmptyState title={t('assets.depreciation.empty.title')} hint={t('assets.depreciation.empty.hint')} />
+        <EmptyState title={t('assets.depreciation.empty.title')} hint={t('assets.depreciation.empty.hint')} action={{ label: t('assets.register.new'), onClick: () => navigate('/assets') }} />
       ) : (
         <>
 

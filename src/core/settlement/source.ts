@@ -42,6 +42,10 @@ import { rawFlagEventsOf, recordFlags, recordPayoutRefs } from './flags.js';
 import type { ImportSettlementOk } from './importSettlement.js';
 import { baseCurrencyOf } from '../fx/rates.js';
 import { zurichParts } from '../banking/ebics/autoSync.js';
+import { allowedSecretRefKinds, isMintedReference, parseSecretRef, readAllowedSecretRef, refuseDisabledRef, secretRefAllowedFor, TILL_KEYCHAIN_SERVICE } from '../secrets/secretRef.js';
+import { resolveSecretRef } from '../secrets/resolve.js';
+import { consumePasteBinding, describePasteSession, mintPasteSession, pastedLocatorBoundTo, pasteItemOwnedHere, pastePageOn, redeemPasteSession } from '../secrets/pasteSession.js';
+import type { PasteSessionRow, RedeemPasteInput } from '../secrets/pasteSession.js';
 
 /** The path every producer serves the feed under (the D198 contract). */
 export const SETTLEMENT_FEED_PATH = '/api/accounting/till-settlement';
@@ -59,7 +63,19 @@ export type SettlementPullMode = (typeof SETTLEMENT_PULL_MODES)[number];
  * A token TILL will store: 16 to 512 characters of the base64url, base64 and hex alphabets (plus `.` and
  * `~`). The shape keeps the value from ever breaking out of the secret store's command line.
  */
-const TOKEN_SHAPE = /^[A-Za-z0-9._~+/=-]{16,512}$/;
+export const TOKEN_SHAPE = /^[A-Za-z0-9._~+/=-]{16,512}$/;
+/** The shape of a locator TILL minted into its own secret store (a literal token a person saved). */
+const LOCATOR_SHAPE = /^stl-[0-9a-f]{8,64}$/;
+
+/**
+ * D213 R2: `token_ref` holds one of two things. A LOCATOR (`stl-<hex>`) TILL minted when a person saved a
+ * literal token into the host's store, or a secret REFERENCE (`keychain:`, `op://`, `env:`, `dotenv:`,
+ * `core/secrets/secretRef.ts`) resolved at pull time. Neither is a secret; the value behind either never is
+ * in the book.
+ */
+export function isTokenLocator(tokenRef: string): boolean {
+  return LOCATOR_SHAPE.test(tokenRef);
+}
 const BASE_URL_MAX = 500;
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
@@ -79,7 +95,19 @@ export const SETTLEMENT_PULL_REFUSALS: Readonly<Record<string, string>> = {
   feed_path_invalid: 'the saved feed path does not stay under the producer\'s address: save the source again with a plain path',
   feed_schema: `the feed did not answer a readable ${SETTLEMENT_SCHEMA} document`,
   feed_source_mismatch: 'the feed answered a document of another system or processor than the source',
-  human_only: 'only a person may save a settlement source; an agent can neither save nor propose it',
+  human_only:
+    'only a person saves a settlement source (where money facts come from). An agent passes the token as a reference (feedTokenRef), never as a value, and its call becomes a Vorschlag a person approves; without a reference, call again without a token to get a one-time paste link for the owner',
+  secret_as_argument:
+    'a feed token never travels as an argument of an agent: pass feedTokenRef (keychain:<service>/<account>, op://<vault>/<item>/<field>, env:<NAME> or dotenv:<absolute path>#<KEY>), or call again without feedToken for a one-time paste link the owner opens',
+  needs_secret:
+    'TILL holds no token for this source: the owner opens the one-time link (pasteAt) in a browser on this computer and pastes the token there; it goes into the Keychain, never through this conversation, and is then found under feedTokenRef',
+  paste_page_off: 'the one-time paste page is switched off (setting secrets.paste_page); a person saves the token, or passes a reference',
+  paste_address_mismatch:
+    'a paste link is made only for the feed address a person saved for this source; ask the owner to save the new address first',
+  secret_ref_owner_only:
+    'only the owner (manage_agent_dial) may save this reference: it names a vault entry other than the token pasted for this source at this address (another Keychain item, 1Password, the environment or a file), or keeps a token across an address change. Ask for a paste link instead, or ask the owner',
+  token_address_mismatch:
+    'the token of this source was saved for another feed address than the one now saved: TILL sends it nowhere else. A person saves the token or reference again for this address',
 };
 
 export interface SourceRow {
@@ -89,6 +117,8 @@ export interface SourceRow {
   base_url: string;
   from_date: string;
   token_ref: string | null;
+  /** D213 R2: the full feed address `token_ref` was saved for; NULL on a row saved before the column. */
+  token_address?: string | null;
   /** A43: NULL means the default `SETTLEMENT_FEED_PATH`. */
   feed_path: string | null;
   updated_by: string;
@@ -203,7 +233,7 @@ function daysBetween(a: string, b: string): number {
 function readSourceRow(ctx: WorkspaceContext, system: string, processor: string): SourceRow | undefined {
   return ctx.store.db
     .prepare(
-      'SELECT id, source_system, source_processor, base_url, from_date, token_ref, feed_path, updated_by, updated_at FROM settlement_source WHERE workspace_id = ? AND source_system = ? AND source_processor = ?',
+      'SELECT id, source_system, source_processor, base_url, from_date, token_ref, token_address, feed_path, updated_by, updated_at FROM settlement_source WHERE workspace_id = ? AND source_system = ? AND source_processor = ?',
     )
     .get(ctx.workspaceId, system, processor) as SourceRow | undefined;
 }
@@ -212,7 +242,7 @@ function readSourceRow(ctx: WorkspaceContext, system: string, processor: string)
 export function listSourceRows(ctx: WorkspaceContext): SourceRow[] {
   return ctx.store.db
     .prepare(
-      'SELECT id, source_system, source_processor, base_url, from_date, token_ref, feed_path, updated_by, updated_at FROM settlement_source WHERE workspace_id = ? ORDER BY source_system, source_processor',
+      'SELECT id, source_system, source_processor, base_url, from_date, token_ref, token_address, feed_path, updated_by, updated_at FROM settlement_source WHERE workspace_id = ? ORDER BY source_system, source_processor',
     )
     .all(ctx.workspaceId) as SourceRow[];
 }
@@ -300,7 +330,13 @@ export function pullModeOf(ctx: WorkspaceContext): SettlementPullMode {
 /** The source as an answer reads it: never the token, only whether one is stored. */
 function sourceView(ctx: WorkspaceContext, row: SourceRow): Record<string, unknown> {
   const port = ctx.settlementFeed;
-  const tokenStored = row.token_ref !== null && port !== undefined ? port.hasToken(row.token_ref) : false;
+  // D213 R2: a reference is never resolved by a read (1Password may prompt, and a read must stay a read):
+  // `tokenStored` says a reference is saved, `tokenRef` names it (a reference is not a secret).
+  const reference = row.token_ref !== null && !isTokenLocator(row.token_ref) ? row.token_ref : null;
+  // Security review (20.11.2026): a minted reference names TILL's own Keychain item; whoever reads it could pass
+  // it again. Only the owner sees it (an agent sees one only in the needs_secret answer it asked for).
+  const shownRef = reference !== null && isTillServiceRef(reference) && !isOwnerSeat(ctx) ? null : reference;
+  const tokenStored = reference !== null ? true : row.token_ref !== null && port !== undefined ? port.hasToken(row.token_ref) : false;
   const last = lastPullOf(ctx, row.id);
   return {
     sourceId: row.id,
@@ -310,6 +346,8 @@ function sourceView(ctx: WorkspaceContext, row: SourceRow): Record<string, unkno
     feedPath: effectiveFeedPath(row),
     fromDate: row.from_date,
     tokenStored,
+    tokenRef: shownRef,
+    tokenRefKind: reference === null ? null : (parseSecretRef(reference) as { kind?: string }).kind ?? null,
     secretStore: port?.secretStore ?? null,
     watermark: watermarkOf(ctx, row.id),
     lastPull: last === undefined ? null : pullView(last),
@@ -331,6 +369,14 @@ export interface SetSettlementSourceInput {
   fromDate?: unknown;
   /** The feed token. Named `feedToken`, not `token`: a `token` field marks a portal-token call to the N01 claim (critic r1 F7). */
   feedToken?: unknown;
+  /**
+   * D213 R2: WHERE the token lives, never the token: `keychain:<service>/<account>`, `op://...`, `env:NAME`
+   * or `dotenv:<absolute path>#KEY`. Kept as given and resolved at pull time. Not a secret argument: it may
+   * sit in a trace, a Vorschlag and the change record.
+   */
+  feedTokenRef?: unknown;
+  /** D213 R2: a person asks for a one-time paste link for this source's token (answer `needsSecret`). */
+  requestSecret?: unknown;
   clearToken?: unknown;
   idempotencyKey?: unknown;
 }
@@ -342,17 +388,92 @@ interface PreparedSource {
   feedPath: string | null;
   fromDate: string;
   token: string | null;
+  /** D213 R2: the secret reference to keep instead of a token, or null. */
+  ref: string | null;
   clearToken: boolean;
+  requestSecret: boolean;
+  /** A governed seat without a token or reference: answer `needs_secret` (a paste link), save nothing. */
+  governedNeedsSecret: boolean;
 }
 
-/** `human_only` for a governed seat (the local agent, a served agent member, a plugin), else null. */
-function refuseGovernedSeat(ctx: WorkspaceContext): Err | null {
-  return isGovernedSeat(ctx.store, ctx.actor) ? refuse('human_only') : null;
+/**
+ * THE OWNER, for the secret rules (security review, 20.11.2026): a person (never a governed seat) holding
+ * `manage_agent_dial`, owner-only by default (A24). Only the owner may save a FOREIGN reference (one that
+ * names the owner's own vault rather than TILL's paste item) or keep a reference across an address change.
+ */
+function isOwnerSeat(ctx: WorkspaceContext): boolean {
+  return !isGovernedSeat(ctx.store, ctx.actor) && ctx.capabilities.assert('manage_agent_dial').ok;
 }
 
-function prepareSetSource(ctx: WorkspaceContext, input: SetSettlementSourceInput): PreparedSource | Err {
-  const human = refuseGovernedSeat(ctx);
-  if (human !== null) return human;
+/** The full feed address a token is bound to: base plus path, as the pull composes it. */
+function feedAddressOf(baseUrl: string, feedPath: string | null): string {
+  return composeFeedUrl(baseUrl, feedPath ?? SETTLEMENT_FEED_PATH) ?? `${baseUrl}${feedPath ?? SETTLEMENT_FEED_PATH}`;
+}
+
+/**
+ * May THIS seat save reference `ref` for this source at this address? (security review, 20.11.2026)
+ *  - the reference the source already holds, at the address it already has: yes (nothing moves);
+ *  - a minted reference (`keychain:till-settlement-feed/stl-...`) the paste page redeemed for THIS source at
+ *    THIS address: yes, for any seat that may save the source;
+ *  - anything else (a foreign reference, or a minted one for another source or address, which is how a
+ *    reference is "kept across an address change"): only the owner, passing it explicitly.
+ * The refusal is `secret_ref_owner_only`, naming the capability; nothing is saved.
+ */
+function refuseRefForSeat(
+  ctx: WorkspaceContext,
+  ref: string,
+  at: { system: string; processor: string; baseUrl: string; feedPath: string | null },
+  held: SourceRow | undefined,
+): Err | null {
+  if (held !== undefined && held.token_ref === ref && held.base_url === at.baseUrl && (held.feed_path ?? null) === at.feedPath) return null;
+  if (isMintedReference(ref)) {
+    const bound = pastedLocatorBoundTo(ctx, ref.slice(ref.indexOf('/') + 1));
+    if (
+      bound !== undefined &&
+      bound.source_system === at.system &&
+      bound.source_processor === at.processor &&
+      bound.base_url === at.baseUrl &&
+      (bound.feed_path ?? null) === at.feedPath
+    ) {
+      return null;
+    }
+  }
+  if (isOwnerSeat(ctx)) return null;
+  return refuse('secret_ref_owner_only', {
+    field: 'feedTokenRef',
+    capability: 'manage_agent_dial',
+    minted: isMintedReference(ref),
+  });
+}
+
+/** A literal token field the caller sent (`feedToken`, or its old name `token`). */
+function literalTokenGiven(input: SetSettlementSourceInput): boolean {
+  return (input.feedToken !== undefined && input.feedToken !== null) || (input as Record<string, unknown>)['token'] !== undefined;
+}
+
+/**
+ * D213 R2: what a GOVERNED seat (the local agent, a served agent member, a plugin call) is told. A literal
+ * token is refused `secret_as_argument`, pointing at `feedTokenRef` and the paste link; its value is never
+ * echoed, and the one secret-argument registry (`agent/secretArgs.ts`) keeps it out of the trace and the
+ * argument identity. Checked FIRST, before any other validation, so no answer ever depends on the value.
+ */
+function refuseLiteralToken(ctx: WorkspaceContext): Err {
+  return refuse('secret_as_argument', {
+    field: 'feedToken',
+    useInstead: 'feedTokenRef',
+    refKinds: allowedSecretRefKinds(ctx),
+    pastePage: pastePageOn(ctx),
+  });
+}
+
+/**
+ * `mode`: `execute` for the verb itself, `draft` for the pre-draft check the transport seam runs before it drafts a
+ * governed seat's call (D213 R9). The two differ in ONE place: a governed seat's call WITH a reference passes the
+ * draft check (it becomes a Vorschlag a person approves) and is refused `human_only` when it would run.
+ */
+function prepareSetSource(ctx: WorkspaceContext, input: SetSettlementSourceInput, mode: 'execute' | 'draft' = 'execute'): PreparedSource | Err {
+  const governed = isGovernedSeat(ctx.store, ctx.actor);
+  if (governed && literalTokenGiven(input)) return refuseLiteralToken(ctx);
   const capable = ctx.capabilities.assert('post');
   if (!capable.ok) return capable as Err;
   if (typeof input.idempotencyKey !== 'string' || input.idempotencyKey.length === 0) return err('invalid_input', { field: 'idempotencyKey' }) as Err;
@@ -380,6 +501,8 @@ function prepareSetSource(ctx: WorkspaceContext, input: SetSettlementSourceInput
   }
   const clearToken = input.clearToken === true;
   if (input.clearToken !== undefined && typeof input.clearToken !== 'boolean') return err('invalid_input', { field: 'clearToken' }) as Err;
+  if (input.requestSecret !== undefined && typeof input.requestSecret !== 'boolean') return err('invalid_input', { field: 'requestSecret' }) as Err;
+  const requestSecret = input.requestSecret === true;
   let token: string | null = null;
   if (input.feedToken !== undefined && input.feedToken !== null) {
     if (typeof input.feedToken !== 'string' || !TOKEN_SHAPE.test(input.feedToken.trim())) {
@@ -388,9 +511,66 @@ function prepareSetSource(ctx: WorkspaceContext, input: SetSettlementSourceInput
     }
     token = input.feedToken.trim();
   }
-  if (token !== null && clearToken) return err('invalid_input', { field: 'clearToken', reason: 'either a new token or clearToken, not both' }) as Err;
+  // D213 R2: a reference, read strictly (no port is reached) and only of a kind the workspace allows.
+  let ref: string | null = null;
+  if (input.feedTokenRef !== undefined && input.feedTokenRef !== null) {
+    const read = readAllowedSecretRef(ctx, input.feedTokenRef);
+    if (isErr(read)) return read;
+    ref = input.feedTokenRef as string;
+  }
+  if (token !== null && ref !== null) return err('invalid_input', { field: 'feedTokenRef', reason: 'either a token or a reference, not both' }) as Err;
+  if (ref !== null && !governed && unownedTillItem(ctx, ref)) {
+    // Critic F3: an item under TILL's service these books did not store (another book's, another spelling):
+    // the setting for other entries must be on, and only the owner names it (a re-save of the very reference
+    // the source holds at its address excepted, as for any reference).
+    const off = refuseUnownedTillItem(ctx, ref);
+    if (off !== null) return off;
+    const unchanged = held !== undefined && held.token_ref === ref && held.base_url === baseUrl && (held.feed_path ?? null) === storedPath;
+    if (!unchanged && !isOwnerSeat(ctx)) return refuse('secret_ref_owner_only', { field: 'feedTokenRef', capability: 'manage_agent_dial', minted: true });
+  }
+  if (ref !== null && !governed) {
+    const seat = refuseRefForSeat(ctx, ref, { system: source.system, processor: source.processor, baseUrl, feedPath: storedPath }, held);
+    if (seat !== null) return seat;
+  }
+  if ((token !== null || ref !== null) && clearToken) return err('invalid_input', { field: 'clearToken', reason: 'either a new token, a reference or clearToken, not both' }) as Err;
+  if (requestSecret && (token !== null || ref !== null || clearToken)) {
+    return err('invalid_input', { field: 'requestSecret', reason: 'a paste link is asked for a source without a token, a reference or clearToken in the same call' }) as Err;
+  }
   if ((token !== null || clearToken) && ctx.settlementFeed === undefined) return refuse('secret_store_unavailable');
-  return { system: source.system, processor: source.processor, baseUrl, feedPath: storedPath, fromDate: input.fromDate as string, token, clearToken };
+  if (requestSecret && !pastePageOn(ctx)) return refuse('paste_page_off', { setting: 'secrets.paste_page' });
+  if (requestSecret && ctx.settlementFeed === undefined) return refuse('secret_store_unavailable');
+  let governedNeedsSecret = false;
+  if (governed && held !== undefined && (held.base_url !== baseUrl || (held.feed_path ?? null) !== storedPath)) {
+    // Critic F2: the address a pasted token goes to is a person's decision. An agent may ask for a paste link
+    // only for the address a person saved, never for one it picks for an existing source.
+    if (ref === null && !clearToken) return refuse('paste_address_mismatch', { system: source.system, processor: source.processor });
+  }
+  if (governed) {
+    // A governed seat never SAVES a source (where money facts come from is a person's decision). D213 R9: its call
+    // with a reference is drafted (the dial `post`, keyed on `feedTokenRef`, `dialMap.ts`), so the DRAFT check passes
+    // it, and a person's approval replays it as that person, who meets the R2 rules above (a foreign reference is the
+    // owner's). Run as the governed seat (the dial at auto, a replay as the agent) it is refused `human_only`.
+    // Without a token or a reference it is handed a paste link for the owner instead of a bare refusal.
+    if (ref !== null && !clearToken && mode === 'draft') return { system: source.system, processor: source.processor, baseUrl, feedPath: storedPath, fromDate: input.fromDate as string, token, ref, clearToken, requestSecret, governedNeedsSecret: false };
+    if (ref === null && !clearToken && pastePageOn(ctx) && ctx.settlementFeed !== undefined) governedNeedsSecret = true;
+    // Critic F1: the reference is never echoed (the answer reaches the transcript and the trace of the call).
+    else return refuse('human_only', { referenceGiven: ref !== null, pastePage: pastePageOn(ctx) });
+  }
+  return { system: source.system, processor: source.processor, baseUrl, feedPath: storedPath, fromDate: input.fromDate as string, token, ref, clearToken, requestSecret, governedNeedsSecret };
+}
+
+/**
+ * The `needs_secret` answer (D213 R2): a refusal-shaped pointer, the MCP `URLElicitationRequired` shape in
+ * TILL's own words. It carries the paste link's PATH (the API layer adds the full URL of this computer's
+ * Studio host, `api/settlement-actions.ts`), its expiry, and the reference the pasted token will be found
+ * under. A client with MCP URL-mode elicitation could show the link natively; TILL does not elicit itself.
+ */
+function needsSecretAnswer(minted: { sessionId: string; path: string; expiresAt: string; feedTokenRef: string } | null): Err {
+  return refuse('needs_secret', {
+    feedTokenRef: minted?.feedTokenRef ?? null,
+    pasteAt: minted === null ? null : { where: 'paste_page', path: minted.path, url: null, expiresAt: minted.expiresAt, sessionId: minted.sessionId, once: true },
+    elicitation: minted === null ? null : { mode: 'url', elicitationId: minted.sessionId, url: null },
+  });
 }
 
 export type SetSettlementSourceOk = {
@@ -400,40 +580,184 @@ export type SetSettlementSourceOk = {
   /** True when the save moved the source to another address without a new token, so the stored one was dropped. */
   tokenDroppedUrlMoved: boolean;
   source: Record<string, unknown>;
+  /** D213 R2: the one-time paste link a person asked for (`requestSecret`), never memoised with the save. */
+  needsSecret?: Record<string, unknown>;
 };
 
+/** The fields of a memoised answer without its `ok` (to rebuild it). */
+function stripOkFields(r: Result<SetSettlementSourceOk>): SetSettlementSourceOk {
+  const { ok: _ok, ...fields } = r as unknown as SetSettlementSourceOk & { ok: true };
+  return fields as SetSettlementSourceOk;
+}
+
+/** The Keychain locator the host store addresses, or null when `token_ref` is empty or a reference. */
+function locatorOf(tokenRef: string | null | undefined): string | null {
+  return tokenRef !== null && tokenRef !== undefined && isTokenLocator(tokenRef) ? tokenRef : null;
+}
+
 /**
- * `set_settlement_source`: save (replace) one source. A PERSON only: a governed seat is refused
- * `human_only` before anything (the transport seam runs the same check before it drafts). The token, when
- * given, goes to the secret store FIRST; when the store refuses, nothing is written.
+ * The Keychain item TILL itself OWNS behind a `token_ref`: a bare locator (a person's literal token) or the
+ * locator inside a minted reference (a paste page's). Null for a foreign reference: the owner's own vault
+ * entry, which TILL never deletes. Security review (second round): an owned item goes, and its paste binding
+ * is revoked, the moment the source stops naming it.
+ */
+function ownedItemOf(tokenRef: string | null | undefined): string | null {
+  if (tokenRef === null || tokenRef === undefined) return null;
+  if (isTokenLocator(tokenRef)) return tokenRef;
+  return isMintedReference(tokenRef) ? tokenRef.slice(tokenRef.indexOf('/') + 1) : null;
+}
+
+/**
+ * The item a save may DELETE behind a `token_ref` (security review, third round): a bare locator (this book
+ * minted it at a person's literal save; a restore nulls `token_ref`, so none crosses books), or a minted
+ * reference's locator ONLY when this workspace's own paste session minted it (`pasteItemOwnedHere`). A minted
+ * reference that came from another book (copied, restored, imported, or typed by the owner) is never deleted.
+ */
+function deletableItemOf(ctx: WorkspaceContext, tokenRef: string | null | undefined, sourceId: string): string | null {
+  const item = ownedItemOf(tokenRef);
+  if (item === null) return null;
+  // R3-P28: a reference to an item is deletable when these books minted it, by a paste OR a literal save.
+  if (tokenRef !== item && !mintedHere(ctx, item)) return null;
+  return namedElsewhere(ctx, item, sourceId) ? null : item;
+}
+
+/**
+ * Critic F5 (and round 2: the early delete too): does ANOTHER source of the workspace still name this item,
+ * as its bare locator or as a reference under TILL's service (any spelling of the service, since a Keychain
+ * lookup may ignore case)? Then no path deletes it.
+ */
+function namedElsewhere(ctx: WorkspaceContext, item: string, sourceId: string): boolean {
+  const other = ctx.store.db
+    .prepare('SELECT 1 AS hit FROM settlement_source WHERE workspace_id = ? AND id != ? AND (token_ref = ? OR lower(token_ref) = lower(?)) LIMIT 1')
+    .get(ctx.workspaceId, sourceId, item, `keychain:${TILL_KEYCHAIN_SERVICE}/${item}`) as { hit: number } | undefined;
+  return other !== undefined;
+}
+
+/**
+ * Critic F3, round 2: a reference to an account under TILL's own Keychain service (`till-settlement-feed`,
+ * compared CASE-INSENSITIVELY, since a Keychain lookup may ignore case) that is NOT exactly an item these books
+ * stored (`tillItemOwnedHere`, in the canonical spelling). Such a reference is gated like another Keychain
+ * entry, at save time AND at pull or review time: `secrets.allow_keychain_other` on, and the owner to save it.
+ */
+function isTillServiceRef(ref: string): boolean {
+  const parsed = parseSecretRef(ref);
+  return !('ok' in parsed) && parsed.kind === 'keychain' && parsed.service.toLowerCase() === TILL_KEYCHAIN_SERVICE;
+}
+
+function unownedTillItem(ctx: WorkspaceContext, ref: string): boolean {
+  if (!isTillServiceRef(ref)) return false;
+  const parsed = parseSecretRef(ref) as { service: string; account: string };
+  return !(parsed.service === TILL_KEYCHAIN_SERVICE && tillItemOwnedHere(ctx, parsed.account));
+}
+
+/** `secret_ref_disabled` for an unowned TILL item while `secrets.allow_keychain_other` is off, else null. */
+function refuseUnownedTillItem(ctx: WorkspaceContext, ref: string): Err | null {
+  if (!unownedTillItem(ctx, ref)) return null;
+  const other = { kind: 'keychain', service: 'another-book', account: 'x' } as const;
+  if (secretRefAllowedFor(ctx, other)) return null;
+  return {
+    ...refuseDisabledRef(ctx, other),
+    reason: "this names a Keychain item under TILL's own service that these books did not store (another book's, or another spelling): it is gated like another Keychain entry, setting secrets.allow_keychain_other",
+  } as Err;
+}
+
+/**
+ * Critic F3: is a `till-settlement-feed` locator THIS workspace's own? A paste session of this workspace
+ * (never a restored one) minted it, or a source of this workspace holds it as the bare locator of a person's
+ * literal save. Any other locator is another book's item, gated like a foreign Keychain entry: the owner only,
+ * and `secrets.allow_keychain_other` on.
+ */
+function tillItemOwnedHere(ctx: WorkspaceContext, locator: string): boolean {
+  return mintedHere(ctx, locator);
+}
+
+/**
+ * Critic round 3 (R3-P28): THE ONE RULE for "these books minted this Keychain item", read by the gate
+ * (`tillItemOwnedHere`) and by the last-name delete (`deletableItemOf`) alike. True when this workspace
+ * minted the locator, through a paste session of its own (never a restored one, `pasteItemOwnedHere`) OR
+ * through a person's literal save, recorded in `settlement_source_change` with the bare locator as its
+ * `tokenRef`. It does not depend on a source naming the locator NOW: clearing the source that saved the
+ * literal leaves the item these books' own. A restored or copied change row never counts, because the
+ * restore floors its locators (`portability.ts` floorTokenRefJson).
+ */
+function mintedHere(ctx: WorkspaceContext, locator: string): boolean {
+  if (!isTokenLocator(locator)) return false;
+  if (pasteItemOwnedHere(ctx, locator)) return true;
+  const hit = ctx.store.db
+    .prepare("SELECT 1 AS hit FROM settlement_source_change WHERE workspace_id = ? AND json_extract(new_json, '$.tokenRef') = ? LIMIT 1")
+    .get(ctx.workspaceId, locator) as { hit: number } | undefined;
+  return hit !== undefined;
+}
+
+/**
+ * `set_settlement_source`: save (replace) one source. A PERSON only: a governed seat is refused (a literal
+ * token `secret_as_argument`, a reference `human_only` when it would RUN: D213 R9 drafts such a call first, and a
+ * person's approval runs it) or, without either, answered `needs_secret` with a paste link and nothing saved. A literal token goes to the secret store FIRST; when the store refuses,
+ * nothing is written. A reference (D213 R2) is kept as given, never resolved here: it is read at pull time.
  */
 export function setSettlementSource(ctx: WorkspaceContext, input: SetSettlementSourceInput): Result<SetSettlementSourceOk> {
   const prepared = prepareSetSource(ctx, input);
   if (isErr(prepared)) return prepared;
-  const { system, processor, baseUrl, feedPath, fromDate, token, clearToken } = prepared;
+  const { system, processor, baseUrl, feedPath, fromDate, token, ref, clearToken, requestSecret } = prepared;
+  if (prepared.governedNeedsSecret) {
+    // D213 R2: the governed seat's answer when no token or reference is given. The session it mints never
+    // touches a source (attach 0): the reference reaches a pull only through a person's save.
+    return needsSecretAnswer(mintPasteSession(ctx, { system, processor, baseUrl, feedPath, attach: false }));
+  }
   // The scoped key carries no token: the idempotency record must never hold it.
   const scopedKey = JSON.stringify(['set_settlement_source', system, processor, input.idempotencyKey]);
   const replay = ctx.store.recallIdempotent<Result<SetSettlementSourceOk>>(ctx.workspaceId, scopedKey, 'set_settlement_source');
-  if (replay !== undefined) return replay;
+  // Critic F4: a replay answers the first report, but its `source` is the view of THIS seat, recomputed: the
+  // memo holds the view of whoever saved first (the owner sees a minted reference, a bookkeeper never does).
+  const current = replay !== undefined && replay.ok ? readSourceRow(ctx, system, processor) : undefined;
+  const replayed = replay !== undefined && replay.ok && current !== undefined ? (ok<SetSettlementSourceOk>({ ...stripOkFields(replay), source: sourceView(ctx, current) }) as Result<SetSettlementSourceOk>) : replay;
+  const saved = replayed ?? saveSource(ctx, scopedKey, { system, processor, baseUrl, feedPath, fromDate, token, ref, clearToken });
+  if (!saved.ok || !requestSecret) return saved;
+  // D213 R2: a person's paste link, minted AFTER the save and outside its memo (the memo must never hold a
+  // URL token), so a same-key retry mints a fresh link and closes the old one. Bound to the address just
+  // saved: the paste records the reference on this source while it still has that address.
+  const minted = mintPasteSession(ctx, { system, processor, baseUrl, feedPath, attach: true });
+  const pointer = needsSecretAnswer(minted) as unknown as Record<string, unknown>;
+  const { ok: _ok, ...fields } = saved as unknown as SetSettlementSourceOk & { ok: true };
+  return ok<SetSettlementSourceOk>({
+    ...fields,
+    needsSecret: { feedTokenRef: pointer['feedTokenRef'], pasteAt: pointer['pasteAt'], elicitation: pointer['elicitation'], reason: pointer['reason'] },
+  });
+}
+
+function saveSource(
+  ctx: WorkspaceContext,
+  scopedKey: string,
+  p: { system: string; processor: string; baseUrl: string; feedPath: string | null; fromDate: string; token: string | null; ref: string | null; clearToken: boolean },
+): Result<SetSettlementSourceOk> {
+  const { system, processor, baseUrl, feedPath, fromDate, token, ref, clearToken } = p;
   const port = ctx.settlementFeed;
   // A TOKEN IS BOUND TO THE ADDRESS IT WAS SAVED FOR (security review, 12.11.2026). A save that changes the
   // base URL without a new token drops the stored one: otherwise a person who may save sources but never
-  // saw the token could point it at an address (or a path) of their choosing.
+  // saw the token could point it at an address (or a path) of their choosing. D213 R2: a REFERENCE is bound
+  // the same way: a moved address without a new token or reference forgets it.
   // THE LOCATOR IS MINTED, NEVER DERIVED: a random value per stored token, kept in `token_ref`, and the
   // store is only ever addressed through the locator this row holds. A copied book (its `token_ref` nulled
   // by the secret floor) can therefore never overwrite or delete the original book's Keychain item.
+  // TILL deletes only what it minted (a locator); a reference names the owner's own vault entry, which TILL
+  // never deletes, it only stops naming it.
   const before = readSourceRow(ctx, system, processor);
   const heldRef = before?.token_ref ?? null;
+  const heldLocator = locatorOf(heldRef);
   const urlMoved = before !== undefined && heldRef !== null && (before.base_url !== baseUrl || (before.feed_path ?? null) !== feedPath);
-  const dropToken = clearToken || (urlMoved && token === null);
-  const tokenRef = token !== null ? (heldRef ?? mintTokenRef()) : heldRef;
+  const dropToken = clearToken || (urlMoved && token === null && ref === null);
+  const tokenRef = token !== null ? (heldLocator ?? mintTokenRef()) : ref !== null ? ref : heldRef;
   if (token !== null && port !== undefined && tokenRef !== null) {
     const stored = port.storeToken(tokenRef, token);
     if (!stored.ok) return refuse('secret_store_failed', { detail: stored.reason });
   }
-  if (dropToken && port !== undefined && heldRef !== null) {
-    const cleared = port.deleteToken(heldRef);
+  // The literal token TILL stored is dropped, or replaced by a reference: its Keychain item goes too (before
+  // the write, so a store that refuses leaves everything as it was). A minted item goes inside the write.
+  let deletedBefore: string | null = null;
+  if ((dropToken || (ref !== null && ref !== heldRef)) && port !== undefined && heldLocator !== null && before !== undefined && !namedElsewhere(ctx, heldLocator, before.id)) {
+    const cleared = port.deleteToken(heldLocator);
     if (!cleared.ok) return refuse('secret_store_failed', { detail: cleared.reason });
+    deletedBefore = heldLocator;
   }
   return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'set_settlement_source', () => {
     const now = ctx.clock.now();
@@ -441,12 +765,25 @@ export function setSettlementSource(ctx: WorkspaceContext, input: SetSettlementS
     // The row may have changed between the first read and this transaction: whether the address moved, and so
     // whether the token drops, is decided HERE against the row this write replaces (critic L5).
     const movedNow = existing !== undefined && existing.token_ref !== null && (existing.base_url !== baseUrl || (existing.feed_path ?? null) !== feedPath);
-    const dropNow = clearToken || (movedNow && token === null);
-    if (dropNow && !dropToken && port !== undefined && existing?.token_ref != null) {
-      // Best effort: the row no longer names the locator either way, so the token cannot be used from the book.
-      port.deleteToken(existing.token_ref);
+    const dropNow = clearToken || (movedNow && token === null && ref === null);
+    const nextRef = dropNow ? null : token !== null ? tokenRef : ref !== null ? ref : (existing?.token_ref ?? null);
+    // Security review (second round): the item TILL owned behind the previous token_ref, when the next one no
+    // longer names it (cleared, replaced, moved), is revoked (its paste binding consumed) and deleted (best
+    // effort: the row no longer names it either way). A minted reference saved now consumes its binding: a
+    // paste names its source once, and afterwards only the source's current token_ref carries it.
+    const prevItem = ownedItemOf(existing?.token_ref);
+    if (prevItem !== null && ownedItemOf(nextRef) !== prevItem) {
+      consumePasteBinding(ctx, prevItem);
+      // Best effort (critic L5 included: a row that moved after the first read): the row no longer names it.
+      const deletable = existing === undefined ? null : deletableItemOf(ctx, existing.token_ref, existing.id);
+      if (port !== undefined && deletable !== null && deletable !== deletedBefore) port.deleteToken(deletable);
     }
-    const nextRef = dropNow ? null : token !== null ? tokenRef : (existing?.token_ref ?? null);
+    const nextItem = ref !== null ? ownedItemOf(ref) : null;
+    if (nextItem !== null) consumePasteBinding(ctx, nextItem);
+    // THE BINDING (security review, 20.11.2026): a token or reference is stored WITH the full address it was
+    // saved for, and the pull refuses to send it anywhere else (`assertTokenBound`). A kept one keeps its
+    // binding (an unchanged address); a new one is bound to this save's address.
+    const nextAddress = nextRef === null ? null : token !== null || ref !== null ? feedAddressOf(baseUrl, feedPath) : (existing?.token_address ?? null);
     const config = (r: { base_url: string; feed_path: string | null; from_date: string; token_ref: string | null }): string =>
       JSON.stringify({ baseUrl: r.base_url, feedPath: r.feed_path ?? SETTLEMENT_FEED_PATH, fromDate: r.from_date, tokenRef: r.token_ref });
     const nextJson = config({ base_url: baseUrl, feed_path: feedPath, from_date: fromDate, token_ref: nextRef });
@@ -456,44 +793,108 @@ export function setSettlementSource(ctx: WorkspaceContext, input: SetSettlementS
       sourceId = ctx.ids.next('stlsrc');
       ctx.store.db
         .prepare(
-          'INSERT INTO settlement_source (id, workspace_id, source_system, source_processor, base_url, feed_path, from_date, token_ref, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          'INSERT INTO settlement_source (id, workspace_id, source_system, source_processor, base_url, feed_path, from_date, token_ref, token_address, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         )
-        .run(sourceId, ctx.workspaceId, system, processor, baseUrl, feedPath, fromDate, nextRef, ctx.actor, now);
+        .run(sourceId, ctx.workspaceId, system, processor, baseUrl, feedPath, fromDate, nextRef, nextAddress, ctx.actor, now);
     } else {
       sourceId = existing.id;
     }
-    const tokenChanged = token !== null || (dropNow && existing !== undefined && existing.token_ref !== null);
+    const tokenChanged =
+      token !== null || (ref !== null && ref !== (existing?.token_ref ?? null)) || (dropNow && existing !== undefined && existing.token_ref !== null);
     // A new token under the same locator changes no column, yet it is a change a person made: record it.
     const changed = oldJson !== nextJson || tokenChanged;
     if (existing !== undefined && changed) {
       ctx.store.db
-        .prepare('UPDATE settlement_source SET base_url = ?, feed_path = ?, from_date = ?, token_ref = ?, updated_by = ?, updated_at = ? WHERE workspace_id = ? AND id = ?')
-        .run(baseUrl, feedPath, fromDate, nextRef, ctx.actor, now, ctx.workspaceId, sourceId);
+        .prepare('UPDATE settlement_source SET base_url = ?, feed_path = ?, from_date = ?, token_ref = ?, token_address = ?, updated_by = ?, updated_at = ? WHERE workspace_id = ? AND id = ?')
+        .run(baseUrl, feedPath, fromDate, nextRef, nextAddress, ctx.actor, now, ctx.workspaceId, sourceId);
     }
     if (changed) {
-      const recordJson = (json: string, tokenNote: string | null): string => JSON.stringify({ ...(JSON.parse(json) as object), ...(tokenNote !== null ? { token: tokenNote } : {}) });
-      ctx.store.db
-        .prepare('INSERT INTO settlement_source_change (id, workspace_id, source_id, old_json, new_json, actor, at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-        .run(
-          ctx.ids.next('stlschg'),
-          ctx.workspaceId,
-          sourceId,
-          oldJson,
-          recordJson(nextJson, token !== null ? 'replaced' : clearToken ? 'cleared' : dropNow ? 'cleared_url_moved' : null),
-          ctx.actor,
-          now,
-        );
+      const note = token !== null ? 'replaced' : ref !== null && tokenChanged ? 'reference' : clearToken ? 'cleared' : dropNow ? 'cleared_url_moved' : null;
+      recordSourceChange(ctx, sourceId, oldJson, nextJson, note, ctx.actor, now);
       ctx.audit.record({ entityKind: 'settlement_source', entityId: sourceId, action: existing === undefined ? 'create' : 'update', actor: ctx.actor, at: now });
     }
     const row = readSourceRow(ctx, system, processor) as SourceRow;
-    return ok<SetSettlementSourceOk>({ sourceId, changed, tokenChanged, tokenDroppedUrlMoved: movedNow && token === null && !clearToken, source: sourceView(ctx, row) });
+    return ok<SetSettlementSourceOk>({ sourceId, changed, tokenChanged, tokenDroppedUrlMoved: movedNow && token === null && ref === null && !clearToken, source: sourceView(ctx, row) });
   });
 }
 
-/** D158: the save's own validation, nothing written (the human-only check included). */
+/** One row of the append-only change record (old and new, never a token: a locator or a reference only). */
+function recordSourceChange(
+  ctx: WorkspaceContext,
+  sourceId: string,
+  oldJson: string | null,
+  nextJson: string,
+  tokenNote: string | null,
+  actor: string,
+  at: string,
+  extra: Record<string, unknown> = {},
+): void {
+  const recordJson = JSON.stringify({ ...(JSON.parse(nextJson) as object), ...(tokenNote !== null ? { token: tokenNote } : {}), ...extra });
+  ctx.store.db
+    .prepare('INSERT INTO settlement_source_change (id, workspace_id, source_id, old_json, new_json, actor, at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(ctx.ids.next('stlschg'), ctx.workspaceId, sourceId, oldJson, recordJson, actor, at);
+}
+
+/**
+ * D158: the save's own validation, nothing written (a paste link is not minted), for the transport seam to run before
+ * it drafts a governed seat's call: D213 R9, a call with a reference passes and becomes a Vorschlag; anything else a
+ * governed seat sends is answered exactly as the verb answers it.
+ */
 export function prevalidateSetSettlementSource(ctx: WorkspaceContext, input: SetSettlementSourceInput): Result | undefined {
-  const prepared = prepareSetSource(ctx, input);
-  return isErr(prepared) ? prepared : undefined;
+  const prepared = prepareSetSource(ctx, input, 'draft');
+  if (isErr(prepared)) return prepared;
+  return prepared.governedNeedsSecret ? needsSecretAnswer(null) : undefined;
+}
+
+// --- the one-time paste page (D213 R2) ------------------------------------------------------------
+
+/** What the paste page shows for its link (`api/paste-face.ts`). Writes nothing. */
+export function describeSettlementPaste(ctx: WorkspaceContext, token: unknown): Result {
+  const view = describePasteSession(ctx, token);
+  if (!view.ok) return view;
+  const v = view as unknown as { system: string; processor: string; baseUrl: string; feedPath: string | null; createdBy: string; attach: boolean };
+  // Critic F2: the page shows the FULL feed address the token will be sent to, who asked for the link, and
+  // whether that is the address a person saved for the source (`savedMatches`: false, or null for no source).
+  const saved = readSourceRow(ctx, v.system, v.processor);
+  return ok({
+    ...(view as unknown as Record<string, unknown>),
+    address: feedAddressOf(v.baseUrl, v.feedPath),
+    askedBy: isGovernedSeat(ctx.store, v.createdBy) ? 'agent' : 'person',
+    savedMatches: saved === undefined ? null : saved.base_url === v.baseUrl && (saved.feed_path ?? null) === (v.feedPath ?? null),
+  });
+}
+
+/**
+ * The paste page's write: the pasted token goes to the host's store under the session's own locator, and,
+ * for a session a PERSON minted (`attach`), the reference is recorded on the source in the same transaction,
+ * but only while the source still has the address the link was minted for (else `attached: false`,
+ * `attachSkipped: address_moved`). The change record names the page, the session and who asked for it.
+ */
+export function redeemSettlementPaste(ctx: WorkspaceContext, token: unknown, input: RedeemPasteInput): Result {
+  return redeemPasteSession(ctx, token, input, TOKEN_SHAPE, (row: PasteSessionRow, feedTokenRef: string) => {
+    if (row.attach !== 1) return { attached: false };
+    const existing = readSourceRow(ctx, row.source_system, row.source_processor);
+    if (existing === undefined) return { attached: false, attachSkipped: 'source_missing' };
+    if (existing.base_url !== row.base_url || (existing.feed_path ?? null) !== (row.feed_path ?? null)) return { attached: false, attachSkipped: 'address_moved' };
+    const now = ctx.clock.now();
+    const config = (ref: string | null): string =>
+      JSON.stringify({ baseUrl: existing.base_url, feedPath: existing.feed_path ?? SETTLEMENT_FEED_PATH, fromDate: existing.from_date, tokenRef: ref });
+    ctx.store.db
+      .prepare('UPDATE settlement_source SET token_ref = ?, token_address = ?, updated_by = ?, updated_at = ? WHERE workspace_id = ? AND id = ?')
+      .run(feedTokenRef, feedAddressOf(existing.base_url, existing.feed_path ?? null), row.created_by, now, ctx.workspaceId, existing.id);
+    recordSourceChange(ctx, existing.id, config(existing.token_ref), config(feedTokenRef), 'pasted', row.created_by, now, { via: 'paste_page', pasteSessionId: row.id });
+    ctx.audit.record({ entityKind: 'settlement_source', entityId: existing.id, action: 'update', actor: row.created_by, at: now });
+    // The item this reference replaces was TILL's own (a literal token or an earlier paste): revoked and deleted
+    // (best effort, the row no longer names it). The new paste is attached now, so its binding is consumed.
+    const oldItem = ownedItemOf(existing.token_ref);
+    if (oldItem !== null && oldItem !== row.locator) {
+      consumePasteBinding(ctx, oldItem);
+      const deletable = deletableItemOf(ctx, existing.token_ref, existing.id);
+      if (deletable !== null) ctx.settlementFeed?.deleteToken(deletable);
+    }
+    consumePasteBinding(ctx, row.locator);
+    return { attached: true, sourceId: existing.id };
+  });
 }
 
 // --- get_settlement_source -------------------------------------------------------------------------
@@ -543,6 +944,21 @@ export interface PreparedPull {
   trigger: 'manual' | 'daily';
 }
 
+/**
+ * THE ADDRESS BINDING at pull time (security review, 20.11.2026): `token_address` must be the source's current
+ * feed address. A row from before the column (NULL) is accepted only for a literal token TILL stored, which
+ * the drop-on-move rule always bound; a reference without a binding is refused. Null when bound.
+ */
+function assertTokenBound(source: SourceRow): Err | null {
+  if (source.token_ref === null) return null;
+  // A stored path that does not compose is refused `feed_path_invalid` by the fetch before anything is sent.
+  if (composeFeedUrl(source.base_url, effectiveFeedPath(source)) === null) return null;
+  const here = feedAddressOf(source.base_url, source.feed_path ?? null);
+  const bound = source.token_address ?? null;
+  if (bound === null ? isTokenLocator(source.token_ref) : bound === here) return null;
+  return refuse('token_address_mismatch', { system: source.source_system, processor: source.source_processor });
+}
+
 /** The Swiss calendar day of the context's clock. */
 function todayOf(ctx: WorkspaceContext): string {
   return zurichParts(ctx.clock.now()).date;
@@ -585,7 +1001,21 @@ export function preparePull(ctx: WorkspaceContext, input: PullSettlementInput): 
   }
   const port = ctx.settlementFeed;
   if (port === undefined) return refuse('feed_transport_missing');
-  if (source.token_ref === null || !port.hasToken(source.token_ref)) return refuse('token_missing', { system: named.system, processor: named.processor });
+  if (source.token_ref === null) return refuse('token_missing', { system: named.system, processor: named.processor });
+  const unbound = assertTokenBound(source);
+  if (unbound !== null) return unbound;
+  if (isTokenLocator(source.token_ref)) {
+    if (!port.hasToken(source.token_ref)) return refuse('token_missing', { system: named.system, processor: named.processor });
+  } else {
+    // D213 R2: a reference is checked here (its grammar and its kind's setting, no port reached) and RESOLVED
+    // only at the fetch, so a pre-draft check or a review never reads the owner's vault twice.
+    const parsed = parseSecretRef(source.token_ref);
+    if ('ok' in parsed) return { ...parsed, system: named.system, processor: named.processor } as Err;
+    if (!secretRefAllowedFor(ctx, parsed)) return { ...refuseDisabledRef(ctx, parsed), system: named.system, processor: named.processor } as Err;
+    // Critic F3, round 2: an item under TILL's service these books did not store is gated at pull time too.
+    const unowned = refuseUnownedTillItem(ctx, source.token_ref);
+    if (unowned !== null) return { ...unowned, system: named.system, processor: named.processor } as Err;
+  }
   return { source, from, to, more, trigger: input.trigger === 'daily' ? 'daily' : 'manual' };
 }
 
@@ -638,13 +1068,31 @@ export function fetchFeedDocument(
   if (port === undefined) return refuse('feed_transport_missing');
   const feedUrl = composeFeedUrl(source.base_url, effectiveFeedPath(source), { from, to });
   if (feedUrl === null) return refuse('feed_path_invalid', { system: source.source_system, processor: source.source_processor });
+  const where = { system: source.source_system, processor: source.source_processor, from, to };
+  // The binding again, at the one place a token leaves TILL: never to an address it was not saved for.
+  const unbound = assertTokenBound(source);
+  if (unbound !== null) return { ...unbound, ...where } as Err;
+  const tokenRef = source.token_ref as string;
+  // D213 R2: THE ONE PLACE A REFERENCE BECOMES A VALUE. Resolved now, at pull time, through the host's
+  // secret sources, into this call's memory only, and handed to the port with the address it was saved for.
+  // Nothing of it is written, returned or logged; a refusal names the kind, never the value.
+  let token: string | undefined;
+  if (!isTokenLocator(tokenRef)) {
+    // Critic F3, round 2: the same gate right before the read (a review reaches here without preparePull's
+    // reference branch, and a setting may change between the two): off refuses without reading.
+    const unowned = refuseUnownedTillItem(ctx, tokenRef);
+    if (unowned !== null) return { ...unowned, ...where } as Err;
+    const resolved = resolveSecretRef(ctx, tokenRef, port.secretSources, TOKEN_SHAPE);
+    if (!resolved.ok) return { ...resolved, ...where } as Err;
+    token = resolved.value;
+  }
   const fetched = port.fetchFeed({
     url: feedUrl,
-    tokenRef: source.token_ref as string,
+    tokenRef,
+    ...(token !== undefined ? { token } : {}),
     timeoutMs: SETTLEMENT_FETCH_TIMEOUT_MS,
     maxBytes: SETTLEMENT_MAX_BYTES,
   });
-  const where = { system: source.source_system, processor: source.source_processor, from, to };
   if (fetched.kind === 'no_token') return refuse('token_missing', where);
   if (fetched.kind === 'unreachable') return refuse('feed_unreachable', { ...where, detail: fetched.reason.slice(0, 200) });
   if (fetched.status === 401 || fetched.status === 403) return refuse('feed_unauthorized', { ...where, status: fetched.status });

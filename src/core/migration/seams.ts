@@ -25,6 +25,9 @@ export interface CheckControl {
   readonly id: string;
   readonly status: ControlStatus;
   readonly detail?: string;
+  /** The G11 kind and scope, so a refused commit names WHICH tie-out failed, not only its row id. */
+  readonly kind?: string;
+  readonly scope?: string;
 }
 
 export interface CheckResult {

@@ -130,6 +130,12 @@ export const CONSEQUENCE_FOR_FAMILY: Readonly<Record<string, Consequence>> = {
   },
   // D161: stock moved or valued with no journal entry. Every stock verb carries its own entry below;
   // this says what they share (append-only movements, corrected by an opposite one).
+  // D00 S6: the item master (prices, VAT codes, accounts) a line is filled from. Issued documents keep their figures.
+  catalog: {
+    en: 'Changes your item master: prices, VAT codes or accounts that new lines are filled from. Issued documents keep theirs; you can change it back.',
+    'de-CH': 'Ändert deinen Artikelstamm: Preise, MWST-Codes oder Konten, mit denen neue Positionen gefüllt werden. Ausgestellte Belege behalten ihre; du kannst es zurückändern.',
+    reversibility: 'reversible',
+  },
   stock: {
     en: 'Changes your stock: the movement is recorded with its date, and nothing is booked to the ledger. A wrong movement is corrected with an opposite one; both stay on record.',
     'de-CH': 'Ändert deinen Lagerbestand: die Bewegung wird mit ihrem Datum erfasst, in die Buchhaltung wird nichts gebucht. Eine falsche Bewegung korrigierst du mit einer Gegenbewegung; beide bleiben erhalten.',
@@ -159,6 +165,35 @@ export const CONSEQUENCE_FOR_VERB: Readonly<Record<string, Consequence>> = {
     'de-CH': 'Bucht das Lohnjournal des Monats aus deiner Lohnbuchhaltung als eine Buchung. Pro Monat gilt ein Lohnjournal: Ist es falsch, stornierst du es unter Lohn und buchst danach das korrigierte; beides bleibt sichtbar.',
     reversibility: 'correctable',
   },
+  // Q03 (D242). Verified against `payrollAccrualPost`: an A38 accrual pair; undone by accrual_reverse.
+  payroll_accrual_post: {
+    en: 'Accrues the 13th salary or untaken holidays and books it back the next day. If it is wrong, you reverse the accrual; both stay visible.',
+    'de-CH': 'Grenzt den dreizehnten Monatslohn oder nicht bezogene Ferien ab und bucht es am Folgetag zurück. Ist es falsch, stornierst du die Abgrenzung; beides bleibt sichtbar.',
+    reversibility: 'correctable',
+  },
+  // Q01 (D242). Verified against `payrollSettlementPost`: one A02 entry from the statement; undone by reverse_entry.
+  payroll_settlement_post: {
+    en: "Books an insurer's or the tax office's statement against the payroll liability, with the counter leg to the bank. If it is wrong, you reverse the entry; both stay visible.",
+    'de-CH': 'Bucht die Abrechnung einer Versicherung oder des Steueramts gegen das Lohnkonto und die Bank. Ist sie falsch, stornierst du die Buchung mit einer Korrekturbuchung; beides bleibt sichtbar.',
+    reversibility: 'correctable',
+  },
+  // Q02 (D242). Verified against `payrollNetPay` / `payrollAdvancePost`: one A02 entry and a payment file
+  // TILL never sends; the undo is `reverse_entry` on the entry, which frees the month.
+  payroll_net_pay: {
+    en: 'Writes the payment file for the net wages, which you upload in your eBanking, and books the payment. If it is wrong, you reverse the entry and pay the month again; both stay visible.',
+    'de-CH': 'Schreibt die Zahlungsdatei für die Nettolöhne, die du im E-Banking hochlädst, und bucht die Zahlung. Ist sie falsch, stornierst du die Buchung und zahlst den Monat neu; beides bleibt sichtbar.',
+    reversibility: 'correctable',
+  },
+  payroll_advance_post: {
+    en: 'Books a salary advance as a receivable and writes its payment file; the next net-pay run offsets it. If it is wrong, you reverse the entry; both stay visible.',
+    'de-CH': 'Bucht einen Lohnvorschuss als Forderung und schreibt seine Zahlungsdatei; der nächste Lohnlauf verrechnet ihn. Ist er falsch, stornierst du die Buchung; beides bleibt sichtbar.',
+    reversibility: 'correctable',
+  },
+  payroll_payout_profile_set: {
+    en: "Records where a person's net wage goes (IBAN, second account, garnishment) as a new version; the earlier versions stay. A wrong one is corrected by recording it again.",
+    'de-CH': 'Hält fest, wohin der Nettolohn einer Person geht (IBAN, zweites Konto, Lohnpfändung), als neue Version; die früheren bleiben. Eine falsche korrigierst du, indem du sie neu erfasst.',
+    reversibility: 'correctable',
+  },
   // D171. Verified against `wageJournalReverse`: one owned A02 mirror of the posting's entry; the
   // hand-off row stays; payments, declarations and the Lohnausweis are outside TILL and untouched.
   wage_journal_reverse: {
@@ -174,6 +209,136 @@ export const CONSEQUENCE_FOR_VERB: Readonly<Record<string, Consequence>> = {
   record_expense: {
     en: 'Records the vendor bill and books it in one step. If it is wrong, you void the bill, which books a correcting entry; both stay on record.',
     'de-CH': 'Erfasst die Lieferantenrechnung und bucht sie in einem Schritt. Ist sie falsch, stornierst du sie mit einer Korrekturbuchung; beides bleibt erhalten.',
+    reversibility: 'correctable',
+  },
+  update_vendor_bill_draft: {
+    en: 'Changes the draft bill in place; nothing is booked. If the change was wrong, you change it again or retire the draft.',
+    'de-CH': 'Ändert den Entwurf der Rechnung; gebucht wird nichts. War das falsch, änderst du ihn wieder oder verwirfst den Entwurf.',
+    reversibility: 'correctable',
+  },
+  update_vendor_bill_reference: {
+    en: 'Changes the invoice number or the payment reference a payment run sends; the booking stays as it is. You can change it back the same way.',
+    'de-CH': 'Ändert Rechnungsnummer oder Zahlungsreferenz, die ein Zahlungslauf sendet; die Buchung bleibt. Du kannst es gleich wieder ändern.',
+    reversibility: 'reversible',
+  },
+  set_vendor_bill_hold: {
+    en: 'Holds the bill out of every payment run, or releases it. You release or hold it again the same way.',
+    'de-CH': 'Sperrt die Rechnung für jeden Zahlungslauf oder gibt sie frei. Du gibst sie gleich wieder frei oder sperrst sie.',
+    reversibility: 'reversible',
+  },
+  write_off_migrated_vendor_bill: {
+    en: 'Writes off a carried-forward bill: books its open amount against 2000 Kreditoren and voids it. Both stay on record; if it was wrong, you book it back with a manual entry.',
+    'de-CH': 'Bucht eine übernommene Rechnung aus: der offene Betrag gegen 2000 Kreditoren, die Rechnung wird storniert. Beides bleibt erhalten; war das falsch, buchst du es mit einer manuellen Buchung zurück.',
+    reversibility: 'correctable',
+  },
+  create_bill_series: {
+    en: 'Saves a recurring supplier bill; nothing is booked until a period is due. If it is wrong, you pause it.',
+    'de-CH': 'Speichert eine wiederkehrende Lieferantenrechnung; gebucht wird nichts, bis eine Periode fällig ist. Ist sie falsch, pausierst du sie.',
+    reversibility: 'correctable',
+  },
+  pause_bill_series: {
+    en: 'Pauses or resumes the recurring bill; nothing is booked. You switch it back the same way.',
+    'de-CH': 'Pausiert die wiederkehrende Rechnung oder nimmt sie wieder auf; gebucht wird nichts. Du schaltest gleich zurück.',
+    reversibility: 'reversible',
+  },
+  run_due_bill_series: {
+    en: 'Makes the due bills of every recurring series, once per period (drafts, or posted when the setting says so). If one is wrong, you void that bill.',
+    'de-CH': 'Erstellt die fälligen Rechnungen jeder Serie, einmal pro Periode (Entwürfe, oder gebucht, wenn die Einstellung es sagt). Ist eine falsch, stornierst du sie.',
+    reversibility: 'correctable',
+  },
+  resolve_bill_series_missed: {
+    en: 'Makes or skips the periods a pause left waiting. A bill made that way is voided like any other.',
+    'de-CH': 'Erstellt oder überspringt die Perioden, die eine Pause hat warten lassen. Eine so erstellte Rechnung stornierst du wie jede andere.',
+    reversibility: 'correctable',
+  },
+  link_bill_line: {
+    en: 'Records which order and receipt line a bill line belongs to; nothing is booked. You change or clear it the same way.',
+    'de-CH': 'Hält fest, zu welcher Bestell- und Eingangsposition eine Rechnungsposition gehört; gebucht wird nichts. Du änderst oder löschst es gleich.',
+    reversibility: 'reversible',
+  },
+  import_vendor_bills: {
+    en: 'Creates one draft bill per importable row; nothing is booked. If a row was wrong, you void that draft.',
+    'de-CH': 'Erstellt einen Entwurf pro importierbarer Zeile; gebucht wird nichts. War eine Zeile falsch, verwirfst du diesen Entwurf.',
+    reversibility: 'correctable',
+  },
+  approve_vendor_bill: {
+    en: 'Approves the bill as the second person and books it. If it is wrong, you void it with a correcting entry; both stay on record.',
+    'de-CH': 'Gibt die Rechnung als zweite Person frei und bucht sie. Ist sie falsch, stornierst du sie mit einer Korrekturbuchung; beides bleibt erhalten.',
+    reversibility: 'correctable',
+  },
+  reject_vendor_bill: {
+    en: 'Sends the draft back with your reason; nothing is booked. An approval later clears it.',
+    'de-CH': 'Schickt den Entwurf mit deinem Grund zurück; gebucht wird nichts. Eine spätere Freigabe hebt das auf.',
+    reversibility: 'reversible',
+  },
+  reclassify_vendor_bill: {
+    en: 'Books one correcting entry that moves the bill to another account or cost centre; the supplier debt and the Vorsteuer stay as they are. Both entries stay on record; you move it back the same way.',
+    'de-CH': 'Bucht eine Umbuchung, die die Rechnung auf ein anderes Konto oder eine andere Kostenstelle verschiebt; Schuld beim Lieferanten und Vorsteuer bleiben. Beide Buchungen bleiben erhalten; zurück geht es gleich.',
+    reversibility: 'correctable',
+  },
+  correct_vendor_bill_vat: {
+    en: 'Books one correcting entry that changes the bill\'s VAT code: the Vorsteuer moves in the open period, the supplier debt stays. Both entries stay on record; you correct it back the same way.',
+    'de-CH': 'Bucht eine Korrektur, die den MWST-Code der Rechnung ändert: die Vorsteuer bewegt sich in der offenen Periode, die Schuld beim Lieferanten bleibt. Beide Buchungen bleiben erhalten; zurück korrigierst du gleich.',
+    reversibility: 'correctable',
+  },
+  create_vendor_credit: {
+    en: 'Records the supplier credit note as a draft; nothing is booked. If it is wrong, you void the draft.',
+    'de-CH': 'Erfasst die Lieferantengutschrift als Entwurf; gebucht wird nichts. Ist sie falsch, verwirfst du den Entwurf.',
+    reversibility: 'correctable',
+  },
+  post_vendor_credit: {
+    en: 'Books the supplier credit note: the debt to the supplier, the cost and the Vorsteuer fall. If it is wrong, you void it with a correcting entry; both stay on record.',
+    'de-CH': 'Bucht die Lieferantengutschrift: Schuld beim Lieferanten, Aufwand und Vorsteuer sinken. Ist sie falsch, stornierst du sie mit einer Korrekturbuchung; beides bleibt erhalten.',
+    reversibility: 'correctable',
+  },
+  apply_vendor_credit: {
+    en: 'Sets the credit off against open bills of the supplier; nothing is booked, the open amounts fall. Voiding the credit releases the set-off.',
+    'de-CH': 'Verrechnet die Gutschrift mit offenen Rechnungen des Lieferanten; gebucht wird nichts, die offenen Beträge sinken. Stornierst du die Gutschrift, ist die Verrechnung aufgehoben.',
+    reversibility: 'correctable',
+  },
+  refund_vendor_credit: {
+    en: 'Books the supplier\'s refund of the credit to the bank. If it is wrong, you reverse that entry and the credit is open again.',
+    'de-CH': 'Bucht die Rückzahlung der Gutschrift auf die Bank. Ist sie falsch, stornierst du die Buchung und die Gutschrift ist wieder offen.',
+    reversibility: 'correctable',
+  },
+  void_vendor_credit: {
+    en: 'Voids the supplier credit note with a correcting entry and releases its set-offs, so those bills are open again. Both stay on record; if it was wrong, you record the credit again.',
+    'de-CH': 'Storniert die Lieferantengutschrift mit einer Korrekturbuchung und hebt ihre Verrechnungen auf, die Rechnungen sind wieder offen. Beides bleibt erhalten; war das falsch, erfasst du die Gutschrift neu.',
+    reversibility: 'correctable',
+  },
+  create_supplier_prepayment: {
+    en: 'Books the Anzahlung to the supplier from the bank to 1190 and records it. If it is wrong, you void it with a correcting entry; both stay on record.',
+    'de-CH': 'Bucht die Anzahlung an den Lieferanten von der Bank auf 1190 und hält sie fest. Ist sie falsch, stornierst du sie mit einer Korrekturbuchung; beides bleibt erhalten.',
+    reversibility: 'correctable',
+  },
+  release_bill_retention: {
+    en: 'Moves the retention to 2000 as a new open item of the supplier, one entry from the retention account; a payment run then pays it. If it is wrong, you void that new bill.',
+    'de-CH': 'Verschiebt den Rückbehalt als neuen offenen Posten des Lieferanten auf 2000, eine Buchung vom Rückbehaltskonto; ein Zahlungslauf zahlt ihn dann. Ist das falsch, stornierst du die neue Rechnung.',
+    reversibility: 'correctable',
+  },
+  apply_supplier_prepayment: {
+    en: 'Sets the Anzahlung off against the bill with one entry between 2000 and 1190; the bill\'s open amount falls. If it is wrong, you reverse that entry.',
+    'de-CH': 'Verrechnet die Anzahlung mit der Rechnung, eine Buchung zwischen 2000 und 1190; der offene Betrag sinkt. Ist das falsch, stornierst du die Buchung.',
+    reversibility: 'correctable',
+  },
+  refund_supplier_prepayment: {
+    en: 'Books the supplier\'s refund of the Anzahlung to the bank. If it is wrong, you reverse that entry.',
+    'de-CH': 'Bucht die Rückzahlung der Anzahlung auf die Bank. Ist das falsch, stornierst du die Buchung.',
+    reversibility: 'correctable',
+  },
+  void_supplier_prepayment: {
+    en: 'Voids the Anzahlung with a correcting entry. Both stay on record; if it was wrong, you record it again.',
+    'de-CH': 'Storniert die Anzahlung mit einer Korrekturbuchung. Beides bleibt erhalten; war das falsch, erfasst du sie neu.',
+    reversibility: 'correctable',
+  },
+  import_pain002: {
+    en: 'Reads the bank\'s status report: a rejected transfer leaves its run, or its payment is reversed so the bill is open again. If that was wrong, you put the bill in a new run.',
+    'de-CH': 'Liest den Statusbericht der Bank: Eine abgelehnte Zahlung verlässt ihren Lauf, oder ihre Zahlung wird storniert, die Rechnung ist wieder offen. War das falsch, nimmst du die Rechnung in einen neuen Lauf.',
+    reversibility: 'correctable',
+  },
+  release_payment_batch: {
+    en: 'Releases the payment run so its file can be made; nothing is paid or booked. If it was wrong, you discard the run.',
+    'de-CH': 'Gibt den Zahlungslauf frei, damit die Datei entstehen kann; bezahlt oder gebucht wird nichts. War das falsch, verwirfst du den Lauf.',
     reversibility: 'correctable',
   },
   void_vendor_bill: {
@@ -258,6 +423,42 @@ export const CONSEQUENCE_FOR_VERB: Readonly<Record<string, Consequence>> = {
     en: "Books the asset's carried-over cost and depreciation into the opening position and locks its cost figures. If it is wrong, you reverse it; the asset is closed and you record it anew.",
     'de-CH': 'Bucht die übernommenen Kosten und Abschreibungen der Anlage in die Eröffnungsbilanz und sperrt ihre Kostenwerte. Ist das falsch, stornierst du sie; die Anlage wird geschlossen und du erfasst sie neu.',
     reversibility: 'correctable',
+  },
+  asset_import: {
+    en: 'Takes over the assets of an earlier register: creates each one and books its carried-over cost and depreciation into the opening position. If one is wrong, you reverse its opening and record the asset anew.',
+    'de-CH': 'Übernimmt die Anlagen eines früheren Verzeichnisses und bucht ihre Kosten und Abschreibungen in die Eröffnungsbilanz. Ist eine falsch, stornierst du ihre Eröffnung und erfasst die Anlage neu.',
+    reversibility: 'correctable',
+  },
+  // D241 (area 11 Anlagen).
+  asset_capitalise_from_bill: {
+    en: 'Turns a posted bill line on an asset account into an active asset, without a second booking: the bill entry stays the one booking. If it is wrong, you void or credit the bill.',
+    'de-CH': 'Macht aus einer gebuchten Rechnungszeile auf einem Anlagekonto eine aktive Anlage, ohne zweite Buchung. Ist das falsch, stornierst du die Rechnung oder schreibst eine Gutschrift.',
+    reversibility: 'correctable',
+  },
+  asset_extra_depreciation: {
+    en: 'Books an extra depreciation or an impairment on the asset, with its reason, and lowers its book value. If it is wrong, you reverse it and the book value comes back.',
+    'de-CH': 'Bucht eine zusätzliche Abschreibung oder eine Wertberichtigung auf die Anlage, mit Grund, und senkt ihren Buchwert. Ist das falsch, stornierst du sie und der Buchwert ist wieder da.',
+    reversibility: 'correctable',
+  },
+  asset_split: {
+    en: 'Splits the asset in two: the new part takes its share of the cost and the depreciation, in one balanced entry. If it is wrong, you reverse the split and the part returns.',
+    'de-CH': 'Teilt die Anlage in zwei: der neue Teil übernimmt seinen Anteil an Kosten und Abschreibung, in einer ausgeglichenen Buchung. Ist das falsch, stornierst du die Aufteilung und der Teil kommt zurück.',
+    reversibility: 'correctable',
+  },
+  asset_private_share_post: {
+    en: 'Books the private share of the flagged vehicles for the period, VAT included, in one entry; a month is never booked twice. If it is wrong, you reverse the posting and book the period again.',
+    'de-CH': 'Bucht den Privatanteil der markierten Fahrzeuge für die Periode, inklusive MWST, in einer Buchung; ein Monat wird nie doppelt gebucht. Ist das falsch, stornierst du die Buchung und buchst die Periode neu.',
+    reversibility: 'correctable',
+  },
+  asset_private_share_reverse: {
+    en: 'Reverses a private-share posting with a correcting entry and its reason; the original stays and its months can be booked again.',
+    'de-CH': 'Storniert eine Privatanteil-Buchung mit einer Korrekturbuchung und Grund; das Original bleibt, und seine Monate lassen sich neu buchen.',
+    reversibility: 'correctable',
+  },
+  asset_method_change: {
+    en: 'Changes the method, useful life or rate of the asset from a period on, with its reason; posted months stay as they are. If it is wrong, you change it again.',
+    'de-CH': 'Ändert Methode, Nutzungsdauer oder Satz der Anlage ab einer Periode, mit Grund; gebuchte Monate bleiben, wie sie sind. Ist das falsch, änderst du sie wieder.',
+    reversibility: 'reversible',
   },
   asset_dispose: {
     en: "Books the asset's sale or write-off with its gain or loss and takes it out of the register. If it is wrong, you reverse the disposal and the asset is back in the register.",
@@ -356,12 +557,37 @@ export const CONSEQUENCE_FOR_VERB: Readonly<Record<string, Consequence>> = {
     reversibility: 'correctable',
   },
   // D158. Verified against `issueDeliveryNote`: one stock issue movement per line, `delivered_qty`
-  // raised, `issued` is terminal (`DN_TRANSITIONS`), no verb lowers `delivered_qty`, and the order can
-  // no longer be cancelled (`has_deliveries`). Goods that come back are a D01 `return` movement.
+  // raised, and the order can no longer be cancelled (`has_deliveries`). D235 W1: an issued note that never left
+  // is reversed (`delivery_note_reverse`) while its quantity is on no issued invoice; it is never edited.
   delivery_note_issue: {
-    en: "Ships the delivery note: the goods leave stock and the order counts them as delivered. An issued note can't be cancelled or edited; goods that come back are booked in with a stock return.",
-    'de-CH': 'Liefert den Lieferschein aus: die Ware verlässt das Lager, und der Auftrag zählt sie als geliefert. Ein ausgestellter Lieferschein lässt sich weder stornieren noch ändern; Rückware erfasst du als Rücknahme ins Lager.',
+    en: "Ships the delivery note: the goods leave stock and the order counts them as delivered. An issued note can't be edited; one whose goods never left can be reversed until they are invoiced.",
+    'de-CH': 'Liefert den Lieferschein aus: die Ware verlässt das Lager, und der Auftrag zählt sie als geliefert. Ändern lässt er sich nicht; ging die Ware nie weg, stornierst du ihn, solange nichts verrechnet ist.',
     reversibility: 'final',
+  },
+  // D235 W1 (US-D03.27). Verified against `reverseDeliveryNote`: one D01 return movement per line, `delivered_qty`
+  // lowered, the note kept as `reversed` with its reason; refused once the quantity is on an issued invoice.
+  delivery_note_reverse: {
+    en: "Takes back the delivery note: the goods return to stock and the order no longer counts them as delivered. The reversal can't be undone; the note stays as a reversed record with your reason.",
+    'de-CH': 'Storniert den Lieferschein: die Ware kommt zurück ins Lager, und der Auftrag zählt sie nicht mehr als geliefert. Das lässt sich nicht rückgängig machen; der Lieferschein bleibt mit deinem Grund erhalten.',
+    reversibility: 'final',
+  },
+  // D235 W1 (US-D03.20). Verified against `closeSalesOrderRemainder`: every open line falls to what was delivered or
+  // invoiced, the struck quantity is kept, nothing posts; `sales_order_update` raises it under remainder.
+  sales_order_close_remainder: {
+    en: 'Closes the open remainder of the order: what was not delivered is struck and is never invoiced. Nothing is booked; with changes after confirmation allowed, you can raise the quantity again.',
+    'de-CH': 'Streicht den offenen Rest des Auftrags: was nicht geliefert wurde, entfällt und wird nie verrechnet. Gebucht wird nichts; sind Änderungen nach der Bestätigung erlaubt, erhöhst du die Menge wieder.',
+    reversibility: 'correctable',
+  },
+  // D235 W4 (US-D03.35). Verified against `setOrderHold`: the flag and the reason only, nothing posts or moves.
+  sales_order_hold: {
+    en: 'Puts the order on hold: until it is released it is neither delivered nor invoiced. Nothing is booked; releasing it undoes the hold.',
+    'de-CH': 'Hält den Auftrag an: bis er freigegeben ist, wird er weder geliefert noch verrechnet. Gebucht wird nichts; die Freigabe hebt das Anhalten auf.',
+    reversibility: 'correctable',
+  },
+  sales_order_release: {
+    en: 'Releases the order from hold: it can be delivered and invoiced again. Nothing is booked; you can put it on hold again.',
+    'de-CH': 'Gibt den Auftrag frei: er lässt sich wieder liefern und verrechnen. Gebucht wird nichts; anhalten geht wieder.',
+    reversibility: 'correctable',
   },
   update_recurring_schedule: {
     en: 'Changes what a recurring invoice bills, to whom or when, from its next occurrence on; with auto-issue on, without asking again. Invoices already made stay as they are; you can change it again.',
@@ -390,10 +616,11 @@ export const CONSEQUENCE_FOR_VERB: Readonly<Record<string, Consequence>> = {
   },
   // D169. Verified against `reverseDunningFee`: one owned A02 mirror of the run's fee entry; the run,
   // its levels and its sent letters stand; an unsent letter is re-issued without the fee, or held under
-  // `dunning.refreeze = hold` (D174).
+  // `dunning.refreeze = hold` (D174). D251: a re-issued letter is a new letter, its account resolved again on the
+  // letter's date from today's accounts under the mode stored at issue, so it can move or lose its payment part.
   dunning_fee_reverse: {
-    en: "Reverses the run's reminder fees with a correcting entry; the original stays visible. Levels and sent letters stand; an unsent letter is re-issued without the fee, or held if your settings say so.",
-    'de-CH': 'Storniert die Mahngebühren mit einer Korrekturbuchung; das Original bleibt sichtbar. Stufen und versandte Briefe bleiben; offene Briefe werden ohne Gebühr neu ausgestellt oder, je nach Einstellung, zurückgehalten.',
+    en: "Reverses the run's reminder fees with a correcting entry; the original stays visible. Sent letters stand; an unsent one is held, or re-issued as a new letter without the fee, and its account can move or drop.",
+    'de-CH': 'Storniert die Mahngebühren mit einer Korrekturbuchung; das Original bleibt sichtbar. Versandte Briefe bleiben; die übrigen werden zurückgehalten oder ohne Gebühr neu ausgestellt, notfalls mit anderem oder ohne Zahlteil.',
     reversibility: 'correctable',
   },
   send_dunning_run: {
@@ -491,13 +718,20 @@ export const CONSEQUENCE_FOR_VERB: Readonly<Record<string, Consequence>> = {
     'de-CH': 'Öffnet die Bankzeile wieder: eine Buchung oder Zahlung daraus wird mit einer Korrekturbuchung korrigiert, ein Zahlungslauf behält seine Zahlungen. Der alte Entscheid bleibt erhalten.',
     reversibility: 'correctable',
   },
-  // The payee master data. `set_creditor_profile` KEEPS its engine scope until the D146 freeze of the
-  // QR data at issue lands: the QR-bill is resolved LIVE from `workspace.creditor_iban`, so a changed
-  // IBAN also moves the QR-bill of every invoice already issued and still open (critic
-  // phase0-installable r2, R2-1). NARROW THIS ENTRY IN THE SAME COMMIT THAT ADDS THE D146 FREEZE.
+  // The payee master data. Verkauf S1a (D232) froze the QR data at issue (D146): an invoice issued since keeps the
+  // account, creditor and address it was issued with. An invoice issued BEFORE the freeze (`legacy_live`) still
+  // reads today's account when it is downloaded, sent again or dunned, so the text keeps that clause (critic
+  // major 2): it is true in a book that holds such an invoice and vacuous in one that does not. A reminder already
+  // issued keeps the IBAN its party snapshot froze (D233 P2) and, where D251 decides it, the account its item froze
+  // with the mode it was issued under (`dunning_item.reminder_account`), so it does not move; a NEW reminder run
+  // freezes the new profile IBAN. What still moves is a reminder on today's account: one of an invoice issued
+  // without a payment part under `dunning.frozen_null_account = current`, and a run issued before P2 ("Stand heute").
+  // And a re-issued one (D174, a reversed fee, a letter not sent): a new letter, it re-takes the party snapshot and
+  // so the profile's current IBAN, and its item's account is resolved again from it (D251 x D174, owner 26.11.2026).
+  // That reaches a reminder of an older open invoice only: an S1a invoice's reminder names the invoice's account.
   set_creditor_profile: {
-    en: 'Changes the account every QR-bill is paid into, including the QR-bills of invoices already open when they are downloaded, sent again or dunned. A customer who already paid is not affected.',
-    'de-CH': 'Ändert das Konto, auf das jede QR-Rechnung bezahlt wird, auch für die QR-Rechnungen offener Rechnungen, wenn du sie erneut herunterlädst, sendest oder mahnst. Wer schon bezahlt hat, ist nicht betroffen.',
+    en: "Sets the account of new invoices; an issued invoice keeps the account it was issued with. An older open invoice takes the new one when sent, dunned or its unsent reminder re-issued, like a reminder on today's account.",
+    'de-CH': 'Ändert das Konto neuer Rechnungen; eine ausgestellte behält ihr Konto. Eine ältere offene Rechnung ohne Festschreibung nimmt es, wenn du sie sendest, mahnst oder wenn ihre unversandte Mahnung neu ausgestellt wird.',
     reversibility: 'reversible',
   },
   set_creditor_bank_profile: {
@@ -609,6 +843,19 @@ export const CONSEQUENCE_FOR_VERB: Readonly<Record<string, Consequence>> = {
     'de-CH': 'Sperrt die freigegebene Zeit der Periode als endgültigen Arbeitszeitnachweis. Gesperrte Zeit lässt sich weder verrechnen noch entsperren; verrechne verrechenbare Zeit also vorher.',
     reversibility: 'final',
   },
+  // D239 pj-appr-reopen: the lift of an approval or a lock, only while `time.reopen_approval` is on, with a reason.
+  time_reopen: {
+    en: 'Sends approved or locked time back to open, with your reason on each entry. Billed time stays as it is; the person submits the corrected time again.',
+    'de-CH': 'Setzt freigegebene oder gesperrte Zeit mit deinem Grund wieder auf offen. Verrechnete Zeit bleibt, wie sie ist; die Person reicht die korrigierte Zeit neu ein.',
+    reversibility: 'correctable',
+  },
+
+  // D239 pj-perm-reopen: a closed project opens again, with a reason; closing it again is a status change.
+  project_reopen: {
+    en: 'Opens the closed project again, with your reason in its log. Time and bills can land on it again; you close it again when the work is done.',
+    'de-CH': 'Öffnet das geschlossene Projekt wieder, mit deinem Grund im Verlauf. Zeit und Belege lassen sich wieder darauf buchen; du schliesst es wieder, wenn die Arbeit fertig ist.',
+    reversibility: 'correctable',
+  },
 
   // --- go-live: the cutover --------------------------------------------------------------------
   go_productive: {
@@ -669,9 +916,15 @@ export const CONSEQUENCE_FOR_VERB: Readonly<Record<string, Consequence>> = {
   // --- pay: a Bankkonto's payment details (input-keyed, D156.3) ---------------------------------
   // Verified against `updateBankAccount`: the three fields freeze once a posted opening balance
   // references the account (`account_in_use`), so "change them back" holds only until then.
+  // What the change reaches (D250, D251): new bills and whatever is still resolved live on read: an invoice issued
+  // before the freeze (`legacy_live`, its served QR and PDF, D251 decision 1) and a reminder on today's account
+  // (`dunning.frozen_null_account = current`). An S1a invoice keeps its frozen payload, and every issued reminder
+  // other than one on today's account keeps its account: the invoice's own, the party snapshot's (D233), or the
+  // one its item froze at issue with its mode (D251, `dunning_item.reminder_account`, a copy of the IBAN), until a
+  // D174 re-issue (a reversed fee, a letter not sent) resolves that item's account again with today's accounts.
   update_bank_account: {
-    en: "Changes this bank account's IBAN, currency or ledger account; later payment runs and bank bookings use the new details. You can change them back until an opening balance is posted on it.",
-    'de-CH': 'Ändert IBAN, Währung oder Buchhaltungskonto dieses Bankkontos; spätere Zahlungsläufe und Bankbuchungen verwenden die neuen Angaben. Zurückändern geht, bis darauf ein Eröffnungssaldo gebucht ist.',
+    en: "Changes IBAN, currency or ledger account for payment runs, bookings, new bills, a pre-freeze invoice and a reminder on today's account or re-issued; other reminders keep theirs. Change back until an opening balance.",
+    'de-CH': 'Ändert IBAN, Währung oder Buchhaltungskonto für Zahlungsläufe, Buchungen, neue Rechnungen, Rechnungen ohne Festschreibung, Mahnungen mit Konto von heute und neu ausgestellte, sonst keine. Änderbar bis Eröffnungssaldo.',
     reversibility: 'reversible',
   },
 
@@ -797,6 +1050,12 @@ export const CONSEQUENCE_FOR_VERB: Readonly<Record<string, Consequence>> = {
     en: 'Deletes the draft project and its phases for good; a project past draft is closed instead. You can create it again, but not restore it.',
     'de-CH': 'Löscht das Projekt im Entwurf samt Phasen endgültig; ein Projekt nach dem Entwurf wird abgeschlossen statt gelöscht. Du kannst es neu anlegen, aber nicht wiederherstellen.',
     reversibility: 'final',
+  },
+  // D239 pj-proj-phase-edit: only a phase no time, fee or bill names; it is added again with project_phase_add.
+  project_phase_delete: {
+    en: 'Removes the phase from the project. A phase with time or a fee on it stays; you can add the phase again.',
+    'de-CH': 'Entfernt die Phase aus dem Projekt. Eine Phase mit Zeit oder Honorar bleibt; du kannst die Phase wieder hinzufügen.',
+    reversibility: 'reversible',
   },
   // Verified against `discardTestmandant`: it deletes only a sandbox this plan OWNS (`owningPlan`); a
   // copy of the books whose plan links the original's Testmandant only drops its own link.
@@ -997,26 +1256,47 @@ export const CONSEQUENCE_FOR_VERB: Readonly<Record<string, Consequence>> = {
     reversibility: 'final',
   },
   // `updateBankAccount` freezes the IBAN, currency and ledger account once a posted opening balance
-  // references the account (`account_in_use`); `archive_bank_account` never deletes it.
+  // references the account (`account_in_use`); `archive_bank_account` never deletes it. A new, an archived or a
+  // restored account changes which account is the ONE in its currency (D250) and whether a mapped one still holds
+  // (D251 decision 1), so it can move or remove the payment part of what is resolved live on read: an invoice
+  // issued before the freeze (`legacy_live`) and a reminder on today's account (`dunning.frozen_null_account =
+  // current`). Every other issued reminder keeps its account (D232, D233, and D251's per-item freeze with its mode)
+  // until a D174 re-issue of an unsent letter resolves its item's account again (D251 x D174).
   create_bank_account: {
-    en: 'Registers a bank account with its IBAN and ledger account, so payment runs and bank imports can use it; nothing is booked. You can fix its details until an opening balance is posted, or archive it.',
-    'de-CH': 'Erfasst ein Bankkonto mit IBAN und Buchhaltungskonto, damit Zahlungsläufe und Bankimporte es nutzen; gebucht wird nichts. Korrigieren geht bis zum Eröffnungssaldo, archivieren immer.',
+    en: "Adds a bank account for payment runs, imports and new bills, booking nothing; a pre-freeze invoice or a reminder on today's account or re-issued may name it, other reminders keep theirs. Fix it until an opening balance.",
+    'de-CH': 'Erfasst ein Bankkonto für Zahlungen, Importe und neue Rechnungen, ohne Buchung; sonst nennt es nur eine Rechnung ohne Festschreibung oder Mahnung mit Konto von heute oder neu ausgestellt. Änderbar bis Eröffnungssaldo.',
     reversibility: 'correctable',
+  },
+  archive_bank_account: {
+    en: "Hides this bank account from pickers and new bills; a pre-freeze invoice or a reminder on today's account or re-issued can lose or change its payment part, other reminders keep theirs. Nothing is deleted.",
+    'de-CH': 'Blendet das Bankkonto in Auswahlen und neuen Rechnungen aus; eine Rechnung ohne Festschreibung, eine Mahnung mit Konto von heute oder neu ausgestellt kann ihren Zahlteil verlieren, sonst keine. Gelöscht wird nichts.',
+    reversibility: 'reversible',
+  },
+  unarchive_bank_account: {
+    en: "Puts this bank account back in the pickers and new bills; a pre-freeze invoice or a reminder on today's account or re-issued can change the account it names, other reminders keep theirs. You can archive it again.",
+    'de-CH': 'Holt das Bankkonto in Auswahlen und neue Rechnungen zurück; eine Rechnung ohne Festschreibung, eine Mahnung mit Konto von heute oder neu ausgestellt kann ihr Konto wechseln, sonst keine. Du kannst es wieder archivieren.',
+    reversibility: 'reversible',
   },
   record_incoming_credit: {
     en: 'Adds a received payment to the matching queue and suggests the invoices it may pay; nothing is booked yet. If it is matched wrongly, you point it at another invoice or take it out of the match.',
     'de-CH': 'Nimmt eine eingegangene Zahlung in die Abgleich-Warteschlange und schlägt passende Rechnungen vor; gebucht wird noch nichts. Passt die Zuordnung nicht, ordnest du sie neu zu oder löst sie.',
     reversibility: 'correctable',
   },
-  // D172: the workspace settings registry. The card names the key, the new value and the reason.
+  // D172: the workspace settings registry. The card names the key, the new value and the reason. What was booked
+  // stays, and an issued reminder keeps its account: D251's two keys are stored with each item at issue, so they
+  // reach only runs issued afterwards, and a run issued before D251 never read them. What is still resolved live on
+  // read can move: an invoice issued before the freeze (`invoices.currency_account_fallback`, the mapping) and a
+  // reminder of an invoice issued without a payment part (`dunning.frozen_null_account`, read at each render). A D174
+  // re-issue of an unsent letter resolves its items' accounts again, reading the `invoices.*` account keys then
+  // (never the D251 mode keys: an item keeps the mode it was issued with).
   settings_set: {
-    en: 'Changes a workspace setting for everyone here from the next action on; nothing already booked or sent changes. The old value stays in its history, so you can set it back or reset it at any time.',
-    'de-CH': 'Ändert eine Einstellung für alle hier ab der nächsten Aktion; Gebuchtes oder Versendetes bleibt. Der alte Wert bleibt im Verlauf, du kannst ihn jederzeit wieder setzen oder zurücksetzen.',
+    en: 'Changes a setting for everyone from the next action on; bookings stay and a reminder keeps its account until re-issued, but a pre-freeze invoice or a reminder of one without a payment part can change. History keeps it.',
+    'de-CH': 'Ändert eine Einstellung für alle ab der nächsten Aktion; Buchungen und Mahnungskonten bleiben bis zur Neuausstellung, nur eine Rechnung ohne Festschreibung oder Mahnung einer ohne Zahlteil kann wechseln. Verlauf bleibt.',
     reversibility: 'reversible',
   },
   settings_reset: {
-    en: 'Returns a workspace setting to its default for everyone here from the next action on; nothing already booked or sent changes. The removed value stays in its history, so you can set it again.',
-    'de-CH': 'Setzt eine Einstellung für alle hier ab der nächsten Aktion auf den Standard; Gebuchtes oder Versendetes bleibt. Der entfernte Wert bleibt im Verlauf, du kannst ihn wieder setzen.',
+    en: 'Returns a setting to its default for everyone from the next action on; bookings stay and a reminder keeps its account until re-issued, but a pre-freeze invoice or a reminder of one without a payment part can change.',
+    'de-CH': 'Setzt eine Einstellung für alle ab der nächsten Aktion zurück; Buchungen und Mahnungskonten bleiben bis zur Neuausstellung, nur eine Rechnung ohne Festschreibung oder Mahnung einer ohne Zahlteil kann wechseln.',
     reversibility: 'reversible',
   },
   set_qr_auto_apply: {
@@ -1045,6 +1325,17 @@ export const CONSEQUENCE_FOR_VERB: Readonly<Record<string, Consequence>> = {
     'de-CH': 'Bucht pro Ereignis der Abrechnung eine Buchung mit der MWST aus der Datei; schon Gebuchtes wird übersprungen. Ist eine falsch, korrigierst du sie mit einer Korrekturbuchung.',
     reversibility: 'correctable',
   },
+  // D243 R03 / R05, the Kasse.
+  post_cash_takings: {
+    en: "Books the day's takings as one entry: the gross per VAT rate with the tax TILL computed, each tender on its account. A wrong day is corrected by a reversing entry.",
+    'de-CH': 'Bucht den Tagesumsatz als eine Buchung: brutto pro MWST-Satz mit der von TILL gerechneten Steuer, jede Zahlungsart auf ihr Konto. Ist der Tag falsch, korrigierst du ihn mit einer Korrekturbuchung.',
+    reversibility: 'correctable',
+  },
+  sell_voucher: {
+    en: 'Books a voucher sale: a value voucher as a liability without VAT, a service voucher as turnover with its VAT. A wrong sale is corrected by a reversing entry.',
+    'de-CH': 'Bucht einen Gutscheinverkauf: einen Wertgutschein als Schuld ohne MWST, einen Leistungsgutschein als Umsatz mit MWST. Ist er falsch, korrigierst du ihn mit einer Korrekturbuchung.',
+    reversibility: 'correctable',
+  },
   set_settlement_template: {
     en: 'Saves how settlements from this source are booked: the clearing account and, per kind, the account and tax code. Nothing is booked now; saving another template replaces it.',
     'de-CH': 'Speichert, wie Abrechnungen dieser Quelle gebucht werden: das Durchlaufkonto und pro Art Konto und MWST-Code. Gebucht wird jetzt nichts; eine neue Vorlage ersetzt diese.',
@@ -1062,9 +1353,15 @@ export const CONSEQUENCE_FOR_VERB: Readonly<Record<string, Consequence>> = {
     'de-CH': 'Holt den Abrechnungs-Feed für den Zeitraum ab und bucht jedes neue Ereignis nach der Vorlage mit der MWST aus dem Feed; schon Gebuchtes wird übersprungen. Ist eine falsch, korrigierst du sie mit einer Korrekturbuchung.',
     reversibility: 'correctable',
   },
+  // D216 W3.
+  book_settlement_payout: {
+    en: 'Books the sales, fees and transfers behind this payout with their stated VAT, each in its own MWST period, and keeps them off the import. A wrong entry is corrected by a reversing entry.',
+    'de-CH': 'Bucht Verkäufe, Gebühren und Überweisungen hinter dieser Auszahlung mit ihrer MWST, je in ihrer MWST-Periode, und hält sie aus dem Import. Eine falsche korrigierst du mit einer Korrekturbuchung.',
+    reversibility: 'correctable',
+  },
   set_settlement_source: {
-    en: 'Saves where this settlement source is pulled from and, when given, its token in the Keychain. Nothing is booked now; saving again replaces it.',
-    'de-CH': 'Speichert, woher diese Abrechnungsquelle abgeholt wird, und, falls angegeben, ihren Token im Schlüsselbund. Gebucht wird jetzt nichts; erneutes Speichern ersetzt sie.',
+    en: 'Saves where this settlement source is pulled from and, when given, its token in the Keychain or where the token is kept (a reference, read only when the feed is pulled). Nothing is booked now; saving again replaces it.',
+    'de-CH': 'Speichert, woher diese Abrechnungsquelle abgeholt wird, und ihren Token im Schlüsselbund oder einen Verweis darauf, der erst beim Abholen gelesen wird. Gebucht wird jetzt nichts; erneutes Speichern ersetzt sie.',
     reversibility: 'reversible',
   },
   resolve_settlement_event: {
@@ -1093,6 +1390,21 @@ export const CONSEQUENCE_FOR_VERB: Readonly<Record<string, Consequence>> = {
     reversibility: 'correctable',
   },
   // `discardPaymentBatch` moves the batch to `discarded` and deletes no row; a paid batch is refused.
+  confirm_creditor_iban: {
+    en: "Confirms (or turns down) the IBAN waiting for this supplier; confirmed, it is what every later payment run pays. Check it against the supplier's bill.",
+    'de-CH': 'Bestätigt (oder verwirft) die IBAN, die bei diesem Lieferanten wartet; bestätigt zahlt jeder spätere Lauf an sie. Prüfe sie an seiner Rechnung.',
+    reversibility: 'reversible',
+  },
+  set_creditor_payment_options: {
+    en: 'Sets whether this supplier collects by direct debit or is on hold; its bills stay out of payment runs accordingly. You change it back the same way.',
+    'de-CH': 'Legt fest, ob dieser Lieferant per Lastschrift einzieht oder gesperrt ist; seine Rechnungen bleiben entsprechend aus den Läufen. Du änderst es gleich wieder.',
+    reversibility: 'reversible',
+  },
+  remove_payment_batch_item: {
+    en: 'Takes the bill out of the payment run: the run is discarded and the other bills form a new run. If you already uploaded the old file at your bank, cancel it there and upload only the new one.',
+    'de-CH': 'Nimmt die Rechnung aus dem Zahlungslauf: der Lauf wird verworfen, die übrigen Rechnungen bilden einen neuen. Hast du die alte Datei schon hochgeladen, widerrufe sie bei der Bank und lade nur die neue hoch.',
+    reversibility: 'correctable',
+  },
   discard_payment_batch: {
     en: 'Discards the payment run, so its bills become payable again; the run stays on record as discarded. If you already uploaded its file at your bank, cancel the order there too.',
     'de-CH': 'Verwirft den Zahlungslauf, seine Rechnungen sind wieder zahlbar; der Lauf bleibt als verworfen erhalten. Hast du die Datei schon bei der Bank hochgeladen, widerrufe den Auftrag auch dort.',
@@ -1169,6 +1481,18 @@ export const CONSEQUENCE_FOR_VERB: Readonly<Record<string, Consequence>> = {
     'de-CH': 'Legt die unterschriebene Fassung als neue Version des Dokuments ab und markiert die Anfrage als unterschrieben; die vorherige Version bleibt. Eine unterschriebene Anfrage lässt sich nicht wieder öffnen.',
     reversibility: 'final',
   },
+  // Critic 0424 (finding 7): governed only with applyToPending, which re-prices a waiting closed period.
+  retainer_update: {
+    en: 'Changes the Mandat and applies the change to the closed periods that still wait to be billed, so their drafts bill the new terms; the reason is recorded. You can change the Mandat back.',
+    'de-CH': 'Ändert das Mandat und wendet die Änderung auf die abgeschlossenen, noch nicht verrechneten Perioden an, ihre Entwürfe verrechnen dann die neuen Bedingungen; der Grund wird festgehalten. Zurückändern geht jederzeit.',
+    reversibility: 'reversible',
+  },
+  // D234 W2: governed only with resumeOn, which schedules the resume.
+  pause_recurring_schedule: {
+    en: 'Pauses the recurring invoice; with a resume day it starts again by itself then and also makes the invoices that fell due while paused, unless the workspace skips them. You can resume or pause it again.',
+    'de-CH': 'Pausiert die Serienrechnung; mit einem Datum läuft sie dann von selbst weiter und erstellt auch die in der Pause fälligen Rechnungen, ausser die Einstellung überspringt sie. Fortsetzen geht jederzeit.',
+    reversibility: 'reversible',
+  },
   resume_recurring_schedule: {
     en: 'Starts the recurring invoice again; the next run also makes the invoices that fell due while it was paused, issuing them if auto-issue is on. You can pause it again at any time.',
     'de-CH': 'Setzt die Serienrechnung fort; der nächste Lauf erstellt auch die während der Pause fälligen Rechnungen und stellt sie bei automatischem Ausstellen aus. Pausieren geht jederzeit wieder.',
@@ -1177,6 +1501,21 @@ export const CONSEQUENCE_FOR_VERB: Readonly<Record<string, Consequence>> = {
   end_recurring_schedule: {
     en: 'Ends the recurring invoice for good: it makes no more invoices, and those already made stay as they are. To bill again, you set up a new schedule.',
     'de-CH': 'Beendet die Serienrechnung endgültig: sie erstellt keine Rechnungen mehr, bereits erstellte bleiben, wie sie sind. Für neue Rechnungen richtest du eine neue Serie ein.',
+    reversibility: 'correctable',
+  },
+  duplicate_recurring_schedule: {
+    en: 'Sets up a new recurring invoice as a copy of this one, for the customer named, with automatic issue off. You can pause, change or end the copy; a wrong invoice gets a credit note.',
+    'de-CH': 'Richtet eine neue Serienrechnung als Kopie dieser ein, für den genannten Kunden, ohne automatisches Ausstellen. Die Kopie kannst du pausieren, ändern oder beenden; eine falsche Rechnung erhält eine Gutschrift.',
+    reversibility: 'correctable',
+  },
+  delete_recurring_schedule: {
+    en: 'Deletes a recurring invoice that never made an invoice; no invoice or run is touched. If that was a mistake, you set it up again.',
+    'de-CH': 'Löscht eine Serienrechnung, die noch nie eine Rechnung erstellt hat; keine Rechnung und kein Lauf wird berührt. War es ein Versehen, richtest du die Serie neu ein.',
+    reversibility: 'correctable',
+  },
+  skip_recurring_period: {
+    en: 'Skips one period of the recurring invoice, with its reason on the history: no invoice is made for it. If that was a mistake, you bill the period with an invoice of its own.',
+    'de-CH': 'Überspringt eine Periode der Serienrechnung, mit dem Grund im Verlauf: Für sie entsteht keine Rechnung. War es ein Versehen, verrechnest du die Periode mit einer eigenen Rechnung.',
     reversibility: 'correctable',
   },
   // Input-keyed: every agent-seat call. A rule may not fire it (G01 denylist leg (e)).
@@ -1294,6 +1633,17 @@ export const CONSEQUENCE_FOR_VERB: Readonly<Record<string, Consequence>> = {
     'de-CH': 'Nimmt den Wareneingang mit Gegenbewegungen im Lager zurück und senkt die erhaltene Menge; das Original bleibt erhalten. Tatsächlich gelieferte Ware erfasst du mit einem neuen Wareneingang.',
     reversibility: 'correctable',
   },
+  // D236 Einkauf (A55 supplier returns).
+  supplier_return_send: {
+    en: 'Sends the return: the goods leave stock at their receipt cost and the quantity is open on the order again; nothing is booked. Until a credit is linked you can reverse it, and both stay on record.',
+    'de-CH': 'Sendet die Rücksendung: die Ware verlässt das Lager zum Eingangswert, die Menge ist auf der Bestellung wieder offen; gebucht wird nichts. Bis eine Gutschrift verknüpft ist, nimmst du sie zurück; beides bleibt.',
+    reversibility: 'correctable',
+  },
+  supplier_return_reverse: {
+    en: 'Reverses the return with opposite stock movements and takes the reopened quantity off the order again; the original stays on record. Goods that do go back are sent on a new return.',
+    'de-CH': 'Nimmt die Rücksendung mit Gegenbewegungen im Lager zurück und nimmt die wieder geöffnete Menge erneut von der Bestellung; das Original bleibt erhalten. Ware, die doch zurückgeht, sendest du mit einer neuen Rücksendung.',
+    reversibility: 'correctable',
+  },
   stock_move: {
     en: 'Records a stock movement for the item; nothing is booked to the ledger. A wrong movement is corrected with an opposite one, and both stay on record.',
     'de-CH': 'Erfasst eine Lagerbewegung für den Artikel; in die Buchhaltung wird nichts gebucht. Eine falsche Bewegung korrigierst du mit einer Gegenbewegung; beide bleiben erhalten.',
@@ -1337,6 +1687,58 @@ export const CONSEQUENCE_FOR_VERB: Readonly<Record<string, Consequence>> = {
   inventory_adjust_reverse: {
     en: 'Reverses the adjustment with an opposite movement; the original stays on record. If the reversal was wrong, you adjust the stock again.',
     'de-CH': 'Nimmt die Lagerkorrektur mit einer Gegenbewegung zurück; das Original bleibt erhalten. War die Rücknahme falsch, korrigierst du den Bestand erneut.',
+    reversibility: 'correctable',
+  },
+  // D243 R02: the Kassensturz and the Tagesabschluss, checked against `src/core/cash/count/`.
+  record_cash_count: {
+    en: 'Stores the cash count and books any difference as its own entry. The count stays; you correct it with a new count and a wrong difference with a correcting entry.',
+    'de-CH': 'Speichert den Kassensturz und bucht eine Differenz als eigene Buchung. Der Kassensturz bleibt; du korrigierst ihn mit einem neuen und eine falsche Differenz mit einer Korrekturbuchung.',
+    reversibility: 'correctable',
+  },
+  confirm_cash_count: {
+    en: 'Confirms the cash count as the second person. A confirmation cannot be withdrawn; a wrong count is corrected with a new one.',
+    'de-CH': 'Bestätigt den Kassensturz als zweite Person. Eine Bestätigung lässt sich nicht zurücknehmen; ein falscher Kassensturz wird mit einem neuen korrigiert.',
+    reversibility: 'final',
+  },
+  reverse_cash_count: {
+    en: "Reverses the cash count: its difference is reversed on the count's own day and the count no longer stands. A reversal cannot be withdrawn; count the day again instead.",
+    'de-CH': 'Storniert den Kassensturz: seine Differenz wird am Tag des Kassensturzes mit einer Korrekturbuchung ausgeglichen, und er gilt nicht mehr. Zurücknehmen lässt sich das nicht; zähle den Tag neu.',
+    reversibility: 'final',
+  },
+  close_cash_day: {
+    en: 'Closes the cash day and issues its numbered Z report; nothing books on the Kasse for that day afterwards. You can reopen the day with a reason.',
+    'de-CH': 'Schliesst den Kassentag ab und erstellt den nummerierten Z-Bericht; danach bucht nichts mehr auf die Kasse an diesem Tag. Du kannst den Tag mit Begründung wieder öffnen.',
+    reversibility: 'reversible',
+  },
+  reopen_cash_day: {
+    en: 'Reopens a closed cash day with your reason, so bookings on it are accepted again. You can close it again; the next Z report shows the reopening.',
+    'de-CH': 'Öffnet einen abgeschlossenen Kassentag mit deiner Begründung wieder, sodass Buchungen darauf wieder möglich sind. Du kannst ihn wieder abschliessen; der nächste Z-Bericht zeigt es.',
+    reversibility: 'reversible',
+  },
+  // D243 R06: the Kassen. Setting one up books nothing; a transfer is one entry, corrected by its reversal.
+  create_cash_register: {
+    en: 'Sets up a further Kasse or a Tresor on its own asset account, with its own cash book, count and close; nothing is booked. An empty Kasse can be archived again.',
+    'de-CH': 'Legt eine weitere Kasse oder einen Tresor auf einem eigenen Aktivkonto an, mit eigenem Kassenbuch, eigener Zählung und eigenem Abschluss; gebucht wird nichts. Eine leere Kasse archivierst du wieder.',
+    reversibility: 'reversible',
+  },
+  update_cash_register: {
+    en: "Renames a Kasse or changes its change float or cost centre; nothing is booked. You change it back the same way.",
+    'de-CH': 'Benennt eine Kasse um oder ändert ihr Wechselgeld oder ihre Kostenstelle; gebucht wird nichts. Zurück geht es auf demselben Weg.',
+    reversibility: 'reversible',
+  },
+  archive_cash_register: {
+    en: 'Archives an empty Kasse: it leaves the list and the payment accounts and keeps its cash book and history. You bring it back at any time.',
+    'de-CH': 'Archiviert eine leere Kasse: Die Kasse verschwindet aus der Liste und den Zahlungskonten und behält Kassenbuch und Verlauf. Du holst sie jederzeit zurück.',
+    reversibility: 'reversible',
+  },
+  unarchive_cash_register: {
+    en: 'Brings an archived Kasse back with its cash book and history; nothing is booked. You archive it again while it is empty.',
+    'de-CH': 'Holt eine archivierte Kasse mit Kassenbuch und Verlauf zurück; gebucht wird nichts. Solange sie leer ist, archivierst du sie wieder.',
+    reversibility: 'reversible',
+  },
+  transfer_cash: {
+    en: 'Moves cash from one Kasse to another as one balanced entry without VAT. A wrong transfer is reversed with a reversing entry, and both stay on record.',
+    'de-CH': 'Verschiebt Bargeld von einer Kasse in eine andere, als eine ausgeglichene Buchung ohne MWST. Einen falschen Transfer nimmst du mit einer Korrekturbuchung zurück; beide bleiben erhalten.',
     reversibility: 'correctable',
   },
 };

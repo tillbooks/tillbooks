@@ -6,6 +6,7 @@
     "title": "Lagerbewegungen",
     "noWorkspace": "Wähle einen Mandanten, um das Bewegungsjournal zu sehen.",
     "listLabel": "Lagerartikel",
+    "loadMore": "Weitere laden",
     "detailLabel": "Bewegungsverlauf",
     "onHand": "Bestand",
     "record": "Bewegung erfassen",

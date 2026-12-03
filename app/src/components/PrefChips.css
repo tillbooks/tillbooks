@@ -1,0 +1,3 @@
+/* D236 Einkauf: the toggle chips of a page gear (PrefChips.tsx). A pressed chip carries the accent tint. */
+.pref-chips { display: flex; flex-wrap: wrap; gap: var(--t-space-0-5); }
+.pref-chip[aria-pressed='true'] { background: var(--t-accent-soft); }

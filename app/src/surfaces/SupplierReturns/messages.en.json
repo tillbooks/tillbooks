@@ -1,0 +1,101 @@
+{
+  "nav": {
+    "supplierReturns": "Supplier returns"
+  },
+  "supplierReturns": {
+    "title": "Supplier returns",
+    "noWorkspace": "Pick a workspace to view supplier returns.",
+    "listLabel": "Supplier returns",
+    "linesLabel": "Returned lines",
+    "creditsLabel": "Linked credit notes",
+    "detailLabel": "Return detail",
+    "expandLabel": "Return {number}",
+    "new": "New return",
+    "save": "Save",
+    "close": "Close",
+    "noReceipts": "No posted goods receipt yet.",
+    "nothingReturnable": "Everything on this receipt has been returned already.",
+    "empty": {
+      "title": "No supplier returns yet."
+    },
+    "error": {
+      "transport": "The returns could not be loaded."
+    },
+    "col": {
+      "number": "Number",
+      "date": "Date",
+      "supplier": "Supplier",
+      "receipt": "Goods receipt",
+      "status": "Status",
+      "expected": "Credit expected",
+      "credited": "Credited"
+    },
+    "line": {
+      "description": "Line",
+      "qty": "Quantity",
+      "reason": "Reason",
+      "taxCode": "VAT code",
+      "net": "Net",
+      "vat": "VAT"
+    },
+    "kind": {
+      "bonus": "Annual bonus"
+    },
+    "status": {
+      "draft": "Draft",
+      "sent": "Credit outstanding",
+      "credited": "Credited",
+      "closed": "Closed",
+      "cancelled": "Cancelled",
+      "reversed": "Reversed"
+    },
+    "reason": {
+      "defective": "Defective",
+      "wrong_item": "Wrong item",
+      "excess": "Too many",
+      "quality": "Quality"
+    },
+    "action": {
+      "send": "Send the return",
+      "cancel": "Discard the draft",
+      "linkCredit": "Link the credit note",
+      "close": "Close the return",
+      "reopen": "Reopen the return",
+      "reverse": "Reverse the return",
+      "download": "Return as PDF"
+    },
+    "form": {
+      "receipt": "Goods receipt",
+      "date": "Return date",
+      "reason": "Reason",
+      "noReason": "No reason",
+      "max": "at most {qty}",
+      "qtyOf": "Quantity to return of {line}",
+      "creditRef": "Credit note number",
+      "creditAmount": "Amount incl. VAT"
+    },
+    "errors": {
+      "return_exceeds_received": "More than this line still has to return.",
+      "nothing_returnable": "Everything on this receipt has been returned already.",
+      "receipt_not_posted": "Only a posted goods receipt can be returned.",
+      "line_not_received": "This line was not taken into stock.",
+      "return_before_receipt": "The return date lies before the goods receipt.",
+      "unknown_reason": "This reason is not on the list in the settings.",
+      "return_has_credit": "A credit note is linked, so the return stays.",
+      "credit_already_linked": "This credit note is linked already.",
+      "correction_exceeds_credit": "The correction is larger than the credit note.",
+      "insufficient_stock": "The goods are no longer in stock.",
+      "period_locked": "The period of the return date is locked.",
+      "invalid_transition": "Not possible in the return's current state."
+    }
+  },
+  "help": {
+    "SupplierReturns": {
+      "title": "Supplier returns",
+      "body": "Supplier returns: goods you send back to a supplier from a posted goods receipt, with a reason and the credit you expect for them. An annual bonus without goods sits here too.\n\nA return opens below its row, with the returned lines and the linked credit notes. You cannot send back more than came in. The goods leave stock at the cost they came in at.\n\nThe return itself posts no money. Only the supplier's credit note reduces what you owe and the input VAT.",
+      "concepts": [
+        "vorsteuer"
+      ]
+    }
+  }
+}

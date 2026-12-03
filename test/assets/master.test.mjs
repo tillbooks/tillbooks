@@ -120,12 +120,14 @@ test('creation-time overrides win over the inherited defaults', () => {
     ctx,
     validAsset(cat.id, {
       depreciationMethod: 'declining_balance',
+      // D241 an-meth-declining-rate: a degressive asset names its rate (or inherits the category's).
+      decliningRateBp: 4000,
       usefulLifeMonths: 36,
       residualValueRappen: 500_000,
       glDeprExpenseAccountId: acc('6800'),
     }),
   );
-  assert.equal(r.ok, true);
+  assert.equal(r.ok, true, JSON.stringify(r));
   assert.equal(r.asset.depreciationMethod, 'declining_balance');
   assert.equal(r.asset.usefulLifeMonths, 36);
   assert.equal(r.asset.residualValueRappen, 500_000);

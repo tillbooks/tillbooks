@@ -1,0 +1,109 @@
+/**
+ * A04, the opening-balance step. Tokens only, no hex: both themes come out of one declaration. The accent
+ * is spent only on Buchen (the money commit); the storno confirm uses the danger button, never a fill.
+ */
+
+.opening {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-3);
+}
+
+.opening-block,
+.opening-mode {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+}
+
+.opening-head,
+.opening-roles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-2);
+  align-items: flex-end;
+}
+
+.opening-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-3);
+  margin: 0;
+}
+
+.opening-facts dt {
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  color: var(--t-text-dim);
+}
+
+.opening-facts dd {
+  margin: 0;
+  color: var(--t-text);
+}
+
+.opening-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-2);
+  align-items: center;
+}
+
+.opening-totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-3);
+  align-items: center;
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  color: var(--t-text-dim);
+}
+
+.opening-totals .t-money {
+  color: var(--t-text);
+}
+
+.opening-diff:not(.opening-diff--zero) .t-money {
+  color: var(--t-danger);
+}
+
+.opening-amount {
+  width: 100%;
+  min-width: 7rem;
+  text-align: end;
+}
+
+.opening-tag {
+  font-size: var(--t-font-sm);
+  color: var(--t-text-dim);
+}
+
+.opening-subtitle {
+  margin: 0;
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+
+.opening-file {
+  margin: 0;
+  color: var(--t-text);
+}
+
+.opening-file .t-num {
+  color: var(--t-text-dim);
+  margin-inline-start: var(--t-space-1);
+}
+
+.opening-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+  background: var(--t-bg-elev);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-md);
+  padding: var(--t-space-3);
+}
+
+.opening-confirm-title {
+  margin: 0;
+}

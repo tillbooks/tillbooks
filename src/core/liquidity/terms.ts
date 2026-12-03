@@ -22,7 +22,7 @@ import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { optionalId, requireString } from '../ledger/inputGuards.js';
-import { resolveContactRef } from '../sales/contact.js';
+import { resolveContactRef, mergeIdentityRows } from '../sales/contact.js';
 import { addDays } from './calendar.js';
 
 /** §H-ENUM: what a Skonto term is attached to. */
@@ -171,6 +171,13 @@ export function setSkontoTerm(ctx: WorkspaceContext, input: SetSkontoTermInput):
 export function listSkontoTerms(ctx: WorkspaceContext, input: { vendorId?: string } = {}): Result {
   const guard = optionalId(input.vendorId, 'vendorId');
   if (guard) return guard;
+  // K1 (code critic finding 4): a vendor filter reads over the merge IDENTITY, because a posted bill (and
+  // a duplicate's own default) keeps naming a merged-away vendor.
+  const identity =
+    input.vendorId === undefined ? null : mergeIdentityRows(ctx, resolveContactRef(ctx, input.vendorId)?.id ?? input.vendorId);
+  const marks = identity === null ? '' : identity.map(() => '?').join(', ');
+  const filter =
+    identity === null ? '' : `AND ((s.scope_kind = 'vendor' AND s.scope_id IN (${marks})) OR (s.scope_kind = 'bill' AND b.contact_id IN (${marks})))`;
   const rows = ctx.store.db
     .prepare(
       `SELECT s.*, COALESCE(c.name, cb.name) AS name
@@ -178,11 +185,10 @@ export function listSkontoTerms(ctx: WorkspaceContext, input: { vendorId?: strin
          LEFT JOIN contact c ON s.scope_kind = 'vendor' AND c.workspace_id = s.workspace_id AND c.id = s.scope_id
          LEFT JOIN vendor_bill b ON s.scope_kind = 'bill' AND b.workspace_id = s.workspace_id AND b.id = s.scope_id
          LEFT JOIN contact cb ON cb.workspace_id = s.workspace_id AND cb.id = b.contact_id
-        WHERE s.workspace_id = ?
-          AND (? IS NULL OR (s.scope_kind = 'vendor' AND s.scope_id = ?) OR (s.scope_kind = 'bill' AND b.contact_id = ?))
+        WHERE s.workspace_id = ? ${filter}
         ORDER BY s.scope_kind DESC, s.scope_id`,
     )
-    .all(ctx.workspaceId, input.vendorId ?? null, input.vendorId ?? null, input.vendorId ?? null) as (SkontoRow & {
+    .all(ctx.workspaceId, ...(identity ?? []), ...(identity ?? [])) as (SkontoRow & {
     name: string | null;
   })[];
   return ok({ terms: rows.map((r) => view(r, r.name)), total: rows.length });

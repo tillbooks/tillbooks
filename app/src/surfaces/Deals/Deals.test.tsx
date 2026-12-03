@@ -13,7 +13,7 @@
  * one-door rule.
  */
 import { describe, it, expect } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { axe } from 'jest-axe';
 import { MemoryRouter } from 'react-router-dom';
@@ -230,7 +230,13 @@ describe('Deals, the board', () => {
   it('has no axe violations on the loaded board', async () => {
     const { container } = renderDeals(baseCanned());
     await screen.findByText('Website-Relaunch');
-    expect(await axe(container)).toHaveNoViolations();
+    // D235 W3: the header's icon buttons carry a Tooltip whose placement settles while axe walks the tree, so the
+    // scan runs inside act and that update is flushed rather than escaping the test.
+    let results: Awaited<ReturnType<typeof axe>> | undefined;
+    await act(async () => {
+      results = await axe(container);
+    });
+    expect(results).toHaveNoViolations();
   });
 
   it('opens the detail as a right-side pane beside the board (never a dead click below the fold)', async () => {

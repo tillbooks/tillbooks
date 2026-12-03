@@ -1,0 +1,115 @@
+{
+  "kassensturz": {
+    "title": "Cash count",
+    "count": "Count the till",
+    "countContext": "Count notes and coins",
+    "open": "Open",
+    "closedDays": "Closed",
+    "empty": "No cash count yet.",
+    "notes": "Notes",
+    "coins": "Coins",
+    "pieces": "Pieces of {face}",
+    "total": "Total",
+    "counted": "Counted",
+    "expected": "Expected",
+    "blind": "Shown after the count",
+    "difference": "Difference",
+    "reason": "Reason",
+    "day": "Day",
+    "save": "Save",
+    "saveContext": "Save the cash count",
+    "cancel": "Cancel",
+    "closeDay": "Close the day",
+    "closeDayContext": "Nothing books on this day afterwards",
+    "reopen": "Reopen",
+    "reopenContext": "Only with a reason",
+    "reopenConfirm": "Reopen",
+    "confirm": "Confirm",
+    "confirmContext": "A second person confirms",
+    "confirmed": "Confirmed",
+    "zPdf": "Z report as PDF",
+    "zCsv": "Z report as CSV",
+    "zContext": "Z report no. {n}",
+    "zNumber": "Z {n}",
+    "entry": "Entry",
+    "corrects": "Corrects an earlier count",
+    "reopened": "Reopened: {reason}",
+    "error": {
+      "cash_day_closed": "The day {closedDays} is closed: a count or a reversal on or before it would change its Z report.",
+      "day_already_closed": "This day is already closed; it closes again only after it is reopened.",
+      "count_required": "Count the till first.",
+      "count_not_confirmed": "A second person must confirm the count.",
+      "count_inline_not_allowed": "Count first, then close.",
+      "reason_required": "Please give a reason.",
+      "same_person": "Another person must confirm.",
+      "day_close_off": "The day close is switched off. A person who manages settings switches it on under «Day close».",
+      "reopen_disabled": "A closed day stays closed.",
+      "human_only": "Counting and closing are yours to do.",
+      "later_count_exists": "A later count of {laterDay} still stands: this one would correct the same money a second time. The later counts are reversed (newest first), then you count this day again.",
+      "override_reason_required": "A count dated before a later one needs a reason. Enter it in its field.",
+      "later_count_other_period": "The later count of {laterDay} lies in another fiscal year or a closed period. The later counts are reversed (newest first), then you count this day again.",
+      "already_reversed": "This count is already reversed.",
+      "count_required_carrier": "The last count of this day books no difference of its own: the count of {carrierDay} carries its money. A Z report would freeze the difference unbooked. This count is reversed (it books nothing); to book its difference, the later counts are reversed too and the day is counted again.",
+      "count_required_unbooked": "The last count of this day books no difference of its own, and no later count carries its money. A Z report would freeze it unbooked. This count is reversed (it books nothing), then the day is counted again.",
+      "later_day_sealed": "The later count of {laterDay} stands on the closed day {reopenDays}. This count would book nothing and its day could never be closed.",
+      "dependent_counts_stand": "Back-dated counts that booked nothing rest on this one: {dependentDays}. They are reversed first (they move no money), then this one, and those days are counted again.",
+      "period_locked": "The period {period} is locked.",
+      "day_not_closed": "This day is open: there is nothing to reopen.",
+      "count_required_inline": "This count would lie before the later one of {carrierDay} and book no difference of its own; a Z report would freeze it unbooked. The later counts are reversed first, then you count this day again and close it.",
+      "generic": "That did not work: {code}"
+    },
+    "emptyHint": "Every count of the register shows here.",
+    "col": {
+      "day": "Date",
+      "state": "State",
+      "z": "Z report"
+    },
+    "state": {
+      "closed": "Closed",
+      "counted": "Counted",
+      "confirm": "Awaiting confirmation",
+      "reversed": "Reversed"
+    },
+    "stays": "Stays in the till",
+    "toSafe": "To the safe",
+    "countedAction": "counted at {time}",
+    "countedActionNoTime": "counted",
+    "diffReason": "Reason for the difference",
+    "correct": "Save the correction",
+    "overrideReason": "Reason for the earlier day",
+    "overrideReasonHint": "Only needed when a later count already stands. The count then books no difference.",
+    "reverse": "Reverse count",
+    "reverseAsk": "Reverse the count of {day}? Its difference of {amount} is reversed on {day}.",
+    "reverseAskZero": "Reverse the count of {day}? It booked no difference.",
+    "reversedNotice": "Count of {day} reversed.",
+    "rowActions": "Actions for the count of {day}",
+    "remedy": {
+      "reverse": "Reverse the count of {day}",
+      "reopen": "Reopen {day}"
+    },
+    "next": {
+      "reverse": "Next step: reverse the count of {day} on the Kasse {kasse}.",
+      "reopen": "Next step: reopen the day {day} of the Kasse {kasse} with a reason.",
+      "dayReopen": "This works only once a person who manages settings sets «Reopen a closed day» from «Never» to «Only with a reason».",
+      "periodLocked": "This works only once a person with the right to manage periods (usually the owner) unlocks the period.",
+      "rights": "Only a person with the right «{right}» may do this. A person who manages access can grant it."
+    },
+    "right": {
+      "count": "Count the Kasse",
+      "close": "Close the cash day"
+    }
+  },
+  "attention": {
+    "queue": {
+      "cashCountDue": "Cash count"
+    },
+    "queueLabel": {
+      "cash_count_due": "Cash count"
+    },
+    "item": {
+      "cashCountDue": {
+        "title": "{register}: count the till (since {since})"
+      }
+    }
+  }
+}

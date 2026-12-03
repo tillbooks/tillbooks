@@ -7,6 +7,7 @@
  * the money path deterministic under test.
  */
 
+import type { SecretSourcePorts } from './secrets/resolve.js';
 import type { SqliteStore } from './store/sqlite-store.js';
 import type { Clock } from './clock.js';
 import type { IdGen } from './ids.js';
@@ -401,8 +402,113 @@ export interface SettlementFeedPort {
   storeToken(tokenRef: string, token: string): { ok: true } | { ok: false; reason: string };
   deleteToken(tokenRef: string): { ok: true } | { ok: false; reason: string };
   hasToken(tokenRef: string): boolean;
-  /** GET `url` with `Authorization: Bearer <the token under tokenRef>`. Synchronous: every door can call it. */
-  fetchFeed(req: { url: string; tokenRef: string; timeoutMs: number; maxBytes: number }): SettlementFeedFetch;
+  /**
+   * GET `url` with `Authorization: Bearer <token>`: the `token` given (D213 R2: a secret reference the engine
+   * resolved at pull time, in memory only), else the one the store holds under the locator `tokenRef`.
+   * Synchronous: every door can call it.
+   */
+  fetchFeed(req: { url: string; tokenRef: string; token?: string; timeoutMs: number; maxBytes: number }): SettlementFeedFetch;
+  /**
+   * D213 R2: the host's read access to the owner's secret sources (Keychain, 1Password, environment, dotenv
+   * files), through which a source's secret REFERENCE is resolved at pull time (`core/secrets/resolve.ts`).
+   * Absent: no reference resolves on this host (`secret_unresolved`, `source_unavailable`).
+   */
+  readonly secretSources?: SecretSourcePorts | undefined;
+}
+
+/**
+ * P00 S1, THE SHOP CHANNEL SEAM: how the shop module reaches a Shopify store's Admin GraphQL API and where
+ * the store's client credentials live. The core holds only a LOCATOR (`shp-<hex>`, minted at random by the
+ * engine); the host resolves it. The shipped host (`src/api/shop-channel-host.ts`) keeps the client id and
+ * secret in the macOS login Keychain (service `till-shop-channel`), exchanges them for a 24 hour access token
+ * in a child process that receives them on stdin, keeps the token in its own memory only, and sends requests
+ * only to `<name>.myshopify.com` (and a file only to the staged target Shopify named). The secret and the
+ * token never reach the book, a file, a log, a process argument list, an error or an answer. A host without
+ * a secret store wires no port, and the verbs say so (`transport_missing`); there is no fallback.
+ */
+export type ShopChannelFailure =
+  /** Shopify refused the credentials or the token (HTTP 400/401/403 on the exchange, 401 on a call). */
+  | { kind: 'unauthorized' }
+  /** HTTP 429: wait `retryAfterMs` before the next call. */
+  | { kind: 'throttled'; retryAfterMs: number }
+  /** No answer: DNS, TLS, refused connection, redirect, timeout or an oversized body. `reason` is for a person. */
+  | { kind: 'unreachable'; reason: string }
+  /** The secret store holds no credential under the locator. */
+  | { kind: 'no_credential' }
+  /**
+   * The cached token reached its expiry and the renewal exchange failed: the call failed closed, no stale
+   * token was sent. The merchant's app credentials need a look (revoked, rotated, the app uninstalled).
+   */
+  | { kind: 'credential_expired' }
+  /**
+   * The call names a store other than the one the stored credential was given for: refused before anything
+   * ran, so one store's secret or token never reaches another (critic N1 F1).
+   */
+  | { kind: 'store_mismatch' }
+  /** Refused before anything ran: a foreign domain, a bad locator, version, size or file. */
+  | { kind: 'refused'; reason: string };
+
+export type ShopChannelGraphqlAnswer =
+  /** Shopify answered: its HTTP status, the body text (at most `maxBytes`), and its `X-Shopify-Api-Version`. */
+  | { kind: 'response'; status: number; body: string; apiVersion: string | null }
+  | ShopChannelFailure;
+
+export type ShopChannelUploadAnswer =
+  /** The file sits at the staged target; `resourceUrl` is the `originalSource` for the next mutation. */
+  | { kind: 'uploaded'; resourceUrl: string }
+  /** Shopify answered but gave no usable target (user errors, a non-200), or the target refused the file. */
+  | { kind: 'rejected'; reason: string }
+  | ShopChannelFailure;
+
+export interface ShopChannelGraphqlRequest {
+  readonly locator: string;
+  /** `<name>.myshopify.com` only; anything else is refused before a process starts. */
+  readonly storeDomain: string;
+  /** `YYYY-MM` (or `unstable`), pinned by the module. */
+  readonly apiVersion: string;
+  readonly query: string;
+  readonly variables?: Record<string, unknown> | undefined;
+  readonly timeoutMs: number;
+  readonly maxBytes: number;
+}
+
+export interface ShopChannelUploadRequest {
+  readonly locator: string;
+  readonly storeDomain: string;
+  readonly apiVersion: string;
+  /** The file's bytes. Never a path: the port reads no file (critic N1 F3). */
+  readonly bytes: Uint8Array;
+  readonly mimeType: string;
+  readonly filename: string;
+  /** `StagedUploadTargetGenerateUploadResource`, default `IMAGE`. */
+  readonly resource?: string | undefined;
+  /** How the target takes the file, default `POST` (multipart form). */
+  readonly httpMethod?: 'POST' | 'PUT' | undefined;
+  readonly timeoutMs: number;
+  /** The cap on the file and on each answer, in bytes. */
+  readonly maxBytes: number;
+}
+
+/**
+ * What a merchant stores: the client id and secret of THEIR OWN app (the default, no `kind` needed; TILL ships
+ * no client id or secret of its own), or a legacy custom-app admin access token, sent as is (no exchange, no
+ * expiry, no renewal). Both are secrets of the same rank: stdin only, never in an answer. Both are BOUND to
+ * `storeDomain`, the one `<name>.myshopify.com` store they may ever be sent to (critic N1 F1).
+ */
+export type ShopChannelCredential =
+  | { kind?: 'client_credentials' | undefined; storeDomain: string; clientId: string; clientSecret: string }
+  | { kind: 'admin_token'; storeDomain: string; accessToken: string };
+
+export interface ShopChannelPort {
+  /** What holds the credentials (`keychain`, `memory` in the suites), for the answer to name. */
+  readonly secretStore: string;
+  storeCredential(locator: string, credential: ShopChannelCredential): { ok: true } | { ok: false; reason: string };
+  deleteCredential(locator: string): { ok: true } | { ok: false; reason: string };
+  hasCredential(locator: string): boolean;
+  /** POST the query to the store's Admin GraphQL API. Synchronous: every door can call it. */
+  graphql(req: ShopChannelGraphqlRequest): ShopChannelGraphqlAnswer;
+  /** `stagedUploadsCreate`, then the file to exactly the target that answer named. Synchronous. */
+  stagedUpload(req: ShopChannelUploadRequest): ShopChannelUploadAnswer;
 }
 
 export interface WorkspaceContext {
@@ -443,6 +549,8 @@ export interface WorkspaceContext {
   readonly managedChannel?: ManagedChannelPort | undefined;
   /** D198: the settlement feed's fetch and token store, when the host wired one. Absent: the pull degrades honestly. */
   readonly settlementFeed?: SettlementFeedPort | undefined;
+  /** P00 S1: the shop channel's credential store and Admin API calls, when the host wired one. Absent: `transport_missing`. */
+  readonly shopChannel?: ShopChannelPort | undefined;
 }
 
 export interface ContextOverrides {
@@ -462,6 +570,7 @@ export interface ContextOverrides {
   ebicsKeystore?: EbicsKeystorePort;
   managedChannel?: ManagedChannelPort;
   settlementFeed?: SettlementFeedPort;
+  shopChannel?: ShopChannelPort;
 }
 
 export function makeContext(store: SqliteStore, o: ContextOverrides): WorkspaceContext {
@@ -487,5 +596,6 @@ export function makeContext(store: SqliteStore, o: ContextOverrides): WorkspaceC
     ebicsKeystore: o.ebicsKeystore,
     managedChannel: o.managedChannel,
     settlementFeed: o.settlementFeed,
+    shopChannel: o.shopChannel,
   };
 }

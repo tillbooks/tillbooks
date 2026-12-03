@@ -293,3 +293,63 @@
   font-size: var(--t-font-xl);
   line-height: var(--t-lh-xl);
 }
+
+/* D257 item 1: the Betriebsart, six tiles under the name (the picker's option B): a glyph and the name, the
+   examples on hover. The checked tile carries the ink border; no accent, nothing posts here. */
+.firstrun-betriebsart {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--t-space-1);
+  margin: var(--t-space-2) 0 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+/* The shared Tooltip wraps each tile in its span: the span is the grid item, the tile fills it. */
+.firstrun-betriebsart > .tooltip-wrap {
+  display: flex;
+  min-width: 0;
+}
+
+.firstrun-tile {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  min-height: var(--t-control-h);
+  padding: var(--t-space-1);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-elev);
+  color: var(--t-text-dim);
+  cursor: pointer;
+  transition: border-color var(--t-motion-hover) var(--t-ease-out);
+}
+
+.firstrun-tile:hover {
+  border-color: var(--t-border-strong);
+  color: var(--t-text);
+}
+
+.firstrun-tile[data-checked] {
+  border-color: var(--t-text);
+  box-shadow: 0 0 0 1px var(--t-text);
+  color: var(--t-text);
+  font-weight: 500;
+}
+
+.firstrun-tile:focus-within {
+  box-shadow: var(--t-focus-ring);
+}
+
+.firstrun-tile svg {
+  flex: none;
+}
+
+@media (max-width: 30rem) {
+  .firstrun-betriebsart {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

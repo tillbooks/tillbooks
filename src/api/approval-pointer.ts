@@ -73,6 +73,18 @@ function locateStudio(supportDir: string | undefined, ownDbPath: string | null):
 }
 
 /**
+ * D213 R2: the address of a Studio on THIS machine (the same lookup as the approval pointer), for a local page
+ * the engine serves beside it (the one-time paste page). Null when none runs; never throws.
+ */
+export function localStudioUrl(input: { supportDir?: string | undefined; ownDbPath: string | null }): { url: string | null; sameLedger: boolean | null } {
+  try {
+    return locateStudio(input.supportDir, input.ownDbPath);
+  } catch {
+    return { url: null, sameLedger: null };
+  }
+}
+
+/**
  * The pointer for this process. `ownDbPath` is the file THIS process opened (`store.db.name`), used
  * only to tell whether a Studio found through the lock serves the same ledger.
  */

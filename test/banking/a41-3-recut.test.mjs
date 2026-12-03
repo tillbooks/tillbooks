@@ -116,7 +116,7 @@ test('H4: assign, then capture_commit to a bill, then a tick: no booking, and th
   assert.equal(activeOf(t, line)?.source, 'engine_unique');
   void r;
   const vendor = must(getAction('create_contact').run({ ...t.deps, actor: 'user_1' }, { workspaceId: t.workspaceId, partyRole: 'vendor', name: TELCO, idempotencyKey: 'h4-v' })).contact.id;
-  must(getAction('capture_commit').run({ ...t.deps, actor: 'user_1' }, { workspaceId: t.workspaceId, captureId: r.captureId, target: { kind: 'vendor_bill', vendorId: vendor, billDate: dateOf(t, line), expenseAccountId: t.acc('6570') }, idempotencyKey: 'h4-c' }));
+  must(getAction('capture_commit').run({ ...t.deps, actor: 'user_1' }, { workspaceId: t.workspaceId, captureId: r.captureId, target: { taxCode: 'none', kind: 'vendor_bill', vendorId: vendor, billDate: dateOf(t, line), expenseAccountId: t.acc('6570') }, idempotencyKey: 'h4-c' }));
   assert.deepEqual(states(t, line), [['engine_unique', 'released', 'capture_committed']]);
   const entries = entryCount(t);
   t.ap.tick();

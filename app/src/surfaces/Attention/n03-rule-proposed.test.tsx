@@ -18,6 +18,11 @@ import { WorkspaceProvider } from '../../app/workspace';
 import { CapabilitiesContext, type Capabilities } from '../../lib/capabilities';
 import { Attention } from './index';
 import { groupedOf } from './testing';
+import { prefsStore as compactPrefs } from '../Bank/test-prefs';
+import { PrefsProvider } from '../../lib/prefs';
+
+/** D215 point 8: this suite pins D208's compact line, now the setting value `attention.open_line = compact`. */
+const COMPACT_LINE = { 'attention.open_line': 'compact' } as const;
 
 const ok = (data: Record<string, unknown> = {}): RestResponse => ({ status: 200, body: { ok: true, ...data } });
 
@@ -70,6 +75,7 @@ function renderHub(transport: Transport) {
     <TillClientProvider client={new TillClient(transport)}>
       <I18nProvider initialLocale="de-CH">
         <WorkspaceProvider initialId="ws_test">
+          <PrefsProvider store={compactPrefs(COMPACT_LINE)}>
           <CapabilitiesContext.Provider value={capabilities}>
             <MemoryRouter initialEntries={['/attention']}>
               <Routes>
@@ -78,6 +84,7 @@ function renderHub(transport: Transport) {
               </Routes>
             </MemoryRouter>
           </CapabilitiesContext.Provider>
+          </PrefsProvider>
         </WorkspaceProvider>
       </I18nProvider>
     </TillClientProvider>,

@@ -241,7 +241,7 @@ test('commit after a supplied payload: a DRAFT bill for the decoded amount, noth
   const journals = t.store.db.prepare('SELECT COUNT(*) AS n FROM journal_entry WHERE workspace_id = ?').get(t.workspaceId).n;
   const commit = captureCommit(t.ctx, {
     captureId: cap,
-    target: { kind: 'vendor_bill', vendorId: vendor.contact.id, billDate: '2026-03-01', expenseAccountId: t.acc('6500') },
+    target: { taxCode: 'none', kind: 'vendor_bill', vendorId: vendor.contact.id, billDate: '2026-03-01', expenseAccountId: t.acc('6500') },
     idempotencyKey: 'c',
   });
   assert.equal(commit.ok, true, JSON.stringify(commit));

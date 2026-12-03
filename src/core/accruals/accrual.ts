@@ -59,6 +59,7 @@ import {
   isAccrualKind,
   isPositiveMinor,
   mirrorLinesOf,
+  reservedBalanceAccountReason,
 } from './lines.js';
 import type { AccrualKind, AccrualStatus, LineView } from './lines.js';
 
@@ -239,6 +240,14 @@ export interface AccrualCreateInput {
   costCenterId?: string;
   /** Base currency only in v1 (§H-FX): anything else is `invalid_currency`. */
   currency?: string;
+  /**
+   * D235 (D03 US-D03.34): the balance-sheet account NUMBER or id the accrual books instead of the kind's statutory
+   * one (1300 or 2300). Omitted: the kind's own account, as before. Named: an active ASSET account for the kinds that
+   * debit the balance side (prepaid_expense, accrued_income), an active LIABILITY account for the kinds that credit
+   * it (accrued_expense, deferred_income); anything else is `invalid_account`. The sales-order year-end proposal
+   * passes `sales_orders.year_end_accrual_account` through it.
+   */
+  balanceAccount?: string;
   idempotencyKey: string;
 }
 
@@ -272,7 +281,8 @@ function createDraft(ctx: WorkspaceContext, input: AccrualCreateInput, allowDisp
     requireString(input.description, 'description') ??
     optionalText(input.sourceRef, 'sourceRef') ??
     optionalId(input.costCenterId, 'costCenterId') ??
-    optionalId(input.currency, 'currency');
+    optionalId(input.currency, 'currency') ??
+    optionalId(input.balanceAccount, 'balanceAccount');
   if (guard) return guard;
 
   if (!isAccrualKind(input.kind)) {
@@ -312,9 +322,30 @@ function createDraft(ctx: WorkspaceContext, input: AccrualCreateInput, allowDisp
   if (contra.archived === 1) {
     return err('invalid_account', { account: contra.number, reason: 'archived' });
   }
-  const balance = accountByNumber(ctx, rule.balanceAccountNumber);
-  if (balance === undefined) {
-    return err('missing_account', { number: rule.balanceAccountNumber, reason: 'seed the statutory Rechnungsabgrenzung account (A01) before accruing' });
+  let balance: ReturnType<typeof accountByNumber>;
+  if (input.balanceAccount === undefined) {
+    balance = accountByNumber(ctx, rule.balanceAccountNumber);
+    if (balance === undefined) {
+      return err('missing_account', { number: rule.balanceAccountNumber, reason: 'seed the statutory Rechnungsabgrenzung account (A01) before accruing' });
+    }
+  } else {
+    // D235 (D03 US-D03.34): a chosen balance account, of the type the kind's balance side needs (§H-TENANT lookup).
+    balance = findAccount(ctx, input.balanceAccount);
+    const expected = rule.balanceSide === 'debit' ? 'asset' : 'liability';
+    if (balance === undefined) {
+      return err('invalid_account', { account: input.balanceAccount, reason: 'balance_not_found' });
+    }
+    if (balance.type !== expected) {
+      return err('invalid_account', { account: balance.number, type: balance.type, kind: input.kind, expected, reason: 'balance_account_type_mismatch' });
+    }
+    if (balance.archived === 1) {
+      return err('invalid_account', { account: balance.number, reason: 'archived' });
+    }
+    // D235 security finding: never a control, VAT, cash or bank account, the set the bank rules refuse as well.
+    const reserved = reservedBalanceAccountReason(ctx, balance);
+    if (reserved !== null) {
+      return err('invalid_account', { account: balance.number, reason: reserved });
+    }
   }
   if (input.costCenterId !== undefined) {
     const cc = ctx.store.db

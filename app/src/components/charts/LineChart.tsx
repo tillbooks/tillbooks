@@ -87,8 +87,11 @@ export function Sparkline({ values }: { values: readonly number[] }) {
   const x = linear(0, values.length - 1, 2, w - 2);
   const d = linePath(values.map((v, i) => ({ x: x(i), y: y(v) })));
   return (
-    <svg viewBox={`0 0 ${w} ${h}`} className="chart-sparkline" aria-hidden="true" focusable="false">
-      <path d={d} pathLength={1} className="chart-line chart-draw" />
+    // Judge round 4 (U3): the line spans its box's whole width (stretched, never letterboxed), its stroke unscaled.
+    <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" className="chart-sparkline" aria-hidden="true" focusable="false">
+      {/* No draw-in here: a dash measured in `pathLength` units is cut short by the unscaled stroke (round 2: the line
+          stopped half way across the tile). */}
+      <path d={d} className="chart-line" vectorEffect="non-scaling-stroke" />
     </svg>
   );
 }

@@ -49,10 +49,12 @@
       "asset_acquisition": "Anlagenzugang",
       "asset_depreciation": "Abschreibung",
       "asset_disposal": "Anlagenabgang",
+      "asset_private_share": "Privatanteil",
       "inventory_valuation": "Lagerbewertung",
       "accrual": "Abgrenzung",
       "provision": "Rückstellung",
-      "vat_settlement": "MWST-Saldierung"
+      "vat_settlement": "MWST-Saldierung",
+      "pos": "Verkauf am Tresen"
     },
     "reversedTag": "Storniert",
     "openReversed": "Stornierte Buchung {label} öffnen",
@@ -128,7 +130,14 @@
       "expense_claim_reverse": "Diese Buchung gehört zu einer Spesenabrechnung: storniere die Abrechnung unter Personal.",
       "dunning_fee_reverse": "Diese Buchung gehört zu den Mahngebühren eines Mahnlaufs: storniere die Gebühren im Mahnlauf unter Mahnwesen.",
       "asset_transaction_reverse": "Diese Buchung gehört zu einer Anlage: storniere sie im Journal der Anlage im Anlagenregister.",
-      "wage_journal_reverse": "Diese Buchung ist ein Lohnjournal aus deiner Lohnbuchhaltung: storniere es im Tab Lohn unter Personal."
+      "wage_journal_reverse": "Diese Buchung ist ein Lohnjournal aus deiner Lohnbuchhaltung: storniere es im Tab Lohn unter Personal.",
+      "reverse_cash_count": "Diese Buchung gehört zu einem Kassensturz: storniere den Kassensturz unter Kasse.",
+      "migration_rollback_step": "Die Datenübernahme «{step}» hat ihre Bestände gegen diese Buchung abgeglichen. Nimm zuerst diesen Schritt unter Datenübernahme zurück, dann kannst du die Buchung stornieren."
+    },
+    "migrationHoldClass": {
+      "inventory": "Lager",
+      "fixed_assets": "Anlagen",
+      "other": "Lager oder Anlagen"
     },
     "ownedByShowLine": "Bankzeile zeigen",
     "ownedByGoTo": {
@@ -143,7 +152,9 @@
       "inventory-valuation-runs": "Zu den Bewertungsläufen",
       "landed-costs": "Zu den Landkosten",
       "personal": "Zum Personal",
-      "dunning": "Zum Mahnwesen"
+      "dunning": "Zum Mahnwesen",
+      "kasse": "Zur Kasse",
+      "migration": "Zur Datenübernahme"
     },
     "text": "Text",
     "amount": "Betrag",
@@ -216,6 +227,11 @@
         "recipe_unreadable": "sie lässt sich nicht mehr lesen",
         "other": "ein Konto oder ein MWST-Code gilt nicht mehr"
       }
+    },
+    "assetLink": {
+      "term": "Anlage",
+      "one": "Zur Anlage",
+      "many": "{n} Anlagen im Verzeichnis"
     }
   },
   "errors": {

@@ -60,10 +60,13 @@ test('r3 (5): payloadLabels is tenant-scoped and additive: another workspace\'s 
   assert.doesNotMatch(JSON.stringify(listed), /Geheim Fremd/);
   assert.ok(d2.drafted === true || d2.ok === false);
 
-  // Approval replays the stored payload: the vendor's IBAN changes, nothing else.
+  // Approval replays the stored payload: the vendor's IBAN change is written, nothing else. D237
+  // (kr-ven-iban-approve): a changed IBAN waits for its confirmation (vendors.iban_change_confirm = confirm), so the
+  // new IBAN is the waiting one and the old one still pays.
   must(a.call('approve_drafted_action', { actionId: d1.actionId }), 'approve');
-  const stored = deps.store.db.prepare('SELECT iban FROM creditor_bank_profile WHERE workspace_id = ? AND contact_id = ?').get(a.workspaceId, own);
-  assert.equal(stored.iban, IBAN_B);
+  const stored = deps.store.db.prepare('SELECT iban, pending_iban FROM creditor_bank_profile WHERE workspace_id = ? AND contact_id = ?').get(a.workspaceId, own);
+  assert.equal(stored.pending_iban, IBAN_B);
+  assert.equal(stored.iban, IBAN_A);
 });
 
 test('r3 (5) advisory, pinned: the label is the vendor\'s CURRENT name, which the agent seat may rename without a human', () => {

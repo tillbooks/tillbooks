@@ -49,10 +49,12 @@
       "asset_acquisition": "Asset acquisition",
       "asset_depreciation": "Depreciation",
       "asset_disposal": "Asset disposal",
+      "asset_private_share": "Private share",
       "inventory_valuation": "Inventory valuation",
       "accrual": "Accrual",
       "provision": "Provision",
-      "vat_settlement": "VAT settlement"
+      "vat_settlement": "VAT settlement",
+      "pos": "Counter sale"
     },
     "reversedTag": "Reversed",
     "openReversed": "Open reversed entry {label}",
@@ -128,7 +130,14 @@
       "expense_claim_reverse": "This entry belongs to an expense claim: reverse the claim under HR.",
       "dunning_fee_reverse": "This entry holds a reminder run's fees: reverse the fees on the run under Dunning.",
       "asset_transaction_reverse": "This entry belongs to an asset in the register: reverse it from the asset's ledger in the Asset register.",
-      "wage_journal_reverse": "This entry is a wage journal from your payroll: reverse it on the Payroll tab under HR."
+      "wage_journal_reverse": "This entry is a wage journal from your payroll: reverse it on the Payroll tab under HR.",
+      "reverse_cash_count": "This entry belongs to a cash count: reverse the count under Cash.",
+      "migration_rollback_step": "The {step} data migration tied its balances out against this entry. Roll that step back under Data migration first, then you can reverse the entry."
+    },
+    "migrationHoldClass": {
+      "inventory": "stock",
+      "fixed_assets": "asset",
+      "other": "stock or asset"
     },
     "ownedByShowLine": "Show the bank line",
     "ownedByGoTo": {
@@ -143,7 +152,9 @@
       "inventory-valuation-runs": "Go to valuation runs",
       "landed-costs": "Go to landed costs",
       "personal": "Go to HR",
-      "dunning": "Go to dunning"
+      "dunning": "Go to dunning",
+      "kasse": "Go to Cash",
+      "migration": "Go to data migration"
     },
     "text": "Description",
     "amount": "Amount",
@@ -216,6 +227,11 @@
         "recipe_unreadable": "it can no longer be read",
         "other": "an account or a VAT code is no longer valid"
       }
+    },
+    "assetLink": {
+      "term": "Asset",
+      "one": "To the asset",
+      "many": "{n} assets in the register"
     }
   },
   "errors": {

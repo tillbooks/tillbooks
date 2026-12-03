@@ -191,6 +191,13 @@ describe('Tabs, the stylesheet (K-11)', () => {
     expect(active![1]).toMatch(/color:\s*var\(--t-accent\)/);
   });
 
+  it('scrolls a horizontal strip inside itself instead of widening the page (class j)', () => {
+    const rule = /\.tabs-list:not\(\.tabs--vertical > \.tabs-list\)\s*\{([^}]*)\}/.exec(css);
+    expect(rule).not.toBeNull();
+    expect(rule![1]).toMatch(/overflow-x:\s*auto/);
+    expect(rule![1]).toMatch(/padding-top:\s*2px/);
+  });
+
   it('draws no accent bar: no accent border and no inset accent shadow', () => {
     expect(css).not.toMatch(/border-(?:left|right|bottom)[^;]*--t-accent/);
     expect(css).not.toMatch(/inset[^;]*--t-accent/);

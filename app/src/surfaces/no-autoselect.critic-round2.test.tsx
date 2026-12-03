@@ -228,6 +228,8 @@ describe('critic round 2: /goods-receipts, the read guard and the refresh after 
       ['read_master_data', 'manage_master_data'],
     );
     await userEvent.click(await screen.findByRole('button', { name: 'Buchen' }));
+    // D236 (ek-gr-reverse-confirm): Buchen asks first.
+    await userEvent.click(await screen.findByRole('button', { name: 'Ja, buchen' }));
     // Posted: Buchen is gone and Stornieren (the reverse) is offered; under D204's default no reason field.
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Buchen' })).toBeNull());
     expect(await screen.findByRole('button', { name: /Stornieren/ })).toBeInTheDocument();

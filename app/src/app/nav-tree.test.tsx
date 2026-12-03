@@ -16,7 +16,7 @@ import userEvent from '@testing-library/user-event';
 import { resetPrefsModuleForTests } from '../lib/prefs';
 import { NavTree } from './NavTree';
 import { resetNavPrefsForTests } from './nav-prefs';
-import { fakePrefsEngine, renderWithRail, type FakePrefsEngine } from './rail-test-kit';
+import { fakePrefsEngine, renderWithRail, type FakePrefsEngine, showEveryArea } from './rail-test-kit';
 
 // A null workspace keeps the async AttentionBadge path dormant (it renders sync with no client call)
 // and the preference store detached (one shared value per key, never an engine call), which is all
@@ -25,10 +25,11 @@ function renderTree(initialPath = '/overview', workspaceId: string | null = null
   return renderWithRail(<NavTree />, { path: initialPath, workspaceId, engine });
 }
 
-/** D210: the compact menu hides Lager, Anlagen and Projekte; a test of those rows opens the whole menu. */
+/** D210, D257: the book's default areas and the compact menu hides Lager, Anlagen and Projekte; a test of those rows opens the whole menu. */
 async function renderAllAreas(initialPath = '/overview') {
   const engine = fakePrefsEngine();
   engine.put('ws_a', 'nav.menu_scope', 'all');
+  showEveryArea(engine, 'ws_a');
   const view = renderTree(initialPath, 'ws_a', engine);
   await waitFor(() => expect(header('Projekte')).toBeInTheDocument());
   return view;
@@ -196,8 +197,9 @@ describe('deep-link auto-expand', () => {
 });
 
 describe('per-user persistence (the nav.expanded preference, per person per workspace)', () => {
-  it('remembers an expanded group across a reload', async () => {
+  it('remembers an expanded group across a reload (nav.group_remember = stored)', async () => {
     const engine = fakePrefsEngine();
+    engine.put('ws_a', 'nav.group_remember', 'stored');
     const { unmount } = renderTree('/overview', 'ws_a', engine);
     await settle();
     await userEvent.click(screen.getByRole('treeitem', { name: 'Stammdaten' }));
@@ -209,6 +211,22 @@ describe('per-user persistence (the nav.expanded preference, per person per work
     // A fresh mount reads the stored override from the engine: still open.
     renderTree('/overview', 'ws_a', engine);
     await waitFor(() => expect(screen.getByRole('treeitem', { name: 'Stammdaten' })).toHaveAttribute('aria-expanded', 'true'));
+  });
+
+  it('starts collapsed on every visit by default (nav.group_remember = session): a stored group is ignored, an opened one is not saved', async () => {
+    const engine = fakePrefsEngine();
+    engine.put('ws_a', 'nav.expanded', { 'master-data': true });
+    const { unmount } = renderTree('/overview', 'ws_a', engine);
+    await settle();
+    expect(screen.getByRole('treeitem', { name: 'Stammdaten' })).toHaveAttribute('aria-expanded', 'false');
+    await userEvent.click(screen.getByRole('treeitem', { name: 'Verkauf' }));
+    expect(screen.getByRole('treeitem', { name: 'Verkauf' })).toHaveAttribute('aria-expanded', 'true');
+    await settle();
+    expect(engine.get('ws_a', 'nav.expanded')).toEqual({ 'master-data': true });
+    unmount();
+    renderTree('/overview', 'ws_a', engine);
+    await settle();
+    expect(screen.getByRole('treeitem', { name: 'Verkauf' })).toHaveAttribute('aria-expanded', 'false');
   });
 
   it('does not leak one workspace expansion into another (keyed per workspace)', async () => {
@@ -376,9 +394,47 @@ describe('a group and the page that shares its navId (Projekte, Einkauf) keep ap
   });
 });
 
-describe('D135: the top-level headed groups behave as an accordion (unchanged by D201)', () => {
-  it('collapses an open sibling group when another top-level group opens', async () => {
+describe('D211: top-level groups stay open by default (nav.group_open = many)', () => {
+  it('keeps an open sibling group open when another top-level group opens', async () => {
     renderTree('/overview');
+    await userEvent.click(header('Verkauf'));
+    expect(header('Verkauf')).toHaveAttribute('aria-expanded', 'true');
+    await userEvent.click(header('Einkauf'));
+    // The owner's words: when Verkauf is open and I open Einkauf, Verkauf stays open.
+    expect(header('Einkauf')).toHaveAttribute('aria-expanded', 'true');
+    expect(header('Verkauf')).toHaveAttribute('aria-expanded', 'true');
+    // Closing is the person's act: the chevron folds one group and leaves the other open.
+    const chevron = header('Verkauf').querySelector('.rail-chevron');
+    if (chevron === null) throw new Error('no chevron on Verkauf');
+    fireEvent.click(chevron);
+    expect(header('Verkauf')).toHaveAttribute('aria-expanded', 'false');
+    expect(header('Einkauf')).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('keeps a group the person opened by hand open while a deep link lights another group', async () => {
+    const engine = fakePrefsEngine();
+    engine.put('ws_a', 'nav.group_remember', 'stored');
+    engine.put('ws_a', 'nav.expanded', { purchasing: true });
+    renderTree('/journal', 'ws_a', engine);
+    await waitFor(() => expect(header('Einkauf')).toHaveAttribute('aria-expanded', 'true'));
+    // The lit row's group opens too, and neither closes the other.
+    expect(header('Buchhaltung')).toHaveAttribute('aria-expanded', 'true');
+  });
+});
+
+describe('D135: with nav.group_open = one, the top-level headed groups behave as an accordion', () => {
+  async function renderAccordion(initialPath = '/overview') {
+    const engine = fakePrefsEngine();
+    engine.put('ws_a', 'nav.group_open', 'one');
+    engine.put('ws_a', 'nav.menu_scope', 'all');
+    showEveryArea(engine, 'ws_a');
+    const view = renderTree(initialPath, 'ws_a', engine);
+    await waitFor(() => expect(header('Projekte')).toBeInTheDocument());
+    return view;
+  }
+
+  it('collapses an open sibling group when another top-level group opens', async () => {
+    await renderAccordion('/overview');
     await userEvent.click(header('Stammdaten'));
     expect(header('Stammdaten')).toHaveAttribute('aria-expanded', 'true');
     await userEvent.click(header('Buchhaltung'));
@@ -388,7 +444,7 @@ describe('D135: the top-level headed groups behave as an accordion (unchanged by
   });
 
   it('does not apply the accordion to nested parents (they keep their independent state)', async () => {
-    await renderAllAreas('/overview');
+    await renderAccordion('/overview');
     await userEvent.click(header('Stammdaten')); // open the group
     await userEvent.click(header('Lager'));
     await userEvent.click(header('Anlagen'));

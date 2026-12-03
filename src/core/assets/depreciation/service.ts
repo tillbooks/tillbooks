@@ -15,6 +15,7 @@
  * without editing H01, and becomes automatic the day those columns land.
  */
 
+import { DEFAULT_OFF_METHODS } from '../category.js';
 import type { WorkspaceContext } from '../../context.js';
 import { ok, err } from '../../result.js';
 import type { Result } from '../../result.js';
@@ -29,6 +30,7 @@ import {
 import type { ScheduleOptions } from './engine.js';
 import type { AssetSnapshot, CalcContext, MethodDescriptor, ProRataConvention } from './types.js';
 import { DEPRECIATION_METHODS } from '../category.js';
+import { assetsSetupDenied } from '../setupRight.js';
 
 /** The subset of the asset row the engine needs. `declining_rate_bp` / `total_estimated_units` are read
  * defensively: the columns do not exist on H01's table yet, so they resolve to `undefined`. */
@@ -89,14 +91,26 @@ const METHOD_LABEL: Record<string, { requiresUnits: boolean; requiresRate: boole
   declining_balance: { requiresUnits: false, requiresRate: true },
   units_of_production: { requiresUnits: true, requiresRate: false },
   none: { requiresUnits: false, requiresRate: false },
+  immediate: { requiresUnits: false, requiresRate: false },
 };
 
 /** The workspace's disabled-method set, read WITHOUT writing (absence means enabled). */
 function disabledMethods(ctx: WorkspaceContext): Set<string> {
   const rows = ctx.store.db
-    .prepare('SELECT method_key FROM asset_depreciation_method_setting WHERE workspace_id = ? AND enabled = 0')
-    .all(ctx.workspaceId) as { method_key: string }[];
-  return new Set(rows.map((r) => r.method_key));
+    .prepare('SELECT method_key, enabled FROM asset_depreciation_method_setting WHERE workspace_id = ?')
+    .all(ctx.workspaceId) as { method_key: string; enabled: number }[];
+  // D241: a default-off method (the Sofortabschreibung) is disabled until a row switches it on.
+  const out = new Set<string>(DEFAULT_OFF_METHODS);
+  for (const r of rows) {
+    if (r.enabled === 0) out.add(r.method_key);
+    else out.delete(r.method_key);
+  }
+  return out;
+}
+
+/** D241: is a method switched on in this workspace? Read by the asset and category verbs. */
+export function isMethodEnabled(ctx: WorkspaceContext, key: string): boolean {
+  return !disabledMethods(ctx).has(key);
 }
 
 /** List the registered methods with this workspace's enablement flags. Read-only (§6 secondary surface). */
@@ -125,6 +139,7 @@ export interface SetMethodEnabledInput {
 /** Enable or disable a method for this workspace. The `none` method can never be disabled (a
  * non-depreciating asset must always be expressible). Idempotent on the (workspace, method) row. */
 export function setMethodEnabled(ctx: WorkspaceContext, input: SetMethodEnabledInput): Result {
+  const setupDenied = assetsSetupDenied(ctx); if (setupDenied !== undefined) return setupDenied; // D241 an-perm-setup
   const key = typeof input.methodKey === 'string' ? input.methodKey : '';
   if (!hasDepreciationMethod(key)) {
     return err('unknown_method', { methodKey: input.methodKey, allowed: [...DEPRECIATION_METHODS] });
@@ -211,7 +226,9 @@ export function previewDepreciation(ctx: WorkspaceContext, input: PreviewInput):
     // The whole workspace's non-terminal register (draft/active/fully_depreciated), never archived/disposed.
     rows = ctx.store.db
       .prepare(
-        `SELECT * FROM asset WHERE workspace_id = ? AND status NOT IN ('archived', 'disposed') ORDER BY number`,
+        // an-use-yearclose-draft (Fix, D241): a DRAFT is not on the books (no acquisition posted), and the
+        // run skips it, so the sweep must too: one draft used to keep the year-close probe red forever.
+        `SELECT * FROM asset WHERE workspace_id = ? AND status NOT IN ('archived', 'disposed', 'draft') ORDER BY number`,
       )
       .all(ctx.workspaceId) as AssetDeprRow[];
   }

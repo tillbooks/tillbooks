@@ -39,6 +39,7 @@ import {
   withFxMethodContext,
   type ExchangeRateRowDto,
   type FxState,
+  type MappedAccountProblem,
 } from './currency';
 import { EditorInfo } from './EditorInfo';
 
@@ -53,8 +54,15 @@ export interface CurrencyPickerProps {
   baseCurrency: string;
   /** The workspace's creditor IBAN, or null when none is configured. Decides the QR consequence. */
   iban: string | null;
+  /** The mapped account for this currency would be refused at issue (D232); overrides `iban`. */
+  mappedProblem?: MappedAccountProblem | null;
   /** The invoice date: the date the rate is asked for, and the date the QR-bill is judged by. */
   issueDate: string;
+  /**
+   * D250: the date the payment part is judged by when it differs from `issueDate`: the day the engine stamps at
+   * issue (today), since a stated Datum is the Leistungsdatum and never the bill's own date. Absent: `issueDate`.
+   */
+  qrDate?: string;
   /**
    * Whether issuing this document type POSTS (invoice, credit note). A quote in EUR needs no rate to
    * be issued, because issuing one moves no money, so the panel must not tell its operator they are
@@ -81,7 +89,9 @@ export function CurrencyPicker({
   onChange,
   baseCurrency,
   iban,
+  mappedProblem,
   issueDate,
+  qrDate,
   posts,
   isInvoice,
   readOnly = false,
@@ -184,7 +194,7 @@ export function CurrencyPicker({
 
   // Only an invoice has a payment part to lose, so only an invoice gets the consequence line. A
   // quote in USD is simply a quote in USD.
-  const consequence = isInvoice ? qrConsequence({ currency: value, iban, issueDate }) : null;
+  const consequence = isInvoice ? qrConsequence({ currency: value, iban, issueDate: qrDate ?? issueDate, mappedProblem }) : null;
 
   // D152 rule 4 (words on demand): what a currency choice MEANS, as opposed to what it costs, lives
   // behind the (i) beside the label. That is the payment part's reference type, the base-currency
@@ -274,6 +284,14 @@ function QrConsequenceLine({
 
   // The payment part is fine: what it will carry is said behind the (i), not on the surface.
   if (consequence.kind === 'qr') return null;
+
+  if (consequence.kind === 'mapped_account_refused') {
+    return (
+      <p className="documents-currency-warn" role="note">
+        {t(`invoice.qr.mappedAccount.${consequence.reason}`, { currency })} <Link className="link-inline" to="/bank-accounts">{t('invoice.qr.toBankAccounts')}</Link>
+      </p>
+    );
+  }
 
   if (consequence.kind === 'no_iban') {
     return (

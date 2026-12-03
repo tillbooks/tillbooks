@@ -314,12 +314,13 @@ describe('AssetRegister, H02 acquisition', () => {
     renderSurface(canned);
     const user = userEvent.setup();
     await rowVerb(user, de.assets.acquisition.transactions);
-    const dialog = await screen.findByRole('dialog');
+    const dialog = await screen.findByRole('region', { name: de.assets.acquisition.transactions });
     expect(await within(dialog).findByText(de.assets.acquisition.txnType.acquisition)).toBeInTheDocument();
     // The running net book value after the acquisition is CHF 125000.00.
     expect(within(dialog).getAllByText("CHF 125'000.00").length).toBeGreaterThan(0);
-    // The journal link is surfaced (US-H07.1).
-    expect(within(dialog).getByText('e1')).toBeInTheDocument();
+    // The journal link is surfaced (US-H07.1) by its Belegnummer, never the engine's id (STOP 3, 39).
+    expect(within(dialog).getByRole('link', { name: de.assets.ledger.openEntry })).toHaveAttribute('href', '/journal?entry=e1');
+    expect(within(dialog).queryByText('e1')).toBeNull();
   });
 
   // D170: the register's undo. A standing event offers Stornieren behind its confirm; the reason is
@@ -392,6 +393,28 @@ describe('AssetRegister, H02 acquisition', () => {
     expect(screen.getByRole('alertdialog')).toBeInTheDocument();
   });
 
+  it.each([
+    ['owned_by', { verb: 'migration_rollback_step', stepIds: ['step_1'], dataClasses: ['fixed_assets'] }, 'Die Datenübernahme «Anlagen» hat ihre Bestände gegen diese Buchung abgeglichen. Nimm zuerst diesen Schritt unter Datenübernahme zurück, dann kannst du die Buchung stornieren.'],
+    ['owned_by', { verb: 'migration_rollback_step', stepIds: ['step_1'] }, 'Die Datenübernahme «Lager oder Anlagen» hat ihre Bestände gegen diese Buchung abgeglichen. Nimm zuerst diesen Schritt unter Datenübernahme zurück, dann kannst du die Buchung stornieren.'],
+    ['migrated_opening', { planId: 'plan_1', hint: 'migration_rollback_step' }, 'Diese Eröffnung kam mit der Datenübernahme. Nimm den Schritt unter Datenübernahme zurück.'],
+  ])('critic round 3 M1: a reverse the data migration holds (%s) names the step and links to /migration, not the shared banner', async (code, facts, sentence) => {
+    const canned: Canned = {
+      ...baseCanned(),
+      asset_list: ok({ assets: [ASSET({ status: 'active' })], total: 1 }),
+      asset_ledger_get: ok({ asset: { id: 'as_1', status: 'active' }, events: [EVENT()], total: 1 }),
+      asset_transaction_reverse: reject(code, facts),
+    };
+    renderSurface(canned);
+    const user = userEvent.setup();
+    await rowVerb(user, de.assets.acquisition.transactions);
+    await user.click(await screen.findByRole('button', { name: /^Aktionen für die Buchung vom/ }));
+    await user.click(screen.getByRole('menuitem', { name: de.assets.ledger.reverse }));
+    const confirm = await screen.findByRole('alertdialog');
+    await user.click(within(confirm).getByRole('button', { name: de.assets.ledger.reverseConfirm }));
+    expect(await within(confirm).findByText(sentence)).toBeInTheDocument();
+    expect(within(confirm).getByRole('link', { name: de.assets.ledger.goToMigration })).toHaveAttribute('href', '/migration');
+  });
+
   it('D170: a taken-back event reads Storniert and offers nothing; a depreciation row offers nothing', async () => {
     const canned: Canned = {
       ...baseCanned(),
@@ -409,7 +432,7 @@ describe('AssetRegister, H02 acquisition', () => {
     renderSurface(canned);
     const user = userEvent.setup();
     await rowVerb(user, de.assets.acquisition.transactions);
-    const dialog = await screen.findByRole('dialog');
+    const dialog = await screen.findByRole('region', { name: de.assets.acquisition.transactions });
     expect(await within(dialog).findByText(de.assets.ledger.reversed)).toBeInTheDocument();
     expect(within(dialog).getByText(de.assets.acquisition.txnType.acquisition_reversal)).toBeInTheDocument();
     expect(within(dialog).queryByRole('button', { name: /^Aktionen für die Buchung vom/ })).toBeNull();
@@ -571,7 +594,7 @@ describe('AssetRegister, H06 disposal', () => {
     expect(screen.queryByText(de.assets.disposal.action)).toBeNull();
   });
 
-  it('surfaces a period_locked rejection in the dispose drawer without closing it', async () => {
+  it('surfaces a period_locked rejection in the opened row\'s Abgang without closing it', async () => {
     const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
     renderSurface(disposalCanned({ asset_dispose: reject('period_locked') }), asked);
     const user = userEvent.setup();
@@ -581,7 +604,7 @@ describe('AssetRegister, H06 disposal', () => {
     await user.click(screen.getByText(de.assets.disposal.post));
     await waitFor(() => expect(asked.some((a) => a.action === 'asset_dispose')).toBe(true));
     await waitFor(() => expect(document.querySelector('.error-banner')).not.toBeNull());
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(await screen.findByRole('region', { name: de.assets.disposal.title })).toBeInTheDocument();
   });
 });
 
@@ -825,7 +848,7 @@ describe('AssetRegister, D192 clear via the invoice', () => {
       }),
       asked,
     );
-    await waitFor(() => expect((screen.getByLabelText(de.assets.disposal.date) as HTMLInputElement).value).toBe('2027-01-03'));
+    await waitFor(() => expect((screen.getByLabelText(de.assets.disposal.date) as HTMLInputElement).value).toBe('03.01.2027'));
     expect(await screen.findByText(de.assets.disposal.proceedsDocReason.sale_not_single_line)).toBeInTheDocument();
     expect(screen.queryByText('sale_not_single_line')).toBeNull();
     expect(screen.getByText(de.assets.disposal.post).closest('button')).toBeDisabled();

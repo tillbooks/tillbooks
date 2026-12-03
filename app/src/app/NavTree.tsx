@@ -55,7 +55,7 @@ import {
 } from './nav';
 import { NavIcon } from './nav-icons';
 import { useRail, useRailOptional } from './nav-prefs';
-import { AgentBadge, AttentionBadge, SlotBoundary } from './chrome';
+import { AgentBadge, AttentionBadge, SlotBoundary, useGroupCount, useRouteCount } from './chrome';
 import { useKeyboardOptional } from './keyboard';
 import { MenuCustomiser } from './MenuCustomiser';
 
@@ -117,14 +117,43 @@ export function RailSectionHeader({
 
 /** "Menü anpassen": the pencil that opens the editor. Shown always in the drawer and on touch, on
  *  hover and keyboard focus at the desktop rail (judge round 1 M5). */
-function CustomiseButton({ className }: { className: string }) {
+function CustomiseButton({
+  className,
+  icon = 'edit',
+  onOpen,
+}: {
+  className: string;
+  icon?: 'edit' | 'customize';
+  onOpen?: () => void;
+}) {
   const t = useT();
   const { setCustomising } = useRail();
   return (
     <TooltipPortalContext.Provider value={true}>
-      <IconButton icon="edit" context={t('nav.customise.open')} small className={className} onClick={() => setCustomising(true)} />
+      <IconButton
+        icon={icon}
+        context={t('nav.customise.open')}
+        small
+        className={className}
+        onClick={() => {
+          onOpen?.();
+          setCustomising(true);
+        }}
+      />
     </TooltipPortalContext.Provider>
   );
+}
+
+/**
+ * D216 M1: "Menü anpassen" in the two-line footer (`nav.footer_layout = stacked`). The company name has its own
+ * line there, so the sliders glyph always fits the icon row; it hides only while the editor is open (the editor
+ * carries Fertig) or while the Menü header carries the pencil (one act, one place). `onOpen` lets the collapsed
+ * strip expand the menu first, so the editor has a place to show.
+ */
+export function MenuCustomiseFooterEntry({ onOpen }: { onOpen?: () => void }) {
+  const rail = useRailOptional();
+  if (rail === null || rail.customising || rail.menuHeader) return null;
+  return <CustomiseButton className="rail-icon-btn rail-customise-entry" icon="customize" onOpen={onOpen} />;
 }
 
 /**
@@ -135,7 +164,8 @@ function CustomiseButton({ className }: { className: string }) {
  */
 export function MenuCustomiseEntry() {
   const rail = useRailOptional();
-  if (rail === null || rail.menuHeader || rail.customising || !rail.look.sectionHeaders) return null;
+  // D222: only with both titles shown (`nav.section_headers = shown`); by default «Menü anpassen» sits in the head's view menu.
+  if (rail === null || rail.menuHeader || rail.customising || !rail.look.menuHeader) return null;
   return <CustomiseButton className="rail-icon-btn rail-customise-entry" />;
 }
 
@@ -178,7 +208,9 @@ export function NavTree({ onNavigate }: { onNavigate?: () => void }) {
   // D201: the node whose overview page is open; its header carries the mark.
   const openArea = areaNavIdOf(pathname);
   const treeRef = useRef<HTMLDivElement | null>(null);
-  const { rail, active, expansion, favourites, look } = useRail();
+  const { rail, active, expansion, favourites, look, sections } = useRail();
+  // D222: a favourite's count shows once, in the open Favoriten list (not again on its menu row).
+  const favouriteListOpen = look.sectionHeaders && !sections.favourites && look.favouritesView !== 'icons';
   const { isExpanded, toggle } = expansion;
   const { isFavourite, toggleFavourite } = favourites;
   // "Suche" opens the command palette OVER the current surface instead of routing to the full-screen
@@ -186,10 +218,12 @@ export function NavTree({ onNavigate }: { onNavigate?: () => void }) {
   const keyboard = useKeyboardOptional();
   const headerStyle = look.groupHeaderStyle;
 
-  // The accordion set (D135): the top-level headed groups of the personal tree.
+  // The accordion set (D135): the top-level headed groups of the personal tree, an accordion only under
+  // `nav.group_open = one` (D211). Under `many`, the default, opening a group never closes another.
+  const accordion = look.groupOpen === 'one';
   const topLevelGroupIds = useMemo(() => rail.filter((g) => g.labelKey !== null).map((g) => g.navId), [rail]);
   const accordionSetFor = (navId: string): readonly string[] | undefined =>
-    topLevelGroupIds.includes(navId) ? topLevelGroupIds : undefined;
+    accordion && topLevelGroupIds.includes(navId) ? topLevelGroupIds : undefined;
 
   /**
    * A header row's activation (D201, menu pick A; it replaced D135's "land on the first child"): it opens
@@ -415,6 +449,7 @@ export function NavTree({ onNavigate }: { onNavigate?: () => void }) {
             <AttentionBadge />
           </SlotBoundary>
         )}
+        {item.path !== '/attention' && item.path !== '/agent' && !(pinned && favouriteListOpen) && <RouteCount path={item.path} />}
         <span
           role="button"
           className={pinned ? 'rail-pin rail-pin--on' : 'rail-pin'}
@@ -482,6 +517,8 @@ export function NavTree({ onNavigate }: { onNavigate?: () => void }) {
           <span id={labelId} className={variant === 'group' ? 'rail-header-label rail-group-label' : 'rail-label'}>
             {t(node.labelKey)}
           </span>
+          {/* D222: a folded group shows what waits on its pages (`nav.folded_count`). */}
+          {!expanded && variant === 'group' && <GroupCount navId={node.navId} />}
           <NavIcon
             name="chevron"
             size={16}
@@ -540,10 +577,40 @@ export function NavTree({ onNavigate }: { onNavigate?: () => void }) {
   };
 
   return (
-    <div ref={treeRef} role="tree" aria-label={t('nav.label')} className="rail-tree" onKeyDown={onKeyDown}>
+    <div ref={treeRef} role="tree" aria-label={t('nav.label')} className="rail-tree" data-group-cue={look.groupCue} onKeyDown={onKeyDown}>
       {rail.map((group) => (
         <Fragment key={group.navId}>{renderGroup(group)}</Fragment>
       ))}
     </div>
+  );
+}
+
+/** D222: the count of what waits for one page, plain dim figures at the row's end (never a box on the word). */
+export function RouteCount({ path }: { path: string }) {
+  const t = useT();
+  const badge = useRouteCount(path);
+  if (badge.kind !== 'count') return null;
+  return (
+    <span className="rail-count" role="img" aria-label={t('nav.count', { count: badge.shown })}>
+      {badge.shown}
+    </span>
+  );
+}
+
+/** D222: what waits on a folded group's pages (the engine's per-page counts of its own paths, added). */
+function GroupCount({ navId }: { navId: string }) {
+  const t = useT();
+  const { rail } = useRail();
+  const paths = useMemo(() => {
+    const group = rail.find((g) => g.navId === navId);
+    if (group === undefined) return [] as string[];
+    return group.items.flatMap((n) => (isNavParent(n) ? n.children.map((c) => c.path) : [n.path]));
+  }, [rail, navId]);
+  const shown = useGroupCount(paths);
+  if (shown === null) return null;
+  return (
+    <span className="rail-count rail-count--group" role="img" aria-label={t('nav.count', { count: shown })}>
+      {shown}
+    </span>
   );
 }

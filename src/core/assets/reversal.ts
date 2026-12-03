@@ -54,7 +54,8 @@ import { getSetting } from '../settings/settings.js';
 import { reverseDisposalAbgrenzungWithin } from '../accruals/index.js';
 
 /** The four event types this verb takes back. Depreciation has its own run reverse (H04). */
-export const REVERSIBLE_ASSET_TRANSACTION_TYPES = ['acquisition', 'additional_capitalisation', 'opening', 'disposal'] as const;
+// D241 an-ch-extra: an extra depreciation or an impairment is taken back the same way.
+export const REVERSIBLE_ASSET_TRANSACTION_TYPES = ['acquisition', 'additional_capitalisation', 'opening', 'disposal', 'extra_depreciation', 'impairment', 'split_out', 'expensed'] as const;
 type ReversibleType = (typeof REVERSIBLE_ASSET_TRANSACTION_TYPES)[number];
 
 /** The compensating row's `source_document_type`: the row it corrects is its source. */
@@ -181,8 +182,8 @@ function postedRunsCovering(ctx: WorkspaceContext, assetId: string, fromPeriod: 
       `SELECT DISTINCT r.id AS id, r.period AS period FROM asset_depreciation_run r
          JOIN asset_depreciation_line l ON l.run_id = r.id AND l.workspace_id = r.workspace_id
         WHERE r.workspace_id = ? AND l.asset_id = ? AND r.status = 'posted'
-          ${fromPeriod !== null ? 'AND r.period >= ?' : ''}
-        ORDER BY r.period DESC, r.id`,
+          ${fromPeriod !== null ? 'AND COALESCE(r.period_end, r.period) >= ?' : ''}
+        ORDER BY COALESCE(r.period_end, r.period) DESC, r.id`,
     )
     .all(...(fromPeriod !== null ? [ctx.workspaceId, assetId, fromPeriod] : [ctx.workspaceId, assetId])) as { id: string }[];
   return rows.map((r) => r.id);
@@ -219,7 +220,29 @@ const LABEL: Readonly<Record<ReversibleType, string>> = {
   additional_capitalisation: 'Zusatzaktivierung',
   opening: 'Eröffnungsbilanz',
   disposal: 'Abgang',
+  extra_depreciation: 'Zusätzliche Abschreibung',
+  impairment: 'Wertberichtigung',
+  split_out: 'Aufteilung',
+  expensed: 'Aufwand unter der Aktivierungsgrenze',
 };
+
+/** D241 an-stamm-split: the asset a split created, and whether anything was built on it since. */
+function splitTarget(ctx: WorkspaceContext, txn: TxnRow): AssetRow | undefined {
+  if (txn.source_document_type !== 'asset' || typeof txn.source_document_id !== 'string') return undefined;
+  return readAsset(ctx, txn.source_document_id);
+}
+function otherLiveEvents(ctx: WorkspaceContext, assetId: string): string[] {
+  const rows = ctx.store.db
+    .prepare(
+      `SELECT t.id FROM asset_transaction t
+        WHERE t.workspace_id = ? AND t.asset_id = ? AND t.type NOT IN ('split_in')
+          AND t.source_document_type IS NOT ?
+          AND NOT EXISTS (SELECT 1 FROM asset_transaction r WHERE r.workspace_id = t.workspace_id
+                            AND r.source_document_type = ? AND r.source_document_id = t.id)`,
+    )
+    .all(ctx.workspaceId, assetId, REVERSAL_SOURCE_DOCUMENT_TYPE, REVERSAL_SOURCE_DOCUMENT_TYPE) as { id: string }[];
+  return rows.map((r) => r.id);
+}
 
 function mapAsset(row: Record<string, unknown>) {
   return {
@@ -274,6 +297,11 @@ function refusalFor(ctx: WorkspaceContext, asset: AssetRow, txn: TxnRow & { type
     if (asset.status !== 'disposed') return err('invalid_transition', { assetId: asset.id, transactionId: txn.id, status: asset.status });
     return null;
   }
+  // an-ch-capitalise-min: an expensed purchase is taken back while its asset stands archived by it.
+  if (txn.type === 'expensed') {
+    if (asset.status !== 'archived') return err('invalid_transition', { assetId: asset.id, transactionId: txn.id, status: asset.status });
+    return null;
+  }
   if (asset.status === 'disposed') {
     return err('asset_disposed', {
       assetId: asset.id,
@@ -284,6 +312,24 @@ function refusalFor(ctx: WorkspaceContext, asset: AssetRow, txn: TxnRow & { type
   }
   if (asset.status !== 'active' && asset.status !== 'fully_depreciated') {
     return err('invalid_transition', { assetId: asset.id, transactionId: txn.id, status: asset.status });
+  }
+  if (txn.type === 'extra_depreciation' || txn.type === 'impairment') return null;
+  if (txn.type === 'split_out') {
+    // The merge back: the part returns only while nothing was built on either side since the split.
+    const target = splitTarget(ctx, txn);
+    if (target === undefined || (target.status !== 'active' && target.status !== 'fully_depreciated')) {
+      return err('invalid_transition', { assetId: asset.id, transactionId: txn.id, reason: 'split_asset_not_active', splitAssetId: txn.source_document_id });
+    }
+    const month = txn.date.slice(0, 7);
+    const runs = [...postedRunsCovering(ctx, asset.id, month), ...postedRunsCovering(ctx, target.id, month)];
+    if (runs.length > 0) {
+      return err('depreciation_posted', { assetId: asset.id, transactionId: txn.id, runIds: [...new Set(runs)], hint: 'a posted run charged either part since the split: reverse those runs first (newest first), then the split' });
+    }
+    const events = otherLiveEvents(ctx, target.id);
+    if (events.length > 0) {
+      return err('split_asset_has_events', { assetId: asset.id, transactionId: txn.id, splitAssetId: target.id, transactionIds: events, hint: 'reverse what was booked on the split part first' });
+    }
+    return null;
   }
   if (txn.type === 'additional_capitalisation') {
     const runs = postedRunsCovering(ctx, asset.id, txn.date.slice(0, 7));
@@ -353,8 +399,25 @@ export function assetTransactionReverse(ctx: WorkspaceContext, input: AssetTrans
       type: txn.type,
       hint: txn.type === 'depreciation'
         ? 'a depreciation row is taken back with its run: asset_depreciation_run_reverse'
-        : 'a correcting row is not reversed itself: book the event again',
+        : txn.type === 'split_in'
+          ? 'a split is taken back on the original asset: asset_transaction_reverse on its split_out row'
+          : 'a correcting row is not reversed itself: book the event again',
     });
+  }
+  // D241 an-use-bill-double: an acquisition that ADOPTED a supplier bill's entry posted nothing of its
+  // own; reversing it would reverse the bill (A17's entry). The bill is undone in Kreditoren (void or
+  // credit note), never through the asset.
+  const adopted = ctx.store.db
+    .prepare('SELECT id FROM vendor_bill WHERE workspace_id = ? AND entry_id = ? LIMIT 1')
+    .get(ctx.workspaceId, txn.journal_entry_id) as { id: string } | undefined;
+  if (adopted !== undefined) {
+    return err('adopted_from_bill', { transactionId, billId: adopted.id, hint: 'void_or_credit_the_bill' });
+  }
+  // Owner 02.12.2026 (G09 `fixed_assets`): a migrated opening posted nothing either; the entry it names is
+  // A04's whole opening balance, which mirroring it would take back. Its undo is the migration step's
+  // rollback (`migration_rollback_step`), the same shape as the adopted bill above.
+  if (txn.type === 'opening' && txn.source_document_type === 'migration_plan') {
+    return err('migrated_opening', { transactionId, planId: txn.source_document_id, hint: 'migration_rollback_step' });
   }
   const existing = reversalRowOf(ctx, transactionId);
   if (existing !== undefined) {
@@ -429,6 +492,59 @@ export function assetTransactionReverse(ctx: WorkspaceContext, input: AssetTrans
               WHERE workspace_id = ? AND id = ? AND status = 'disposed'`,
           )
           .run(status, nbv, now, ctx.workspaceId, assetId);
+      } else if (typed.type === 'extra_depreciation' || typed.type === 'impairment') {
+        // D241: the accumulated depreciation the correction took comes back; a fully depreciated asset
+        // lifted above its residual is active again.
+        const accum = fresh.accumulated_depr_rappen - typed.delta_accum_depr_rappen;
+        const nbv = fresh.acquisition_cost_rappen - accum;
+        const status = nbv > fresh.residual_value_rappen ? 'active' : fresh.status;
+        moved = ctx.store.db
+          .prepare(
+            `UPDATE asset SET accumulated_depr_rappen = ?, net_book_value_rappen = ?, status = ?, updated_at = ?
+              WHERE workspace_id = ? AND id = ? AND status IN ('active', 'fully_depreciated')`,
+          )
+          .run(accum, nbv, status, now, ctx.workspaceId, assetId);
+      } else if (typed.type === 'expensed') {
+        // The purchase is undone: the asset is a draft again, to acquire or archive anew.
+        moved = ctx.store.db
+          .prepare("UPDATE asset SET status = 'draft', updated_at = ? WHERE workspace_id = ? AND id = ? AND status = 'archived'")
+          .run(now, ctx.workspaceId, assetId);
+      } else if (typed.type === 'split_out') {
+        // D241 an-stamm-split: cost, accumulated and residual return to the original; the part is closed
+        // (archived, NBV 0, its figures kept for history, as a reversed baseline is), with its own row.
+        const target = splitTarget(ctx, typed) as AssetRow;
+        const part = -typed.delta_cost_rappen;
+        const accumPart = -typed.delta_accum_depr_rappen;
+        moved = ctx.store.db
+          .prepare(
+            `UPDATE asset SET acquisition_cost_rappen = acquisition_cost_rappen + ?, residual_value_rappen = residual_value_rappen + ?,
+                    accumulated_depr_rappen = accumulated_depr_rappen + ?, net_book_value_rappen = net_book_value_rappen + ?,
+                    status = CASE WHEN status = 'fully_depreciated' AND net_book_value_rappen + ? > residual_value_rappen + ? THEN 'active' ELSE status END,
+                    updated_at = ?
+              WHERE workspace_id = ? AND id = ? AND status IN ('active', 'fully_depreciated')`,
+          )
+          .run(part, target.residual_value_rappen, accumPart, part - accumPart, part - accumPart, target.residual_value_rappen, now, ctx.workspaceId, assetId);
+        const closed = ctx.store.db
+          .prepare(
+            `UPDATE asset SET status = 'archived', net_book_value_rappen = 0, updated_at = ?
+              WHERE workspace_id = ? AND id = ? AND status IN ('active', 'fully_depreciated')`,
+          )
+          .run(now, ctx.workspaceId, target.id);
+        if (Number(closed.changes) !== 1) throw new ReverseAbort(err('invalid_transition', { assetId: target.id, transactionId, reason: 'asset_moved' }));
+        const inRow = ctx.store.db
+          .prepare("SELECT id, delta_cost_rappen, delta_accum_depr_rappen FROM asset_transaction WHERE workspace_id = ? AND asset_id = ? AND type = 'split_in' AND journal_entry_id = ? LIMIT 1")
+          .get(ctx.workspaceId, target.id, typed.journal_entry_id) as { id: string; delta_cost_rappen: number; delta_accum_depr_rappen: number } | undefined;
+        if (inRow !== undefined) {
+          ctx.store.db
+            .prepare(
+              `INSERT INTO asset_transaction (
+                 id, workspace_id, asset_id, type, date, delta_cost_rappen, delta_accum_depr_rappen,
+                 proceeds_rappen, gain_loss_rappen, journal_entry_id, source_document_type,
+                 source_document_id, description, created_at, created_by, idempotency_key
+               ) VALUES (?, ?, ?, 'split_in_reversal', ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?)`,
+            )
+            .run(ctx.ids.next('atxn'), ctx.workspaceId, target.id, rowDate, -inRow.delta_cost_rappen, -inRow.delta_accum_depr_rappen, reversalEntryId, REVERSAL_SOURCE_DOCUMENT_TYPE, inRow.id, `Storno Aufteilung${reasonNote}`, now, ctx.actor, `${inRow.id}:reverse`);
+        }
       } else if (typed.type === 'additional_capitalisation') {
         moved = ctx.store.db
           .prepare(

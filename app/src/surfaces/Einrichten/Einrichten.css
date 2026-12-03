@@ -1,0 +1,735 @@
+/*
+ * The Einrichten page (owner pick of 02.12.2026, option A). One meaning per visual:
+ *  - a plain check is done (or TILL's default; the value says which), a ring is open, a dash is not possible yet;
+ *  - a DASHED outline is always "not decided yet": an open question ("wählen"), an agent's proposed answer (with the
+ *    robot), the agent's proposal box and the header pill of its questions;
+ *  - the robot is the agent, every time, and never stands without words or a tooltip.
+ * No brass here: nothing on this page books or issues. The DOM order is the reading order on every width; below
+ * 1024px the two columns become the tabs "Schritte" and "Dein Betrieb".
+ */
+
+.ein {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--t-space-2);
+}
+
+.ein-total {
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+  color: var(--t-text-dim);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* The count stays on the title line on a phone too (the shared phone header moves an aside to row 2). */
+@media (max-width: 767px) {
+  .ein .surface-header-aside {
+    order: 1;
+    flex: 0 0 auto;
+  }
+
+  /* "19 von 35" stands on the title's baseline, not centred on its 40px box. */
+  .ein .surface-header-title,
+  .ein .surface-header-aside {
+    align-self: baseline;
+  }
+}
+
+.ein-asked-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  min-height: 32px;
+  padding: 0 calc(var(--t-space-1) * 1.5);
+  border: 1px dashed var(--t-border-strong);
+  border-radius: var(--t-radius-full);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  color: var(--t-text);
+  white-space: nowrap;
+}
+
+.ein-robot {
+  flex: none;
+  display: inline-flex;
+  color: var(--t-text-dim);
+}
+
+/* --- Das geht --------------------------------------------------------------------------------------------- */
+
+.ein-strip {
+  min-width: 0;
+}
+
+.ein-strip-line {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  min-width: 0;
+}
+
+.ein-strip-head {
+  flex: none;
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--t-space-1);
+}
+
+.ein-strip-title {
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  color: var(--t-text);
+}
+
+.ein-strip-count,
+.ein-card-count {
+  font-size: var(--t-font-sm);
+  color: var(--t-text-dim);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ein-chips {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-wrap: nowrap;
+  gap: var(--t-space-1);
+  overflow: hidden;
+}
+
+.ein-chips > li {
+  flex: none;
+}
+
+/* A folded chip keeps its width (so the line can be measured) but sits invisible after the "+N" chip. */
+.ein-chips > li[data-hidden='true'] {
+  order: 2;
+  visibility: hidden;
+}
+
+.ein-chip-more-slot {
+  order: 1;
+}
+
+.ein-strip[data-expanded='true'] .ein-chips {
+  flex-wrap: wrap;
+  overflow: visible;
+}
+
+.ein-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  min-height: 32px;
+  padding: 0 var(--t-space-1);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-full);
+  background: var(--t-bg-elev);
+  font: inherit;
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  color: var(--t-text);
+  white-space: nowrap;
+}
+
+button.ein-chip {
+  cursor: pointer;
+}
+
+button.ein-chip:hover {
+  border-color: var(--t-border-strong);
+}
+
+.ein-chip-count {
+  color: var(--t-text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.ein-chips [data-state='unavailable'] .ein-chip {
+  color: var(--t-text-dim);
+}
+
+/* The folded row: only on a phone (and always for "Geht schon" in the goals view on a phone). */
+.ein-strip-fold {
+  display: none;
+  align-items: center;
+  gap: var(--t-space-1);
+  width: 100%;
+  min-height: 44px;
+  padding: 0 var(--t-space-2);
+  border: 0;
+  border-radius: var(--t-radius-card);
+  background: var(--t-bg-elev);
+  font: inherit;
+  color: var(--t-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.ein-strip-fold--always {
+  display: flex;
+}
+
+.ein-strip-fold .ein-strip-title {
+  font-size: var(--t-font-md);
+  font-weight: 600;
+}
+
+.ein-strip-fold .ein-strip-count {
+  margin-left: auto;
+}
+
+@media (max-width: 767px) {
+  .ein-strip-fold {
+    display: flex;
+  }
+
+  .ein-strip-line {
+    display: none;
+  }
+
+  .ein-strip[data-expanded='true'] .ein-strip-line {
+    display: flex;
+    margin-top: var(--t-space-1);
+  }
+
+  .ein-strip[data-expanded='true'] .ein-strip-head,
+  .ein-strip[data-expanded='true'] .ein-chip-more-slot {
+    display: none;
+  }
+}
+
+.ein-chev {
+  flex: none;
+  color: var(--t-text-dim);
+  transition: transform var(--t-motion-hover) var(--t-ease-out);
+}
+
+[aria-expanded='true'] > .ein-chev {
+  transform: rotate(90deg);
+}
+
+/* --- the tabs below 1024px, the two columns above ---------------------------------------------------------- */
+
+.ein-tabs {
+  display: none;
+}
+
+@media (max-width: 1023px) {
+  .ein-tabs {
+    display: block;
+  }
+
+  .ein[data-pane='steps'] .ein-side,
+  .ein[data-pane='business'] .ein-main {
+    display: none;
+  }
+}
+
+.ein-cols {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--t-space-3);
+  align-items: start;
+}
+
+@media (min-width: 1024px) {
+  .ein-cols {
+    grid-template-columns: minmax(0, 1fr) minmax(22rem, 27rem);
+  }
+}
+
+.ein-main,
+.ein-side,
+.ein-goals {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--t-space-2);
+  min-width: 0;
+}
+
+.ein-card {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-card);
+  background: var(--t-bg-elev);
+  overflow: hidden;
+}
+
+.ein-card-head {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  min-height: 40px;
+  padding: 0 var(--t-space-2);
+}
+
+.ein-card-head--line {
+  border-bottom: 1px solid var(--t-border);
+}
+
+.ein-card-icon {
+  display: inline-flex;
+  color: var(--t-text);
+}
+
+.ein-card-title {
+  margin: 0;
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  font-weight: 600;
+  color: var(--t-text);
+}
+
+.ein-card-head .ein-card-count {
+  margin-left: auto;
+}
+
+/* --- the areas (and the goals) ------------------------------------------------------------------------------ */
+
+.ein-areas {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.ein-area + .ein-area,
+.ein-goal-ready .ein-strip-fold + .ein-areas {
+  border-top: 1px solid var(--t-border);
+}
+
+.ein-area-head {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--t-space-1) * 1.5);
+  width: 100%;
+  min-height: 44px;
+  padding: var(--t-space-0-5) var(--t-space-2);
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--t-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.ein-area-head:hover {
+  background: var(--t-bg-soft);
+}
+
+.ein-area-icon {
+  flex: none;
+  display: inline-flex;
+  color: var(--t-text);
+}
+
+.ein-area-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: calc(var(--t-space-1) * 1.5);
+}
+
+.ein-area-name {
+  font-weight: 600;
+}
+
+.ein-area-asked {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  font-size: var(--t-font-sm);
+  color: var(--t-text-dim);
+  white-space: nowrap;
+}
+
+.ein-area-count {
+  flex: none;
+  font-size: var(--t-font-sm);
+  color: var(--t-text-dim);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* On a phone the agent's chip sits beside the count as its icon alone, the words on hover and in the button's name:
+   a long goal keeps the width to wrap onto two lines at most (hub judge r3 G, r4 G). */
+@media (max-width: 767px) {
+  .ein-area-title {
+    display: contents;
+  }
+
+  .ein-area-name {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .ein-area-asked {
+    flex: none;
+  }
+
+  .ein-area-asked-words {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+}
+
+/* --- a step ------------------------------------------------------------------------------------------------- */
+
+.ein-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.ein-step {
+  border-top: 1px solid var(--t-border);
+}
+
+.ein-step-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto auto;
+  grid-template-areas: 'glyph go cue tools';
+  align-items: center;
+  column-gap: calc(var(--t-space-1) * 1.5);
+  min-height: 40px;
+  padding: 0 var(--t-space-1) 0 var(--t-space-2);
+}
+
+.ein-step-row > .ein-glyph {
+  grid-area: glyph;
+}
+
+.ein-step-go {
+  grid-area: go;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: calc(var(--t-space-1) * 1.5);
+  padding: var(--t-space-1) 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--t-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.ein-step-go:disabled,
+.ein-step-go--static {
+  cursor: default;
+}
+
+.ein-step-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ein-step[data-state='done'] .ein-step-label,
+.ein-step[data-state='default'] .ein-step-label,
+.ein-step[data-state='unavailable'] .ein-step-label,
+.ein-step[data-state='locked'] .ein-step-label,
+.ein-step[data-state='not_relevant'] .ein-step-label {
+  color: var(--t-text-dim);
+}
+
+.ein-step-value {
+  min-width: 0;
+  font-size: var(--t-font-sm);
+  color: var(--t-text-dim);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* The value stays on the label's line at every width (Dokumentlayout Standardvorlage like Nummernkreise
+   R-2026-0001); a value too long for the line ends in an ellipsis and says itself on hover. */
+.ein-step-go {
+  flex-wrap: nowrap;
+}
+
+/* The label never breaks inside a word (its longest word is its floor); the value gives way first. */
+.ein-step-label {
+  flex: 0 1 auto;
+  min-width: auto;
+  overflow-wrap: break-word;
+}
+
+.ein-step-value {
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ein-step-cue {
+  grid-area: cue;
+  font-size: var(--t-font-sm);
+  color: var(--t-text-dim);
+  white-space: nowrap;
+}
+
+.ein-step-tools {
+  grid-area: tools;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0;
+}
+
+.ein-step-menu-slot {
+  flex: none;
+  width: 32px;
+}
+
+/* On a phone the cue goes under the name, so a step never wraps to three lines. */
+@media (max-width: 767px) {
+  .ein-step-row {
+    grid-template-columns: 16px minmax(0, 1fr) auto;
+    grid-template-areas:
+      'glyph go tools'
+      '. cue cue';
+  }
+
+  .ein-step-cue {
+    padding-bottom: var(--t-space-1);
+    white-space: normal;
+  }
+
+  /* Tighter gaps on a phone, so a value like "Standardvorlage" uses the line instead of ending in an ellipsis. */
+  .ein-step-row {
+    column-gap: var(--t-space-1);
+  }
+
+  .ein-step-go {
+    column-gap: var(--t-space-1);
+  }
+
+  .ein-area-head,
+  .ein-step-row {
+    padding-left: calc(var(--t-space-1) * 1.5);
+  }
+}
+
+.ein-glyph {
+  flex: none;
+  display: inline-flex;
+  color: var(--t-text-dim);
+}
+
+.ein-glyph--ok {
+  color: var(--t-success);
+}
+
+.ein-step-panel {
+  display: grid;
+  gap: calc(var(--t-space-1) * 1.5);
+  padding: calc(var(--t-space-1) * 1.5) var(--t-space-2) var(--t-space-2) calc(var(--t-space-2) + 16px + calc(var(--t-space-1) * 1.5));
+  border-top: 1px dashed var(--t-border);
+}
+
+@media (max-width: 767px) {
+  .ein-step-panel {
+    padding-left: calc(var(--t-space-1) * 1.5);
+  }
+}
+
+.ein-step-question {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--t-space-1);
+}
+
+.ein-step-question .ein-robot {
+  padding-top: 2px;
+}
+
+.ein-step-question-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+}
+
+.ein-step-note {
+  margin: 0;
+  font-size: var(--t-font-sm);
+  color: var(--t-text-dim);
+}
+
+.ein-step-link {
+  justify-self: start;
+}
+
+.ein-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--t-space-1);
+}
+
+.ein-field {
+  display: grid;
+  gap: var(--t-space-0-5);
+  flex: 0 1 17rem;
+  min-width: 0;
+}
+
+.ein-field--buildingNo,
+.ein-field--zip {
+  flex: 0 1 6rem;
+}
+
+.ein-field label {
+  font-size: var(--t-font-sm);
+  color: var(--t-text-dim);
+}
+
+.ein-act {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+/* --- the pills: Dein Betrieb and the MWST row ---------------------------------------------------------------- */
+
+.ein-pill.select {
+  display: inline-block;
+  max-width: 100%;
+}
+
+.ein-pill .select-trigger {
+  width: auto;
+  max-width: 100%;
+  height: 32px;
+  padding: 0 var(--t-space-1);
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-elev);
+  font-size: var(--t-font-sm);
+}
+
+.ein-pill .select-leading {
+  display: inline-flex;
+  color: var(--t-text-dim);
+}
+
+/* Not decided yet: dashed, the words faint (an open question's "wählen", an agent's proposed answer). */
+.ein-question[data-state='open'] .ein-pill .select-trigger,
+.ein-question[data-state='proposed'] .ein-pill .select-trigger,
+.ein-vat[data-state='open'] .ein-pill .select-trigger {
+  border-style: dashed;
+}
+
+.ein-question[data-state='open'] .ein-pill .select-value,
+.ein-question[data-state='proposed'] .ein-pill .select-value,
+.ein-vat[data-state='open'] .ein-pill .select-value {
+  color: var(--t-text-dim);
+}
+
+.ein-vat {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  margin-right: var(--t-space-1);
+}
+
+/* --- the side: proposal and Dein Betrieb ---------------------------------------------------------------------- */
+
+.ein-proposal {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1);
+  padding: calc(var(--t-space-1) * 1.5) var(--t-space-2);
+  border: 1px dashed var(--t-border-strong);
+  border-radius: var(--t-radius-card);
+}
+
+.ein-proposal-text {
+  flex: 1 1 10rem;
+  margin: 0;
+  min-width: 0;
+  font-size: var(--t-font-sm);
+}
+
+/* Bestätigen and the reject icon stay together: the text wraps, the actions do not. */
+.ein-proposal-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  flex: none;
+}
+
+@media (max-width: 767px) {
+  /* A smaller basis keeps the text beside the actions; an error still takes its own line. */
+  .ein-proposal-text {
+    flex-basis: 6rem;
+  }
+
+  /* An answer field and its Speichern share one line; the field takes the room the button leaves. */
+  .ein-field:not(.ein-field--buildingNo):not(.ein-field--zip) {
+    flex: 1 1 10rem;
+  }
+}
+
+.ein-questions {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.ein-question {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  column-gap: var(--t-space-1);
+  min-height: 40px;
+  padding: var(--t-space-0-5) calc(var(--t-space-1) * 1.5) var(--t-space-0-5) var(--t-space-2);
+  border-top: 1px solid var(--t-border);
+}
+
+.ein-question[data-child='true'] {
+  padding-left: calc(var(--t-space-2) + var(--t-space-2));
+}
+
+.ein-question-label {
+  flex: 1 1 8rem;
+  min-width: 0;
+  font-size: var(--t-font-sm);
+  color: var(--t-text);
+}
+
+.ein-question > .ein-pill {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.ein-question-fixed {
+  font-size: var(--t-font-sm);
+  color: var(--t-text-dim);
+  padding-right: var(--t-space-1);
+}
+
+.ein-question .error-banner,
+.ein-question [role='alert'] {
+  flex: 1 0 100%;
+}
+
+.ein-question-error {
+  margin: 0;
+  font-size: var(--t-font-sm);
+  color: var(--t-danger);
+}

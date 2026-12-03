@@ -124,7 +124,7 @@ test('A39-2 p2: a run paid by hand whose payment already backs another line is r
   const t = world();
   const bills = [60000, 40000].map((a, i) => postedBill(t, { grossMinor: a, seed: `b-${i}`, vendorName: `Lieferant ${i}` }));
   for (const [i, b] of bills.entries()) must(setCreditorBankProfile(t.ctx, { vendorId: b.vendorId, iban: SAVINGS_IBAN, idempotencyKey: `cbp-${i}` }));
-  const batch = must(createPaymentBatch(t.ctx, { bankAccountId: t.bankAccountId, itemIds: bills.map((b) => b.vendorBillId), executionDate: '2026-07-22', idempotencyKey: 'batch' }));
+  const batch = must(createPaymentBatch(t.ctx, { bankAccountId: t.bankAccountId, itemIds: bills.map((b) => b.vendorBillId), executionDate: '2027-01-11', idempotencyKey: 'batch' }));
   must(generatePain001(t.ctx, { batchId: batch.batchId, idempotencyKey: 'gen' }));
   must(markBatchPaid(t.ctx, { batchId: batch.batchId, confirmation: true, valueDate: '2026-07-22', idempotencyKey: 'by-hand' }));
   const pay = t.store.db.prepare('SELECT p.journal_entry_id AS e FROM payment_batch_item i JOIN payment p ON p.id = i.posted_payment_id WHERE i.batch_id = ? ORDER BY i.rowid').all(batch.batchId);

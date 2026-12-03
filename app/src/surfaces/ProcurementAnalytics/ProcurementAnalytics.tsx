@@ -22,6 +22,9 @@ import { DataTable, type DataTableColumn } from '../../components/DataTable';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { Tabs } from '../../components/Tabs';
+import { Select } from '../../components/Select';
+import { CAP, useCapabilities } from '../../lib/capabilities';
+import { PurchasingIo } from '../Purchasing/supplier/PurchasingIo';
 import './ProcurementAnalytics.css';
 
 /** The period filter follows the typing this long after the last change (K-16: live, no Run button). */
@@ -42,6 +45,8 @@ interface ReportDef {
   columns: [string, string, boolean?][];
   /** Optional totals strip: [i18n label key, value producer]. */
   totals?: (body: Record<string, unknown>) => { labelKey: string; value: string }[];
+  /** D236: a report about ONE order or ONE item asks for it first (the picker replaces the period). */
+  pick?: 'po' | 'item';
 }
 
 const arr = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? (v as Record<string, unknown>[]) : []);
@@ -190,6 +195,43 @@ const REPORTS: ReportDef[] = [
       ['summary', 'procurement.analytics.col.summary'],
     ],
   },
+  // D236 ek-ana-history: one order's timeline (creation, versions, receipts, landed cost, matches).
+  {
+    id: 'poHistory',
+    verb: 'procurement_po_history',
+    needsPeriod: false,
+    pick: 'po',
+    rows: (b) => arr(b.events),
+    columns: [
+      ['event_at', 'procurement.analytics.col.date'],
+      ['event_type', 'procurement.analytics.col.type'],
+      ['summary', 'procurement.analytics.col.summary'],
+      ['qty', 'procurement.analytics.col.count', true],
+      ['amount_rappen', 'procurement.analytics.col.ordered', true],
+    ],
+    totals: (b) => [
+      { labelKey: 'procurement.analytics.col.openQty', value: String(b.running_open_qty ?? 0) },
+      { labelKey: 'procurement.analytics.total.openValue', value: chf(Number(b.running_open_value_rappen ?? 0)) },
+    ],
+  },
+  // D236 ek-ana-price-trend: one item's purchase price over time, per supplier, from orders and price rows.
+  {
+    id: 'priceTrend',
+    verb: 'procurement_item_price_trend',
+    needsPeriod: true,
+    pick: 'item',
+    rows: (b) =>
+      arr(b.series).flatMap((s) =>
+        arr(s.points).map((p) => ({ supplierName: s.name, date: p.date, source: p.source, priceRappen: p.priceRappen, currency: p.currency, ref: p.ref })),
+      ),
+    columns: [
+      ['date', 'procurement.analytics.col.date'],
+      ['supplierName', 'procurement.analytics.col.supplier'],
+      ['source', 'procurement.analytics.col.type'],
+      ['priceRappen', 'procurement.analytics.col.price', true],
+      ['currency', 'sup.field.currency'],
+    ],
+  },
 ];
 
 const MONEY_KEY = /(rappen|minor)$/i;
@@ -198,6 +240,7 @@ export function ProcurementAnalytics() {
   const t = useT();
   const client = useClient();
   const workspaceId = useWorkspaceId();
+  const { can } = useCapabilities();
 
   const [reportId, setReportId] = useState<string>(REPORTS[0].id);
   const [fromDate, setFromDate] = useState('2026-01-01');
@@ -214,6 +257,23 @@ export function ProcurementAnalytics() {
     return () => clearTimeout(timer);
   }, [fromDraft, toDraft, fromDate, toDate]);
   const [body, setBody] = useState<Record<string, unknown> | null>(null);
+  // D236: the order or item a picker report is about, and the options the pickers offer.
+  const [pickedPo, setPickedPo] = useState('');
+  const [pickedItem, setPickedItem] = useState('');
+  const [poOptions, setPoOptions] = useState<{ value: string; label: string }[]>([]);
+  const [itemOptions, setItemOptions] = useState<{ value: string; label: string }[]>([]);
+  useEffect(() => {
+    if (workspaceId === null) return undefined;
+    let live = true;
+    void Promise.all([client.call('po_list', { workspaceId }), client.call('list_items', { workspaceId })]).then(([p, i]) => {
+      if (!live) return;
+      if (!isErr(p.body)) setPoOptions(arr((p.body as { pos?: unknown }).pos).map((po) => ({ value: String(po.id), label: String(po.number) })));
+      if (!isErr(i.body)) setItemOptions(arr((i.body as { items?: unknown }).items).map((it) => ({ value: String(it.id), label: String(it.name) })));
+    });
+    return () => {
+      live = false;
+    };
+  }, [client, workspaceId]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<Err | null>(null);
 
@@ -221,10 +281,21 @@ export function ProcurementAnalytics() {
 
   const load = useCallback(async () => {
     if (workspaceId === null) return;
+    const picked = report.pick === 'po' ? pickedPo : report.pick === 'item' ? pickedItem : null;
+    if (picked === '') {
+      setBody(null);
+      setError(null);
+      return;
+    }
     setLoading(true);
     setError(null);
     const input: Record<string, unknown> = { workspaceId };
-    if (report.needsPeriod) {
+    if (report.pick === 'po') input.po_id = picked;
+    if (report.pick === 'item') {
+      input.itemId = picked;
+      input.from = fromDate;
+      input.to = toDate;
+    } else if (report.needsPeriod) {
       input.from_date = fromDate;
       input.to_date = toDate;
       if (report.id === 'spendSummary') input.group_by = 'supplier';
@@ -238,7 +309,7 @@ export function ProcurementAnalytics() {
       return;
     }
     setBody(res.body as unknown as Record<string, unknown>);
-  }, [client, workspaceId, report, fromDate, toDate]);
+  }, [client, workspaceId, report, fromDate, toDate, pickedPo, pickedItem]);
 
   useEffect(() => {
     void load();
@@ -272,16 +343,31 @@ export function ProcurementAnalytics() {
         title={t('procurement.analytics.title')}
         subtitle={t('procurement.analytics.subtitle')}
         help={<SurfaceHelp surface="ProcurementAnalytics" />}
+        actions={<PurchasingIo canWrite={can(CAP.manageMasterData)} />}
         /* D187 (Berichte A): the period sits in the sticky header's second row, the report beneath. */
         toolbar={
-          report.needsPeriod ? (
+          report.needsPeriod || report.pick !== undefined ? (
             <>
+              {report.pick === 'po' && (
+                <Field label={t('sup.ana.poPick')}>
+                  <Select value={pickedPo} onChange={setPickedPo} options={[{ value: '', label: t('sup.ana.poPick') }, ...poOptions]} ariaLabel={t('sup.ana.poPick')} />
+                </Field>
+              )}
+              {report.pick === 'item' && (
+                <Field label={t('sup.ana.itemPick')}>
+                  <Select value={pickedItem} onChange={setPickedItem} options={[{ value: '', label: t('sup.ana.itemPick') }, ...itemOptions]} ariaLabel={t('sup.ana.itemPick')} />
+                </Field>
+              )}
+              {report.needsPeriod && (
+              <>
               <Field label={t('procurement.analytics.from')}>
                 <input className="field" type="date" value={fromDraft} onChange={(e) => setFromDraft(e.target.value)} />
               </Field>
               <Field label={t('procurement.analytics.to')}>
                 <input className="field" type="date" value={toDraft} onChange={(e) => setToDraft(e.target.value)} />
               </Field>
+              </>
+              )}
             </>
           ) : undefined
         }

@@ -36,6 +36,7 @@ import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { projectDepreciationSchedule, isPeriod, nextPeriod } from './depreciation/index.js';
 import type { AssetSnapshot, ScheduleLine } from './depreciation/index.js';
+import { getSetting } from '../settings/settings.js';
 
 /** An ISO calendar date `YYYY-MM-DD`. */
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -936,4 +937,601 @@ export function assetEndOfLifeList(ctx: WorkspaceContext, input: AssetEndOfLifeI
 
   out.sort((a, b) => a.remainingMonths - b.remainingMonths || a.number.localeCompare(b.number));
   return ok({ mode, withinMonths, assets: out });
+}
+
+// =====================================================================================================
+// D241, area 11 Anlagen (the owner's picks of 24.11.2026): the Swiss report set. Every verb below is a
+// PURE READ like the six above: it posts nothing, opens no write transaction and is §H-TENANT on every
+// query. The sub-ledger (`asset_transaction`) is the truth for every movement figure: a report is the
+// rows by date, and a compensating row (`<type>_reversal`, D170 / H04) carries negated deltas, so a
+// reversed event nets to zero by summing and never needs a NOT_REVERSED filter here.
+// =====================================================================================================
+
+/** The movement buckets the Anlagespiegel sorts every sub-ledger row into. A partition: every row lands
+ * in exactly one bucket per delta, so opening + movements = closing holds by construction AND is asserted
+ * from the master in the tests. A type this build does not know lands in `other`, never nowhere. */
+type CostBucket = 'additions' | 'disposals' | 'other';
+type AccumBucket = 'planned' | 'extra' | 'impairment' | 'transferredIn' | 'disposals' | 'other';
+
+/** The base type of a sub-ledger row: a compensating row (`depreciation_reversal`) counts in its base
+ * type's bucket, its deltas already negated. */
+function baseType(type: string): string {
+  return type.endsWith('_reversal') ? type.slice(0, -'_reversal'.length) : type;
+}
+
+function costBucket(type: string): CostBucket {
+  const b = baseType(type);
+  if (b === 'acquisition' || b === 'additional_capitalisation' || b === 'opening') return 'additions';
+  if (b === 'disposal') return 'disposals';
+  return 'other';
+}
+
+function accumBucket(type: string): AccumBucket {
+  const b = baseType(type);
+  if (b === 'depreciation') return 'planned';
+  if (b === 'extra_depreciation') return 'extra';
+  if (b === 'impairment') return 'impairment';
+  // An opening row seats the accumulated depreciation an imported asset brought with it: a transfer in,
+  // never a charge of the period.
+  if (b === 'opening') return 'transferredIn';
+  if (b === 'disposal') return 'disposals';
+  return 'other';
+}
+
+/** One asset's movement totals over a window, in Rappen. Signs: every bucket is the SUM of the deltas,
+ * so disposals are negative here and are flipped to positive only at the published edge. */
+interface Movements {
+  openingCost: number;
+  openingAccum: number;
+  cost: Record<CostBucket, number>;
+  accum: Record<AccumBucket, number>;
+}
+
+function emptyMovements(): Movements {
+  return {
+    openingCost: 0,
+    openingAccum: 0,
+    cost: { additions: 0, disposals: 0, other: 0 },
+    accum: { planned: 0, extra: 0, impairment: 0, transferredIn: 0, disposals: 0, other: 0 },
+  };
+}
+
+/** Per asset: the movements of every sub-ledger row dated up to `to`, split at `from` into the opening
+ * balance (date < from) and the period (from <= date <= to). §H-TENANT: one workspace-scoped SELECT. */
+function movementsByAsset(ctx: WorkspaceContext, from: string, to: string): Map<string, Movements> {
+  const rows = ctx.store.db
+    .prepare(
+      `SELECT asset_id, type, date, delta_cost_rappen AS dc, delta_accum_depr_rappen AS da
+         FROM asset_transaction
+        WHERE workspace_id = ? AND date <= ?
+        ORDER BY date, created_at, id`,
+    )
+    .all(ctx.workspaceId, to) as Array<{ asset_id: string; type: string; date: string; dc: number; da: number }>;
+  const out = new Map<string, Movements>();
+  for (const r of rows) {
+    let m = out.get(r.asset_id);
+    if (m === undefined) {
+      m = emptyMovements();
+      out.set(r.asset_id, m);
+    }
+    const dc = num(r.dc);
+    const da = num(r.da);
+    if (r.date < from) {
+      m.openingCost += dc;
+      m.openingAccum += da;
+      continue;
+    }
+    m.cost[costBucket(r.type)] += dc;
+    m.accum[accumBucket(r.type)] += da;
+  }
+  return out;
+}
+
+/** Resolve a report window from `{ year }` or `{ fromDate, toDate }`. Returns the ISO pair or a Result. */
+function resolveWindow(input: { year?: unknown; fromDate?: unknown; toDate?: unknown }): { from: string; to: string } | Result {
+  if (input.year !== undefined) {
+    const y = typeof input.year === 'number' ? String(input.year) : input.year;
+    if (typeof y !== 'string' || !YEAR.test(y)) return err('invalid_input', { field: 'year' });
+    return { from: `${y}-01-01`, to: `${y}-12-31` };
+  }
+  const bad = checkDateRange(input.fromDate, input.toDate);
+  if (bad !== null) return bad;
+  return { from: input.fromDate as string, to: input.toDate as string };
+}
+
+/** The asset master columns the Swiss reports read beside the sub-ledger, joined to the category and
+ * the location. The D241 columns (`anSchema.ts`) read NULL on a pre-D241 row, which every reader below
+ * treats as "not set". */
+interface SwissAssetRow {
+  id: string;
+  number: string;
+  name: string;
+  status: string;
+  category_id: string;
+  category_code: string | null;
+  category_name: string | null;
+  depreciation_method: string;
+  acquisition_date: string;
+  depreciation_start_date: string | null;
+  disposed_at: string | null;
+  location_id: string | null;
+  location_code: string | null;
+  location_name: string | null;
+  tax_max_rate_bp: number | null;
+  estv_class: string | null;
+  insurance_value_rappen: number | null;
+  ownership: string | null;
+  lease_remaining_rappen: number | null;
+  lease_end_date: string | null;
+  pledged: number | null;
+  retention_of_title: number | null;
+  acquisition_cost_rappen: number;
+  net_book_value_rappen: number;
+}
+
+const SWISS_ASSET_SELECT = `
+  SELECT a.id, a.number, a.name, a.status, a.category_id, c.code AS category_code, c.name AS category_name,
+         a.depreciation_method, a.acquisition_date, a.depreciation_start_date, a.disposed_at,
+         a.location_id, l.code AS location_code, l.name AS location_name,
+         c.tax_max_rate_bp, c.estv_class,
+         a.insurance_value_rappen, a.ownership, a.lease_remaining_rappen, a.lease_end_date,
+         a.pledged, a.retention_of_title, a.acquisition_cost_rappen, a.net_book_value_rappen
+    FROM asset a
+    LEFT JOIN asset_category c ON c.workspace_id = a.workspace_id AND c.id = a.category_id
+    LEFT JOIN asset_location l ON l.workspace_id = a.workspace_id AND l.id = a.location_id`;
+
+function swissAssets(ctx: WorkspaceContext, extraWhere = ''): SwissAssetRow[] {
+  return ctx.store.db
+    .prepare(`${SWISS_ASSET_SELECT} WHERE a.workspace_id = ?${extraWhere} ORDER BY a.number, a.id`)
+    .all(ctx.workspaceId) as SwissAssetRow[];
+}
+
+/** A boolean report setting (D172): off answers `report_disabled` naming the key, never an empty list
+ * that reads like "nothing to report". */
+function requireReportSetting(ctx: WorkspaceContext, key: string): Result | null {
+  return getSetting<boolean>(ctx, key) === true ? null : err('report_disabled', { setting: key });
+}
+
+// --- an-rep-spiegel: the Anlagespiegel --------------------------------------------------------------
+
+export interface AssetScheduleReportInput {
+  year?: string | number;
+  fromDate?: string;
+  toDate?: string;
+  categoryIds?: string[];
+  includeAssets?: boolean;
+}
+
+/** One Anlagespiegel line (a category, an asset, or the total). Every figure is integer Rappen; the
+ * disposal columns are positive amounts that reduce the balance. */
+export interface ScheduleLineOut {
+  openingCostRappen: number;
+  additionsRappen: number;
+  disposalsCostRappen: number;
+  otherCostRappen: number;
+  closingCostRappen: number;
+  openingAccumRappen: number;
+  depreciationRappen: number;
+  plannedDepreciationRappen: number;
+  extraDepreciationRappen: number;
+  impairmentRappen: number;
+  accumTransferredInRappen: number;
+  accumOnDisposalsRappen: number;
+  otherAccumRappen: number;
+  closingAccumRappen: number;
+  openingNbvRappen: number;
+  closingNbvRappen: number;
+}
+
+function zeroLine(): ScheduleLineOut {
+  return {
+    openingCostRappen: 0,
+    additionsRappen: 0,
+    disposalsCostRappen: 0,
+    otherCostRappen: 0,
+    closingCostRappen: 0,
+    openingAccumRappen: 0,
+    depreciationRappen: 0,
+    plannedDepreciationRappen: 0,
+    extraDepreciationRappen: 0,
+    impairmentRappen: 0,
+    accumTransferredInRappen: 0,
+    accumOnDisposalsRappen: 0,
+    otherAccumRappen: 0,
+    closingAccumRappen: 0,
+    openingNbvRappen: 0,
+    closingNbvRappen: 0,
+  };
+}
+
+function lineOf(m: Movements): ScheduleLineOut {
+  const depreciation = m.accum.planned + m.accum.extra + m.accum.impairment;
+  const closingCost = m.openingCost + m.cost.additions + m.cost.disposals + m.cost.other;
+  const closingAccum = m.openingAccum + depreciation + m.accum.transferredIn + m.accum.disposals + m.accum.other;
+  return {
+    openingCostRappen: m.openingCost,
+    additionsRappen: m.cost.additions,
+    disposalsCostRappen: -m.cost.disposals,
+    otherCostRappen: m.cost.other,
+    closingCostRappen: closingCost,
+    openingAccumRappen: m.openingAccum,
+    depreciationRappen: depreciation,
+    plannedDepreciationRappen: m.accum.planned,
+    extraDepreciationRappen: m.accum.extra,
+    impairmentRappen: m.accum.impairment,
+    accumTransferredInRappen: m.accum.transferredIn,
+    accumOnDisposalsRappen: -m.accum.disposals,
+    otherAccumRappen: m.accum.other,
+    closingAccumRappen: closingAccum,
+    openingNbvRappen: m.openingCost - m.openingAccum,
+    closingNbvRappen: closingCost - closingAccum,
+  };
+}
+
+function addLine(into: ScheduleLineOut, l: ScheduleLineOut): void {
+  for (const k of Object.keys(into) as (keyof ScheduleLineOut)[]) into[k] += l[k];
+}
+
+/** Does a line reconcile? opening + movements = closing, on both blocks and on the book value. Holds by
+ * construction from the partition; returned so a caller (and the file) can state it, and so a future
+ * bucket that forgets a column is caught here and in the tests rather than by a reader. */
+export function scheduleLineReconciles(l: ScheduleLineOut): boolean {
+  const cost = l.openingCostRappen + l.additionsRappen - l.disposalsCostRappen + l.otherCostRappen === l.closingCostRappen;
+  const accum =
+    l.openingAccumRappen + l.depreciationRappen + l.accumTransferredInRappen - l.accumOnDisposalsRappen + l.otherAccumRappen ===
+    l.closingAccumRappen;
+  const split = l.plannedDepreciationRappen + l.extraDepreciationRappen + l.impairmentRappen === l.depreciationRappen;
+  const nbv =
+    l.openingNbvRappen === l.openingCostRappen - l.openingAccumRappen &&
+    l.closingNbvRappen === l.closingCostRappen - l.closingAccumRappen;
+  return cost && accum && split && nbv;
+}
+
+/**
+ * an-rep-spiegel: the Anlagespiegel for a window (`year`, or `fromDate`/`toDate`), per category (Klasse)
+ * and in total. Two blocks: Anschaffungswerte (opening, Zugänge = acquisition + opening + additional
+ * capitalisation, Abgänge = the cost a disposal took off, Übrige, closing) and kumulierte Abschreibungen
+ * (opening, the period's charge = planned + extra + Wertberichtigungen net of reversals, the accumulated an
+ * imported asset brought along, the accumulated taken off by disposals, closing), and the book value
+ * opening and closing. Built from the sub-ledger rows by date, so it is right for any past window, not
+ * only for today. The OR requires no Anlagespiegel (OR 959c names none); it is a report option.
+ */
+export function assetScheduleReport(ctx: WorkspaceContext, input: AssetScheduleReportInput = {}): Result {
+  const window = resolveWindow(input);
+  if ('ok' in window) return window as Result;
+  const categoryIds = optStringArray(input.categoryIds, 'categoryIds');
+  if (categoryIds !== null && 'ok' in (categoryIds as object)) return categoryIds as Result;
+  const catFilter = Array.isArray(categoryIds) && categoryIds.length > 0 ? new Set(categoryIds) : null;
+
+  const moves = movementsByAsset(ctx, window.from, window.to);
+  const byCategory = new Map<
+    string,
+    { categoryId: string; categoryCode: string | null; categoryName: string | null; line: ScheduleLineOut; assets: unknown[] }
+  >();
+  const total = zeroLine();
+
+  for (const a of swissAssets(ctx)) {
+    if (catFilter !== null && !catFilter.has(a.category_id)) continue;
+    const m = moves.get(a.id);
+    if (m === undefined) continue; // no event up to `to`: not on the books in this window.
+    const line = lineOf(m);
+    if (Object.values(line).every((v) => v === 0)) continue; // gone before the window, or netted to zero.
+    let cat = byCategory.get(a.category_id);
+    if (cat === undefined) {
+      cat = { categoryId: a.category_id, categoryCode: a.category_code, categoryName: a.category_name, line: zeroLine(), assets: [] };
+      byCategory.set(a.category_id, cat);
+    }
+    addLine(cat.line, line);
+    addLine(total, line);
+    if (input.includeAssets === true) cat.assets.push({ assetId: a.id, number: a.number, name: a.name, ...line });
+  }
+
+  const categories = [...byCategory.values()]
+    .sort((x, y) => (x.categoryCode ?? x.categoryId).localeCompare(y.categoryCode ?? y.categoryId))
+    .map((c) => ({
+      categoryId: c.categoryId,
+      categoryCode: c.categoryCode,
+      categoryName: c.categoryName,
+      ...c.line,
+      reconciles: scheduleLineReconciles(c.line),
+      ...(input.includeAssets === true ? { assets: c.assets } : {}),
+    }));
+
+  return ok({
+    fromDate: window.from,
+    toDate: window.to,
+    categories,
+    total: { ...total, reconciles: scheduleLineReconciles(total) },
+    reconciles: categories.every((c) => c.reconciles) && scheduleLineReconciles(total),
+  });
+}
+
+// --- an-rep-tax-schedule: the Sofortabschreibungen for the tax return --------------------------------
+
+/** "Down to CHF 1": a charge at or above cost minus CHF 1 (100 Rappen) is a Sofortabschreibung. */
+const IMMEDIATE_TOLERANCE_RAPPEN = 100;
+
+export interface AssetTaxScheduleInput {
+  year?: string | number;
+}
+
+/**
+ * an-rep-tax-schedule: per year, every asset written off at once in its acquisition year, for the
+ * schedule a canton asks for with the return (Thurgau, the reference's ch-sofort-tg): an asset whose
+ * method is `immediate`, or whose planned + extra depreciation booked in the acquisition year reaches its
+ * cost less CHF 1. Gated by `assets.tax_schedule_report` (off by default).
+ */
+export function assetTaxScheduleReport(ctx: WorkspaceContext, input: AssetTaxScheduleInput = {}): Result {
+  const gate = requireReportSetting(ctx, 'assets.tax_schedule_report');
+  if (gate !== null) return gate;
+  const window = resolveWindow({ year: input.year ?? '' });
+  if ('ok' in window) return window as Result;
+
+  const rows = ctx.store.db
+    .prepare(
+      `SELECT asset_id, type, delta_cost_rappen AS dc, delta_accum_depr_rappen AS da
+         FROM asset_transaction WHERE workspace_id = ? AND date >= ? AND date <= ?`,
+    )
+    .all(ctx.workspaceId, window.from, window.to) as Array<{ asset_id: string; type: string; dc: number; da: number }>;
+  const acquired = new Map<string, number>();
+  const charged = new Map<string, number>();
+  for (const r of rows) {
+    const b = baseType(r.type);
+    if (b === 'acquisition' || b === 'additional_capitalisation') acquired.set(r.asset_id, (acquired.get(r.asset_id) ?? 0) + num(r.dc));
+    if (b === 'depreciation' || b === 'extra_depreciation') charged.set(r.asset_id, (charged.get(r.asset_id) ?? 0) + num(r.da));
+  }
+
+  const out: Array<Record<string, unknown>> = [];
+  const totals = { count: 0, costRappen: 0, writtenOffRappen: 0, remainingRappen: 0 };
+  for (const a of swissAssets(ctx)) {
+    const cost = acquired.get(a.id) ?? 0;
+    if (cost <= 0) continue; // not acquired in this year (or the acquisition was reversed).
+    const written = charged.get(a.id) ?? 0;
+    const immediate = a.depreciation_method === 'immediate' || written >= cost - IMMEDIATE_TOLERANCE_RAPPEN;
+    if (!immediate) continue;
+    const remaining = cost - written;
+    out.push({
+      assetId: a.id,
+      number: a.number,
+      name: a.name,
+      categoryCode: a.category_code,
+      categoryName: a.category_name,
+      acquisitionDate: a.acquisition_date,
+      method: a.depreciation_method,
+      costRappen: cost,
+      writtenOffRappen: written,
+      remainingRappen: remaining,
+    });
+    totals.count += 1;
+    totals.costRappen += cost;
+    totals.writtenOffRappen += written;
+    totals.remainingRappen += remaining;
+  }
+  return ok({ year: window.from.slice(0, 4), assets: out, totals });
+}
+
+// --- an-ch-tax-allowable: the ESTV Merkblatt A 1995 maximum beside the booked charge ------------------
+
+export interface AssetTaxAllowableInput {
+  year?: string | number;
+}
+
+/** Months an asset is held in a calendar year, counting the start and the end month in full. */
+export function monthsHeldInYear(year: string, start: string, disposedAt: string | null): number {
+  const s = start.slice(0, 7);
+  if (s > `${year}-12`) return 0;
+  const startMonth = s < `${year}-01` ? 1 : Number(s.slice(5, 7));
+  let endMonth = 12;
+  if (disposedAt !== null) {
+    const d = disposedAt.slice(0, 7);
+    if (d < `${year}-01`) return 0;
+    if (d.slice(0, 4) === year) endMonth = Number(d.slice(5, 7));
+  }
+  return Math.max(0, endMonth - startMonth + 1);
+}
+
+/**
+ * an-ch-tax-allowable (n6): per asset and year, the maximum the ESTV Merkblatt A 1995 (direct federal tax,
+ * OR 960a Abs. 3 depreciation only) allows beside the depreciation booked that year, and the excess as
+ * versteuerte stille Reserven. The category's `tax_max_rate_bp` is the Merkblatt's normal rate on the BOOK
+ * VALUE (degressive); on the COST (linear) the Merkblatt halves it. So a `declining_balance` asset takes
+ * the rate on its book value before the year's charges (the opening book value plus what the year
+ * capitalised), every other method half the rate on its cost; both prorated by the months held in the
+ * year and capped at that book value. The booked figure compared is the planned plus the extra
+ * depreciation (OR 960a Abs. 4 reserves); a Wertberichtigung (impairment) is a loss, not wear, so it is
+ * listed beside it and kept out of the excess. An asset whose category carries no ESTV rate is listed
+ * with `maxAllowedRappen: null` and `reason: 'no_estv_rate'`, never a made-up maximum. Gated by
+ * `assets.tax_allowable_report` (off by default).
+ *
+ * Source: the Merkblatt A 1995 Geschäftliche Betriebe, read in full for the area-11 reference
+ * (`docs/ux/benchmarks/anlagen-reference.md` §2.6, ch-a95-basis): rates in percent of the book value,
+ * halved on the cost. The Thurgau Steuerpraxis (StP 30 Nr. 6) and the Appenzell Ausserrhoden Merkblatt
+ * restate the halving (web search, 24.11.2026). The pro-rata by full months is this build's default.
+ */
+export function assetTaxAllowableReport(ctx: WorkspaceContext, input: AssetTaxAllowableInput = {}): Result {
+  const gate = requireReportSetting(ctx, 'assets.tax_allowable_report');
+  if (gate !== null) return gate;
+  const window = resolveWindow({ year: input.year ?? '' });
+  if ('ok' in window) return window as Result;
+  const year = window.from.slice(0, 4);
+
+  const moves = movementsByAsset(ctx, window.from, window.to);
+  const out: Array<Record<string, unknown>> = [];
+  const totals = { count: 0, maxAllowedRappen: 0, bookedRappen: 0, impairmentRappen: 0, excessRappen: 0 };
+
+  for (const a of swissAssets(ctx)) {
+    const m = moves.get(a.id);
+    if (m === undefined) continue;
+    const months = monthsHeldInYear(year, a.depreciation_start_date ?? a.acquisition_date, a.disposed_at);
+    const booked = m.accum.planned + m.accum.extra;
+    const costBasis = m.openingCost + m.cost.additions;
+    const bookBasis = m.openingCost - m.openingAccum + m.cost.additions - m.accum.transferredIn;
+    // Nothing to compare: not held this year, or nothing left to depreciate and nothing booked.
+    if (booked === 0 && (months === 0 || costBasis <= 0 || bookBasis <= 0)) continue;
+
+    const rate = a.tax_max_rate_bp;
+    const degressive = a.depreciation_method === 'declining_balance';
+    let maxAllowed: number | null = null;
+    if (rate !== null) {
+      const raw = degressive
+        ? Math.round((bookBasis * rate * months) / (10_000 * 12))
+        : Math.round((costBasis * rate * months) / (20_000 * 12));
+      maxAllowed = Math.max(0, Math.min(raw, bookBasis));
+    }
+    const excess = maxAllowed === null ? null : Math.max(0, booked - maxAllowed);
+    out.push({
+      assetId: a.id,
+      number: a.number,
+      name: a.name,
+      categoryCode: a.category_code,
+      estvClass: a.estv_class,
+      method: a.depreciation_method,
+      basis: degressive ? 'book_value' : 'cost',
+      basisRappen: degressive ? bookBasis : costBasis,
+      rateBp: rate === null ? null : degressive ? rate : rate / 2,
+      monthsHeld: months,
+      maxAllowedRappen: maxAllowed,
+      bookedRappen: booked,
+      impairmentRappen: m.accum.impairment,
+      excessRappen: excess,
+      ...(maxAllowed === null ? { reason: 'no_estv_rate' } : {}),
+    });
+    totals.count += 1;
+    totals.maxAllowedRappen += maxAllowed ?? 0;
+    totals.bookedRappen += booked;
+    totals.impairmentRappen += m.accum.impairment;
+    totals.excessRappen += excess ?? 0;
+  }
+  return ok({ year, assets: out, totals });
+}
+
+// --- an-ch-anhang: the Anhang list (pledged, Eigentumsvorbehalt, leasing) ----------------------------
+
+export interface AssetAnhangReportInput {
+  asOf?: string;
+}
+
+/** Twelve months after an ISO date, the OR 959c Abs. 2 Ziff. 6 horizon (29 February maps to 1 March). */
+function plusTwelveMonths(iso: string): string {
+  const next = `${Number(iso.slice(0, 4)) + 1}${iso.slice(4)}`;
+  return next.endsWith('-02-29') ? `${next.slice(0, 4)}-03-01` : next;
+}
+
+/**
+ * an-ch-anhang (report half): what the Anhang states about the fixed assets on a balance-sheet date.
+ * OR 959c Abs. 2 Ziff. 9: the total of the assets used to secure own liabilities (`pledged`) and of the
+ * assets under Eigentumsvorbehalt (`retention_of_title`), each with its book value on `asOf` from the
+ * sub-ledger. OR 959c Abs. 2 Ziff. 6: the remaining leasing liabilities, unless the lease ends or can be
+ * ended within twelve months of the balance-sheet date; each lease is listed with `endsWithinTwelveMonths`
+ * and the Ziff. 6 total counts only the others (`totalAllRappen` counts every lease). Gated by
+ * `assets.anhang_report` (off by default).
+ */
+export function assetAnhangReport(ctx: WorkspaceContext, input: AssetAnhangReportInput = {}): Result {
+  const gate = requireReportSetting(ctx, 'assets.anhang_report');
+  if (gate !== null) return gate;
+  const asOf = input.asOf ?? ctx.clock.now().slice(0, 10);
+  if (typeof asOf !== 'string' || !ISO_DATE.test(asOf)) return err('invalid_input', { field: 'asOf' });
+
+  // Everything up to `asOf` lands in the opening block when the window starts after it.
+  const nbvAt = new Map<string, number>();
+  for (const [id, m] of movementsByAsset(ctx, '9999-12-31', asOf)) nbvAt.set(id, m.openingCost - m.openingAccum);
+
+  // On the books on `asOf`: not archived, not disposed on or before it.
+  const assets = swissAssets(ctx).filter(
+    (a) => a.status !== 'archived' && a.status !== 'draft' && (a.disposed_at === null || a.disposed_at > asOf),
+  );
+
+  const listOf = (pick: (a: SwissAssetRow) => boolean) => {
+    const rows = assets
+      .filter(pick)
+      .map((a) => ({ assetId: a.id, number: a.number, name: a.name, categoryCode: a.category_code, bookValueRappen: nbvAt.get(a.id) ?? 0 }));
+    return { assets: rows, totalBookValueRappen: rows.reduce((s, r) => s + r.bookValueRappen, 0) };
+  };
+
+  const horizon = plusTwelveMonths(asOf);
+  const leasedRows = swissAssets(ctx).filter(
+    (a) => a.ownership === 'leased' && a.status !== 'archived' && (a.disposed_at === null || a.disposed_at > asOf),
+  );
+  const leased = leasedRows.map((a) => ({
+    assetId: a.id,
+    number: a.number,
+    name: a.name,
+    categoryCode: a.category_code,
+    leaseRemainingRappen: num(a.lease_remaining_rappen),
+    leaseEndDate: a.lease_end_date,
+    endsWithinTwelveMonths: a.lease_end_date !== null && a.lease_end_date <= horizon,
+  }));
+
+  return ok({
+    asOf,
+    pledged: listOf((a) => a.pledged === 1),
+    retentionOfTitle: listOf((a) => a.retention_of_title === 1),
+    leasing: {
+      assets: leased,
+      totalRemainingRappen: leased.filter((l) => !l.endsWithinTwelveMonths).reduce((s, l) => s + l.leaseRemainingRappen, 0),
+      totalAllRappen: leased.reduce((s, l) => s + l.leaseRemainingRappen, 0),
+    },
+  });
+}
+
+// --- an-stamm-insurance: the insurance list ----------------------------------------------------------
+
+export interface AssetInsuranceListInput {
+  locationIds?: string[];
+}
+
+/**
+ * an-stamm-insurance (report half): the list for the (fire) insurance, every asset still on the books
+ * (and every leased one, which is never capitalised) with its insured value and location, grouped by location with a subtotal and a grand total. An asset
+ * with no insured value is listed with `insuranceValueRappen: null` and counted in `missingCount`, so a
+ * gap shows instead of vanishing. Gated by `assets.insurance_list` (off by default).
+ */
+export function assetInsuranceList(ctx: WorkspaceContext, input: AssetInsuranceListInput = {}): Result {
+  const gate = requireReportSetting(ctx, 'assets.insurance_list');
+  if (gate !== null) return gate;
+  const locationIds = optStringArray(input.locationIds, 'locationIds');
+  if (locationIds !== null && 'ok' in (locationIds as object)) return locationIds as Result;
+  const locFilter = Array.isArray(locationIds) && locationIds.length > 0 ? new Set(locationIds) : null;
+
+  // On the books, plus a leased asset (an-ch-leasing: listed, never capitalised, so it may stay a draft):
+  // it is insured all the same.
+  const rows = swissAssets(
+    ctx,
+    " AND (a.status IN ('active', 'fully_depreciated') OR (a.ownership = 'leased' AND a.status NOT IN ('disposed', 'archived')))",
+  ).filter(
+    (a) => locFilter === null || (a.location_id !== null && locFilter.has(a.location_id)),
+  );
+  const groups = new Map<
+    string,
+    { locationId: string | null; locationCode: string | null; locationName: string | null; assets: unknown[]; totalInsuredRappen: number }
+  >();
+  let total = 0;
+  let missing = 0;
+  for (const a of rows) {
+    const key = a.location_id ?? '';
+    let g = groups.get(key);
+    if (g === undefined) {
+      g = { locationId: a.location_id, locationCode: a.location_code, locationName: a.location_name, assets: [], totalInsuredRappen: 0 };
+      groups.set(key, g);
+    }
+    const insured = typeof a.insurance_value_rappen === 'number' ? a.insurance_value_rappen : null;
+    if (insured === null) missing += 1;
+    g.assets.push({
+      assetId: a.id,
+      number: a.number,
+      name: a.name,
+      categoryCode: a.category_code,
+      locationCode: a.location_code,
+      locationName: a.location_name,
+      insuranceValueRappen: insured,
+      acquisitionCostRappen: a.acquisition_cost_rappen,
+      netBookValueRappen: a.net_book_value_rappen,
+    });
+    g.totalInsuredRappen += insured ?? 0;
+    total += insured ?? 0;
+  }
+  const locations = [...groups.values()].sort((x, y) =>
+    (x.locationCode ?? '￿').localeCompare(y.locationCode ?? '￿'),
+  );
+  return ok({ locations, totals: { count: rows.length, insuredRappen: total, missingCount: missing } });
 }

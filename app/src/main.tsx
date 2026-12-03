@@ -10,6 +10,7 @@ import { ThemeProvider } from './app/theme';
 import { DensityProvider } from './app/density';
 import { MotionLevelStamp } from './lib/motion';
 import { FormatPrefsStamp } from './app/formatPrefs';
+import { LocaleStamp } from './app/locale';
 import { WorkspaceProvider } from './app/workspace';
 import { FeedbackProvider } from './components/FeedbackProvider';
 import { ErrorBoundary } from './app/ErrorBoundary';
@@ -42,6 +43,8 @@ createRoot(root).render(
                 <MotionLevelStamp />
                 {/* D195: the person's date format and amount signs, for the plain formatters. */}
                 <FormatPrefsStamp />
+                {/* D257 item 6: the person's language (`appearance.language`), applied at load and on change. */}
+                <LocaleStamp />
                 {/* The feedback context sits OUTSIDE the boundary on purpose: a render throw must not
                     take the thing that reports it with it. The boundary then wraps the router, so a
                     throw inside any surface lands on a recoverable panel instead of blanking the

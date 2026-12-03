@@ -46,6 +46,16 @@ const srcRoot = join(repoRoot, 'src');
  */
 const ALLOWLIST = [
   {
+    file: 'src/core/landscape/copy.ts',
+    query: "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'sqlite_stat%'",
+    reason: 'D259: the ANALYZE statistics tables of a copy (SQLite internal, never a TILL or tool table) are emptied before VACUUM INTO and gated after.',
+  },
+  {
+    file: 'src/core/landscape/engineVocabulary.ts',
+    query: "SELECT sql FROM sqlite_master WHERE type = 'table' AND sql IS NOT NULL",
+    reason: 'D259: the CHECK literals of every table join the masked copy\'s vocabulary; a literal is a word, never a table the copy touches.',
+  },
+  {
     file: 'src/core/store/schemaShape.ts',
     query: "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
     reason: 'THE chokepoint itself: `fileTables`, which `tillTables` filters through `isTillTable`.',
@@ -88,6 +98,12 @@ const ALLOWLIST = [
     query: "SELECT name, sql FROM sqlite_master WHERE type = 'trigger'",
     reason:
       'a TRIGGER enumeration: the protective triggers are lifted and recreated from their own SQL in the same transaction; no table row is read or written.',
+  },
+  {
+    file: 'src/core/sales/contactMerge.ts',
+    query: "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name = ?",
+    reason:
+      'a one-TRIGGER probe (D253 items 8 to 10): the contact erasure lifts the named update guards of pos_sale, pos_receipt, pos_receipt_email and creditor_bank_profile_change around its writes and recreates each from its own SQL in the same transaction; it lists no table.',
   },
 ];
 

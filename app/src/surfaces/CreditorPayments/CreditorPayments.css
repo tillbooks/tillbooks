@@ -101,6 +101,101 @@
   color: var(--t-text);
 }
 
+/* kr-pay-mixed-total: one line per currency (its account and its total) above the shared bar. */
+.pay-cp-groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+}
+
+/* --- kr-pay-batches: the earlier runs, a row opening in place (layout A) ------------------------- */
+
+.pay-cp-runs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+  margin-top: var(--t-space-4);
+}
+
+.pay-cp-runs-title {
+  display: flex;
+  align-items: baseline;
+  gap: var(--t-space-1);
+  margin: 0;
+  font-size: var(--t-font-lg);
+  line-height: var(--t-lh-lg);
+  font-weight: 500;
+}
+
+.pay-cp-runs-count {
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+  color: var(--t-text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.pay-cp-run-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+}
+
+.pay-cp-run-items {
+  display: grid;
+  /* vendor, IBAN and marks, amount, and the remove glyph (US-A18.12) on a run that can still change */
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  gap: var(--t-space-0-5) var(--t-space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+
+.pay-cp-run-items li {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+}
+
+/* US-A18.12: the part a ticked bill pays now, sized to an amount. */
+.pay-cp-part {
+  width: 9rem;
+  text-align: right;
+}
+
+/* US-A18.11: the IBAN runs pay now beside the one waiting for a person. */
+.pay-cp-iban {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--t-space-1) var(--t-space-3);
+  margin: 0;
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+
+.pay-cp-iban dt {
+  color: var(--t-text-dim);
+}
+
+.pay-cp-iban dd {
+  margin: 0;
+}
+
+.pay-cp-run-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-2);
+}
+
+.pay-cp-discard-body {
+  margin: 0;
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+
 /* --- the result panel ----------------------------------------------------------------------------- */
 
 .pay-cp-result {
@@ -370,5 +465,54 @@
   max-width: 60ch;
   font-size: var(--t-font-md);
   line-height: var(--t-lh-md);
+  color: var(--t-text-dim);
+}
+
+/* D236 ek-use-pay-gate: the held word and its why, side by side. */
+.pay-cp-match { display: inline-flex; align-items: center; gap: var(--t-space-1); }
+/* US-A18.16: "Statusbericht einlesen" under the runs' title, and the bank's answer per bill under it. */
+.pay-cp-status-report {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--t-space-1);
+  margin: 0 0 var(--t-space-2);
+}
+
+.pay-cp-status-answer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-0-5);
+  width: 100%;
+}
+
+/* D237 (kr-pay-remittance): the Zahlungsavis inside a run's row. */
+.pay-cp-remittance {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--t-space-1);
+}
+
+.pay-cp-remittance-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+  width: 100%;
+}
+
+.pay-cp-remittance-head {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-2);
+}
+
+.pay-cp-remittance-text {
+  margin: 0;
+  white-space: pre-wrap;
+  font: inherit;
   color: var(--t-text-dim);
 }

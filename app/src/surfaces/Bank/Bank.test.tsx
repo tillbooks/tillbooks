@@ -47,7 +47,7 @@ import { hang, watchReads } from '../../test-transport';
 import { recordedOk } from '../../lib/test-support';
 import Bank from './index';
 import { PrefsProvider } from '../../lib/prefs';
-import { dockedRight } from './test-prefs';
+import { prefsStore, dockedRight } from './test-prefs';
 import { DEFAULT_COLUMN_WIDTHS, PANEL_BESIDE_MIN_VIEWPORT, fixedColumnsFor } from './columns';
 import { DIVIDER_PX, sizeDef } from './useDetailLayout';
 /**
@@ -273,13 +273,15 @@ function caps(held: readonly string[]): Capabilities {
 }
 const EVERY_RIGHT = [CAP.readSales, CAP.post, CAP.pay, CAP.manageFiles, CAP.readMasterData, CAP.readFileContent, 'manage_agent_dial'];
 
-function renderBank(transport: Transport, path = '/bank', opts: { held?: readonly string[]; theme?: Theme } = {}) {
+function renderBank(transport: Transport, path = '/bank', opts: { held?: readonly string[]; theme?: Theme; seed?: Record<string, string> } = {}) {
   const client = new TillClient(transport);
+  const store = dockedRight();
+  for (const [key, value] of Object.entries(opts.seed ?? {})) store.seed(key, value);
   const tree = (
     <TillClientProvider client={client}>
       <I18nProvider initialLocale="de-CH">
         <WorkspaceProvider initialId="ws_test">
-          <PrefsProvider store={dockedRight()}>
+          <PrefsProvider store={store}>
             <MemoryRouter initialEntries={[path]}>
               <Bank />
             </MemoryRouter>
@@ -2044,7 +2046,8 @@ describe('the balance line with several accounts in view (D152)', () => {
   };
 
   it('three accounts: ONE line with the counts, and its card lists all three with their figures', async () => {
-    renderBank(fakeTransport(three([ZUERICH_OFF, HAUPT_OFF, EUR_NONE])));
+    // D216 B2: the summary in words is `bank.status_chip = words` (the default draws glyphs and counts).
+    renderBank(fakeTransport(three([ZUERICH_OFF, HAUPT_OFF, EUR_NONE])), '/bank', { seed: { 'bank.status_chip': 'words' } });
     const trust = await screen.findByRole('region', { name: 'Abgleich aller Bankkonten' });
     expect(within(trust).getByText('2 Konten mit Differenz · 1 ohne Kontoauszug')).toBeVisible();
     expect(trust).toHaveAttribute('data-tone', 'difference');
@@ -2063,7 +2066,7 @@ describe('the balance line with several accounts in view (D152)', () => {
   });
 
   it('the counts take real plurals: one account with a difference', async () => {
-    renderBank(fakeTransport(three([ZUERICH_OFF, HAUPT_OK, EUR_NONE])));
+    renderBank(fakeTransport(three([ZUERICH_OFF, HAUPT_OK, EUR_NONE])), '/bank', { seed: { 'bank.status_chip': 'words' } });
     const trust = await screen.findByRole('region', { name: 'Abgleich aller Bankkonten' });
     expect(within(trust).getByText('1 Konto mit Differenz · 1 ohne Kontoauszug')).toBeVisible();
   });
@@ -2160,12 +2163,15 @@ describe('a missing statement in the balance line\'s card (A36 §4.7 on /bank, D
       <TillClientProvider client={new TillClient(transport)}>
         <I18nProvider initialLocale="de-CH">
           <WorkspaceProvider initialId="ws_test">
-            <MemoryRouter initialEntries={[path]}>
-              <Routes>
-                <Route path="/bank" element={<Bank />} />
-                <Route path="/bank-accounts" element={<Landed />} />
-              </Routes>
-            </MemoryRouter>
+            {/* D215 point 1: this suite finds the line as a table row, the D195 row editor (`lines.layout = fields`). */}
+            <PrefsProvider store={prefsStore({ 'lines.layout': 'fields' })}>
+              <MemoryRouter initialEntries={[path]}>
+                <Routes>
+                  <Route path="/bank" element={<Bank />} />
+                  <Route path="/bank-accounts" element={<Landed />} />
+                </Routes>
+              </MemoryRouter>
+            </PrefsProvider>
           </WorkspaceProvider>
         </I18nProvider>
       </TillClientProvider>
@@ -3063,5 +3069,25 @@ describe('D167: the reduced row', () => {
     await waitFor(() => expect(row).not.toHaveAttribute('aria-busy'));
     expect(within(row).getByRole('button', { name: /Buchen auf, Druckerei Talweg/ })).toBeEnabled();
     expect(within(row).getByRole('button', { name: /Buchen auf, Druckerei Talweg/ })).toHaveTextContent('6500');
+  });
+});
+
+describe('D216 B2: the balance check as glyphs and counts (bank.status_chip = icons, the default)', () => {
+  it('the chip shows the warn glyph and the counts; its card says the words once, first', async () => {
+    const HAUPT = { id: 'ba_2', name: 'Hauptkonto CHF', iban: 'CH9300762011623852957', currency: 'CHF', ledgerAccountId: account('1060'), archived: false };
+    const EUR = { id: 'ba_3', name: 'Fremdwährungskonto EUR', iban: 'CH5800791123000889012', currency: 'EUR', ledgerAccountId: account('1000'), archived: false };
+    const ZUERICH_OFF = { ...SUMMARY, ledgerBalanceMinor: 1_086_870 - 4_200, differenceMinor: 4_200 };
+    const HAUPT_OFF = { ...SUMMARY, bankAccountId: 'ba_2', name: 'Hauptkonto CHF', iban: HAUPT.iban, ledgerAccountId: HAUPT.ledgerAccountId, statementId: 'st_2', statementDate: '2026-09-20', bankBalanceMinor: 501_000, ledgerBalanceMinor: 500_000, openCount: 0, openSumMinor: 0, differenceMinor: 1_000 };
+    const EUR_NONE = { ...SUMMARY, bankAccountId: 'ba_3', name: 'Fremdwährungskonto EUR', iban: EUR.iban, currency: 'EUR', ledgerAccountId: EUR.ledgerAccountId, judgeable: false, reason: 'no_statement', statementId: null, statementDate: null, bankBalanceMinor: null, ledgerBalanceMinor: null, openCount: 0, openSumMinor: 0, differenceMinor: null };
+    renderBank(fakeTransport(happy({ list_bank_accounts: ok({ bankAccounts: [ACCOUNT, HAUPT, EUR] }), list_bank_inbox: inboxFor([KAFI, ALPINA, CAFE], [ZUERICH_OFF, HAUPT_OFF, EUR_NONE]), list_drafted_actions: ok({ actions: [] }) })));
+    const trust = await screen.findByRole('region', { name: 'Abgleich aller Bankkonten' });
+    const chip = within(trust).getByRole('button', { name: 'Abgleich aller Bankkonten: je Konto' });
+    expect(chip).toHaveClass('bank-chip');
+    expect(chip.querySelector('.bank-trust__glyph--warn')).not.toBeNull();
+    expect(chip.querySelector('.bank-chip__counts')).toHaveTextContent('21');
+    // The words are said once: the card's first line, not the chip.
+    expect(chip).not.toHaveTextContent('Konten mit Differenz');
+    const card = document.getElementById(chip.getAttribute('aria-controls') ?? '') as HTMLElement;
+    expect(card.querySelector('.bank-trust__card-title')).toHaveTextContent('2 Konten mit Differenz · 1 ohne Kontoauszug');
   });
 });

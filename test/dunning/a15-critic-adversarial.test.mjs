@@ -196,12 +196,14 @@ test('C2: the level-2 Verzugszins note is computed on invoice + level-1 Mahngeb√
   const invoiceOnly = 108100;
   const withFee = invoiceOnly + 2000;
   assert.equal(item.overdueMinor, withFee, 'the level-2 base already carries the level-1 fee');
+  // D233 (US-A15.9): the days run from the day after the level-1 deadline (25.05 + 10 = 04.06) to 15.06.
+  assert.equal(item.interestDays, 11);
   assert.equal(
     item.interestMinor,
-    interestNoteMinor(invoiceOnly, 500, item.daysOverdue),
+    interestNoteMinor(invoiceOnly, 500, item.interestDays),
     `Art. 104 OR interest must run on the principal, not on the Mahngeb√ºhr: got ${item.interestMinor}, ` +
-      `principal-only would be ${interestNoteMinor(invoiceOnly, 500, item.daysOverdue)}, ` +
-      `fee-inclusive is ${interestNoteMinor(withFee, 500, item.daysOverdue)}`,
+      `principal-only would be ${interestNoteMinor(invoiceOnly, 500, item.interestDays)}, ` +
+      `fee-inclusive is ${interestNoteMinor(withFee, 500, item.interestDays)}`,
   );
 });
 

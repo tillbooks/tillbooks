@@ -167,8 +167,10 @@ const decliningBalance: MethodCalculator = (asset, ctx) => {
       explanation: 'assets.depreciation.explain.declining_balance',
     };
   }
-  // raw = nbv * (rateBp/10000) / 12, one rounding.
-  let raw = Number(roundDiv(BigInt(nbv) * BigInt(rateBp), 10000n * 12n));
+  // raw = base * (rateBp/10000) / 12, one rounding. D241: the base is the year's opening book value
+  // when the run passes it (Merkblatt A 1995 rates are yearly on the book value), else today's.
+  const base = typeof ctx.decliningBaseRappen === 'number' && ctx.decliningBaseRappen > 0 ? ctx.decliningBaseRappen : nbv;
+  let raw = Number(roundDiv(BigInt(base) * BigInt(rateBp), 10000n * 12n));
   if (ctx.proRata === 'actual_days' && typeof ctx.daysInService === 'number' && ctx.daysInService > 0) {
     const dip = daysInPeriod(ctx.period);
     const served = Math.min(ctx.daysInService, dip);
@@ -227,6 +229,53 @@ const unitsOfProduction: MethodCalculator = (asset, ctx) => {
   };
 };
 
+// D241 an-meth-immediate (US-H03.10): the Sofortabschreibung (cantonal practice, ESTV Merkblatt A 1995
+// names no threshold or percentage, so both are workspace settings). In each of the first
+// `immediateYears` calendar years from the start (`assets.immediate_years`, 1 or 2), the first charged
+// month takes `immediatePctBp` of the book value above the floor; the floor is the residual, never below CHF 1
+// (100 Rappen), so the asset stays in the register. 100 % writes off to the floor at once; 80 % charges
+// 80 % and then the asset continues at its own declining rate on the book value (no rate: the rest
+// stands until a person changes the method); 50 % over two years takes half the book value in each.
+const IMMEDIATE_FLOOR_RAPPEN = 100;
+const immediate: MethodCalculator = (asset, ctx) => {
+  const floor = Math.max(asset.residualValueRappen, IMMEDIATE_FLOOR_RAPPEN);
+  const nbv = asset.netBookValueRappen;
+  const last = asset.lastDepreciationPeriod;
+  if (nbv <= floor) {
+    return zeroResult(asset, ctx.period, 'already_at_residual', 'assets.depreciation.reason.already_at_residual');
+  }
+  const years = ctx.immediateYears === 2 ? 2 : 1;
+  const startYear = Number((ctx.immediateStartDate ?? asset.acquisitionDate).slice(0, 4));
+  const yearIdx = Number(ctx.period.slice(0, 4)) - startYear;
+  if (yearIdx >= years) {
+    // The share is taken: the rest runs at the asset's declining rate, as a degressive asset would.
+    if (typeof asset.decliningRateBp === 'number' && asset.decliningRateBp > 0) {
+      const rest = decliningBalance({ ...asset, residualValueRappen: floor }, ctx);
+      return { ...rest, method: asset.depreciationMethod, explanation: 'assets.depreciation.explain.immediate' };
+    }
+    return zeroResult(asset, ctx.period, 'immediate_rest_without_rate', 'assets.depreciation.reason.immediate_rest_without_rate');
+  }
+  if (last !== null && last.slice(0, 4) === ctx.period.slice(0, 4)) {
+    return zeroResult(asset, ctx.period, 'already_charged_this_year', 'assets.depreciation.reason.already_charged_this_year');
+  }
+  const pct = typeof ctx.immediatePctBp === 'number' && ctx.immediatePctBp > 0 && ctx.immediatePctBp <= 10000 ? ctx.immediatePctBp : 10000;
+  // The share is of the BOOK value above the floor at the year's first charge (ESTV Merkblatt A 1995, Ziffer 2:
+  // energy-saving and environmental plants "im ersten und im zweiten Jahr bis zu 50% vom Buchwert"), so a second
+  // year at 50 % takes half of what is left, not the other half of the cost.
+  const room = nbv - floor;
+  const amount = pct === 10000 ? room : Math.min(room, Number(roundDiv(BigInt(room) * BigInt(pct), 10000n)));
+  const projected = nbv - amount;
+  return {
+    assetId: asset.id,
+    period: ctx.period,
+    method: asset.depreciationMethod,
+    amountRappen: amount,
+    isFinal: projected <= floor,
+    projectedNbvAfterRappen: projected,
+    explanation: 'assets.depreciation.explain.immediate',
+  };
+};
+
 // `none` never depreciates; registered so the registry is the single source of truth even for it.
 const nonDepreciable: MethodCalculator = (asset, ctx) =>
   zeroResult(asset, ctx.period, 'non_depreciable', 'assets.depreciation.reason.non_depreciable');
@@ -235,6 +284,7 @@ registerDepreciationMethod('straight_line', straightLine);
 registerDepreciationMethod('declining_balance', decliningBalance);
 registerDepreciationMethod('units_of_production', unitsOfProduction);
 registerDepreciationMethod('none', nonDepreciable);
+registerDepreciationMethod('immediate', immediate);
 
 // --- The pure public engine ------------------------------------------------------------------------
 

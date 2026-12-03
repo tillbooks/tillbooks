@@ -175,7 +175,7 @@ test('sync refuses on a locked keystore and an unavailable one, without regenera
 function openBill(ctx, acc, amountMinor, vendorReference, seed, vendorName = 'Swisscom') {
   const vendor = must(createContact(ctx, { partyRole: 'vendor', name: vendorName, idempotencyKey: `v-${seed}` }), 'vendor').contact.id;
   const bill = must(
-    createVendorBill(ctx, { vendorId: vendor, billDate: '2026-06-01', dueDate: '2026-07-03', vendorReference, amountMinor, expenseAccountId: acc('6500'), idempotencyKey: `bill-${seed}` }),
+    createVendorBill(ctx, { taxCode: 'none', vendorId: vendor, billDate: '2026-06-01', dueDate: '2026-07-03', vendorReference, amountMinor, expenseAccountId: acc('6500'), idempotencyKey: `bill-${seed}` }),
     'bill',
   );
   must(postVendorBill(ctx, { vendorBillId: bill.vendorBillId, idempotencyKey: `post-${seed}` }), 'post');
@@ -208,10 +208,10 @@ test('the batch join proposes the A18 batch on PmtInfId+total, and BLOCKS a tota
   const acc = mkBankAccount(t.ctx, t.acc);
   // A generated A18 batch over one 1000.00 bill: ctrl_sum = 100000 Rappen, PmtInfId = the value frozen on payment_batch.pmt_inf_id.
   const vendor = must(createContact(t.ctx, { partyRole: 'vendor', name: 'Lieferant', idempotencyKey: 'bv' }), 'vendor').contact.id;
-  const bill = must(createVendorBill(t.ctx, { vendorId: vendor, billDate: '2026-06-01', amountMinor: 100000, expenseAccountId: t.acc('6500'), idempotencyKey: 'bbill' }), 'bill');
+  const bill = must(createVendorBill(t.ctx, { taxCode: 'none', vendorId: vendor, billDate: '2026-06-01', amountMinor: 100000, expenseAccountId: t.acc('6500'), idempotencyKey: 'bbill' }), 'bill');
   must(postVendorBill(t.ctx, { vendorBillId: bill.vendorBillId, idempotencyKey: 'bpost' }), 'post');
   must(setCreditorBankProfile(t.ctx, { vendorId: vendor, iban: PLAIN_IBAN, idempotencyKey: 'bcbp' }), 'cbp');
-  const batch = must(createPaymentBatch(t.ctx, { bankAccountId: acc, itemIds: [bill.vendorBillId], executionDate: '2026-07-10', idempotencyKey: 'bbatch' }), 'batch');
+  const batch = must(createPaymentBatch(t.ctx, { bankAccountId: acc, itemIds: [bill.vendorBillId], executionDate: '2027-01-11', idempotencyKey: 'bbatch' }), 'batch');
   must(generatePain001(t.ctx, { batchId: batch.batchId, idempotencyKey: 'bgen' }), 'gen');
   const pmtInfId = frozenPmtInfId(t, batch.batchId);
 

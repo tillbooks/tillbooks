@@ -36,6 +36,7 @@ const { registerRuntime, resetRuntimeRegistration } = await import('../../dist/c
 const { tempStoreDir, makeMaildirStore } = await import('../mail/fixtures.mjs');
 const { stubManifest, outboundCorpus } = await import('../voice/fixtures.mjs');
 const { recordingAdapter, inboundAsk } = await import('./fixtures.mjs');
+const { pinLegacyIssue } = await import('../fixtures/s1a-legacy-pin.mjs');
 
 test('E06 Art. 321: a grounded generate leaves no composition byte in the SQLite file', () => {
   const mailSentinel = 'SENTINEL-321-E06-Zwischenstand-vom-neunten-September';
@@ -46,6 +47,9 @@ test('E06 Art. 321: a grounded generate leaves no composition byte in the SQLite
   const deps = { store, clock: fixedClock('2026-07-16T00:00:00.000Z'), ids: sequenceIdGen(), actor: 'agent' };
   const created = getAction('create_workspace').run(deps, { name: 'Sentinel Praxis', idempotencyKey: 'ws' });
   const call = (name, input) => getAction(name).run(deps, { workspaceId: created.workspaceId, ...input });
+  // D232: this suite is about containment, not the issue preflight, so the workspace keeps today's issue
+  // behaviour (the U3 rows): its invoice issues without a QR-IBAN, as before Verkauf S1a.
+  pinLegacyIssue(store.db, created.workspaceId);
 
   const { adapter, prompts } = recordingAdapter();
   registerRuntime(adapter, stubManifest());
@@ -81,7 +85,8 @@ test('E06 Art. 321: a grounded generate leaves no composition byte in the SQLite
     lines: [{ description: 'Beratung September', quantity: 1, unitPriceMinor: 427193 }],
     idempotencyKey: 'sn-doc',
   });
-  assert.equal(call('issue_invoice', { invoiceId: doc.document.id, idempotencyKey: 'sn-iss' }).ok, true);
+  const issued = call('issue_invoice', { invoiceId: doc.document.id, idempotencyKey: 'sn-iss' });
+  assert.equal(issued.ok, true, JSON.stringify(issued));
 
   const threads = call('mail_threads_list', { bucket: 'needs_reply' });
   const thread = threads.items.find((t) => t.contactId === contact.contact.id);

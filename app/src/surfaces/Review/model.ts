@@ -347,8 +347,10 @@ export const EXPORT_SOURCES = [
   'asset_acquisition',
   'asset_depreciation',
   'asset_disposal',
+  'asset_private_share',
   'inventory_valuation',
   'accrual',
   'provision',
   'vat_settlement',
+  'pos',
 ] as const;

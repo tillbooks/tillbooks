@@ -32,6 +32,7 @@ export interface FeeAccountOption {
 interface LevelDraft {
   daysOverdue: string;
   minIntervalDays: string;
+  deadlineDays: string;
   fee: string;
   feeIncomeAccountId: string;
   showInterest: boolean;
@@ -42,6 +43,7 @@ function toDraft(level: DunningLevelConfig): LevelDraft {
   return {
     daysOverdue: String(level.daysOverdue),
     minIntervalDays: String(level.minIntervalDays),
+    deadlineDays: String(level.deadlineDays),
     fee: (level.feeMinor / 100).toFixed(2),
     feeIncomeAccountId: level.feeIncomeAccountId ?? '',
     showInterest: level.showInterest,
@@ -98,6 +100,7 @@ export function ConfigPanel({
     level: (i + 1) as 1 | 2 | 3,
     daysOverdue: Number(draft.daysOverdue),
     minIntervalDays: Number(draft.minIntervalDays),
+    deadlineDays: Number(draft.deadlineDays),
     feeMinor: toMinor(draft.fee) ?? -1,
     bookFee: (toMinor(draft.fee) ?? 0) > 0,
     ...(draft.feeIncomeAccountId === '' ? {} : { feeIncomeAccountId: draft.feeIncomeAccountId }),
@@ -167,6 +170,18 @@ export function ConfigPanel({
                 />
               </Field>
             )}
+            {/* D233 (US-A15.8): the new payment deadline this level's letter names. */}
+            <Field label={t('dunning.deadline')} info={t('dunning.config.deadlineHint')}>
+              <input
+                className="field"
+                type="number"
+                min={1}
+                max={90}
+                value={draft.deadlineDays}
+                onChange={(e) => setDraft(i, { deadlineDays: e.target.value })}
+                disabled={!canManage}
+              />
+            </Field>
             <Field label={t('dunning.fee')} hint={t('dunning.config.feeHint')}>
               <input
                 className="field"

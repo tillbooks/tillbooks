@@ -24,6 +24,11 @@ import { WorkspaceProvider } from '../../app/workspace';
 import { CapabilitiesContext, type Capabilities } from '../../lib/capabilities';
 import { Attention } from './index';
 import { bankVorschlag, draftedBankLine, groupedOf, linesRow } from './testing';
+import { prefsStore as compactPrefs } from '../Bank/test-prefs';
+import { PrefsProvider } from '../../lib/prefs';
+
+/** D215 point 8: this suite pins D197's compact row order, now the setting value `attention.open_line = compact`. */
+const COMPACT_LINE = { 'attention.open_line': 'compact' } as const;
 
 /** D208: select-all sits in each section's heading; this ticks every section's box. */
 async function tickAllSections() {
@@ -49,11 +54,13 @@ function renderHub(handlers: Record<string, RestResponse | Handler>, caps: Parti
     <TillClientProvider client={new TillClient(transport)}>
       <I18nProvider>
         <WorkspaceProvider initialId="ws_test">
+          <PrefsProvider store={compactPrefs(COMPACT_LINE)}>
           <CapabilitiesContext.Provider value={capabilities}>
             <MemoryRouter initialEntries={['/attention']}>
               <Attention />
             </MemoryRouter>
           </CapabilitiesContext.Provider>
+          </PrefsProvider>
         </WorkspaceProvider>
       </I18nProvider>
     </TillClientProvider>,
@@ -210,7 +217,7 @@ describe('FIXED M2: the confirm names the money per currency, in and out apart, 
     // D197, the shared row: what it books onto beside the subject, then the date, then the signed amount.
     await waitFor(() => expect(document.querySelector('.pl .pl-amount')).not.toBeNull());
     const cells = ['.pl-account-text', '.pl-date', '.pl-amount'].map((sel) => document.querySelector(`.pl ${sel}`) as HTMLElement);
-    expect(cells.map((c) => c.textContent)).toEqual(['6500 Büromaterial', '20.10.2026', 'CHF -45.20']);
+    expect(cells.map((c) => c.textContent)).toEqual(['6500 Büromaterial', '20.10.2026', 'CHF −45.20']);
     expect(cells[0]!.compareDocumentPosition(cells[1]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(cells[1]!.compareDocumentPosition(cells[2]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });

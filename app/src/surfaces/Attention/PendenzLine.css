@@ -2,6 +2,8 @@
    no radius: the hover tint is the only cue (DESIGN.md Surface hierarchy, the Ruhig sweep Lists). */
 
 .pl {
+  /* The row measures its own width (the menu open or closed, a card or the page), never the viewport's. */
+  container: pl-row / inline-size;
   transition: background-color var(--t-motion-hover) var(--t-ease-out);
 }
 
@@ -48,6 +50,9 @@ button.pl-main:focus-visible {
   box-shadow: var(--t-focus-ring);
 }
 
+/* Column priority (the counterparty first): the name keeps its width, the booking text yields next, and
+   the account yields first. The name and the booking text never shrink (they only end in an ellipsis at
+   the edge of their line), so every pixel the row lacks comes out of the account, then the booking text. */
 .pl-text {
   display: flex;
   align-items: baseline;
@@ -58,15 +63,25 @@ button.pl-main:focus-visible {
 }
 
 .pl-name {
-  flex: 0 1 auto;
-  min-width: 0;
+  flex: 0 0 auto;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   font-weight: 500;
 }
 
-.pl-dim {
+.pl-sub {
+  display: flex;
+  align-items: baseline;
+  gap: var(--t-space-2);
   flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.pl-dim {
+  flex: 0 0 auto;
+  max-width: 100%;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -77,11 +92,16 @@ button.pl-main:focus-visible {
   display: inline-flex;
   align-items: center;
   gap: var(--t-space-0-5);
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
   color: var(--t-text-faint);
 }
 
 .pl-account-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -277,14 +297,54 @@ button.pl-main:focus-visible {
   color: var(--t-warn);
 }
 
-/* A narrow screen: the date and the booking text step back, the name and the amount stay. */
-@media (max-width: 640px) {
+/* A narrow row (a small window, the menu open, a card): two lines instead of one, nothing hidden. The name
+   and the amount on the first, the booking text with the account and the date on the second. */
+@container pl-row (max-width: 46rem) {
   button.pl-main {
     grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'name amount'
+      'sub date';
+    row-gap: 0;
+    padding: var(--t-space-0-5) 0;
   }
 
-  .pl-date,
-  .pl-dim {
-    display: none;
+  .pl-text {
+    display: contents;
   }
+
+  .pl-name {
+    grid-area: name;
+    white-space: nowrap;
+  }
+
+  .pl-sub {
+    grid-area: sub;
+    white-space: nowrap;
+    font-size: var(--t-font-sm);
+    line-height: var(--t-lh-sm);
+  }
+
+  .pl-date {
+    grid-area: date;
+  }
+
+  .pl-amount-cell {
+    grid-area: amount;
+  }
+}
+
+/* D215 (`attention.open_line = full`): the row is the shared Buchungszeile, which carries its own ground (the
+   hover tint, the open line's soft ground); the D208 row's ground stays clear. D216: it is a subgrid of the page's
+   one grid, so it may be no size container (containment ends a subgrid); the grid's own box measures the width. */
+.pl.pl--full {
+  container-type: normal;
+  container-name: none;
+  background: transparent;
+}
+
+.pl.pl--full:hover,
+.pl.pl--full.pl--open,
+.pl.pl--full.pl--current {
+  background: transparent;
 }

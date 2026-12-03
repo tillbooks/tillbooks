@@ -9,6 +9,7 @@
  * after create, so the drawer never offers to change them (it would only earn a rejection). The engine
  * is the real gate; this drawer's disabled states are the courteous half.
  */
+import { DateField } from '../../components/DateField';
 import type { Dispatch, SetStateAction } from 'react';
 
 import type { Err } from '../../lib/client';
@@ -75,7 +76,7 @@ export function MaintenanceLogDrawer({ mode, draft, setDraft, writeError, canWri
           </button>
           <button
             type="button"
-            className="btn btn--primary"
+            className="btn btn--secondary"
             onClick={onSubmit}
             disabled={!canWrite || draft.title.trim() === '' || (!isEdit && draft.logDate.trim() === '')}
           >
@@ -87,13 +88,7 @@ export function MaintenanceLogDrawer({ mode, draft, setDraft, writeError, canWri
       {writeError && <ErrorBanner error={writeError} />}
 
       <Field label={t('assets.maintenance.field.logDate')} id="fa-mnt-date">
-        <input className="field"
-          id="fa-mnt-date"
-          type="date"
-          value={draft.logDate}
-          disabled={isEdit}
-          onChange={(e) => set({ logDate: e.target.value })}
-        />
+        <DateField id="fa-mnt-date" value={draft.logDate || null} onChange={(v) => set({ logDate: (v ?? '') })} disabled={isEdit} />
       </Field>
 
       <Field label={t('assets.maintenance.field.type')} id="fa-mnt-type">

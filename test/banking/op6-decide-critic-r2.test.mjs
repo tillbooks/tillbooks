@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { installEgressProbe } from '../mail/egress-probe.mjs';
+import { withMaskedCopiesOn } from '../landscape/masked-copies-support.mjs';
 
 const probe = installEgressProbe();
 
@@ -169,7 +170,7 @@ test('R2 C3: the real env_copy path randomises the key and never carries a sourc
     const at = '2026-09-07T00:00:00.000Z';
     let sourceKey;
     let sourceFingerprints = [];
-    const deps = {
+    const deps = withMaskedCopiesOn({
       supportDir: dir,
       environmentsRoot: join(dir, 'environments'),
       mainDbPath: join(dir, 'main', 'till.db'),
@@ -189,7 +190,7 @@ test('R2 C3: the real env_copy path randomises the key and never carries a sourc
         },
         minimal: (p) => new SqliteStore({ location: p }).close(),
       },
-    };
+    });
     must(envCreate(deps, { name: 'src', policy: 'synthetic', seed: 'decided', tierRank: 250, confirmed: true }), 'source');
     must(envCreate(deps, { name: 'raw', policy: 'synthetic', seed: 'minimal', tierRank: 40, confirmed: true }), 'raw target');
     must(envCreate(deps, { name: 'pseudo', policy: 'synthetic', seed: 'minimal', tierRank: 30, confirmed: true }), 'pseudo target');

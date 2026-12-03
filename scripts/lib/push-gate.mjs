@@ -89,6 +89,36 @@ export function planLane(paths, remoteRef) {
   return 'fast';
 }
 
+/**
+ * D245 (23.11.2026): develop-green moves on without a full gate when everything that changed since the
+ * last green commit is documentation (`docs`). Each of those pushes already passed the fast lane, which
+ * runs the convention suites and every suite that reads a changed path, so the full gate would re-test
+ * an engine, a Studio and a website nobody touched (about 18 minutes per docs push, measured
+ * 23.11.2026). Only the ref moves: no tree is recorded green, so staging and main still run their full
+ * gate. Setting: `TILL_GATE_DOCS_INHERIT=0` turns it off, and every push gets the full gate again.
+ * @param {string[] | null} paths the paths changed between develop-green and the tip; null = unknown
+ * @param {Record<string, string | undefined>} env
+ */
+export function canInheritGreen(paths, env) {
+  if (env.TILL_GATE_DOCS_INHERIT === '0') return false;
+  if (paths === null) return false;
+  return paths.every((p) => classifyPath(p) === 'docs');
+}
+
+/**
+ * D245: the background full gate's test tunables. Nobody waits on it, so it runs patiently: a 10-minute
+ * per-file timeout, two files at a time and a 40-minute wall, unless the pusher's environment sets its own.
+ * @param {Record<string, string | undefined>} env
+ * @returns {Record<string, string>}
+ */
+export function backgroundTestEnv(env) {
+  return {
+    TILL_TEST_TIMEOUT_MS: env.TILL_TEST_TIMEOUT_MS ?? '600000',
+    TILL_TEST_CONCURRENCY: env.TILL_TEST_CONCURRENCY ?? '2',
+    TILL_TEST_WALL_MS: env.TILL_TEST_WALL_MS ?? '2400000',
+  };
+}
+
 /** @param {'none' | 'fast' | 'full'} a @param {'none' | 'fast' | 'full'} b */
 export function stricterLane(a, b) {
   const rank = { none: 0, fast: 1, full: 2 };

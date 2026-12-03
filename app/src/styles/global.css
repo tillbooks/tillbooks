@@ -135,10 +135,15 @@ body {
    Base padding is deliberately NOT forced here: several surfaces compose `.panel` with a full-width
    `.panel-head` strip (the drawers) or reset the box to zero (the list panels), and a forced inset
    would break those. Redesigned cards opt into generous padding with `.panel--pad`, and into a real
-   boundary with `.panel--bordered`. */
+   boundary with `.panel--bordered`.
+   D214 round 2 (owner, 20.11.2026): a card lifts off the page by ONE soft edge (`--t-shadow-card`, a short
+   shadow plus a hairline ring) and rounds by the card radius (`--t-radius-card`, 14px by default); both
+   follow the person's `appearance.card_depth` and `appearance.card_radius`. An interactive panel keeps its
+   control shadow and hover lift (below). */
 .panel {
   background: var(--t-bg-elev);
-  border-radius: var(--t-radius-md);
+  border-radius: var(--t-radius-card);
+  box-shadow: var(--t-shadow-card);
 }
 
 /* Opt-in generous padding for a standalone content card. */
@@ -213,8 +218,8 @@ body {
    a flex column so the theme toggle can pin to the foot. The border-right is a real boundary between
    two regions, which is exactly where a hairline is allowed. */
 .rail {
-  width: 240px;
-  flex: 0 0 240px;
+  width: 256px;
+  flex: 0 0 256px;
   display: flex;
   flex-direction: column;
   background: var(--t-bg-elev);
@@ -253,7 +258,11 @@ body {
   /* P6, chrome never cuts content. The top padding is ONE custom property, read by the mask below and
      overridden by the mobile layout, so both layouts state the band once and in tokens. */
   --main-pad-top: var(--t-space-3);
-  padding: var(--main-pad-top) var(--t-space-3) var(--t-space-3);
+  /* The inline gutter is ONE custom property too, read by the padding and by the mask's bleed below: the
+     phone shell narrowed the padding to 16px while the mask kept its 24px bleed, and the 8px it hung past
+     the gutter made every phone page scroll sideways (class j, 26.11.2026). */
+  --main-pad-inline: var(--t-space-3);
+  padding: var(--main-pad-top) var(--main-pad-inline) var(--t-space-3);
   /* Focus Not Obscured (WCAG 2.4.11): a focused or scrolled-into-view element lands below the mask
      and the sticky surface header (its height is published on this element by SurfaceHeader.tsx),
      never under them. */
@@ -271,6 +280,17 @@ body {
    is a stylesheet fact rather than a measured one, so it holds before any script runs, for a surface
    with a banner above its header, and under the mobile hamburger, which lives in this band. It takes
    pointer events on purpose: a click on the band must not reach a row hidden beneath it. */
+/* D216 X1: the rail's width, for what centres on the content column; the Shell sets it inline on the frame. */
+.frame {
+  --rail-w: 0px;
+}
+
+/* D216 X1: while the update notice shows at the bottom centre, the page keeps room for it at its end, so the last
+   row is never under it. */
+.frame > main:has(.whatsnew-toast[data-place='bottom_center']) {
+  padding-bottom: calc(var(--t-space-3) + 56px);
+}
+
 .frame > main::before {
   content: '';
   display: block;
@@ -279,7 +299,7 @@ body {
   z-index: var(--t-z-sticky);
   height: var(--main-pad-top);
   margin-top: calc(-1 * var(--main-pad-top));
-  margin-inline: calc(-1 * var(--t-space-3));
+  margin-inline: calc(-1 * var(--main-pad-inline));
   background: var(--t-bg);
 }
 
@@ -673,6 +693,14 @@ body {
   --rail-hover: var(--t-bg-soft);
 }
 
+/* D216 M1 (owner, 20.11.2026): hover lighter than selected, measurably, in both themes. The row under the
+   pointer takes 4% of the ink over the rail, the open page 9% plus the brass ink, so the open page is the one
+   row that reads chosen (the preview measured 247 / 238 / 227 in light, 34 / 41 / 52 in dark). */
+.rail {
+  --rail-hover: color-mix(in srgb, var(--t-text) 4%, transparent);
+  --rail-current: color-mix(in srgb, var(--t-text) 9%, transparent);
+}
+
 .rail-treeitem:hover,
 .rail-section-toggle:hover {
   color: var(--t-text);
@@ -896,14 +924,14 @@ body {
 
 .rail-link[aria-current='page'] {
   color: var(--t-accent);
-  background: var(--t-accent-soft);
+  background: var(--rail-current, var(--t-accent-soft));
   font-weight: 500;
   text-decoration: none;
 }
 
 .rail-link[aria-current='page']:hover {
   color: var(--t-accent);
-  background: var(--t-accent-soft);
+  background: var(--rail-current, var(--t-accent-soft));
   text-decoration: none;
 }
 
@@ -919,7 +947,7 @@ body {
 .rail-treeitem[aria-current='page'],
 .rail-treeitem[aria-current='page']:hover {
   color: var(--t-accent);
-  background: var(--t-accent-soft);
+  background: var(--rail-current, var(--t-accent-soft));
 }
 
 .rail-treeitem[aria-current='page'] .rail-header-label,
@@ -2073,6 +2101,27 @@ textarea.field:disabled {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* D215: an option with a second line (a rule's match under its name): the hint in support ink, 12px. */
+.select-option-text {
+  display: grid;
+  min-width: 0;
+}
+.select-option-hint {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  font-weight: 400;
+  color: var(--t-text-dim);
+}
+/* D215: a glyph inside the closed trigger, before its value (the rule's star), in support ink. */
+.select-leading {
+  display: inline-flex;
+  flex: 0 0 auto;
+  color: var(--t-text-dim);
+  margin-right: var(--t-space-0-5);
+}
 .select-check {
   flex: 0 0 auto;
   color: var(--t-accent);
@@ -2805,6 +2854,13 @@ textarea.field:disabled {
   color: var(--t-text-dim);
 }
 
+/* Judge round 4, round 2: a touch screen has no Cmd K to press; the drawer's search names no shortcut there. */
+@media (hover: none) {
+  .rail-search-kbd {
+    display: none;
+  }
+}
+
 /* The rail footer (K-01, D137; D201): the workspace switcher, then ONE row. In the row the
    environment pill takes the free width and truncates, the icon buttons (identity in served mode,
    feedback, theme) follow it at the 32px dense band, and nothing wraps: an element that would break
@@ -2859,6 +2915,8 @@ textarea.field:disabled {
 
 .rail-footer .ws-switcher--text .ws-switcher-name {
   display: block;
+  /* D214 M2: with the theme glyph back in the row the name has less room; it ends in an ellipsis (the shared
+     .ws-switcher-name rule), its flex item may shrink to it (min-width 0 on .ws-switcher). */
   padding: 0 var(--t-space-0-5);
   color: var(--t-text-dim);
   font-size: var(--t-font-md);
@@ -2875,6 +2933,92 @@ textarea.field:disabled {
 .rail-footer .rail-icon-btn,
 .rail-footer .rail-env-btn {
   flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+}
+
+/* D216 M1 (owner, 20.11.2026, `nav.footer_layout = stacked`): the footer on TWO lines. Line 1 the icon buttons
+   (status dot, feedback, light or dark, Menü anpassen, Einstellungen), 28px cells 4px apart from the left edge;
+   line 2 the company name in full, 13px dim, wrapping at any point rather than cut. With 2+ workspaces the name is
+   the switcher, its chevron riding the last word; the menu opens upward over the footer at the rail's width. The
+   same footer in the pinned and the hover-open menu; the strip stacks the icons of line 1. */
+/* Two classes on purpose: FeedbackDialog.css sets `.rail-footer { align-items: center }` and loads later, which
+   centred the name line in this column. `stretch` keeps the name on the icon row's left edge. */
+.rail-footer.rail-footer--stacked {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  padding-top: 6px;
+}
+
+.rail-footer-icons {
+  display: flex;
+  align-self: stretch;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--t-space-0-5);
+  min-width: 0;
+}
+
+.rail-footer-icons > .tooltip-wrap,
+.rail-footer-icons > .rail-status {
+  flex: 0 0 auto;
+  position: static;
+}
+
+.rail-footer.rail-footer--stacked .ws-switcher {
+  flex: 0 0 auto;
+  margin-right: 0;
+}
+
+.rail-footer--stacked .ws-switcher--text .ws-switcher-name,
+.rail-footer--stacked .ws-switcher-trigger .ws-switcher-name {
+  display: inline;
+  padding: 0;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+}
+
+.rail-footer--stacked .ws-switcher--text {
+  padding: 2px var(--t-space-1);
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+  color: var(--t-text-dim);
+}
+
+.rail-footer--stacked .ws-switcher-trigger {
+  display: block;
+  width: 100%;
+  min-height: 0;
+  padding: var(--t-space-0-5) 2px var(--t-space-0-5) var(--t-space-0-5);
+  text-align: left;
+  line-height: var(--t-lh-md);
+}
+
+/* The chevron rides the last word: a word joiner keeps it on that word's line, the glyph is a mask in the ink. */
+.rail-footer--stacked .ws-switcher-trigger > .ws-switcher-chevron {
+  display: none;
+}
+
+.rail-footer--stacked .ws-switcher-trigger .ws-switcher-name::after {
+  content: '\2060';
+  display: inline;
+  padding-right: 14px;
+  background-color: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M7 10l5 5 5-5' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 1px center / 12px 12px;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M7 10l5 5 5-5' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 1px center / 12px 12px;
+}
+
+/* The collapsed strip under the two-line footer: the same icons stacked, 28px cells, no company name. */
+.rail-footer--strip {
+  gap: 2px;
+}
+
+.rail-footer--strip .theme-toggle,
+.rail-footer--strip .rail-icon-btn,
+.rail-footer--strip .rail-env-btn {
   width: 28px;
   height: 28px;
 }
@@ -3021,6 +3165,45 @@ textarea.field:disabled {
      the custom property, never as padding, so the mask and the padding cannot disagree. */
   .frame > main {
     --main-pad-top: var(--t-space-8);
+  }
+  /* D216 U7 (the phone shell, owner-confirmed preview): ONE 48px app bar, the hamburger at its left and the page's
+     title and icon actions beside it, a 16px page gutter. Where the page has a surface header the 64px band
+     collapses; a page without one keeps the band so nothing slides under the trigger. A workspace-mode banner at
+     the top steps right of the trigger instead. */
+  .frame > main:has(.surface-header) {
+    --main-pad-top: var(--t-space-0-5);
+    --main-pad-inline: var(--t-space-2);
+  }
+  .frame > main:has(.surface-header) > .demo-banner:first-child {
+    margin-left: 44px;
+    min-height: 40px;
+  }
+  /* D216 round 4, the judge's item 1: the hamburger indent is the TITLE's (and the back link's and subtitle's), never
+     the header's padding, so the chip strip and the toolbar under it start on the page's 16px edge with no negative
+     margins, and the title's left edge is the same 60px on every page (SurfaceHeader.css lays the rows out). */
+  .frame > main:has(.surface-header):not(:has(> .demo-banner)) .surface-header:not(:where([role='dialog'], dialog, .detail-drawer) .surface-header) {
+    min-height: 48px;
+    padding-top: 0;
+  }
+  .frame > main:has(.surface-header):not(:has(> .demo-banner)) .surface-header:not(:where([role='dialog'], dialog, .detail-drawer) .surface-header) :is(.surface-header-back, .surface-header-title, .surface-header-subtitle) {
+    margin-left: 44px;
+  }
+  /* A full-row part under the indent takes the row less the indent: at 100% plus 44px the subtitle hung 28px past the
+     390px phone edge (class j, 26.11.2026, found on Kasse). */
+  .frame > main:has(.surface-header):not(:has(> .demo-banner)) .surface-header:not(:where([role='dialog'], dialog, .detail-drawer) .surface-header) :is(.surface-header-back, .surface-header-subtitle) {
+    flex-basis: calc(100% - 44px);
+  }
+  .rail-hamburger {
+    top: var(--t-space-0-5);
+    left: var(--t-space-1);
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    border-color: transparent;
+    background: transparent;
+    font-size: var(--t-font-lg);
+    line-height: 40px;
+    color: var(--t-text);
   }
   /* A4: the splitter is a desktop affordance; below the collapse width the drawer takes over. */
   .rail-resizer {
@@ -3205,8 +3388,13 @@ textarea.field:disabled {
 /* The active surface's icon: the same soft accent-tinted pill the tree's active row uses, so the
    active state is never signalled by colour alone (aria-current carries it too). */
 .rail-icon-btn--active {
-  background: var(--t-accent-soft);
+  background: var(--rail-current, var(--t-accent-soft));
   color: var(--t-accent);
+}
+
+/* D216 M1: the open page keeps its fill under the pointer, never the lighter hover. */
+.rail-icon-btn--active:hover {
+  background: var(--rail-current, var(--t-accent-soft));
 }
 
 /* `both_soft` (D178): the group holding the menu copy of a pinned, open page, accent ink, no fill. */
@@ -3252,6 +3440,24 @@ textarea.field:disabled {
 
 .rail--peek {
   box-shadow: var(--t-shadow-overlay);
+}
+
+/* D216 M1: in dark the hover-open menu keeps an edge against the page, one hairline ring under its shadow. */
+[data-theme='dark'] .rail--peek {
+  box-shadow: var(--t-shadow-overlay), 0 0 0 1px var(--t-border);
+}
+
+/* D214 M1: the strip opened in place. The rail keeps the strip's padding, head and footer columns (48px at
+   its left edge), so the toggle, every icon and every footer control stay where they were; the rows stretch
+   to take the label column (IconRail.css). */
+.rail--labelled {
+  align-items: stretch;
+}
+
+.rail--labelled .rail-head--icon,
+.rail--labelled .rail-footer--icon {
+  align-self: flex-start;
+  width: calc(var(--t-space-6));
 }
 
 .rail-peek-spacer {
@@ -3427,4 +3633,461 @@ textarea.field:disabled {
   font-size: var(--t-font-sm);
   line-height: var(--t-lh-sm);
   color: var(--t-text-dim);
+}
+
+/* --- D216 M1, the judge's round ------------------------------------------------------------------------------
+   The company name in the two-line footer: 13px like every footer word, its left edge on the footer's (16px), so
+   "Seeblick Kaffee & Technik GmbH" and its chevron fit one line; only a really long name wraps. */
+.rail-footer--stacked .ws-switcher--text,
+.rail-footer--stacked .ws-switcher-trigger {
+  padding-left: 0;
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+
+.rail-footer--stacked .ws-switcher-name {
+  font-size: inherit;
+  line-height: inherit;
+}
+
+/* The name's line may use the rail's right padding (8px of its 16), so a 30-character name and its chevron fit
+   one line in the 240px menu; the icon row above keeps the footer's edges. */
+.rail-footer.rail-footer--stacked .ws-switcher {
+  margin-right: calc(-1 * var(--t-space-1));
+}
+
+.rail-footer--stacked .ws-switcher-trigger .ws-switcher-name::after {
+  padding-right: 12px;
+  -webkit-mask-size: 10px 10px;
+  mask-size: 10px 10px;
+}
+
+/* One ink for every row of the menu (the preview): a page and a group read alike; the open page keeps its brass. */
+.rail-link {
+  color: var(--t-text);
+}
+
+/* The strip's Suchen under its toggle, one row step above the icons. */
+.rail-strip-search {
+  flex: 0 0 auto;
+  width: 40px;
+  height: 40px;
+  margin: 0 0 var(--t-space-1);
+}
+
+/* The strip's waiting count is a dot at the bell's corner, never a number over the glyph; the count rides the
+   button's name and its hover. */
+.rail--icon:not(.rail--labelled) .rail-icon-count {
+  top: 7px;
+  right: 8px;
+  width: 7px;
+  min-width: 0;
+  height: 7px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--t-radius-full);
+  background: var(--t-accent);
+  font-size: 0;
+  line-height: 0;
+  color: transparent;
+}
+
+.rail--icon:not(.rail--labelled) .rail-icon-count--warn {
+  background: var(--t-warn);
+}
+
+/* The phone drawer is 280px: the five footer icons at their 44px targets and the company name fit on their lines. */
+@media (max-width: 767px) {
+  .rail {
+    width: 280px;
+    flex-basis: 280px;
+  }
+}
+
+/* D216 W1: the clear glyph of a search field in the one palette, the support ink, never the browser's blue. */
+input[type='search']::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-left: var(--t-space-0-5);
+  background-color: var(--t-text-dim);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M6 6l12 12M18 6L6 18' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E") no-repeat center / 14px 14px;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M6 6l12 12M18 6L6 18' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E") no-repeat center / 14px 14px;
+  cursor: pointer;
+}
+
+/* D220 point 1: Einstellungen, the last menu row after Stammdaten, under one hairline; the same row as one gear on
+   the icon strip. The row is a page of the menu like every other (same pill, same ink, same 16px glyph). */
+.rail-settings-row {
+  margin-top: var(--t-space-1);
+  padding-top: var(--t-space-1);
+  border-top: 1px solid var(--t-border);
+}
+
+.rail-settings-strip {
+  display: flex;
+  justify-content: center;
+}
+
+/* ---------------------------------------------------------------------------------------------------------------
+   D222 (owner, round 2 of the menu run): the side bar with sections.
+   --------------------------------------------------------------------------------------------------------------- */
+
+/* Counts where work waits: plain dim figures at the row's end, never a box on the word (round 4). A page's count
+   ends where the pin slot starts; a folded group's count ends on the same edge (the chevron is 8px narrower). */
+.rail-count {
+  margin-left: auto;
+  padding-left: var(--t-space-1);
+  font-size: var(--t-font-xs);
+  line-height: var(--t-lh-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--t-text-dim);
+  white-space: nowrap;
+}
+.rail-count--group {
+  margin-right: 0;
+}
+.rail-count--group + .rail-chevron {
+  margin-left: 0;
+}
+/* Pendenzen's count in the tree reads like every other count (no box). */
+.rail-tree .rail-badge--attention {
+  border: 0;
+  background: none;
+  padding: 0 0 0 var(--t-space-1);
+  min-width: 0;
+}
+
+/* The pages of an open group show that they belong to it (`nav.group_cue`). */
+.rail-tree[data-group-cue='indent'] .rail-tree-group--group {
+  padding-left: var(--rail-text-indent);
+}
+.rail-tree[data-group-cue='line'] .rail-tree-group--group {
+  margin-left: calc(var(--t-space-2) - 1px + var(--rail-icon-size) / 2);
+  padding-left: calc(var(--rail-text-indent) - var(--t-space-2) + 1px - var(--rail-icon-size) / 2);
+  border-left: 1px solid var(--t-border);
+}
+.rail-tree[data-group-cue='tint'] .rail-tree-body[data-open] {
+  background: color-mix(in srgb, var(--t-text) 3%, transparent);
+  border-radius: var(--t-radius-md);
+}
+.rail-tree[data-group-cue='tint'] .rail-tree-group--group {
+  padding-left: calc(var(--t-space-1) + var(--t-space-0-5));
+  padding-bottom: 2px;
+}
+
+/* The Favoriten folded to one row of icons (`nav.favourites_view = fold`, or `icons` while open): each glyph starts
+   on the rows' icon column (row inset 16px less the 7px a 32px box leaves around an 18px glyph). */
+.rail-fav-icons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin: 0;
+  padding: 0 0 2px calc(var(--t-space-2) - 7px);
+  list-style: none;
+}
+.rail-fav-icon {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: var(--rail-row, 28px);
+  border: 1px solid transparent;
+  border-radius: var(--t-radius-md);
+  color: var(--t-text-dim);
+}
+@media (hover: hover) {
+  .rail-fav-icon:hover {
+    background: var(--rail-hover);
+    color: var(--t-text);
+  }
+}
+.rail-fav-icon[aria-current='page'] {
+  background: var(--rail-current);
+  color: var(--t-accent);
+}
+.rail-fav-icon:focus-visible {
+  border-color: var(--t-accent);
+  outline: none;
+}
+
+/* The folded rail with each icon's word under it (`nav.icon_words = on`, 80px): the icon in its pill, the word under
+   it in 11px (`--t-font-xs`), the count as a small dim figure at the pill's top right (never the brass dot, never on the word). */
+.rail--words .rail-icons--words .rail-icon-btn {
+  flex-direction: column;
+  gap: 2px;
+  width: 76px;
+  height: auto;
+  padding: 3px 0 4px;
+  background: transparent;
+}
+.rail--words .rail-icons--words .rail-icon-btn .rail-icon-cell {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 28px;
+  border-radius: var(--t-radius-md);
+}
+@media (hover: hover) {
+  .rail--words .rail-icons--words .rail-icon-btn:hover {
+    background: transparent;
+  }
+  .rail--words .rail-icons--words .rail-icon-btn:hover .rail-icon-cell {
+    background: var(--rail-hover, var(--t-bg-soft));
+  }
+}
+.rail--words .rail-icons--words .rail-icon-btn--active,
+.rail--words .rail-icons--words .rail-icon-btn--active:hover {
+  background: transparent;
+}
+.rail--words .rail-icons--words .rail-icon-btn--active .rail-icon-cell {
+  background: var(--rail-current, var(--t-accent-soft));
+}
+.rail-icon-word {
+  max-width: 100%;
+  font-size: var(--t-font-xs);
+  line-height: var(--t-lh-xs);
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--t-text-dim);
+}
+.rail-icon-btn:hover .rail-icon-word,
+.rail-icon-btn--active .rail-icon-word {
+  color: var(--t-text);
+}
+.rail--icon.rail--words .rail-icon-count {
+  top: 0;
+  right: auto;
+  left: calc(50% + 12px);
+  width: auto;
+  height: auto;
+  min-width: 0;
+  padding: 0 2px;
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg-elev);
+  font-size: var(--t-font-xs);
+  line-height: var(--t-lh-xs);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--t-text-dim);
+}
+
+/* The phone bar (`nav.phone = bar`, the default below 768px): three pages, Suchen, Menü. It replaces the hamburger;
+   Menü opens the same drawer. Each target is at least 44px tall. */
+.phone-bar {
+  display: none;
+}
+@media (max-width: 767px) {
+  .frame--phone-bar .rail-hamburger {
+    display: none;
+  }
+  /* No hamburger, no indent (hub judge r2, 02.12.2026): with the phone bar the title, the back link and the subtitle
+     start on the page's 16px edge like the content under them, not 44px in where the hidden trigger used to sit. */
+  .frame--phone-bar > main:has(.surface-header):not(:has(> .demo-banner)) .surface-header:not(:where([role='dialog'], dialog, .detail-drawer) .surface-header) :is(.surface-header-back, .surface-header-title, .surface-header-subtitle) {
+    margin-left: 0;
+  }
+  .frame--phone-bar > main:has(.surface-header):not(:has(> .demo-banner)) .surface-header:not(:where([role='dialog'], dialog, .detail-drawer) .surface-header) :is(.surface-header-back, .surface-header-subtitle) {
+    flex-basis: 100%;
+  }
+  .frame--phone-bar .phone-bar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 60;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    padding: 4px 4px calc(4px + env(safe-area-inset-bottom, 0px));
+    background: var(--t-bg-elev);
+    border-top: 1px solid var(--t-border);
+  }
+  .frame--phone-bar main,
+  .frame--phone-bar #main-content {
+    padding-bottom: calc(72px + env(safe-area-inset-bottom, 0px));
+  }
+}
+.phone-bar-item {
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+  min-height: 48px;
+  padding: 6px 0 4px;
+  border: 1px solid transparent;
+  border-radius: var(--t-radius-md);
+  background: transparent;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-xs);
+  line-height: var(--t-lh-xs);
+  text-decoration: none;
+}
+.phone-bar-item[aria-current='page'],
+.phone-bar-item[aria-expanded='true'] {
+  color: var(--t-text);
+  font-weight: 500;
+}
+.phone-bar-item[aria-current='page'] .phone-bar-icon {
+  background: var(--rail-current, var(--t-accent-soft));
+}
+.phone-bar-icon {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 28px;
+  border-radius: var(--t-radius-full);
+}
+.phone-bar-icon .rail-count,
+.phone-bar-icon .rail-badge {
+  position: absolute;
+  top: 0;
+  left: calc(50% + 14px);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-weight: 600;
+  color: var(--t-text);
+}
+.phone-bar-item:focus-visible {
+  border-color: var(--t-accent);
+  outline: none;
+}
+
+/* D222: the pin star floats over the row's end on hover and focus instead of holding a 24px slot, so an indented
+   page's label keeps that room (round 2 judge: "Offene Posten" wrapped beside an empty slot). */
+.rail-tree .rail-leaf {
+  position: relative;
+}
+.rail-tree .rail-leaf > .rail-pin {
+  position: absolute;
+  top: 50%;
+  right: calc(var(--t-space-1) - 2px);
+  margin: 0;
+  transform: translateY(-50%);
+  background: var(--t-bg-elev);
+}
+/* The menu's view menu sits beside the fold toggle, at the head's right. */
+.rail-head-row > .page-view {
+  margin-left: auto;
+}
+.rail-head-row > .page-view + .tooltip-wrap {
+  margin-left: 0;
+}
+/* The drawer ends above the phone bar, so its footer (the company) stays in sight and Menü can close it. */
+@media (max-width: 767px) {
+  .frame--phone-bar .rail {
+    bottom: calc(57px + env(safe-area-inset-bottom, 0px));
+    height: auto;
+  }
+}
+/* Under its title the Favoriten list takes the same cue as an open group's pages (the picked mockup). */
+.rail-favourites[data-group-cue='indent'] .rail-fav-list {
+  padding-left: var(--rail-text-indent);
+}
+.rail-favourites[data-group-cue='line'] .rail-fav-list {
+  margin-left: calc(var(--t-space-2) - 1px + var(--rail-icon-size) / 2);
+  border-left: 1px solid var(--t-border);
+}
+
+/* D222 after the non-author side-by-side: the worded rail's icon cell is 28px tall (the 38px cell of the plain strip
+   made every worded item 62px and pushed Stammdaten and Einstellungen out of a 982px window); its favourites, which
+   carry no word, sit in a 34px band. */
+.rail--words .rail-icons--words .rail-icon-btn .rail-icon-cell {
+  flex: 0 0 28px;
+}
+.rail--words .rail-icons-group .rail-icon-btn {
+  height: 34px;
+}
+.rail--words .rail-icons-group .rail-icon-cell {
+  height: 28px;
+}
+/* Suchen on the worded rail carries its word too. */
+.rail--words .rail-strip-search {
+  flex-direction: column;
+  gap: 2px;
+  width: 76px;
+  height: auto;
+  padding: 3px 0 4px;
+}
+/* The Favoriten section ends on a hairline, so it never runs into the menu's own rows. */
+.rail-favourites {
+  padding-bottom: var(--t-space-0-5);
+  margin-bottom: var(--t-space-0-5);
+  border-bottom: 1px solid var(--t-border);
+}
+/* A phone has no Cmd K, whatever its pointer says. */
+@media (max-width: 767px) {
+  .rail-search-kbd {
+    display: none;
+  }
+}
+.rail--words .rail-strip-search .rail-icon-cell {
+  flex: 0 0 28px;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 28px;
+  border-radius: var(--t-radius-md);
+}
+@media (hover: hover) {
+  .rail--words .rail-strip-search:hover {
+    background: transparent;
+  }
+  .rail--words .rail-strip-search:hover .rail-icon-cell {
+    background: var(--rail-hover, var(--t-bg-soft));
+  }
+}
+/* The phone drawer's list scrolls when it is longer than the screen; its lower edge fades so more is visibly there. */
+@media (max-width: 767px) {
+  .rail--open .rail-nav {
+    -webkit-mask-image: linear-gradient(to bottom, currentColor calc(100% - 24px), transparent);
+    mask-image: linear-gradient(to bottom, currentColor calc(100% - 24px), transparent);
+    padding-bottom: var(--t-space-2);
+  }
+}
+/* The worded rail fits a 1440x900 window without scrolling (D138's law): 46px per worded item (a 26px pill, the word
+   on a 13px line), 30px per favourite. */
+.rail--words .rail-icons--words .rail-icon-btn,
+.rail--words .rail-strip-search {
+  gap: 0;
+  padding: 2px 0 3px;
+}
+.rail--words .rail-icons--words .rail-icon-btn .rail-icon-cell,
+.rail--words .rail-strip-search .rail-icon-cell {
+  flex: 0 0 26px;
+  height: 26px;
+}
+.rail--words .rail-icon-word {
+  line-height: 13px;
+}
+.rail--words .rail-icons-group .rail-icon-btn {
+  height: 30px;
+}
+.rail--words .rail-icons-group .rail-icon-cell {
+  height: 26px;
+}
+
+/* Class j (25.11.2026), the shared one-row bar: a draft bar or toolbar stays ONE line. Every item keeps
+   its content width; the one `.u-fill` slot (a name, a summary) takes the spare width, has a minimum of
+   its own (`--u-fill-min`, default nothing) and ends its line in an ellipsis. The act stays at the end. */
+.u-fill-bar {
+  --u-fill-min: 0;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--t-space-2);
+  min-width: 0;
+}
+
+.u-fill-bar > * {
+  flex: 0 0 auto;
+}
+
+.u-fill-bar > .u-fill {
+  flex: 1 1 0;
+  min-width: var(--u-fill-min);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

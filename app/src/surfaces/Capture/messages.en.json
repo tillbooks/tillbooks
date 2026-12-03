@@ -97,7 +97,10 @@
       "currency_conflict": "The amount and the currency on this receipt disagree. Correct the amount or the currency before committing.",
       "qr_payload_invalid": "This QR code does not follow the QR-bill rules, so no field was filled in:",
       "receipt_already_booked": "This receipt is already booked. Taking it over again would book it twice.",
-      "document_already_linked": "This receipt is already attached to another record and is not taken away from it."
+      "document_already_linked": "This receipt is already attached to another record and is not taken away from it.",
+      "needs_employee_link": "Your login is not linked to a person, so there is no claim of your own. Ask HR to link you under Personal.",
+      "needs_split": "This bill carries more than one VAT rate: record one bill per rate, as proposed below.",
+      "needs_bill_date": "The document shows no invoice date: enter it."
     },
     "discarded": {
       "title": "Correction to the previous bill discarded",
@@ -112,7 +115,11 @@
       "noAccount": "No account matches what you typed.",
       "tax": "Input VAT",
       "taxChoose": "Choose a code",
-      "taxNone": "No VAT"
+      "taxNone": "No VAT",
+      "category": "Category",
+      "categoryChoose": "Choose a category",
+      "billDate": "Invoice date",
+      "billDateWhy": "The document shows no invoice date. It sets the rate, the VAT period and the due date, so TILL asks instead of booking today's date."
     },
     "postRefused": "The bill is saved as a draft but not posted yet. Post it under Payables.",
     "committed": {
@@ -170,7 +177,8 @@
         "eur_qrr_ig_v24": "From 14.11.2026, version 2.4 of the guidelines provides for EUR only with an IBAN and a SCOR reference or no reference. Version 2.3, which allows this bill, stays valid until November 2027.",
         "notification": "The bill is a notice, not a payment slip: the amount is paid by direct debit or eBill. Enter it by hand.",
         "country_user_assigned": "XK (Kosovo) is not an ISO 3166-1 code; SIX does not list it. Check the address before you commit."
-      }
+      },
+      "paste": "Paste the QR content"
     },
     "alreadyBooked": "This receipt is already booked. It was not added to the list again.",
     "bankLine": {
@@ -178,7 +186,11 @@
       "open": "Open the bank line",
       "several": "Fits {count} bank lines"
     },
-    "rowActions": "Actions for receipt of {row}"
+    "rowActions": "Actions for receipt of {row}",
+    "split": {
+      "title": "Proposal: one bill per VAT rate",
+      "rate": "{rate} %"
+    }
   },
   "help": {
     "Capture": {

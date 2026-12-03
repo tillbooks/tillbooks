@@ -26,7 +26,7 @@ import { optionalId, optionalText, optionalDate } from '../ledger/inputGuards.js
 import { applySavedView } from '../customization/views.js';
 import { baseCurrencyOf } from '../fx/rates.js';
 import { answeredSetting, getSetting } from '../settings/settings.js';
-import { BANK_LINE_STATES, LINE_STATE_EXPR, LINE_STATE_JOINS, readActiveLink, signedAmountOf } from './bankLines.js';
+import { BANK_BATCHABLE_VERBS, BANK_LINE_STATES, LINE_STATE_EXPR, LINE_STATE_JOINS, readActiveLink, signedAmountOf } from './bankLines.js';
 import type { BankLineState, BankTxnDetailRow, BankTxnRow } from './bankLines.js';
 import { lineCounterpartyOf, proposalContext, proposeForLine, standardsOf } from './bankProposals.js';
 import type { DerivedCounterpartyKind } from './derivedCounterparty.js';
@@ -45,6 +45,7 @@ import type { EvidenceContext, ReceiptVatView, VatCheck, VorschlagEvidence } fro
 import { attachReceiptVat, receiptVatContext, withReceiptReader } from './receiptVat.js';
 import { DUPLICATE_PENDING_SQL, readDuplicateCandidatesMap, readDuplicateDecisionMap, readPossibleDuplicateMap } from './statementDedupe.js';
 import type { DuplicateCandidateView, DuplicateDecisionView, DuplicateFlag } from './statementDedupe.js';
+import { BANK_LINE_WRAPPERS, bankLineViewOf } from './camtReconcile.js';
 
 // --- Views ---------------------------------------------------------------------------------------
 
@@ -220,8 +221,12 @@ export type BankInboxLine = {
 export const BANK_LINE_ATTENTIONS = ['needs', 'sure', 'learned'] as const;
 export type BankLineAttention = (typeof BANK_LINE_ATTENTIONS)[number];
 
-/** The bank-line verbs a pending agent Vorschlag can carry. */
-const LINE_VERBS = ['book_bank_line', 'ignore_bank_line', 'reopen_bank_line', 'resolve_possible_duplicate'] as const;
+/**
+ * The bank-line verbs a pending agent Vorschlag can carry. The A20 wrappers (`create_entry_for_txn`,
+ * `confirm_match`) decide one line by `bankTxnId` too (18.11.2026 finding): their line is spoken for, so it is
+ * not counted again among the lines to book.
+ */
+const LINE_VERBS = ['book_bank_line', 'ignore_bank_line', 'reopen_bank_line', 'resolve_possible_duplicate', 'create_entry_for_txn', 'confirm_match'] as const;
 
 /** The lines a PENDING agent Vorschlag names (A35's queue): a person decides those, never the pick bar. */
 export function vorschlagLineIds(ctx: WorkspaceContext): Set<string> {
@@ -930,15 +935,21 @@ export function listBankInbox(ctx: WorkspaceContext, input: ListBankInboxInput =
     // A41.2: the engine's evidence for the line's pending booking Vorschlag.
     const actionId = named.get(r.id);
     let vorschlagEvidence: VorschlagEvidence | null = null;
+    // Paper critic v3 #2: the pick bar approves a line's Vorschlag through `approve_drafted_actions`, whose reach is
+    // the STORED verb (`BANK_BATCHABLE_VERBS`); a Vorschlag outside it (a drafted `create_entry_for_txn`) is never bulk-bookable.
+    let vorschlagBatchable = true;
     if (r.line_state === 'open' && pc !== null && actionId !== undefined) {
       const drafted = draftedOf.get(ctx.workspaceId, actionId) as { action_tool: string; payload_json: string } | undefined;
-      if (drafted !== undefined && drafted.action_tool === 'book_bank_line') {
+      if (drafted !== undefined && !BANK_BATCHABLE_VERBS.includes(drafted.action_tool)) vorschlagBatchable = false;
+      if (drafted !== undefined && (drafted.action_tool === 'book_bank_line' || BANK_LINE_WRAPPERS.includes(drafted.action_tool))) {
         let payload: Record<string, unknown> = {};
         try {
           payload = JSON.parse(drafted.payload_json) as Record<string, unknown>;
         } catch {
           payload = {};
         }
+        // A wrapper's Vorschlag is judged as the bank-line decision it stands for (read only, `bankLineViewOf`).
+        if (drafted.action_tool !== 'book_bank_line') payload = bankLineViewOf(ctx, drafted.action_tool, payload) ?? {};
         ec ??= evidenceContext(ctx, pc, belege);
         const target = payload['target'];
         vorschlagEvidence = evidenceForBooking(ctx, ec, r, detail, factsOf.get(r.id) ?? null, target !== null && typeof target === 'object' ? (target as BankProposalTarget) : null, payload['attach']);
@@ -974,6 +985,7 @@ export function listBankInbox(ctx: WorkspaceContext, input: ListBankInboxInput =
       vorschlagEvidence,
       bulkBookable:
         r.line_state === 'open' &&
+        vorschlagBatchable &&
         isBulkBookable(proposal, Math.abs(r.amount_minor), actionId === undefined ? null : { evidence: vorschlagEvidence }, bulkLearnedMin),
       belegAssignment: belegAssignmentView(ctx, r.id),
       vatCheck: vat.vatCheck,

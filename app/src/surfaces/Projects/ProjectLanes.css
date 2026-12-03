@@ -1,0 +1,134 @@
+/* Option C "Fluss der Stunden": projects as cards in four status lanes, the opened project under the lanes.
+   Tokens only; no card border, the selected card wears the selection fill. */
+
+.project-lanes {
+  display: grid;
+  gap: var(--t-space-3);
+  min-width: 0;
+}
+
+.project-lanes__lanes {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--t-space-2);
+  align-items: start;
+}
+
+/* STOP 3 B15 (DESIGN "One ground"): a lane is a soft ground with a radius; a card sits on it elevated, with the card
+   edge. The selected card wears the selection fill. */
+.project-lanes__lane {
+  display: grid;
+  gap: var(--t-space-1);
+  min-width: 0;
+  align-content: start;
+  padding: var(--t-space-2);
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-soft);
+}
+
+.project-lanes__head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 var(--t-space-2);
+  padding: 0 var(--t-space-1) var(--t-space-1);
+  font-size: var(--t-font-sm);
+  color: var(--t-text-dim);
+}
+
+.project-lanes__title {
+  font-weight: 600;
+  color: var(--t-text);
+}
+
+.project-lanes__sum {
+  grid-column: 1 / -1;
+}
+
+.project-lanes__card {
+  display: grid;
+  gap: var(--t-space-1);
+  min-width: 0;
+  text-align: start;
+  padding: var(--t-space-2);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-elev);
+  color: var(--t-text);
+  font: inherit;
+  font-size: var(--t-font-sm);
+  cursor: pointer;
+}
+
+.project-lanes__card:hover {
+  border-color: var(--t-border-strong);
+}
+
+.project-lanes__card--on {
+  background: var(--t-accent-soft);
+}
+
+/* The bar spans the card; its share sits right after it. */
+.project-lanes__card .projects-use {
+  display: flex;
+}
+
+.project-lanes__card .projects-use-bar {
+  flex: 1;
+  width: auto;
+}
+
+.project-lanes__more {
+  justify-self: start;
+  padding: var(--t-space-0-5) var(--t-space-1);
+  border: 0;
+  background: none;
+  color: var(--t-text-dim);
+  font: inherit;
+  font-size: var(--t-font-sm);
+  cursor: pointer;
+}
+
+.project-lanes__more:hover {
+  color: var(--t-text);
+}
+
+.project-lanes__name {
+  font-weight: 500;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.project-lanes__sub {
+  color: var(--t-text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-lanes__figures {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--t-space-2);
+}
+
+.project-lanes__under {
+  min-width: 0;
+  padding: var(--t-space-3);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-elev);
+}
+
+@media (max-width: 768px) {
+  .project-lanes__lanes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* N8: a tighter card, 12px around, the title and its line closer. */
+.project-lanes__card {
+  padding: calc(var(--t-space-1) * 1.5);
+  gap: var(--t-space-0-5);
+}

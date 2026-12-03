@@ -66,7 +66,7 @@ const OUT = {
   actor: 'agent',
   dialCapability: 'post',
   actionTool: 'book_bank_line',
-  payload: { bankTxnId: 'btx_1', target: { kind: 'accounts', legs: [{ accountId: 'acc_51', amountMinor: 2375 }] }, idempotencyKey: 'k1', agentReason: 'wie im Vormonat' },
+  payload: { bankTxnId: 'btx_1', target: { kind: 'accounts', legs: [{ accountId: 'acc_57', amountMinor: 2375 }] }, idempotencyKey: 'k1', agentReason: 'wie im Vormonat' },
   agentReason: 'wie im Vormonat',
   status: 'pending',
   createdAt: '2026-10-13T08:00:00.000Z',
@@ -78,7 +78,7 @@ const OUT = {
 const IN = {
   ...OUT,
   actionId: 'b2',
-  payload: { bankTxnId: 'btx_2', target: { kind: 'accounts', legs: [{ accountId: 'acc_51', amountMinor: 240000 }] }, idempotencyKey: 'k2' },
+  payload: { bankTxnId: 'btx_2', target: { kind: 'accounts', legs: [{ accountId: 'acc_57', amountMinor: 240000 }] }, idempotencyKey: 'k2' },
   agentReason: null,
   lineFacts: { date: '2026-10-03', counterparty: 'Kundin Muster AG', text: null, amountMinor: 240000, currency: 'CHF' },
   evidence: { certainty: 'sure', reasons: ['agrees'] },
@@ -99,7 +99,7 @@ const POST = {
   actor: 'agent',
   dialCapability: 'post',
   actionTool: 'post_entry',
-  payload: { workspaceId: 'ws_test', date: '2026-10-05', description: 'Briefmarken bar', idempotencyKey: 'k4', lines: [{ account: 'acc_50', debit: 2400 }, { account: 'acc_2', credit: 2400 }] },
+  payload: { workspaceId: 'ws_test', date: '2026-10-05', description: 'Briefmarken bar', idempotencyKey: 'k4', lines: [{ account: 'acc_56', debit: 2400 }, { account: 'acc_2', credit: 2400 }] },
   status: 'pending',
   createdAt: '2026-10-05T09:00:00.000Z',
   batchable: false,
@@ -138,8 +138,8 @@ describe('the list (D197 point 1)', () => {
     expect(out).toHaveTextContent('Velowerkstatt Beispiel GmbH');
     expect(out).toHaveTextContent('02.10.2026');
     expect(out).toHaveTextContent('Prüfen');
-    expect(out.querySelector('.vrow-amount')?.textContent).toBe('CHF -23.75');
-    expect(out.querySelector('.vrow-sign')?.textContent).toBe('-');
+    expect(out.querySelector('.vrow-amount')?.textContent).toBe('CHF −23.75');
+    expect(out.querySelector('.vrow-sign')?.textContent).toBe('−');
     const inn = row('b2');
     expect(inn.querySelector('.vrow-amount')?.textContent).toBe("CHF 2'400.00");
     expect(inn.querySelector('.vrow-sign')).toBeNull();
@@ -148,7 +148,7 @@ describe('the list (D197 point 1)', () => {
     expect(out.querySelector('.vrow-cert-dots')).not.toBeNull();
     // A posting names its accounts on the face (D162 point 1), never an id.
     await waitFor(() => expect(row('p1')).toHaveTextContent('6500 Verwaltungs- und Bürokosten an 1020 Bankkonto'));
-    expect(row('p1')).not.toHaveTextContent('acc_50');
+    expect(row('p1')).not.toHaveTextContent('acc_56');
   });
 
   it('nothing is selected on arrival and the detail pane says nothing; selecting a row opens its detail', async () => {
@@ -163,7 +163,7 @@ describe('the list (D197 point 1)', () => {
     expect(document.querySelector('.vq')).toHaveClass('vq--detail');
     expect(row('b1')).toHaveClass('vrow--selected');
     expect(within(detail).getByRole('heading', { name: 'Velowerkstatt Beispiel GmbH' })).toBeInTheDocument();
-    expect(detail.querySelector('.vdet-amount')?.textContent).toBe('CHF -23.75');
+    expect(detail.querySelector('.vdet-amount')?.textContent).toBe('CHF −23.75');
     expect(detail).toHaveTextContent('«wie im Vormonat»');
     await waitFor(() => expect(detail).toHaveTextContent('6570 Informatik, Software und Lizenzen'));
   });

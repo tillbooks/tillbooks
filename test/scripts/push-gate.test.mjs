@@ -12,7 +12,9 @@ import {
   CONVENTION_DIRS,
   DEVELOP_REF,
   UNTESTED_LABEL,
+  backgroundTestEnv,
   backgroundVerdict,
+  canInheritGreen,
   lastVerdict,
   pushWarnings,
   stateLabel,
@@ -157,6 +159,36 @@ test('the green cache: only the full gate plus the website build stands in for t
   assert.equal(satisfiedByCache('full', new Set(['fast'])), false, 'a fast pass never stands in for the gate');
   assert.equal(satisfiedByCache('full', new Set(['gate'])), false);
   assert.equal(satisfiedByCache('full', new Set(['gate', 'web'])), true);
+});
+
+test('canInheritGreen (D245): only docs since the last green commit inherit; anything else, or unknown, gates', () => {
+  assert.equal(canInheritGreen(['docs/planning/DECISIONS.md', 'docs/ux/x.md', 'README.md'], {}), true);
+  assert.equal(canInheritGreen([], {}), true, 'the same tree as the green commit');
+  assert.equal(canInheritGreen(['docs/a.md', 'src/ledger/post.ts'], {}), false, 'the engine always gates');
+  assert.equal(canInheritGreen(['docs/a.md', 'app/src/App.tsx'], {}), false, 'the Studio gates');
+  assert.equal(canInheritGreen(['docs/a.md', 'web/src/pages/index.astro'], {}), false, 'the website gates');
+  assert.equal(canInheritGreen(['test/planning/planning-doc-drift.test.mjs'], {}), false, 'a test change gates');
+  assert.equal(canInheritGreen(['scripts/pre-push-gate.mjs'], {}), false, 'the gate itself gates');
+  assert.equal(canInheritGreen(null, {}), false, 'an unknown change set gates');
+  assert.equal(canInheritGreen(['docs/a.md'], { TILL_GATE_DOCS_INHERIT: '0' }), false, 'the setting turns it off');
+});
+
+test('backgroundTestEnv (D245): patient defaults for the background run; the pusher\'s own values win', () => {
+  assert.deepEqual(backgroundTestEnv({}), { TILL_TEST_TIMEOUT_MS: '600000', TILL_TEST_CONCURRENCY: '2', TILL_TEST_WALL_MS: '2400000' });
+  assert.match(readFileSync(new URL('../../scripts/pre-push-gate.mjs', import.meta.url), 'utf8'), /phase\('npm run gate', 'npm', \['run', 'gate'\], \{ env: backgroundTestEnv\(process\.env\) \}\)/, 'the blocking full gate runs with the patient test env');
+  assert.equal(backgroundTestEnv({ TILL_TEST_TIMEOUT_MS: '900000' }).TILL_TEST_TIMEOUT_MS, '900000');
+  const cli = readFileSync(new URL('../../scripts/pre-push-gate.mjs', import.meta.url), 'utf8');
+  assert.match(cli, /const options = \{ cwd: dir, env: backgroundTestEnv\(process\.env\) \};/);
+});
+
+test('ratchet (D245): inheriting moves only the develop-green ref; it records no green tree', () => {
+  const cli = readFileSync(new URL('../../scripts/pre-push-gate.mjs', import.meta.url), 'utf8');
+  const start = cli.indexOf('function inheritGreen');
+  assert.ok(start >= 0, 'inheritGreen exists');
+  const body = cli.slice(start, cli.indexOf('\n}\n', start));
+  assert.doesNotMatch(body, /recordTree|record\(/, 'a promotion to staging/main must still run its full gate');
+  // It runs only inside the background run, which only a develop push queues.
+  assert.match(cli, /if \(canInheritGreen\(since, process\.env\)\)/);
 });
 
 test('ratchet: the gate can get faster, not weaker', () => {

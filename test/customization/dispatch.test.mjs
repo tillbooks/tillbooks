@@ -607,8 +607,8 @@ test('G05 §10: no path from the dispatch module to A02/A14 (P3 by omission, spe
 
 test('G05 §10: the engine never UPDATEs or DELETEs a dispatches row (append-only through the verbs)', () => {
   // The WHOLE engine source is swept, not just this module: any UPDATE/DELETE naming the table
-  // would be the drift. C00's future anonymise redaction is C00-owned and will amend this guard
-  // to carve out exactly its one statement when it lands (spec §0 item 8).
+  // would be the drift. C00's anonymise redaction is C00-owned and carved out below, exactly its one
+  // statement (spec §0 item 8, landed with K1).
   const root = fileURLToPath(new URL('../../src/core/', import.meta.url));
   const offenders = [];
   const walk = (dir) => {
@@ -617,7 +617,13 @@ test('G05 §10: the engine never UPDATEs or DELETEs a dispatches row (append-onl
       if (entry.isDirectory()) walk(path);
       else if (entry.name.endsWith('.ts')) {
         const src = readFileSync(path, 'utf8');
-        if (/UPDATE\s+dispatches\b/i.test(src) || /DELETE\s+FROM\s+dispatches\b/i.test(src)) offenders.push(path);
+        // K1 (US-C00.9): C00's erasure is the one carve-out, exactly ONE redacting UPDATE statement in
+        // contactMerge.ts (recipient address blanked, the person's strings out of subject and body) and no
+        // DELETE. A second statement there, or any statement anywhere else, is still the drift.
+        const updates = src.match(/UPDATE\s+dispatches\b/gi)?.length ?? 0;
+        const deletes = /DELETE\s+FROM\s+dispatches\b/i.test(src);
+        const isErasure = path.endsWith(join('sales', 'contactMerge.ts'));
+        if (deletes || (isErasure ? updates > 1 : updates > 0)) offenders.push(path);
       }
     }
   };

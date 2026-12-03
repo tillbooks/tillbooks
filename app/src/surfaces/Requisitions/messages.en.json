@@ -15,7 +15,8 @@
       "transport": "Requisitions could not be loaded."
     },
     "list": {
-      "caption": "Requisitions with status, requester, needed-by date, urgency and estimated value"
+      "caption": "Requisitions with status, requester, needed-by date, urgency and estimated value",
+      "columns": "Columns"
     },
     "col": {
       "number": "Number",
@@ -24,7 +25,9 @@
       "neededBy": "Needed by",
       "urgency": "Urgency",
       "total": "Estimated",
-      "actions": "Actions"
+      "actions": "Actions",
+      "description": "Description",
+      "lines": "Lines"
     },
     "requesterTooltip": "Identifier: {id}",
     "status": {
@@ -65,7 +68,15 @@
       "createAs": "Create as",
       "createDraft": "Draft",
       "createSent": "Sent",
-      "convertQty": "Quantity to convert"
+      "convertQty": "Quantity to convert",
+      "requester": "Requested by",
+      "me": "Me",
+      "project": "Project",
+      "currency": "Currency",
+      "uom": "Unit",
+      "taxCode": "VAT code",
+      "taxCodePick": "Choose a VAT code",
+      "noVat": "No VAT"
     },
     "detail": {
       "title": "Requisition",
@@ -74,6 +85,7 @@
       "lineTotal": "Line total",
       "timeline": "Approval history",
       "noEvents": "No decisions yet.",
+      "ownFields": "Own fields",
       "conversions": "Purchase orders",
       "po": "Purchase order"
     },
@@ -93,11 +105,105 @@
     },
     "convert": {
       "title": "Convert to purchase order",
-      "help": "Select the quantity of each line to order and confirm the supplier."
+      "help": "Select the quantity of each line to order and confirm the supplier.",
+      "split": "Order from",
+      "splitOne": "One supplier",
+      "splitEach": "Each line from its preferred one",
+      "fallbackSupplier": "Supplier for lines without a preferred one"
     },
     "moreActions": "More actions for {number}",
     "search": "Search requisitions",
-    "openOnly": "Open only"
+    "openOnly": "Open only",
+    "edit": "Edit requisition",
+    "editContext": "Edit {number}",
+    "savedView": "View",
+    "savedViewDefault": "All requisitions",
+    "savedViewPersonal": "My views",
+    "savedViewShared": "Shared views",
+    "tab": {
+      "label": "Requisitions, approvals and reorder",
+      "list": "Requisitions",
+      "inbox": "My approvals",
+      "inboxCount": "My approvals ({n})",
+      "reorder": "Reorder",
+      "rfq": "Requests"
+    },
+    "inbox": {
+      "caption": "Requisitions waiting for your approval",
+      "empty": "Nothing is waiting for your approval.",
+      "emptyCta": "All requisitions"
+    },
+    "poStatus": {
+      "draft": "Draft",
+      "sent": "Sent",
+      "received": "Received",
+      "closed": "Closed",
+      "cancelled": "Cancelled"
+    },
+    "reorder": {
+      "col": {
+        "item": "Item",
+        "onHand": "On hand",
+        "incoming": "On order",
+        "point": "Reorder point",
+        "qty": "Suggested",
+        "price": "Amount"
+      },
+      "order": "Create order",
+      "hide": "Hide {item} for 30 days",
+      "empty": "Nothing to reorder.",
+      "failed": "The reorder list could not be loaded.",
+      "drafted": "Draft order for {supplier} created.",
+      "caption": "To reorder from {supplier}",
+      "noSupplier": "No supplier",
+      "policy": "Purchasing for {item}",
+      "max": "Maximum stock",
+      "multiple": "Order multiple",
+      "buyOnOrder": "Bought",
+      "fromStock": "From stock",
+      "perOrder": "For each order",
+      "emptyCta": "Set reorder points"
+    },
+    "errors": {
+      "qty_not_convertible": "An order takes whole units only. Round the quantity to a whole number, or let TILL round up in the settings.",
+      "not_an_approver": "You are not listed as an approver.",
+      "self_approval": "You may not approve your own requisition. Someone else must approve it.",
+      "over_conversion": "The quantity is more than what is still open.",
+      "missing_supplier": "Choose a supplier, or order each line from its preferred supplier.",
+      "has_conversions": "This requisition was already ordered from. Close it instead of cancelling it.",
+      "invalid_transition": "This step is not possible in the current status.",
+      "invalid_qty": "Enter a quantity above zero.",
+      "invalid_line": "The requisition needs at least one line with a quantity.",
+      "description_required": "A line without an item needs a description.",
+      "invalid_reference": "A chosen item, supplier, project or cost centre no longer exists.",
+      "invalid_input": "Something is missing, for example the \"needed by\" date.",
+      "invalid_urgency": "This urgency does not exist.",
+      "invalid_amount": "The estimated price cannot be negative.",
+      "not_found": "This requisition no longer exists.",
+      "nothing_to_reorder": "Nothing is left to reorder from this supplier.",
+      "max_below_point": "The maximum is below the reorder point.",
+      "inner_write_not_own": "The order could not be created safely. Try again.",
+      "alternatives_off": "Asking several suppliers is switched off in the settings.",
+      "supplier_already_asked": "This supplier was already asked.",
+      "alternatives_closed": "This request is already closed.",
+      "no_alternatives": "This draft has no other requests.",
+      "tax_code_required": "Line {lineNo} needs a VAT code. Choose one and order again.",
+      "tax_code_wrong_direction": "Line {lineNo}: that is a sales code. Choose an input tax code or \"No VAT\"."
+    },
+    "rfq": {
+      "failed": "The requests could not be loaded.",
+      "ask": "Ask another supplier",
+      "draft": "Draft order",
+      "supplier": "Supplier",
+      "empty": "No open requests.",
+      "caption": "Prices per line in CHF",
+      "line": "Line",
+      "cheapest": "cheapest",
+      "total": "Total",
+      "orderHere": "Order here",
+      "cheapestPerLine": "Order each line where cheapest",
+      "emptyCta": "Start a request"
+    }
   },
   "help": {
     "Requisitions": {
@@ -105,6 +211,31 @@
       "body": "Internal demand starts here as a requisition: what is needed, by when, how urgent, with an estimated value. A requisition moves through submit, approve or reject, and can finally be converted into a purchase order; the approval timeline stays visible on the record. Nothing posts and nothing leaves the workspace: the estimate is a planning figure, not a posted amount.",
       "concepts": [],
       "docsPath": "introduction"
+    }
+  },
+  "attention": {
+    "area": {
+      "purchasing": "Purchasing"
+    },
+    "queue": {
+      "requisitionApprovals": "Approvals",
+      "reorderDue": "Reorder"
+    },
+    "queueLabel": {
+      "requisition_approvals": "Approvals",
+      "reorder_due": "Reorder"
+    },
+    "item": {
+      "requisitionApproval": {
+        "title": "{number} waits for your approval"
+      },
+      "reorderDue": {
+        "title": "{item}: {onHand} on hand, reorder point {point}"
+      }
+    },
+    "option": {
+      "requisitionApprove": "Approve",
+      "requisitionOpen": "Open"
     }
   }
 }

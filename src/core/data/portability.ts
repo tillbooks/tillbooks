@@ -35,8 +35,9 @@
 
 import Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, existsSync, renameSync, rmSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync, readdirSync, existsSync, renameSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, relative, resolve } from 'node:path';
 
 import type { SqliteStore } from '../store/sqlite-store.js';
 import { applyDurableSync, fsyncDirectory, fsyncTree, makeDirectoryDurably } from '../store/sqlite-store.js';
@@ -95,6 +96,101 @@ export interface PortDeps {
    * and sweeps whatever it could not re-point itself.
    */
   keepSiblingTestmandantLinks?: boolean | undefined;
+  /**
+   * D258 (critic r1 #4): the caller of `restore_backup` is a governed seat (`isGovernedSeat`, set by the api
+   * layer). Such a seat restores only a bundle THIS book recorded (`recordedBundleSha`); any other bundle is
+   * a raw copy of other books, refused `raw_copy_needs_person`. Absent for a person and for env_copy's own
+   * internal restore, which the copy-level gate (`landscape/copy.ts`) has already judged.
+   */
+  governedSeat?: boolean | undefined;
+}
+
+/**
+ * D258: the snapshot hash this book recorded for the bundle at `source` (a complete `backups` row of kind
+ * backup whose storage_ref is that path), or undefined when this book never made it.
+ */
+function recordedBundleSha(db: Database.Database, source: string): string | undefined {
+  const wanted = resolve(source);
+  const rows = db.prepare("SELECT storage_ref, sha256 FROM backups WHERE kind = 'backup' AND status = 'complete'").all() as {
+    storage_ref: string;
+    sha256: string;
+  }[];
+  return rows.find((r) => resolve(r.storage_ref) === wanted)?.sha256;
+}
+
+/**
+ * D258 (security review): open a bundle's snapshot READ-ONLY from its BYTES, so SQLite reads the file's own
+ * content and nothing beside it: no `-wal`, `-shm` or `-journal` sidecar is ever consulted or created. (The
+ * `immutable=1` URI flag would say the same, but this build of better-sqlite3 compiles with SQLITE_USE_URI=0;
+ * an in-memory image of the bytes is the stricter form anyway.) A snapshot whose header still says WAL (bytes
+ * 18 and 19 = 2) is read as a rollback-journal image, the documented way to load a WAL database's main file
+ * without its sidecars: the content pages are unchanged.
+ */
+function openSnapshot(sqlitePath: string): Database.Database {
+  const bytes = readFileSync(sqlitePath);
+  if (bytes.length > 19 && bytes[18] === 2 && bytes[19] === 2) {
+    bytes[18] = 1;
+    bytes[19] = 1;
+  }
+  return new Database(bytes, { readonly: true });
+}
+
+/** The files a bundle may hold: its manifest, its FORMAT.md, and exactly the files its manifest names. */
+const BUNDLE_FRAME_FILES = ['manifest.json', 'FORMAT.md'];
+
+/** Every regular file under `dir`, as a path relative to it with `/` separators. */
+function filesUnder(dir: string): string[] {
+  const out: string[] = [];
+  const walk = (at: string): void => {
+    for (const entry of readdirSync(at, { withFileTypes: true })) {
+      const full = join(at, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else out.push(relative(dir, full).split('\\').join('/'));
+    }
+  };
+  walk(dir);
+  return out;
+}
+
+/**
+ * D258 (security review): STAGE a restore. The bundle is checked for files outside its manifest (above all a
+ * `-wal`, `-shm` or `-journal` sidecar beside `data.sqlite`, which SQLite would otherwise read as part of the
+ * snapshot) and then COPIED once into a private temp directory. The restore verifies, hashes and loads that
+ * copy only, so the bytes it judged are the bytes it loads, whatever happens to the source path meanwhile.
+ * Returns the staged directory (the caller removes it) or the refusal. A source that is not a readable bundle
+ * is staged as is: `verifyBackup` names its fault.
+ */
+function stageBundle(source: string): { dir: string } | { refusal: Result } {
+  const read = readBundleManifest(source);
+  if (!read.ok) return { refusal: err('backup_corrupt', { reason: read.reason }) };
+  const allowed = new Set([...BUNDLE_FRAME_FILES, ...Object.keys(read.manifest.files)]);
+  let present: string[];
+  try {
+    present = filesUnder(source);
+  } catch {
+    return { refusal: err('backup_corrupt', { reason: 'source_unreadable' }) };
+  }
+  const stray = present.find((f) => !allowed.has(f));
+  if (stray !== undefined) return { refusal: err('backup_corrupt', { reason: 'unexpected_file', file: stray }) };
+  const dir = mkdtempSync(join(tmpdir(), 'till-restore-'));
+  try {
+    for (const f of present) {
+      const to = join(dir, f);
+      mkdirSync(dirname(to), { recursive: true });
+      copyFileSync(join(source, f), to);
+    }
+  } catch {
+    rmSync(dir, { recursive: true, force: true });
+    return { refusal: err('backup_corrupt', { reason: 'source_unreadable' }) };
+  }
+  return { dir };
+}
+
+/** D258: the refusal a governed seat gets for a bundle that is not this book's own. */
+function foreignRestoreRefusal(): Result {
+  return err('raw_copy_needs_person', {
+    reason: 'this bundle was not made from this book, so restoring it is a raw copy of other books; only a person may make one',
+  });
 }
 
 /** §H-ENUM single sources for the three `backups` enums (the D0 convention: no CHECK in the DDL). */
@@ -809,7 +905,7 @@ export function verifyBackup(deps: PortDeps, input: { source: string }): Result 
   let fingerprint: string | undefined;
   if (manifest.format === 'sqlite_snapshot') {
     const sqlitePath = join(source, 'data.sqlite');
-    const snap = new Database(sqlitePath, { readonly: true });
+    const snap = openSnapshot(sqlitePath);
     try {
       // The snapshot FILE's own generation, not only the manifest's claim about it, is held to the
       // same EXACT match (spec §0a.6, critic R1 F6) before a single row is read or restored: a
@@ -854,6 +950,8 @@ export function verifyBackup(deps: PortDeps, input: { source: string }): Result 
     balanceOk,
     format: manifest.format,
     ...(fingerprint === undefined ? {} : { schemaFingerprint: fingerprint }),
+    // D258: the snapshot's hash the per-file re-hash above just held to the manifest (a restore binds to it).
+    ...(manifest.format === 'sqlite_snapshot' && manifest.files['data.sqlite'] !== undefined ? { snapshotSha256: manifest.files['data.sqlite'].sha256 } : {}),
   });
 }
 
@@ -919,13 +1017,41 @@ export function restoreBackup(
   const name = String(input.newWorkspaceName ?? '');
   if (name.trim().length === 0) return err('invalid_input', { field: 'newWorkspaceName' });
 
+  // D258 (critic r1 #4, security review): FAIL CLOSED for a governed seat, before the bundle is read at all.
+  // A bundle this book did not record is refused whatever its content, valid, corrupt or not a backup.
+  const recordedSha = deps.governedSeat === true ? recordedBundleSha(deps.store.db, source) : undefined;
+  if (deps.governedSeat === true && recordedSha === undefined) return foreignRestoreRefusal();
+
+  // D258 (security review): one private copy is the only thing verified, hashed and loaded.
+  const staged = stageBundle(source);
+  if ('refusal' in staged) return staged.refusal;
+  try {
+    return restoreStaged(deps, input, staged.dir, name, recordedSha);
+  } finally {
+    rmSync(staged.dir, { recursive: true, force: true });
+  }
+}
+
+/** The restore proper, over the STAGED copy (`stageBundle`): verify, the seat binding, the plan, the load. */
+function restoreStaged(
+  deps: PortDeps,
+  input: { confirmed?: boolean; idempotencyKey?: string },
+  staged: string,
+  name: string,
+  recordedSha: string | undefined,
+): Result {
   // Pre-flight, all read-only and OUTSIDE any transaction, so a rejection here writes nothing.
-  const verified = verifyBackup(deps, { source });
+  const verified = verifyBackup(deps, { source: staged });
   // backup_corrupt / incompatible_schema_version / schema_newer_than_runtime pass straight through.
   if (!verified.ok) return verified;
   if ((verified as { format?: string }).format !== 'sqlite_snapshot') {
     // A .tillexport optimises for external readability, not reconstruction (spec §0a.5 / §6b Fixed).
     return err('restore_source_not_backup', { format: (verified as { format?: string }).format });
+  }
+  // D258: the staged snapshot's OWN hash must be the snapshot this book recorded at that path, so a recorded
+  // path whose files were swapped for another book's is refused, and what is loaded below is what was hashed.
+  if (deps.governedSeat === true && sha256Hex(readFileSync(join(staged, 'data.sqlite'))) !== recordedSha) {
+    return foreignRestoreRefusal();
   }
 
   // P8: an unconfirmed restore returns a plan and writes nothing (minting a workspace is a human act).
@@ -941,7 +1067,7 @@ export function restoreBackup(
     });
   }
 
-  const doRestore = (): Result => loadIntoNewWorkspace(deps, source, name);
+  const doRestore = (): Result => loadIntoNewWorkspace(deps, staged, name);
   try {
     if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
       return deps.store.rememberIdempotent('_system', input.idempotencyKey, 'restore_backup', doRestore);
@@ -984,7 +1110,7 @@ class RestoreInvariantError extends Error {
  */
 function loadIntoNewWorkspace(deps: PortDeps, source: string, newWorkspaceName: string): Result {
   const db = deps.store.db;
-  const snap = new Database(join(source, 'data.sqlite'), { readonly: true });
+  const snap = openSnapshot(join(source, 'data.sqlite'));
   try {
     // 1. Compose A00 createWorkspace (NO idempotency key: this function owns the outer idempotency).
     //    M01/D111 (security review F2): thread `identitySource` so the D111 served-mode gate FIRES.
@@ -1496,6 +1622,21 @@ function loadTable(
  * the same colon marker: beside the original the copy no longer collides, and in an empty book no old
  * link opens the restored books. The receipt a used link brought stays where it was linked.
  */
+/** A change record's JSON with a TILL locator (bare or as a minted reference) in `tokenRef` floored (critic F3). */
+function floorTokenRefJson(json: unknown): unknown {
+  if (typeof json !== 'string') return json;
+  try {
+    const parsed = JSON.parse(json) as Record<string, unknown>;
+    const ref = parsed['tokenRef'];
+    if (typeof ref === 'string' && /^(?:keychain:till-settlement-feed\/)?stl-[0-9a-f]{8,64}$/.test(ref)) {
+      return JSON.stringify({ ...parsed, tokenRef: 'restored-copy' });
+    }
+    return json;
+  } catch {
+    return json;
+  }
+}
+
 interface RestoreRowContext {
   /** The restore's own time (the clock of the restoring runtime). */
   readonly now: string;
@@ -1526,6 +1667,50 @@ const RESTORE_ROW_TRANSFORMS: Readonly<Record<string, (db: Database.Database, ro
     used_by: row['used_by'] ?? 'restore',
     memo_scrubbed: 1,
   }),
+  // D213 R2: a paste link is a ten-minute invitation, never worth carrying into another set of books, and its
+  // token_hash is GLOBAL unique (the page finds the session by the token alone): every restored session lands
+  // closed, its hash replaced by the colon marker no token hashes to, as a drop link. An open one is expired at
+  // the restore time rather than marked used: `used_at` records a real paste (the binding of its locator to
+  // the address it was pasted for), so a restore never invents one.
+  // Security review (second round): a restore never carries a BINDING either. The locator is rewritten to a
+  // value no Keychain item and no minted reference can have, and the row lands consumed, so a backup can never
+  // let a non-owner in the restored books name the original's pasted token.
+  // D213 R2 (security review, third round): a restored source names no token. Its token_ref (a locator, or a
+  // reference to a vault entry or another book's pasted item) and the address it was bound to are nulled, as
+  // the landscape secret floor does for a copy: the restored books pull nothing and delete nothing of the
+  // original's until a person saves the token again.
+  settlement_source: (_db, row) => ({ ...row, token_ref: null, token_address: null }),
+  // Critic F3: the source's change history names the locators of TILL's own Keychain items (`tokenRef` in
+  // old_json and new_json). A restored or copied book must not learn the original's locators from it, so a
+  // locator or a minted reference is floored to a marker; a foreign reference (the owner's vault path) stays,
+  // since naming it again is the owner's act anyway. The history keeps its shape and every other field.
+  settlement_source_change: (_db, row) => ({
+    ...row,
+    old_json: floorTokenRefJson(row['old_json']),
+    new_json: floorTokenRefJson(row['new_json']),
+  }),
+  secret_paste_session: (_db, row, ctx) => ({
+    ...row,
+    token_hash: `restored-copy:${String(row['id'])}`,
+    locator: `restored-copy:${String(row['id'])}`,
+    expires_at: row['used_at'] === null || row['used_at'] === undefined ? ctx.now : row['expires_at'],
+    consumed_at: row['consumed_at'] ?? ctx.now,
+  }),
+  // P00 (D229), the secret_paste_session precedent: a restored book never owns the source book's shop Keychain
+  // items. Its paste sessions are marked as carried in, so `shopCredentialOwnedHere` proves no channel locator,
+  // and a disconnect in the copy never deletes the original's credential.
+  shop_paste_session: (_db, row, ctx) => ({
+    ...row,
+    token_hash: `restored-copy:${String(row['id'])}`,
+    locator: `restored-copy:${String(row['id'])}`,
+    expires_at: row['used_at'] === null || row['used_at'] === undefined ? ctx.now : row['expires_at'],
+  }),
+  // Critic R2 m6 (decided 23.11.2026: fix now): a restored book never pushes to the live store on its own. Like a
+  // settlement source that loses its token, every channel still live lands `needs_attention` with the reason
+  // `restored_copy` and no running push: the copy pushes nothing until a person disconnects and connects it again
+  // (both person-only), which mints a credential this book owns.
+  shop_channel: (_db, row) =>
+    row['status'] === 'disconnected' ? row : { ...row, status: 'needs_attention', status_reason: 'restored_copy', push_started_at: null },
   ebics_connection: (db, input) => {
     // D142: a restored book never inherits the lease of a sync that was running when it was saved.
     const row: Row = 'sync_started_at' in input ? { ...input, sync_started_at: null, sync_lease_owner: null } : input;

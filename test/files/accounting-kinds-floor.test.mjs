@@ -118,6 +118,13 @@ const POSTED = {
     assert.equal(res.ok, true, JSON.stringify(res));
     return input.claimId;
   },
+  // D241 (an-use-files): an asset whose acquisition posted.
+  asset: (fx) => {
+    const input = SCENARIOS.asset_acquire(fx);
+    const res = getAction('asset_acquire').run(fx.deps, input);
+    assert.equal(res.ok, true, JSON.stringify(res));
+    return input.assetId;
+  },
 };
 
 test('every accounting kind has an end-to-end case here, and the two Wave 0 kinds are in the list', () => {
@@ -209,6 +216,26 @@ test('expense_claim (D63): a Beleg on the unapproved claim derives nothing; the 
   }
 });
 
+test('asset (D241, D63): a Beleg on a DRAFT asset derives nothing; one on the acquired asset is locked', () => {
+  const fx = fixture();
+  try {
+    const input = SCENARIOS.asset_acquire(fx);
+    const fileId = upload(fx, 'an-draft-asset');
+    link(fx, fileId, 'asset', input.assetId, 'an-draft-asset');
+    assert.equal(fileRow(fx, fileId).retention_statutory_until, null, 'a draft asset is not yet evidence');
+    const del = run(fx, 'files_delete', { fileId, confirmed: true, idempotencyKey: 'an-draft-asset-del' });
+    assert.equal(del.ok, true, `a photo on a draft asset stays erasable: ${JSON.stringify(del)}`);
+
+    const acquired = getAction('asset_acquire').run(fx.deps, input);
+    assert.equal(acquired.ok, true, JSON.stringify(acquired));
+    const invoice = upload(fx, 'an-acquired-asset');
+    link(fx, invoice, 'asset', input.assetId, 'an-acquired-asset');
+    assertLocked(fx, 'asset', input.assetId, invoice, 'an-acquired-asset');
+  } finally {
+    fx.deps.store.close();
+  }
+});
+
 // --- The receipt POINTERS (N01 critic findings 2 and 3): a Beleg named by a pointer is linked too ------
 
 test('A17 attach_receipt naming a stored file links it to the POSTED bill: floored, and files_delete refuses', () => {
@@ -247,7 +274,8 @@ test('E02 an expense line receipt is linked to its claim: nothing before approva
   try {
     const contactId = run(fx, 'create_contact', { partyRole: 'vendor', name: 'Mitarbeiterin Muster', idempotencyKey: 'n02-el-ct' }).contact.id;
     const employee = run(fx, 'hr_employee_upsert', {
-      employee: { firstName: 'Alex', lastName: 'Muster', employmentPct: 80, startsOn: '2026-01-01', contactId },
+      // D240: the claimant is a linked login, so four-eyes can tell the approver apart.
+      employee: { firstName: 'Alex', lastName: 'Muster', employmentPct: 80, startsOn: '2026-01-01', contactId, actorRef: 'claimant' },
       idempotencyKey: 'n02-el-emp',
     });
     assert.equal(employee.ok, true, JSON.stringify(employee));
@@ -266,7 +294,8 @@ test('E02 an expense line receipt is linked to its claim: nothing before approva
     assert.equal(run(fx, 'expense_claim_submit', { claimId: claim.claimId, idempotencyKey: 'n02-el-s' }).ok, true);
     // The approver is not the claimant (E02's four-eyes rule).
     fx.deps.store.db.prepare("UPDATE expense_claim SET created_by = 'claimant' WHERE id = ?").run(claim.claimId);
-    const approved = run(fx, 'expense_claim_approve', { claimId: claim.claimId, confirm: true, idempotencyKey: 'n02-el-a' });
+    // D240 (e7): a person approves, never the agent seat.
+    const approved = getAction('expense_claim_approve').run({ ...fx.deps, actor: 'studio' }, { workspaceId: fx.workspaceId, claimId: claim.claimId, confirm: true, idempotencyKey: 'n02-el-a' });
     assert.equal(approved.ok, true, JSON.stringify(approved));
     assertLocked(fx, 'expense_claim', claim.claimId, fileId, 'n02-el');
   } finally {

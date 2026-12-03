@@ -33,6 +33,16 @@ import { inventoryValuationPreview, itemBookValueMinor } from './valuationPolicy
 import { inventoryValuationReport } from './reconciliation.js';
 import { inventoryStocktakeList } from './stocktake.js';
 
+/**
+ * D01 §11: the quantity of an outbound movement that its linked returns cancel (a delivery-note reversal books
+ * a `return` naming the issue in `ref_movement_id`). An SQL fragment over the movement alias `a`, §H-TENANT.
+ */
+function cancelledQtySql(a: string): string {
+  return `COALESCE((SELECT SUM(cx.qty) FROM stock_movement cx
+     WHERE cx.workspace_id = ${a}.workspace_id AND cx.ref_movement_id = ${a}.id AND cx.reason = 'return' AND cx.qty > 0
+       AND cx.item_id = ${a}.item_id AND cx.location_id = ${a}.location_id), 0)`;
+}
+
 // --- Built-in thresholds (spec §2/§4, Phase-1 defaults, overridable per call) -------------------
 
 /** The default anomaly / alert thresholds. Every one is overridable through a verb's `thresholds`. */
@@ -779,7 +789,8 @@ export function inventorySlowMovers(ctx: WorkspaceContext, input: SlowMoversInpu
       `SELECT i.id AS itemId, i.name AS itemName, i.item_sku AS itemSku, i.unit AS uom,
               COALESCE((SELECT SUM(m.qty) FROM stock_movement m WHERE m.workspace_id = i.workspace_id AND m.item_id = i.id ${locFilter}), 0) AS onHand,
               (SELECT MAX(m2.moved_at) FROM stock_movement m2 WHERE m2.workspace_id = i.workspace_id AND m2.item_id = i.id ${locFilter.replace(/m\./g, 'm2.')}) AS lastMovementAt,
-              (SELECT MAX(m3.moved_at) FROM stock_movement m3 WHERE m3.workspace_id = i.workspace_id AND m3.item_id = i.id AND m3.qty < 0 ${locFilter.replace(/m\./g, 'm3.')}) AS lastOutboundAt
+              (SELECT MAX(m3.moved_at) FROM stock_movement m3 WHERE m3.workspace_id = i.workspace_id AND m3.item_id = i.id AND m3.qty < 0 ${locFilter.replace(/m\./g, 'm3.')}
+                  AND m3.qty + ${cancelledQtySql('m3')} < 0) AS lastOutboundAt
          FROM item i
         WHERE i.workspace_id = ? AND i.track_stock = 1
         ORDER BY i.name`,
@@ -879,7 +890,9 @@ function anomalyList(ctx: WorkspaceContext, input: AnomaliesInput): { ok: true; 
     .prepare(
       `SELECT m.id AS id, m.item_id AS itemId, i.name AS itemName, m.location_id AS locationId,
               m.qty AS qty, m.unit_cost_minor AS unitCostMinor, m.cost_amount_minor AS costAmountMinor,
-              COALESCE(m.movement_type, m.reason) AS type, m.ref_id AS refId, m.moved_at AS movedAt
+              COALESCE(m.movement_type, m.reason) AS type, m.ref_id AS refId, m.moved_at AS movedAt,
+              ${cancelledQtySql('m')} AS cancelledQty,
+              CASE WHEN m.ref_movement_id IS NOT NULL AND m.reason = 'return' AND m.qty > 0 THEN 1 ELSE 0 END AS cancelling
          FROM stock_movement m JOIN item i ON i.id = m.item_id
         WHERE m.workspace_id = ? AND m.moved_at >= ?
         ORDER BY m.moved_at DESC, m.id DESC`,
@@ -895,8 +908,16 @@ function anomalyList(ctx: WorkspaceContext, input: AnomaliesInput): { ok: true; 
     type: string;
     refId: string | null;
     movedAt: string;
+    cancelledQty: number;
+    cancelling: number;
   }[];
   for (const m of movements) {
+    // D01 §11: a cancelled issue is not an outflow (only what was not cancelled left), and the return that
+    // cancels it is not an inflow.
+    if (m.cancelling === 1) continue;
+    const netQty = m.qty < 0 ? m.qty + m.cancelledQty : m.qty;
+    if (m.qty < 0 && netQty >= 0) continue;
+    m.qty = netQty;
     const absQty = Math.abs(m.qty);
     const extended = Math.abs((m.unitCostMinor ?? 0) * m.qty) + Math.abs(m.costAmountMinor ?? 0);
     const isIssue = m.qty < 0 && (m.type === 'issue' || m.type === 'scrap' || m.type === 'transfer_out');

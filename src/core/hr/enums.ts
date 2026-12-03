@@ -10,7 +10,24 @@
  */
 
 /** The absence kinds (US-E02.2). Health data (`sick`) is governed by revDSG Art. 5 lit. c Ziff. 2. */
-export const ABSENCE_KINDS = ['vacation', 'sick', 'other'] as const;
+// One canonical set (D240 + Q04 D242, de-duplicated at integration 2511). Accident, military or civil service (EO),
+// maternity and paternity (paid differently by the EO, so two kinds), child care, adoption, relative care, training and
+// time off in lieu are kinds of their own, because the payroll (area 12) treats each differently. `absence.kind`
+// carries no CHECK, so no migration.
+export const ABSENCE_KINDS = [
+  'vacation',
+  'sick',
+  'accident',
+  'military_civil_service',
+  'maternity',
+  'paternity',
+  'child_care',
+  'adoption',
+  'relative_care',
+  'training',
+  'compensation',
+  'other',
+] as const;
 export type AbsenceKind = (typeof ABSENCE_KINDS)[number];
 export function isAbsenceKind(v: unknown): v is AbsenceKind {
   return typeof v === 'string' && (ABSENCE_KINDS as readonly string[]).includes(v);
@@ -51,7 +68,8 @@ export const TERMINAL_CLAIM_STATUSES: ReadonlySet<ClaimStatus> = new Set<ClaimSt
 /** The allowed transitions, single-sourced so a verb cannot invent one A10-style. */
 const CLAIM_TRANSITIONS: Readonly<Record<ClaimStatus, readonly ClaimStatus[]>> = {
   draft: ['submitted', 'cancelled'],
-  submitted: ['approved', 'rejected'],
+  // D240 sp-rep-return (e10): a submitted claim with a mistake goes back to draft with a reason.
+  submitted: ['approved', 'rejected', 'draft'],
   approved: ['reimbursed', 'reversed'],
   reimbursed: [],
   rejected: [],

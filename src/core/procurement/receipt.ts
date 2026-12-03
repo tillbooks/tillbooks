@@ -55,6 +55,7 @@
  * so `nothing_open` rather than the status is what really governs whether anything can be received.
  */
 
+import { randomUUID } from 'node:crypto';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
@@ -72,7 +73,23 @@ import {
   isReceiptInspectionStatus,
   isReceiptLineOp,
 } from './receiptEnums.js';
-import type { GoodsReceiptStatus, ReceiptEventType, ReceiptInspectionStatus } from './receiptEnums.js';
+import type { GoodsReceiptStatus, ReceiptEventType, ReceiptInspectionStatus, OverReceiptMode, ReceiptBillingStatus } from './receiptEnums.js';
+import { OVER_RECEIPT_MODES } from './receiptEnums.js';
+import { resolveContactRef, mergeIdentityRows } from '../sales/contact.js';
+import type { Database } from 'better-sqlite3';
+import { getSetting, settingsSet } from '../settings/settings.js';
+import { resolveFxRate } from '../fx/rates.js';
+import { convertMinor, parseRate } from '../fx/rateMath.js';
+import { poLineValue, receiptLineValue, receiptLineValueFor } from '../purchase/poLineMath.js';
+
+export { receiptLineValue, receiptLineValueFor };
+import { readActiveVersion } from '../purchase/poVersion.js';
+import { poCloseShort } from '../purchase/purchaseOrders.js';
+import { followItemCost } from '../purchase/itemCostFollow.js';
+import type { PoRow } from '../purchase/poShared.js';
+import { reverseLandedCostsOfReceipt } from './landed_cost.js'; // D236 LC hook
+// D236 W3PO hook: a blanket is never received; a drop-ship line moves no stock; a purchase unit books stock units.
+import { poKindOf, dropshipLineOf, deliverDropship, stockQtyOf } from '../purchase/poW3.js';
 
 const WRITE_CAP = 'manage_master_data';
 const READ_CAP = 'read_master_data';
@@ -101,6 +118,11 @@ interface DocRow {
   has_over_receipt: number;
   cancelled_at: string | null;
   cancel_reason: string | null;
+  // D236 (RECEIPT_ADDITIVE_COLUMNS).
+  supplier_delivery_note: string | null;
+  carrier: string | null;
+  tracking: string | null;
+  rest_closed: number;
 }
 
 interface LineRow {
@@ -128,6 +150,14 @@ interface LineRow {
   recognised_at: string | null;
   rejected_at: string | null;
   reject_reason: string | null;
+  // D236 (RECEIPT_ADDITIVE_COLUMNS).
+  fx_rate: string | null;
+  fx_rate_basis: string | null;
+  tax_code: string | null;
+  po_version_no: number | null;
+  cost_overridden: number;
+  /** The line's CHF value, rounded once (ek-ch-unit-precision); NULL on a row written before it: qty x unit cost. */
+  value_rappen: number | null;
 }
 
 function mapDoc(r: DocRow): Record<string, unknown> {
@@ -151,6 +181,10 @@ function mapDoc(r: DocRow): Record<string, unknown> {
     hasOverReceipt: r.has_over_receipt === 1,
     cancelledAt: r.cancelled_at,
     cancelReason: r.cancel_reason,
+    supplierDeliveryNote: r.supplier_delivery_note ?? null,
+    carrier: r.carrier ?? null,
+    tracking: r.tracking ?? null,
+    restClosed: r.rest_closed === 1,
   };
 }
 
@@ -179,6 +213,15 @@ function mapLine(r: LineRow): Record<string, unknown> {
     recognisedAt: r.recognised_at,
     rejectedAt: r.rejected_at,
     rejectReason: r.reject_reason,
+    // D236: the rate the CHF unit cost was taken at, and by which rule (ek-use-receipt-fx).
+    fxRate: r.fx_rate ?? null,
+    fxRateBasis: r.fx_rate_basis ?? null,
+    // D236 (ek-use-snapshot-vat): the VAT code and order version frozen when the quantity was recognised. THE
+    // field the three-way match reads for the code of what was delivered (null on a line not yet recognised,
+    // and on a line recognised before D236, which then follows the order line as before).
+    taxCode: r.tax_code ?? null,
+    poVersionNo: r.po_version_no ?? null,
+    costOverridden: r.cost_overridden === 1,
   };
 }
 
@@ -189,6 +232,23 @@ function readDoc(ctx: WorkspaceContext, id: unknown): DocRow | undefined {
   return ctx.store.db
     .prepare('SELECT * FROM goods_receipt_doc WHERE workspace_id = ? AND id = ?')
     .get(ctx.workspaceId, id) as DocRow | undefined;
+}
+
+/**
+ * D236 (ek-gr-multi-po): the orders a receipt carries lines of, header order first. A receipt with no
+ * `goods_receipt_doc_po` row (every single-order receipt) carries its header `po_id` alone.
+ */
+function docPoIds(ctx: WorkspaceContext, doc: DocRow): string[] {
+  const rows = ctx.store.db
+    .prepare('SELECT po_id FROM goods_receipt_doc_po WHERE workspace_id = ? AND gr_id = ? ORDER BY sort')
+    .all(ctx.workspaceId, doc.id) as { po_id: string }[];
+  const ids = rows.map((r) => r.po_id);
+  return ids.includes(doc.po_id) ? ids : [doc.po_id, ...ids];
+}
+
+/** Every order line the receipt may take quantity against, across its orders (§H-TENANT via readPoLines). */
+function docPoLines(ctx: WorkspaceContext, doc: DocRow): PoLineRow[] {
+  return docPoIds(ctx, doc).flatMap((poId) => readPoLines(ctx, poId));
 }
 
 function readDocLines(ctx: WorkspaceContext, grId: string): LineRow[] {
@@ -323,6 +383,149 @@ export interface ReceiptConfig {
   allowOverReceipt: boolean;
   /** NULL means NO CAP. A number is an integer percentage of the ORDERED quantity. */
   overReceiptPct: number | null;
+  /** D236 (ek-gr-over): the registry value the posture came from. */
+  mode: OverReceiptMode;
+}
+
+const OVER_RECEIPT_KEY = 'goods_receipts.over_receipt';
+const OVER_RECEIPT_PCT_KEY = 'goods_receipts.over_receipt_pct';
+
+function hasStoredSetting(ctx: WorkspaceContext, key: string): boolean {
+  return (
+    ctx.store.db.prepare('SELECT 1 FROM workspace_setting WHERE workspace_id = ? AND key = ?').get(ctx.workspaceId, key) !==
+    undefined
+  );
+}
+
+function configOfMode(mode: OverReceiptMode, pct: number): ReceiptConfig {
+  if (mode === 'refuse') return { allowOverReceipt: false, overReceiptPct: null, mode };
+  if (mode === 'cap') return { allowOverReceipt: true, overReceiptPct: pct, mode };
+  return { allowOverReceipt: true, overReceiptPct: null, mode: 'accept_flag' };
+}
+
+/** The registry posture a legacy `goods_receipt_config` row stands for (U4: the table moves into the registry). */
+function modeOfLegacy(allow: number, pct: number | null): OverReceiptMode {
+  if (allow !== 1) return 'refuse';
+  return pct !== null && pct > 0 ? 'cap' : 'accept_flag';
+}
+
+/**
+ * D236 U4 (ek-gr-over), the MIGRATE step for generation 29: every stored `goods_receipt_config` row becomes the
+ * two registry keys, with one history row each (seat `system`), unless a person already stored the key. A row
+ * that equals the default (`accept_flag`) writes nothing. Each moved row is then DELETED from the legacy table, so
+ * a later choice of the default on the settings screen (which stores no row, it equals the default) is never
+ * shadowed by a stale legacy row. Idempotent: a second run finds no legacy row. The table itself stays (contract
+ * later); `readReceiptConfig` still reads it for a book this step has not reached.
+ */
+export function migrateReceiptConfigToSettings(db: Database): void {
+  const at = new Date().toISOString();
+  const rows = db.prepare('SELECT workspace_id, allow_over_receipt, over_receipt_pct FROM goods_receipt_config').all() as {
+    workspace_id: string;
+    allow_over_receipt: number;
+    over_receipt_pct: number | null;
+  }[];
+  const write = (ws: string, key: string, value: string | number): void => {
+    if (db.prepare('SELECT 1 FROM workspace_setting WHERE workspace_id = ? AND key = ?').get(ws, key) !== undefined) return;
+    const json = JSON.stringify(value);
+    db.prepare('INSERT INTO workspace_setting (workspace_id, key, value_json, updated_at, updated_by) VALUES (?, ?, ?, ?, ?)').run(ws, key, json, at, 'system');
+    db.prepare(
+      `INSERT INTO workspace_setting_change
+         (id, workspace_id, key, kind, old_value_json, new_value_json, reason, actor, at, seat, via, approved_by, drafted_action_id, capability)
+       VALUES (?, ?, ?, 'set', NULL, ?, ?, 'system', ?, 'system', 'direct', NULL, NULL, 'migration')`,
+    ).run(`wsc_${randomUUID()}`, ws, key, json, 'D236: the over-receipt posture moved from goods_receipt_config into the settings', at);
+  };
+  for (const r of rows) {
+    const mode = modeOfLegacy(r.allow_over_receipt, r.over_receipt_pct);
+    if (mode === 'accept_flag') continue;
+    write(r.workspace_id, OVER_RECEIPT_KEY, mode);
+    if (mode === 'cap' && r.over_receipt_pct !== null) write(r.workspace_id, OVER_RECEIPT_PCT_KEY, Math.min(100, Math.max(1, r.over_receipt_pct)));
+  }
+  db.prepare('DELETE FROM goods_receipt_config').run();
+}
+
+/**
+ * D236 U3 (ek-use-receipt-fx, decision e8), the PIN for generation 29: every workspace with a purchase order when the
+ * book migrates keeps today's rule, the order's rate, as an explicit `goods_receipts.fx_rate_at = order` row plus one
+ * history row (seat `system`), so nothing moves under a running book. A workspace created later follows the
+ * default `receipt_day`. A row a person already stored is kept. Idempotent.
+ */
+export function pinReceiptFxRateAtOrder(db: Database): void {
+  const at = new Date().toISOString();
+  const key = 'goods_receipts.fx_rate_at';
+  // Only a book that has ordered has a receipt valuation to keep (conditional, like `pinMatchCurrencyBase`).
+  const workspaces = db.prepare('SELECT DISTINCT workspace_id AS id FROM purchase_order').all() as { id: string }[];
+  for (const { id } of workspaces) {
+    if (db.prepare('SELECT 1 FROM workspace_setting WHERE workspace_id = ? AND key = ?').get(id, key) !== undefined) continue;
+    db.prepare('INSERT INTO workspace_setting (workspace_id, key, value_json, updated_at, updated_by) VALUES (?, ?, ?, ?, ?)').run(id, key, '"order"', at, 'system');
+    db.prepare(
+      `INSERT INTO workspace_setting_change
+         (id, workspace_id, key, kind, old_value_json, new_value_json, reason, actor, at, seat, via, approved_by, drafted_action_id, capability)
+       VALUES (?, ?, ?, 'set', NULL, '"order"', ?, 'system', ?, 'system', 'direct', NULL, NULL, 'migration')`,
+    ).run(`wsc_${randomUUID()}`, id, key, 'D236: an existing book keeps valuing a receipt at the order rate', at);
+  }
+}
+
+// --- the order line's price, read in ONE place ---------------------------------------------------
+
+/**
+ * D236 seam: the PO line's unit price in the ORDER currency, in whole Rappen (`unit_price_rappen`). Since the micro
+ * unit landed (row ek-ch-unit-precision) this is a DISPLAY and per-unit figure only (the stock movement's unit cost):
+ * the receipt's VALUE is `receiptValueOf`, pro rata of the stored line totals, so a sub-Rappen price (CHF 0.1235)
+ * is never rounded to a whole Rappen before it is multiplied.
+ */
+export function poLineUnitPriceRappen(line: PoLineRow): number {
+  return line.unit_price_rappen;
+}
+
+/** D236 seam: the PO line's CHF base unit price at the ORDER's rate, in whole Rappen (per unit, see above). */
+export function poLineBaseUnitCostRappen(line: PoLineRow): number {
+  return line.unit_price_base_rappen;
+}
+
+/**
+ * The CHF value of `qty` units received on a line, rounded once (ek-ch-unit-precision): an overriding cost is
+ * `qty x` that cost; the receipt-day rate converts the order-currency value of the quantity; else the CHF base of
+ * the line total at the order's rate, pro rata. Stored as `goods_receipt_doc_line.value_rappen`.
+ */
+export function receiptValueOf(line: PoLineRow, qty: number, cost: { cost: number; overridden: boolean; fxRate: string | null; basis: string | null }, explicit = false): number {
+  if (cost.overridden || explicit) return qty * cost.cost;
+  if (cost.basis === 'receipt_day' && cost.fxRate !== null) {
+    const rate = parseRate(cost.fxRate);
+    if (rate !== null) return convertMinor(poLineValue(line, qty, 'doc'), rate);
+  }
+  return poLineValue(line, qty, 'base');
+}
+
+interface ReceiptCost {
+  unitCostRappen: number;
+  fxRate: string | null;
+  basis: 'receipt_day' | 'order' | null;
+}
+
+/**
+ * D236 (ek-use-receipt-fx): the CHF unit cost a receipt line takes from its order line. A base-currency order
+ * has no rate. A foreign order takes the rate of the receipt's own date under `receipt_day` (the default for a
+ * new book, OR Art. 960 / 960c: stock enters at its cost on the acquisition day), or the order's stored rate
+ * under `order`. A missing rate for the receipt day refuses with A19's own `needs_fx_rate`, never a guess.
+ */
+function receiptCostOf(ctx: WorkspaceContext, po: PoRow, line: PoLineRow, receivedAt: string): Result | ReceiptCost {
+  const fx = resolveFxRate(ctx, { currency: po.currency, date: receivedAt });
+  if (!fx.ok) {
+    // A currency the order carries but A19 cannot price on that day. Under `order` the stored base wins.
+    if (getSetting<string>(ctx, 'goods_receipts.fx_rate_at') === 'order') {
+      return { unitCostRappen: poLineBaseUnitCostRappen(line), fxRate: po.fx_rate, basis: 'order' };
+    }
+    return fx;
+  }
+  if (po.currency === fx.resolved.baseCurrency) return { unitCostRappen: poLineBaseUnitCostRappen(line), fxRate: null, basis: null };
+  if (getSetting<string>(ctx, 'goods_receipts.fx_rate_at') === 'order') {
+    return { unitCostRappen: poLineBaseUnitCostRappen(line), fxRate: po.fx_rate, basis: 'order' };
+  }
+  return { unitCostRappen: convertMinor(poLineUnitPriceRappen(line), fx.resolved.rateScaled), fxRate: fx.resolved.rate, basis: 'receipt_day' };
+}
+
+function isCostError(v: Result | ReceiptCost): v is Result {
+  return typeof (v as { ok?: unknown }).ok === 'boolean';
 }
 
 /**
@@ -334,11 +537,20 @@ export interface ReceiptConfig {
  * false (block at the ordered quantity) or names an `overReceiptPct` (block above the tolerance).
  */
 export function readReceiptConfig(ctx: WorkspaceContext): ReceiptConfig {
-  const row = ctx.store.db
-    .prepare('SELECT allow_over_receipt, over_receipt_pct FROM goods_receipt_config WHERE workspace_id = ?')
-    .get(ctx.workspaceId) as { allow_over_receipt: number; over_receipt_pct: number | null } | undefined;
-  if (row === undefined) return { allowOverReceipt: true, overReceiptPct: null };
-  return { allowOverReceipt: row.allow_over_receipt === 1, overReceiptPct: row.over_receipt_pct };
+  // D236 (ek-gr-over): the registry is the one truth. A legacy `goods_receipt_config` row is read only while no
+  // setting is stored (the U4 expand phase: generation 29's `migrateReceiptConfigToSettings` moves it over).
+  if (!hasStoredSetting(ctx, OVER_RECEIPT_KEY)) {
+    const row = ctx.store.db
+      .prepare('SELECT allow_over_receipt, over_receipt_pct FROM goods_receipt_config WHERE workspace_id = ?')
+      .get(ctx.workspaceId) as { allow_over_receipt: number; over_receipt_pct: number | null } | undefined;
+    if (row !== undefined) {
+      const mode = modeOfLegacy(row.allow_over_receipt, row.over_receipt_pct);
+      return configOfMode(mode, row.over_receipt_pct ?? 0);
+    }
+  }
+  const stored = getSetting<string>(ctx, OVER_RECEIPT_KEY);
+  const mode: OverReceiptMode = (OVER_RECEIPT_MODES as readonly string[]).includes(stored) ? (stored as OverReceiptMode) : 'accept_flag';
+  return configOfMode(mode, getSetting<number>(ctx, OVER_RECEIPT_PCT_KEY));
 }
 
 /**
@@ -399,6 +611,10 @@ const AUDIT_ACTION_FOR_EVENT: Record<ReceiptEventType, string> = {
   // A25's word, and it is the right one: nothing is undone and nothing is refused, the receipt is
   // merely marked as carrying a discrepancy until somebody deals with the supplier.
   over_receipt: 'flag',
+  // D236: a line valued at a cost the person set over the order's is a change of the record (`update`); the
+  // closed rest is the order's `close`.
+  cost_override: 'update',
+  rest_closed: 'close',
 };
 
 function recordEvent(
@@ -439,15 +655,33 @@ function touchDoc(ctx: WorkspaceContext, grId: string): void {
  * off, so an I02 recognition appends to it rather than living beside it. `received_at` is the
  * document's own date, never "now", so the dated derivation and the movement agree.
  */
-function openTrailHeader(ctx: WorkspaceContext, doc: DocRow, locationId: string, label: string): string {
+function openTrailHeader(ctx: WorkspaceContext, doc: DocRow, locationId: string, label: string, poId: string = doc.po_id): string {
   const trailId = ctx.ids.next('rcpt');
   ctx.store.db
     .prepare(
       `INSERT INTO goods_receipt (id, workspace_id, po_id, location_id, received_at, note, idempotency_key, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     )
-    .run(trailId, ctx.workspaceId, doc.po_id, locationId, doc.received_at, `${label} ${doc.number}`, null, ctx.clock.now());
+    .run(trailId, ctx.workspaceId, poId, locationId, doc.received_at, `${label} ${doc.number}`, null, ctx.clock.now());
   return trailId;
+}
+
+/**
+ * D236 (ek-gr-multi-po): one trail header per ORDER, opened on first use. D02's `goods_receipt` names one
+ * `po_id`, and `purchaseOrders.ts` lists a PO's receipts off it, so a receipt that carries two orders writes
+ * one header for each, never one header naming the wrong order. A single-order receipt opens exactly one, as
+ * before.
+ */
+function trailHeaders(ctx: WorkspaceContext, doc: DocRow, locationId: string, label: string): (poId: string) => string {
+  const opened = new Map<string, string>();
+  return (poId) => {
+    let id = opened.get(poId);
+    if (id === undefined) {
+      id = openTrailHeader(ctx, doc, locationId, label, poId);
+      opened.set(poId, id);
+    }
+    return id;
+  };
 }
 
 /** One trail LINE. `qty` is signed: positive on recognition, negative on the compensating reversal. */
@@ -487,7 +721,28 @@ export interface GoodsReceiptCreateInput {
   expectedAt?: string | null;
   defaultLocationId?: string | null;
   note?: string | null;
+  /**
+   * D236 (ek-gr-multi-po): further orders of the SAME supplier this one delivery also carries. Only while
+   * `goods_receipts.multi_po` is on (`multi_po_off` otherwise); `poId` stays the header order.
+   */
+  poIds?: string[];
+  /** D236 (ek-gr-dn-ref): the supplier's delivery-note number. */
+  supplierDeliveryNote?: string | null;
+  /** D236 (ek-gr-carrier): who delivered and the shipment number. */
+  carrier?: string | null;
+  tracking?: string | null;
   idempotencyKey?: string;
+}
+
+const TEXT_MAX = 200;
+
+/** A short optional text field: trimmed, empty means none, too long is `invalid_input`. */
+function optionalText(v: unknown, field: string): { value: string | null } | { refusal: Result } {
+  if (v === undefined || v === null) return { value: null };
+  if (typeof v !== 'string') return { refusal: err('invalid_input', { field }) };
+  const t = v.trim();
+  if (t.length > TEXT_MAX) return { refusal: err('invalid_input', { field, maxLength: TEXT_MAX }) };
+  return { value: t.length === 0 ? null : t };
 }
 
 /**
@@ -503,8 +758,10 @@ export function goodsReceiptCreate(ctx: WorkspaceContext, input: GoodsReceiptCre
   if (keyErr !== undefined) return keyErr;
 
   const run = (): Result => {
-    const po = readPo(ctx, input.poId);
-    if (po === undefined) return poNotFound(input.poId);
+    // D236 (ek-gr-multi-po): `poId` is the header order; `poIds` may add further orders of the same supplier.
+    const poId = typeof input.poId === 'string' && input.poId.length > 0 ? input.poId : Array.isArray(input.poIds) ? input.poIds[0] : input.poId;
+    const po = readPo(ctx, poId);
+    if (po === undefined) return poNotFound(poId);
     // `sent` is the normal state. `received` is STILL admissible, and the reason changed on
     // 11.08.2026: a reversal now walks the order back to `sent` itself (the widened D02 edge), so
     // that is no longer why. What remains is I01: `po_amendment_apply` may RAISE an ordered quantity
@@ -514,6 +771,8 @@ export function goodsReceiptCreate(ctx: WorkspaceContext, input: GoodsReceiptCre
     if (po.status !== 'sent' && po.status !== 'received') {
       return err('invalid_transition', { poId: po.id, status: po.status });
     }
+    // D236 W3PO hook (ek-blanket): an agreement is only called off, never received.
+    if (poKindOf(po) === 'blanket') return err('blanket_not_receivable', { poId: po.id });
 
     const receivedAt = typeof input.receivedAt === 'string' ? input.receivedAt.slice(0, 10) : '';
     if (!DATE_RE.test(receivedAt)) return err('invalid_input', { field: 'receivedAt' });
@@ -525,7 +784,24 @@ export function goodsReceiptCreate(ctx: WorkspaceContext, input: GoodsReceiptCre
     const periodOpen = ctx.periods.assertOpen(receivedAt);
     if (!periodOpen.ok) return periodOpen;
 
-    const lines = readPoLines(ctx, po.id);
+    // D236 (ek-gr-multi-po): the further orders, each checked like the header order and fenced to its supplier.
+    const extra = Array.isArray(input.poIds) ? [...new Set(input.poIds.filter((id) => id !== po.id))] : [];
+    if (extra.length > 0 && getSetting<boolean>(ctx, 'goods_receipts.multi_po') !== true) {
+      return err('multi_po_off', { poIds: extra });
+    }
+    const orders: PoRow[] = [po];
+    for (const id of extra) {
+      const other = readPo(ctx, id);
+      if (other === undefined) return poNotFound(id);
+      if (other.status !== 'sent' && other.status !== 'received') return err('invalid_transition', { poId: other.id, status: other.status });
+      if (poKindOf(other) === 'blanket') return err('blanket_not_receivable', { poId: other.id });
+      if (other.supplier_contact_id !== po.supplier_contact_id) {
+        return err('supplier_mismatch', { poId: other.id, supplierContactId: other.supplier_contact_id, expected: po.supplier_contact_id });
+      }
+      orders.push(other);
+    }
+
+    const lines = orders.flatMap((o) => readPoLines(ctx, o.id));
     if (!lines.some((l) => l.qty - l.received_qty > 0)) return err('nothing_open', { poId: po.id });
 
     let locationId: string;
@@ -535,10 +811,21 @@ export function goodsReceiptCreate(ctx: WorkspaceContext, input: GoodsReceiptCre
       }
       locationId = input.defaultLocationId;
     } else {
-      // A single-location workspace never has to name one: J00's race-safe MAIN / DEFAULT pair is
-      // seated on demand, exactly as D01's `stock_move` defaults an omitted location.
-      locationId = ensureDefaultLocation(ctx).locationId;
+      // D236 (ek-po-location): the order's own receiving location, when it names one that still takes
+      // goods in; `defaultLocationId` above is the per-call override. Otherwise a single-location
+      // workspace never has to name one: J00's race-safe MAIN / DEFAULT pair is seated on demand,
+      // exactly as D01's `stock_move` defaults an omitted location.
+      const ordered = (po as PoRow & { location_id?: string | null }).location_id;
+      locationId =
+        typeof ordered === 'string' && ordered.length > 0 && locationExists(ctx, ordered) ? ordered : ensureDefaultLocation(ctx).locationId;
     }
+
+    const dn = optionalText(input.supplierDeliveryNote, 'supplierDeliveryNote');
+    if ('refusal' in dn) return dn.refusal;
+    const carrier = optionalText(input.carrier, 'carrier');
+    if ('refusal' in carrier) return carrier.refusal;
+    const tracking = optionalText(input.tracking, 'tracking');
+    if ('refusal' in tracking) return tracking.refusal;
 
     const id = ctx.ids.next('grdoc');
     const now = ctx.clock.now();
@@ -546,8 +833,9 @@ export function goodsReceiptCreate(ctx: WorkspaceContext, input: GoodsReceiptCre
       .prepare(
         `INSERT INTO goods_receipt_doc
            (id, workspace_id, number, status, po_id, supplier_contact_id, received_at, expected_at,
-            default_location_id, note, created_at, created_by, updated_at, idempotency_key)
-         VALUES (?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            default_location_id, note, created_at, created_by, updated_at, idempotency_key,
+            supplier_delivery_note, carrier, tracking)
+         VALUES (?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -563,7 +851,14 @@ export function goodsReceiptCreate(ctx: WorkspaceContext, input: GoodsReceiptCre
         ctx.actor,
         now,
         input.idempotencyKey ?? null,
+        dn.value,
+        carrier.value,
+        tracking.value,
       );
+    if (orders.length > 1) {
+      const add = ctx.store.db.prepare('INSERT INTO goods_receipt_doc_po (workspace_id, gr_id, po_id, sort) VALUES (?, ?, ?, ?)');
+      orders.forEach((o, i) => add.run(ctx.workspaceId, id, o.id, i));
+    }
     recordEvent(ctx, id, null, 'created', null);
     return ok(detailOf(ctx, id));
   };
@@ -577,6 +872,8 @@ function detailOf(ctx: WorkspaceContext, grId: string): Record<string, unknown> 
   return {
     goodsReceipt: {
       ...mapDoc(doc),
+      // D236 (ek-gr-multi-po): every order the receipt carries, the header order first.
+      poIds: docPoIds(ctx, doc),
       lines: readDocLines(ctx, grId).map(mapLine),
       events: readEvents(ctx, grId),
     },
@@ -601,6 +898,14 @@ export interface ReceiptLineOpInput {
 export interface GoodsReceiptUpsertLinesInput {
   grId?: string;
   ops?: ReceiptLineOpInput[];
+  /**
+   * D236 (ek-gr-cost-override, D172 per-call override): under `goods_receipts.cost_override = override` a line
+   * whose `unitCostRappen` differs from the order's cost is accepted only with this flag, and each such line
+   * writes a `cost_override` event. Denylisted for automation rules.
+   */
+  costOverride?: boolean;
+  /** The reason for the override, optional (D204); recorded on the event when given. */
+  costReason?: string;
   idempotencyKey?: string;
 }
 
@@ -625,9 +930,53 @@ export function goodsReceiptUpsertLines(ctx: WorkspaceContext, input: GoodsRecei
     const ops = Array.isArray(input.ops) ? input.ops : [];
     if (ops.length === 0) return err('invalid_input', { field: 'ops' });
 
-    const poLines = new Map(readPoLines(ctx, doc.po_id).map((l) => [l.id, l]));
+    // D236 (ek-gr-multi-po): the order lines of every order the receipt carries (one order unless the setting is on).
+    const poLines = new Map(docPoLines(ctx, doc).map((l) => [l.id, l]));
     const existing = new Map(readDocLines(ctx, doc.id).map((l) => [l.id, l]));
     let nextLineNo = readDocLines(ctx, doc.id).reduce((m, l) => Math.max(m, l.line_no), 0) + 1;
+    const orders = new Map<string, PoRow>();
+    const orderOf = (poId: string): PoRow => {
+      let po = orders.get(poId);
+      if (po === undefined) {
+        po = readPo(ctx, poId) as PoRow;
+        orders.set(poId, po);
+      }
+      return po;
+    };
+    const costMode = getSetting<string>(ctx, 'goods_receipts.cost_override');
+    const costReason = typeof input.costReason === 'string' && input.costReason.trim().length > 0 ? input.costReason.trim() : null;
+
+    /**
+     * D236 (ek-gr-cost-override): the cost a line takes, and whether it is an override. No explicit cost, or one
+     * equal to the order's, is the order's cost. A different one is refused under `refuse`, needs the per-call
+     * `costOverride` under `override` (refused `cost_override_required` without it), and passes under `free`.
+     */
+    const costFor = (
+      poLine: PoLineRow,
+      explicit: number | undefined,
+      current: { cost: number; overridden: boolean; fxRate: string | null; basis: string | null; explicit?: boolean } | undefined,
+    ): Result | { cost: number; overridden: boolean; fxRate: string | null; basis: string | null; explicit?: boolean } => {
+      // A change that names no cost keeps what the line has (an override stays an override), and needs no rate.
+      if (explicit === undefined && current !== undefined) return current;
+      const orderCost = receiptCostOf(ctx, orderOf(poLine.po_id), poLine, doc.received_at);
+      if (isCostError(orderCost)) return orderCost;
+      if (explicit === undefined) {
+        return { cost: orderCost.unitCostRappen, overridden: false, fxRate: orderCost.fxRate, basis: orderCost.basis };
+      }
+      if (explicit === orderCost.unitCostRappen) return { cost: explicit, overridden: false, fxRate: orderCost.fxRate, basis: orderCost.basis };
+      // Re-sending the cost a line already carries changes nothing, so it needs no second override.
+      if (current !== undefined && explicit === current.cost) return current;
+      if (costMode === 'refuse' || (costMode === 'override' && input.costOverride !== true)) {
+        return err('cost_override_required', {
+          poLineId: poLine.id,
+          orderCostRappen: orderCost.unitCostRappen,
+          unitCostRappen: explicit,
+          mode: costMode,
+        });
+      }
+      // `explicit`: the line is worth qty x this cost (under `free` too, where it is no recorded override).
+      return { cost: explicit, overridden: costMode === 'override', fxRate: orderCost.fxRate, basis: orderCost.basis, explicit: true };
+    };
 
     for (const op of ops) {
       if (!isReceiptLineOp(op.op)) return err('invalid_input', { field: 'op', op: op.op });
@@ -678,11 +1027,26 @@ export function goodsReceiptUpsertLines(ctx: WorkspaceContext, input: GoodsRecei
       if (op.op === 'change') {
         const line = typeof op.lineId === 'string' ? existing.get(op.lineId) : undefined;
         if (line === undefined) return err('not_found', { lineId: op.lineId });
+        const linePo = poLines.get(line.po_line_id);
+        if (linePo === undefined) return err('invalid_reference', { poLineId: line.po_line_id });
+        const cost = costFor(linePo, op.unitCostRappen, {
+          cost: line.unit_cost_rappen,
+          overridden: line.cost_overridden === 1,
+          fxRate: line.fx_rate,
+          basis: line.fx_rate_basis,
+          // A cost set by hand (an override, or a different cost under `free`): the stored value is qty x that cost.
+          explicit:
+            line.cost_overridden === 1 ||
+            (line.value_rappen !== null &&
+              line.value_rappen === line.qty * line.unit_cost_rappen &&
+              line.value_rappen !== receiptValueOf(linePo, line.qty, { cost: line.unit_cost_rappen, overridden: false, fxRate: line.fx_rate, basis: line.fx_rate_basis })),
+        });
+        if ('ok' in cost) return cost;
         ctx.store.db
           .prepare(
             `UPDATE goods_receipt_doc_line
                 SET qty = ?, location_id = ?, lot_id = ?, serial_id = ?, unit_cost_rappen = ?,
-                    inspection_status = ?, note = ?
+                    inspection_status = ?, note = ?, fx_rate = ?, fx_rate_basis = ?, cost_overridden = ?, value_rappen = ?
               WHERE workspace_id = ? AND id = ?`,
           )
           .run(
@@ -690,47 +1054,64 @@ export function goodsReceiptUpsertLines(ctx: WorkspaceContext, input: GoodsRecei
             locationId,
             lotId,
             serialId,
-            op.unitCostRappen ?? line.unit_cost_rappen,
+            cost.cost,
             inspection,
             op.note ?? line.note,
+            cost.fxRate,
+            cost.basis,
+            cost.overridden ? 1 : 0,
+            receiptValueOf(linePo, op.qty, cost, cost.explicit === true),
             ctx.workspaceId,
             line.id,
           );
         recordEvent(ctx, doc.id, line.id, 'line_changed', 'change');
+        if (cost.overridden && op.unitCostRappen !== undefined && op.unitCostRappen !== line.unit_cost_rappen) {
+          recordEvent(ctx, doc.id, line.id, 'cost_override', costReason);
+        }
         continue;
       }
 
       // add
       const poLine = typeof op.poLineId === 'string' ? poLines.get(op.poLineId) : undefined;
       if (poLine === undefined) return err('invalid_reference', { poLineId: op.poLineId });
+      // The CHF BASE unit cost (§H-FX), so a foreign-currency PO values stock in one currency, at the rate
+      // `goods_receipts.fx_rate_at` names (D236), or the overriding cost under the per-call override.
+      const cost = costFor(poLine, op.unitCostRappen, undefined);
+      if ('ok' in cost) return cost;
       const id = ctx.ids.next('grln');
       ctx.store.db
         .prepare(
           `INSERT INTO goods_receipt_doc_line
              (id, workspace_id, gr_id, po_id, po_line_id, item_id, description, line_no, qty,
-              unit_cost_rappen, location_id, lot_id, serial_id, inspection_status, billed_qty, note)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+              unit_cost_rappen, location_id, lot_id, serial_id, inspection_status, billed_qty, note,
+              fx_rate, fx_rate_basis, cost_overridden, value_rappen)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
           ctx.workspaceId,
           doc.id,
-          doc.po_id,
+          // The line's OWN order (I02 §0: every line keeps its po_id), the header's for a single-order receipt.
+          poLine.po_id,
           poLine.id,
           poLine.item_id,
           poLine.description,
           nextLineNo,
           op.qty,
-          // The CHF BASE unit price (§H-FX), so a foreign-currency PO values stock in one currency.
-          op.unitCostRappen ?? poLine.unit_price_base_rappen,
+          cost.cost,
           locationId,
           lotId,
           serialId,
           inspection,
           op.note ?? null,
+          cost.fxRate,
+          cost.basis,
+          cost.overridden ? 1 : 0,
+          receiptValueOf(poLine, op.qty, cost, cost.explicit === true),
         );
       nextLineNo += 1;
       recordEvent(ctx, doc.id, id, 'line_changed', 'add');
+      if (cost.overridden) recordEvent(ctx, doc.id, id, 'cost_override', costReason);
     }
 
     touchDoc(ctx, doc.id);
@@ -767,7 +1148,7 @@ export function goodsReceiptPreview(ctx: WorkspaceContext, input: { grId?: strin
   if (doc === undefined) return err('not_found', { grId: input.grId });
 
   const cfg = readReceiptConfig(ctx);
-  const poLines = new Map(readPoLines(ctx, doc.po_id).map((l) => [l.id, l]));
+  const poLines = new Map(docPoLines(ctx, doc).map((l) => [l.id, l]));
   // §H-PERIOD is a DOCUMENT-level refusal, so it is reported on the document rather than per line:
   // a period sealed after the draft was opened makes the whole receipt unpostable, and a preview
   // that stayed `postable:true` through it was lying about exactly the guard invariant (d) exists
@@ -802,7 +1183,7 @@ export function goodsReceiptPreview(ctx: WorkspaceContext, input: { grId?: strin
       const trackingIssue = previewTrackingIssue(ctx, item, line.lot_id, line.serial_id, line.qty);
       if (trackingIssue !== undefined) issues.push(trackingIssue);
     }
-    if (recognises) valueRappen += line.qty * line.unit_cost_rappen;
+    if (recognises) valueRappen += receiptLineValue(line);
     // An over-delivery WITHIN the policy is not an issue: it posts, and it is recorded. `issues` is
     // reserved for what the post would actually refuse, so a Studio that greys out Post on a
     // non-empty `issues` stays correct without knowing the policy.
@@ -834,6 +1215,11 @@ export function goodsReceiptPreview(ctx: WorkspaceContext, input: { grId?: strin
     };
   });
 
+  // D236 (ek-gr-short): what the ORDER would still have open once this receipt posts, the figure the post's
+  // "keep the rest open / close the rest" choice is about. 0 means the delivery completes the order.
+  let restOpenQty = 0;
+  for (const pl of poLines.values()) restOpenQty += Math.max(pl.qty - pl.received_qty - (consumed.get(pl.id) ?? 0), 0);
+
   return ok({
     grId: doc.id,
     number: doc.number,
@@ -841,8 +1227,10 @@ export function goodsReceiptPreview(ctx: WorkspaceContext, input: { grId?: strin
     receivedAt: doc.received_at,
     allowOverReceipt: cfg.allowOverReceipt,
     overReceiptPct: cfg.overReceiptPct,
+    overReceiptMode: cfg.mode,
     hasOverReceipt: doc.has_over_receipt === 1,
     valueRappen,
+    restOpenQty,
     lines: rows,
     issues: documentIssues,
     postable:
@@ -866,13 +1254,24 @@ function recogniseLines(
   doc: DocRow,
   lines: LineRow[],
   label: string,
-): Result | undefined {
-  if (lines.length === 0) return undefined;
+): { failure: Result } | { overQty: number } {
+  if (lines.length === 0) return { overQty: 0 };
   const cfg = readReceiptConfig(ctx);
   const trailLocation = doc.default_location_id ?? lines[0]?.location_id ?? null;
-  if (trailLocation === null) return err('location_required', { grId: doc.id });
-  const trailId = openTrailHeader(ctx, doc, trailLocation, label);
+  if (trailLocation === null) return { failure: err('location_required', { grId: doc.id }) };
+  const trailFor = trailHeaders(ctx, doc, trailLocation, label);
+  // The first header opens before any movement, as it always did (the id order of a single-order receipt).
+  trailFor(lines[0]?.po_id ?? doc.po_id);
   const now = ctx.clock.now();
+  // D236 (ek-use-snapshot-vat): the order version in force at recognition, frozen on every line below with the
+  // line's VAT code, so a later amendment never re-codes a delivery that came before it. Per order (ek-gr-multi-po).
+  const versions = new Map<string, number | null>();
+  const versionOf = (poId: string): number | null => {
+    if (!versions.has(poId)) versions.set(poId, readActiveVersion(ctx, poId)?.version_number ?? null);
+    return versions.get(poId) ?? null;
+  };
+  let overTotal = 0;
+  const fail = (r: Result): { failure: Result } => ({ failure: r });
 
   for (const line of lines) {
     // The LIVE open quantity, re-read inside the transaction: a concurrent receipt against the same
@@ -880,7 +1279,7 @@ function recogniseLines(
     const poLine = ctx.store.db
       .prepare('SELECT * FROM po_line WHERE workspace_id = ? AND id = ?')
       .get(ctx.workspaceId, line.po_line_id) as PoLineRow | undefined;
-    if (poLine === undefined) return err('invalid_reference', { poLineId: line.po_line_id });
+    if (poLine === undefined) return fail(err('invalid_reference', { poLineId: line.po_line_id }));
     const { open, ceiling } = receiveCeiling(poLine.qty, poLine.received_qty, cfg);
     // NO SILENT CLAMP, in either direction. Above the configured ceiling the whole receipt is
     // REFUSED and rolls back; below it an over-delivery is accepted at its FULL quantity and the
@@ -888,27 +1287,40 @@ function recogniseLines(
     // something other than what arrived.
     const refusal = overQuantityRefusal(line.qty, ceiling, cfg);
     if (refusal !== undefined) {
-      return err(refusal, {
-        grId: doc.id,
-        lineId: line.id,
-        poLineId: poLine.id,
-        open,
-        ceiling,
-        requested: line.qty,
-      });
+      return fail(
+        err(refusal, {
+          grId: doc.id,
+          lineId: line.id,
+          poLineId: poLine.id,
+          open,
+          ceiling,
+          requested: line.qty,
+        }),
+      );
     }
     const overQty = Math.max(line.qty - open, 0);
+    overTotal += overQty;
 
     const item = readItemStock(ctx, line.item_id);
     let movementId: string | null = null;
-    if (item !== undefined && item.track_stock === 1) {
-      if (line.location_id === null) return err('location_required', { lineId: line.id });
+    // D236 W3PO hook (ek-drop-deliver): a drop-ship line moves NO stock; the sales line is delivered instead.
+    const drop = dropshipLineOf(ctx, poLine.id);
+    if (drop.dropship) {
+      const delivered = deliverDropship(ctx, poLine.id, line.qty, doc.received_at);
+      if (!delivered.ok) return fail(delivered);
+    } else if (item !== undefined && item.track_stock === 1) {
+      if (line.location_id === null) return fail(err('location_required', { lineId: line.id }));
+      // D236 W3PO hook (ek-line-unit): an order in a purchase unit books qty x factor stock units.
+      const stock = stockQtyOf(ctx, poLine.id, line.qty, line.unit_cost_rappen);
       const moved = inventoryMove(ctx, {
         itemId: item.id,
         locationId: line.location_id,
-        qty: line.qty,
+        qty: stock.qty,
         movementType: 'receipt',
-        unitCostMinor: line.unit_cost_rappen,
+        unitCostMinor: stock.unitCostRappen,
+        // ek-ch-unit-precision: the line's exact CHF value, so J03 values the stock at it and not at qty x a
+        // whole-Rappen unit cost (10'000 at CHF 0.1235 is 123'500, not 120'000; a purchase factor rounds the same way).
+        totalCostMinor: receiptLineValue(line),
         // (d): the document's own date, never "now" and never a caller-supplied one.
         effectiveDate: doc.received_at,
         lotId: line.lot_id,
@@ -918,11 +1330,11 @@ function recogniseLines(
         description: `${doc.number} ${line.description ?? ''}`.trim(),
         idempotencyKey: `gr:${line.id}:receipt`,
       });
-      if (!moved.ok) return moved;
+      if (!moved.ok) return fail(moved);
       movementId = ((moved as unknown as { movement: { id: string } }).movement.id ?? null) as string | null;
     }
 
-    const trailLineId = appendTrailLine(ctx, trailId, poLine.id, line.qty, movementId);
+    const trailLineId = appendTrailLine(ctx, trailFor(poLine.po_id), poLine.id, line.qty, movementId);
     ctx.store.db
       .prepare('UPDATE po_line SET received_qty = received_qty + ? WHERE workspace_id = ? AND id = ?')
       .run(line.qty, ctx.workspaceId, poLine.id);
@@ -930,10 +1342,11 @@ function recogniseLines(
       .prepare(
         `UPDATE goods_receipt_doc_line
             SET movement_id = ?, trail_line_id = ?, recognised_at = ?, over_receipt_qty = ?,
+                tax_code = ?, po_version_no = ?,
                 inspection_status = CASE WHEN inspection_status = 'pending' THEN 'accepted' ELSE inspection_status END
           WHERE workspace_id = ? AND id = ?`,
       )
-      .run(movementId, trailLineId, now, overQty, ctx.workspaceId, line.id);
+      .run(movementId, trailLineId, now, overQty, poLine.tax_code, versionOf(poLine.po_id), ctx.workspaceId, line.id);
 
     // The exception is a STORED, QUERYABLE fact, not a warning that scrolls past: the quantity on
     // the line, the flag on the header (which `goods_receipt_list` filters on and the Studio badges),
@@ -946,8 +1359,53 @@ function recogniseLines(
     }
   }
 
-  syncPoStatus(ctx, doc.po_id);
-  return undefined;
+  for (const poId of new Set(lines.map((l) => l.po_id))) syncPoStatus(ctx, poId);
+  return { overQty: overTotal };
+}
+
+/**
+ * D236 (ek-agent-events): the null-collapse ids the automation events key on. `postedGrId` and `reversedGrId`
+ * name the receipt that moved; `overReceiptGrId` is set ONLY when this call recognised quantity above the open
+ * order quantity; `receivedPoId` ONLY when it brought the order to fully received (`po.received` now fires from
+ * I02 too, not from D02 alone).
+ */
+function withEventIds(
+  ctx: WorkspaceContext,
+  grId: string,
+  statusBefore: ReadonlyMap<string, string>,
+  over: number,
+  extra: Record<string, unknown>,
+): Record<string, unknown> {
+  // The first order (header order) this call brought to fully received; `po.received` keys one order per call.
+  let receivedPoId: string | null = null;
+  for (const [poId, before] of statusBefore) {
+    if (before !== 'received' && readPo(ctx, poId)?.status === 'received') {
+      receivedPoId = poId;
+      break;
+    }
+  }
+  return {
+    ...detailOf(ctx, grId),
+    ...extra,
+    overReceiptGrId: over > 0 ? grId : null,
+    receivedPoId,
+  };
+}
+
+/**
+ * D236 (ek-use-item-cost, agent SUPPLIER's seam): the item's purchase price follows the goods receipt when
+ * `purchasing.update_item_cost = on_receipt` (a no-op under every other value, `off` by default). Called once per
+ * order, with the order lines this call recognised, inside the same transaction as the recognition.
+ */
+function followReceiptItemCost(ctx: WorkspaceContext, lines: readonly LineRow[]): void {
+  const byPo = new Map<string, string[]>();
+  for (const l of lines) byPo.set(l.po_id, [...(byPo.get(l.po_id) ?? []), l.po_line_id]);
+  for (const [poId, poLineIds] of byPo) followItemCost(ctx, 'receipt', { poId, poLineIds });
+}
+
+/** The status of each of the receipt's orders, read before a recognition (for `withEventIds`). */
+function poStatuses(ctx: WorkspaceContext, doc: DocRow): Map<string, string> {
+  return new Map(docPoIds(ctx, doc).map((poId) => [poId, readPo(ctx, poId)?.status ?? '']));
 }
 
 /**
@@ -983,6 +1441,16 @@ export interface GoodsReceiptSimpleInput {
   idempotencyKey?: string;
 }
 
+export interface GoodsReceiptPostInput extends GoodsReceiptSimpleInput {
+  /**
+   * D236 (ek-gr-short): what a short delivery does with the order's open rest. `keep` (default): it stays open
+   * for a later delivery. `close`: the order's rest is waived in the same transaction (`po_close_short`), with
+   * the optional `reason` on the receipt's `rest_closed` event (D204).
+   */
+  rest?: string;
+  reason?: string;
+}
+
 /**
  * Post the receipt (US-I02.3). ONE transaction: re-validate every line against the LIVE purchase
  * order, write the J02 movements, append the trail, raise `received_qty`, freeze the document.
@@ -991,11 +1459,14 @@ export interface GoodsReceiptSimpleInput {
  * document's stored `received_at` and the period guard is asserted against that same date, so a
  * sealed year cannot be back-charged by moving the posting date into an open one.
  */
-export function goodsReceiptPost(ctx: WorkspaceContext, input: GoodsReceiptSimpleInput): Result {
+export function goodsReceiptPost(ctx: WorkspaceContext, input: GoodsReceiptPostInput): Result {
   const capable = ctx.capabilities.assert(WRITE_CAP);
   if (!capable.ok) return capable;
   const keyErr = requireKey(input.idempotencyKey);
   if (keyErr !== undefined) return keyErr;
+  const rest = input.rest ?? 'keep';
+  if (rest !== 'keep' && rest !== 'close') return err('invalid_input', { field: 'rest', rest: input.rest });
+  const reason = typeof input.reason === 'string' && input.reason.trim().length > 0 ? input.reason.trim() : null;
 
   const run = (): Result => {
     const doc = readDoc(ctx, input.grId);
@@ -1009,9 +1480,11 @@ export function goodsReceiptPost(ctx: WorkspaceContext, input: GoodsReceiptSimpl
     const lines = readDocLines(ctx, doc.id);
     if (lines.length === 0) return err('invalid_input', { field: 'lines', grId: doc.id });
 
+    const statusBefore = poStatuses(ctx, doc);
     const recognise = lines.filter((l) => RECOGNISED_INSPECTION_STATUSES.includes(l.inspection_status));
-    const failure = recogniseLines(ctx, doc, recognise, 'Wareneingang');
-    if (failure !== undefined) return failure;
+    const recognised = recogniseLines(ctx, doc, recognise, 'Wareneingang');
+    if ('failure' in recognised) return recognised.failure;
+    followReceiptItemCost(ctx, recognise);
 
     const now = ctx.clock.now();
     ctx.store.db
@@ -1020,7 +1493,29 @@ export function goodsReceiptPost(ctx: WorkspaceContext, input: GoodsReceiptSimpl
       )
       .run(now, ctx.actor, now, ctx.workspaceId, doc.id);
     recordEvent(ctx, doc.id, null, 'posted', null);
-    return ok(detailOf(ctx, doc.id));
+
+    // D236 (ek-gr-short): close the rest in the SAME transaction, so "posted and the rest waived" is one act. A
+    // held line keeps its quantity open on purpose (an inspection is pending), so a close with a held line is
+    // refused rather than waiving quantity that may still be accepted. Nothing open means nothing to close.
+    let restClosedPoId: string | null = null;
+    if (rest === 'close') {
+      if (lines.some((l) => l.inspection_status === 'pending')) return err('rest_has_held_lines', { grId: doc.id });
+      // Every order of the receipt that still has quantity open (one, unless ek-gr-multi-po is on).
+      for (const poId of docPoIds(ctx, doc)) {
+        const stillOpen = readPoLines(ctx, poId).some((l) => l.qty - l.received_qty > 0);
+        if (!stillOpen) continue;
+        const closed = ctx.store.innerWrite('goods_receipt_post', () =>
+          poCloseShort(ctx, { poId, idempotencyKey: `${input.idempotencyKey as string}#rest#${poId}` }),
+        );
+        if (!closed.ok) return closed;
+        restClosedPoId ??= poId;
+      }
+      if (restClosedPoId !== null) {
+        ctx.store.db.prepare('UPDATE goods_receipt_doc SET rest_closed = 1 WHERE workspace_id = ? AND id = ?').run(ctx.workspaceId, doc.id);
+        recordEvent(ctx, doc.id, null, 'rest_closed', reason);
+      }
+    }
+    return ok(withEventIds(ctx, doc.id, statusBefore, recognised.overQty, { postedGrId: doc.id, restClosedPoId }));
   };
 
   return runTx(ctx, 'goods_receipt_post', input.idempotencyKey, run);
@@ -1079,11 +1574,13 @@ export function goodsReceiptAcceptLines(ctx: WorkspaceContext, input: GoodsRecei
     const selected = decisionLines(ctx, doc, input.lineIds);
     if (!selected.ok) return selected.rejection;
 
-    const failure = recogniseLines(ctx, doc, selected.lines, 'Wareneingang Freigabe');
-    if (failure !== undefined) return failure;
+    const statusBefore = poStatuses(ctx, doc);
+    const recognised = recogniseLines(ctx, doc, selected.lines, 'Wareneingang Freigabe');
+    if ('failure' in recognised) return recognised.failure;
+    followReceiptItemCost(ctx, selected.lines);
     for (const line of selected.lines) recordEvent(ctx, doc.id, line.id, 'accepted', input.reason ?? null);
     touchDoc(ctx, doc.id);
-    return ok(detailOf(ctx, doc.id));
+    return ok(withEventIds(ctx, doc.id, statusBefore, recognised.overQty, {}));
   };
 
   return runTx(ctx, 'goods_receipt_accept_lines', input.idempotencyKey, run);
@@ -1175,25 +1672,35 @@ export function goodsReceiptReverse(ctx: WorkspaceContext, input: GoodsReceiptRe
     for (const line of recognised) {
       if (line.billed_qty > 0) return err('line_already_billed', { grId: doc.id, lineId: line.id, billedQty: line.billed_qty });
     }
+    // A55 hook (supplier returns): goods out on a standing return would leave stock and the order a second time.
+    if (receiptHasStandingReturns(ctx, doc.id)) return err('receipt_has_returns', { grId: doc.id });
+    // D236 LC hook (ek-use-reverse-lc): the receipt's landed cost goes back with it, by reversing entry, while the stock still carries it.
+    { const lc = reverseLandedCostsOfReceipt(ctx, doc.id, reason); if (!lc.ok) return lc; }
 
     const trailLocation = doc.default_location_id ?? recognised[0]?.location_id ?? null;
-    const trailId =
-      recognised.length === 0 || trailLocation === null
-        ? null
-        : openTrailHeader(ctx, doc, trailLocation, 'Wareneingang Storno');
+    // One compensating trail header per order (ek-gr-multi-po); a single-order receipt opens exactly one.
+    const trailFor = trailLocation === null ? null : trailHeaders(ctx, doc, trailLocation, 'Wareneingang Storno');
+    if (trailFor !== null && recognised.length > 0) trailFor(recognised[0]?.po_id ?? doc.po_id);
     const now = ctx.clock.now();
 
     for (const line of recognised) {
       let reversalMovementId: string | null = null;
+      // D236 W3PO hook (ek-drop-deliver): a drop-ship receipt's reversal takes the sales line's delivery back.
+      if (line.movement_id === null && dropshipLineOf(ctx, line.po_line_id).dropship) {
+        const back = deliverDropship(ctx, line.po_line_id, -line.qty, doc.received_at);
+        if (!back.ok) return back;
+      }
       if (line.movement_id !== null && line.location_id !== null && line.item_id !== null) {
+        // D236 W3PO hook (ek-line-unit): the compensation is the same stock quantity the receipt booked.
+        const stock = stockQtyOf(ctx, line.po_line_id, line.qty, line.unit_cost_rappen);
         const moved = inventoryMove(ctx, {
           itemId: line.item_id,
           locationId: line.location_id,
-          qty: -line.qty,
+          qty: -stock.qty,
           // J02 has no `receipt_reversal` type; `return` is the type that carries the caller's sign
           // and whose documented negative case is exactly this (a return to the vendor).
           movementType: 'return',
-          unitCostMinor: line.unit_cost_rappen,
+          unitCostMinor: stock.unitCostRappen,
           effectiveDate: doc.received_at,
           lotId: line.lot_id,
           serialId: line.serial_id,
@@ -1207,7 +1714,7 @@ export function goodsReceiptReverse(ctx: WorkspaceContext, input: GoodsReceiptRe
       }
 
       const reversalTrailLineId =
-        trailId === null ? null : appendTrailLine(ctx, trailId, line.po_line_id, -line.qty, reversalMovementId);
+        trailFor === null ? null : appendTrailLine(ctx, trailFor(line.po_id), line.po_line_id, -line.qty, reversalMovementId);
       ctx.store.db
         .prepare(
           'UPDATE po_line SET received_qty = MAX(received_qty - ?, 0) WHERE workspace_id = ? AND id = ?',
@@ -1223,7 +1730,7 @@ export function goodsReceiptReverse(ctx: WorkspaceContext, input: GoodsReceiptRe
     // The rollback may have left a fully received order short again, so the ORDER's status has to
     // walk back with it (the `received -> sent` edge, owner decision 11.08.2026). Nothing else in
     // the product may be left claiming a quantity the lines no longer carry.
-    syncPoStatus(ctx, doc.po_id);
+    for (const poId of docPoIds(ctx, doc)) syncPoStatus(ctx, poId);
 
     ctx.store.db
       .prepare(
@@ -1231,7 +1738,8 @@ export function goodsReceiptReverse(ctx: WorkspaceContext, input: GoodsReceiptRe
       )
       .run(now, ctx.actor, now, ctx.workspaceId, doc.id);
     recordEvent(ctx, doc.id, null, 'reversed', reason);
-    return ok(detailOf(ctx, doc.id));
+    // D236 (ek-agent-events): `goods_receipt.reversed` keys on `reversedGrId`.
+    return ok({ ...detailOf(ctx, doc.id), reversedGrId: doc.id });
   };
 
   return runTx(ctx, 'goods_receipt_reverse', input.idempotencyKey, run);
@@ -1323,12 +1831,16 @@ export function goodsReceiptList(ctx: WorkspaceContext, input: GoodsReceiptListI
     params.push(...valid);
   }
   if (typeof f.poId === 'string' && f.poId.length > 0) {
-    clauses.push('d.po_id = ?');
-    params.push(f.poId);
+    // D236 (ek-gr-multi-po): a receipt that also carries this order is listed under it too.
+    clauses.push('(d.po_id = ? OR EXISTS (SELECT 1 FROM goods_receipt_doc_po x WHERE x.workspace_id = d.workspace_id AND x.gr_id = d.id AND x.po_id = ?))');
+    params.push(f.poId, f.poId);
   }
   if (typeof f.supplierContactId === 'string' && f.supplierContactId.length > 0) {
-    clauses.push('d.supplier_contact_id = ?');
-    params.push(f.supplierContactId);
+    // K1 r3 (code critic r2 finding 7): a posted receipt keeps naming a merged-away supplier, so the filter
+    // reads over the merge identity of the survivor, whichever id was asked for.
+    const identity = mergeIdentityRows(ctx, resolveContactRef(ctx, f.supplierContactId)?.id ?? f.supplierContactId);
+    clauses.push(`d.supplier_contact_id IN (${identity.map(() => '?').join(', ')})`);
+    params.push(...identity);
   }
   if (typeof f.fromDate === 'string' && f.fromDate.length > 0) {
     clauses.push('d.received_at >= ?');
@@ -1342,20 +1854,34 @@ export function goodsReceiptList(ctx: WorkspaceContext, input: GoodsReceiptListI
   if (f.hasOverReceipt === true) clauses.push('d.has_over_receipt = 1');
   else if (f.hasOverReceipt === false) clauses.push('d.has_over_receipt = 0');
   if (typeof f.q === 'string' && f.q.trim().length > 0) {
-    clauses.push(`(lower(d.number) LIKE ? OR lower(COALESCE(d.note, '')) LIKE ?)`);
+    // D236 (ek-gr-dn-ref): the supplier's delivery-note number is searchable too.
+    clauses.push(
+      `(lower(d.number) LIKE ? OR lower(COALESCE(d.note, '')) LIKE ? OR lower(COALESCE(d.supplier_delivery_note, '')) LIKE ?)`,
+    );
     const like = `%${f.q.trim().toLowerCase()}%`;
-    params.push(like, like);
+    params.push(like, like, like);
   }
 
+  // D236 (ek-gr-total): the value is that of what the receipt RECOGNISES (inspection none or accepted), the same
+  // rule as the preview's `valueRappen`; a held or rejected line is not value the warehouse took.
+  // D236 (ek-gr-billed): the billed and billable quantities of the recognised, not reversed lines, from the
+  // `billed_qty` the three-way match (I04) raises on each receipt line.
   const rows = ctx.store.db
     .prepare(
       `SELECT d.*, po.number AS po_number, c.name AS supplier_name,
               (SELECT COUNT(*) FROM goods_receipt_doc_line gl
                 WHERE gl.workspace_id = d.workspace_id AND gl.gr_id = d.id) AS line_count,
-              (SELECT COALESCE(SUM(gl.qty * gl.unit_cost_rappen), 0) FROM goods_receipt_doc_line gl
-                WHERE gl.workspace_id = d.workspace_id AND gl.gr_id = d.id) AS value_rappen,
+              (SELECT COALESCE(SUM(COALESCE(gl.value_rappen, gl.qty * gl.unit_cost_rappen)), 0) FROM goods_receipt_doc_line gl
+                WHERE gl.workspace_id = d.workspace_id AND gl.gr_id = d.id
+                  AND gl.inspection_status IN ('none', 'accepted')) AS value_rappen,
               (SELECT COALESCE(SUM(gl.over_receipt_qty), 0) FROM goods_receipt_doc_line gl
-                WHERE gl.workspace_id = d.workspace_id AND gl.gr_id = d.id) AS over_receipt_qty
+                WHERE gl.workspace_id = d.workspace_id AND gl.gr_id = d.id) AS over_receipt_qty,
+              (SELECT COALESCE(SUM(gl.qty), 0) FROM goods_receipt_doc_line gl
+                WHERE gl.workspace_id = d.workspace_id AND gl.gr_id = d.id
+                  AND gl.recognised_at IS NOT NULL AND gl.reversal_trail_line_id IS NULL) AS billable_qty,
+              (SELECT COALESCE(SUM(MIN(gl.billed_qty, gl.qty)), 0) FROM goods_receipt_doc_line gl
+                WHERE gl.workspace_id = d.workspace_id AND gl.gr_id = d.id
+                  AND gl.recognised_at IS NOT NULL AND gl.reversal_trail_line_id IS NULL) AS billed_qty
          FROM goods_receipt_doc d
          JOIN purchase_order po ON po.id = d.po_id AND po.workspace_id = d.workspace_id
          JOIN contact c ON c.id = d.supplier_contact_id AND c.workspace_id = d.workspace_id
@@ -1368,6 +1894,8 @@ export function goodsReceiptList(ctx: WorkspaceContext, input: GoodsReceiptListI
     line_count: number;
     value_rappen: number;
     over_receipt_qty: number;
+    billable_qty: number;
+    billed_qty: number;
   })[];
 
   return ok({
@@ -1378,8 +1906,39 @@ export function goodsReceiptList(ctx: WorkspaceContext, input: GoodsReceiptListI
       lineCount: r.line_count,
       valueRappen: r.value_rappen,
       overReceiptQty: r.over_receipt_qty,
+      billedQty: r.billed_qty,
+      billingStatus: billingStatusOf(r.billable_qty, r.billed_qty),
     })),
   });
+}
+
+/**
+ * D236 (ek-gr-billed): `none` when nothing on the receipt counts (a draft, a reversed or fully held receipt),
+ * else `unbilled`, `partial` or `billed` by how much of the recognised quantity a supplier bill has consumed.
+ */
+export function billingStatusOf(billable: number, billed: number): ReceiptBillingStatus {
+  if (billable <= 0) return 'none';
+  if (billed <= 0) return 'unbilled';
+  return billed >= billable ? 'billed' : 'partial';
+}
+
+/**
+ * D211: how many goods receipts `goodsReceiptList({ status: statuses })` lists, as one COUNT over the
+ * same tables, joins (a receipt whose PO or supplier row is gone is not listed, so it is not counted),
+ * status clause and tenant fence.
+ */
+export function countGoodsReceipts(ctx: WorkspaceContext, statuses: readonly string[]): number {
+  if (statuses.length === 0) return 0;
+  const row = ctx.store.db
+    .prepare(
+      `SELECT COUNT(*) AS n
+         FROM goods_receipt_doc d
+         JOIN purchase_order po ON po.id = d.po_id AND po.workspace_id = d.workspace_id
+         JOIN contact c ON c.id = d.supplier_contact_id AND c.workspace_id = d.workspace_id
+        WHERE d.workspace_id = ? AND d.status IN (${statuses.map(() => '?').join(', ')})`,
+    )
+    .get(ctx.workspaceId, ...statuses) as { n: number };
+  return row.n;
 }
 
 /**
@@ -1421,7 +1980,7 @@ export function goodsReceiptGetConfig(ctx: WorkspaceContext): Result {
   const capable = ctx.capabilities.assert(READ_CAP);
   if (!capable.ok) return capable;
   const cfg = readReceiptConfig(ctx);
-  return ok({ allowOverReceipt: cfg.allowOverReceipt, overReceiptPct: cfg.overReceiptPct });
+  return ok({ allowOverReceipt: cfg.allowOverReceipt, overReceiptPct: cfg.overReceiptPct, overReceiptMode: cfg.mode });
 }
 
 export interface GoodsReceiptSetConfigInput {
@@ -1448,17 +2007,94 @@ export function goodsReceiptSetConfig(ctx: WorkspaceContext, input: GoodsReceipt
     return err('invalid_input', { field: 'overReceiptPct' });
   }
 
-  const now = ctx.clock.now();
-  return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey as string, 'goods_receipt_set_config', () => {
+  // D236 (ek-gr-over): a FACADE over the registry. The two keys `goods_receipts.over_receipt` and
+  // `.over_receipt_pct` are the one truth (the settings screen's control); this verb writes them through
+  // `settings_set`, so the owning capability (`post`), the human-only rule and the history apply as on the
+  // screen. It no longer writes `goods_receipt_config`.
+  const mode: OverReceiptMode = input.allowOverReceipt !== true ? 'refuse' : pct === null ? 'accept_flag' : 'cap';
+  const key = input.idempotencyKey as string;
+  return runTx(ctx, 'goods_receipt_set_config', key, () => {
+    // The legacy row of this workspace is superseded by the choice made now (it would shadow a choice of the
+    // default, which `settings_set` stores no row for).
+    ctx.store.db.prepare('DELETE FROM goods_receipt_config WHERE workspace_id = ?').run(ctx.workspaceId);
+    const setMode = ctx.store.innerWrite('goods_receipt_set_config', () =>
+      settingsSet(ctx, { key: OVER_RECEIPT_KEY, value: mode, idempotencyKey: `${key}#mode` }),
+    );
+    if (!setMode.ok) return setMode;
+    if (pct !== null) {
+      const setPct = ctx.store.innerWrite('goods_receipt_set_config', () =>
+        settingsSet(ctx, { key: OVER_RECEIPT_PCT_KEY, value: pct, idempotencyKey: `${key}#pct` }),
+      );
+      if (!setPct.ok) return setPct;
+    }
+    const cfg = readReceiptConfig(ctx);
+    return ok({ allowOverReceipt: cfg.allowOverReceipt, overReceiptPct: cfg.overReceiptPct, overReceiptMode: cfg.mode });
+  });
+}
+
+// --- A55 seam (supplier returns, D236 ek-ret-doc / ek-ret-replace) ------------------------------------------------
+//
+// The ONE place outside this file's own verbs that moves `po_line.received_qty`, kept HERE so I02 stays the writer of
+// the received quantity and of the shared trail. A sent supplier return gives its quantity back to the order (the
+// `reopen` posture) by a NEGATIVE trail row and the matching `received_qty` decrement; its reversal takes it again by
+// a POSITIVE row. Either way `SUM(goods_receipt_line.qty for a po_line) == po_line.received_qty` keeps holding, and
+// the order's status follows its lines through `syncPoStatus` (the `received -> sent` edge and back). The trail
+// header reuses the location of the receipt line's own recognition header, so it never needs a location of its own.
+// The caller (`supplierReturn.ts`) runs inside its own transaction; nothing here commits.
+
+export interface SupplierReturnReceivedInput {
+  /** The I02 receipt line the return names. */
+  grLineId: string;
+  /** Signed: negative gives quantity back to the order (send), positive takes it again (reversal). */
+  qty: number;
+  /** The J02 movement of the same act, or null for a non-stock line. */
+  movementId: string | null;
+  /** The trail header note, e.g. `Rücksendung RS-2026-0001`. */
+  label: string;
+  /** The date the trail header is stamped with (the return date). */
+  at: string;
+}
+
+export function supplierReturnAdjustReceived(ctx: WorkspaceContext, input: SupplierReturnReceivedInput): Result {
+  const line = ctx.store.db
+    .prepare('SELECT * FROM goods_receipt_doc_line WHERE workspace_id = ? AND id = ?')
+    .get(ctx.workspaceId, input.grLineId) as LineRow | undefined;
+  if (line === undefined || line.trail_line_id === null) return err('invalid_reference', { grLineId: input.grLineId });
+  const header = ctx.store.db
+    .prepare(
+      `SELECT h.location_id AS location_id FROM goods_receipt_line t
+         JOIN goods_receipt h ON h.id = t.receipt_id AND h.workspace_id = t.workspace_id
+        WHERE t.workspace_id = ? AND t.id = ?`,
+    )
+    .get(ctx.workspaceId, line.trail_line_id) as { location_id: string } | undefined;
+  if (header === undefined) return err('invalid_reference', { grLineId: input.grLineId });
+  if (!Number.isInteger(input.qty) || input.qty === 0) return err('invalid_input', { field: 'qty' });
+  const trailId = ctx.ids.next('rcpt');
+  ctx.store.db
+    .prepare(
+      `INSERT INTO goods_receipt (id, workspace_id, po_id, location_id, received_at, note, idempotency_key, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(trailId, ctx.workspaceId, line.po_id, header.location_id, input.at, input.label, null, ctx.clock.now());
+  const trailLineId = appendTrailLine(ctx, trailId, line.po_line_id, input.qty, input.movementId);
+  ctx.store.db
+    .prepare('UPDATE po_line SET received_qty = received_qty + ? WHERE workspace_id = ? AND id = ?')
+    .run(input.qty, ctx.workspaceId, line.po_line_id);
+  syncPoStatus(ctx, line.po_id);
+  return ok({ trailLineId });
+}
+
+/**
+ * A55: whether a posted receipt has goods out on a supplier return that still stands (sent, credited or closed, never
+ * reversed). `goods_receipt_reverse` refuses such a receipt (`receipt_has_returns`): its compensation would take the
+ * returned goods out of stock and off the order a second time. The return is reversed first.
+ */
+export function receiptHasStandingReturns(ctx: WorkspaceContext, grId: string): boolean {
+  return (
     ctx.store.db
       .prepare(
-        `INSERT INTO goods_receipt_config (workspace_id, allow_over_receipt, over_receipt_pct, updated_at, updated_by)
-         VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(workspace_id) DO UPDATE SET allow_over_receipt = excluded.allow_over_receipt,
-           over_receipt_pct = excluded.over_receipt_pct, updated_at = excluded.updated_at,
-           updated_by = excluded.updated_by`,
+        "SELECT 1 FROM supplier_return WHERE workspace_id = ? AND gr_id = ? AND kind = 'goods' AND status IN ('sent', 'credited', 'closed') LIMIT 1",
       )
-      .run(ctx.workspaceId, input.allowOverReceipt === true ? 1 : 0, pct, now, ctx.actor);
-    return ok({ allowOverReceipt: input.allowOverReceipt === true, overReceiptPct: pct });
-  });
+      .get(ctx.workspaceId, grId) !== undefined
+  );
 }

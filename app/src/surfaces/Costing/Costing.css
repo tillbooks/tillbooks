@@ -105,3 +105,14 @@
   flex-direction: column;
   gap: var(--t-space-1);
 }
+
+/* N7: a negative margin carries its minus in the danger colour, as the list row does. */
+.costing-minus {
+  color: var(--t-danger);
+}
+
+/* N2: the source pick is one Select, the drill table scrolls inside its track, nothing draws over its neighbour. */
+.costing-drill,
+.costing-drill-head {
+  min-width: 0;
+}

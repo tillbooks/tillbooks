@@ -126,7 +126,10 @@
       "createCustomer": "Add customer",
       "newCustomerCancel": "Cancel",
       "customerCreated": "{name} is added as a customer and selected.",
-      "customerCreateFailed": "The customer could not be added. Try again or add them under Contacts."
+      "customerCreateFailed": "The customer could not be added. Try again or add them under Contacts.",
+      "linePeriodEnd": "until",
+      "linePeriodEndAria": "Line {number}: service until",
+      "linePeriodEndRead": "until {date}"
     },
     "detail": {
       "timeline": "Status history",
@@ -148,7 +151,11 @@
       "issuedAndSentAck": "{number} is issued and sent to {email}.",
       "issuedNotSentAck": "{number} is issued but not yet sent to {email}.",
       "vatPosted": "VAT on this document: {tax}",
-      "clearedByDisposal": "A credit note on an invoice the disposal of fixed asset {asset} on {date} cleared: it stays on its account, and the disposal's gain is stated before it."
+      "clearedByDisposal": "A credit note on an invoice the disposal of fixed asset {asset} on {date} cleared: it stays on its account, and the disposal's gain is stated before it.",
+      "frozenIssued": "As issued",
+      "frozenIssuedHint": "Name, address, language and account as the invoice was issued. Later changes to the contact or the bank do not change it.",
+      "frozenToday": "As of today",
+      "frozenTodayHint": "Issued before the freeze: the PDF and the QR-bill show today’s data."
     },
     "issue": {
       "title": "Issue document",
@@ -193,6 +200,12 @@
       "needsIban": "No IBAN is stored for this workspace, so there is no QR payment part.",
       "needsCreditorAddress": "Your own address is still missing, so there is no QR payment part.",
       "toSetup": "Add an IBAN",
+      "toBankAccounts": "Open bank accounts",
+      "mappedAccount": {
+        "archived": "The account set for {currency} is archived, so issuing will be refused.",
+        "currency": "The account set for {currency} is held in another currency, so issuing will be refused.",
+        "iban": "The account set for {currency} has no Swiss IBAN, so issuing will be refused."
+      },
       "unsupportedCurrency": "There is no QR payment part in {currency}.",
       "qrIbanChfOnly": "From {date} your QR-IBAN carries CHF only, so {currency} gets no payment part.",
       "field": {
@@ -347,6 +360,9 @@
       "needsCreditorAddress": "Your own address is incomplete, so the QR payment part cannot be built.",
       "needsCustomerAddress": "The customer address is incomplete, so the QR payment part cannot be built.",
       "needsCustomer": "Choose a customer first.",
+      "exceedsOrder": "A line bills more than the order still allows. Adjust the quantity.",
+      "orderLineDiffers": "Price or VAT code differ from the order. Give a reason or take the order's values.",
+      "alreadyRebilled": "This quantity was billed again after the credit note. Cancel or credit the later invoice first.",
       "needsCustomerEmail": "No email is stored for this customer. Enter one, or download the PDF.",
       "needsEmailConfig": "No email sending is configured. Download the PDF and send it by hand, or set sending up.",
       "needsEmailTransport": "Email sending is set up, but this installation cannot send. Download the PDF and send it by hand.",
@@ -440,5 +456,11 @@
       ],
       "docsPath": "swiss/qr-bill"
     }
+  },
+  "itemPicker": {
+    "list": "Items",
+    "create": "Create item",
+    "codeMissing": "The item has VAT code {code}, this line has none.",
+    "codeMissingName": "VAT code missing"
   }
 }

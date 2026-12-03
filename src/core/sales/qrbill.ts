@@ -325,7 +325,7 @@ function addressLines(address: QrStructuredAddress | null | undefined): string[]
  * later element follows. This is a PURE function of its structured fields, tested against the SIX
  * Table 4 worked example.
  */
-export function encodeSwissQrPayload(input: BuildQrBillInput): string {
+function encodeSwissQrPayload(input: BuildQrBillInput): string {
   const amount = input.amountMinor === null ? '' : formatQrAmount(input.amountMinor);
   const elements: string[] = [
     // Header
@@ -381,11 +381,117 @@ export function encodeSwissQrPayload(input: BuildQrBillInput): string {
 }
 
 /**
- * Build the QR-bill payload for a given set of fields, returning the payload plus the reference it
- * carries. `buildQrBill` (invoice.ts) resolves the workspace/invoice into this input; this stays a
- * pure encoder so the statutory shape is testable in isolation.
+ * The context the payload builder needs to judge a payment part against what was frozen: the store and the
+ * workspace. Not optional (critic minor 11): a call without them fails closed.
  */
-export function buildQrBillPayload(input: BuildQrBillInput): QrBill {
+export interface QrGuardContext {
+  readonly workspaceId: string;
+  readonly store: { readonly db: { prepare(sql: string): { all(...args: unknown[]): unknown[] } } };
+}
+
+/**
+ * Verkauf S1a (D232, A11 US-A11.14, guard 2): a payment part that carries the reference of an issued
+ * invoice names an account and a creditor OTHER than the ones frozen at its issue. Thrown before the
+ * elements are joined, so no path, present or future, emits such a payload. At every boundary it maps to
+ * `invalid_state` with `reason: 'frozen_payment_part'`.
+ */
+export class FrozenPaymentPartError extends Error {
+  constructor(
+    readonly documentId: string,
+    readonly field: 'iban' | 'creditor' | 'context',
+  ) {
+    super(`frozen_payment_part: the payment part of issued invoice ${documentId} is frozen; its ${field} cannot change`);
+    this.name = 'FrozenPaymentPartError';
+  }
+}
+
+/** The boundary code of `FrozenPaymentPartError` (critic minor 11). */
+export const FROZEN_PAYMENT_PART_REASON = 'frozen_payment_part';
+
+function sameAddress(a: QrStructuredAddress, b: QrStructuredAddress): boolean {
+  const norm = (v: string | null | undefined) => (v ?? '').trim();
+  return (
+    norm(a.name) === norm(b.name) &&
+    norm(a.street) === norm(b.street) &&
+    norm(a.buildingNo) === norm(b.buildingNo) &&
+    norm(a.postalCode) === norm(b.postalCode) &&
+    norm(a.town) === norm(b.town) &&
+    norm(a.country) === norm(b.country)
+  );
+}
+
+/** An IBAN compared as the payload carries it: no blanks, upper case. */
+const compactIban = (iban: string): string => iban.replace(/\s+/g, '').toUpperCase();
+
+/**
+ * D251 decision 3: did a reminder ITEM of `documentId` freeze `iban` with `reference` at its issue
+ * (`dunning_item.reminder_account`, rule `cutover`, mode `currency_account`)? Read from the database only, so no
+ * caller can assert it. §H-TENANT: this workspace's items only. A column that does not parse admits nothing.
+ */
+function frozenOnReminder(ctx: QrGuardContext, documentId: string, iban: string, reference: string): boolean {
+  const rows = ctx.store.db
+    .prepare('SELECT reminder_account FROM dunning_item WHERE workspace_id = ? AND document_id = ? AND reminder_account IS NOT NULL')
+    .all(ctx.workspaceId, documentId) as { reminder_account: string }[];
+  return rows.some((r) => {
+    let held: { rule?: unknown; mode?: unknown; iban?: unknown; reference?: unknown };
+    try {
+      held = JSON.parse(r.reminder_account) as typeof held;
+    } catch {
+      return false;
+    }
+    return (
+      held !== null &&
+      typeof held === 'object' &&
+      held.rule === 'cutover' &&
+      held.mode === 'currency_account' &&
+      typeof held.iban === 'string' &&
+      compactIban(held.iban) === iban &&
+      held.reference === reference
+    );
+  });
+}
+
+/**
+ * Guard 2: look the input's reference up among BOTH forms (QRR and SCOR) every issued invoice's number
+ * yields; when one froze it, the IBAN and the creditor block must be the frozen ones. Reads the database at
+ * run time, so neither a spread, a cast nor a wrapper can talk past it.
+ *
+ * One other IBAN is admitted, and only from the database too (D251 decision 3): the account a reminder item of
+ * that invoice froze at `issue_dunning_run` for the very reference it carries (`frozenOnReminder`), written only
+ * where the invoice's frozen account is a QR-IBAN that cannot carry the reminder's non-CHF bill from the v2.4
+ * cutover. The creditor block must still be the frozen one, and the invoice's own payload is never rebuilt: it is
+ * served as stored.
+ */
+function assertNotFrozenRebuild(ctx: QrGuardContext, input: BuildQrBillInput): void {
+  if (ctx === null || typeof ctx !== 'object' || typeof ctx.workspaceId !== 'string' || ctx.workspaceId === '' || ctx.store?.db === undefined) {
+    throw new FrozenPaymentPartError('(no workspace)', 'context');
+  }
+  if (input.referenceType === 'NON' || input.reference === '') return;
+  const rows = ctx.store.db
+    .prepare(
+      `SELECT document_id, payload_json FROM document_snapshot
+        WHERE workspace_id = ? AND qr_payload IS NOT NULL AND (qrr_reference = ? OR scor_reference = ?)`,
+    )
+    .all(ctx.workspaceId, input.reference, input.reference) as { document_id: string; payload_json: string }[];
+  for (const row of rows) {
+    const frozen = (JSON.parse(row.payload_json) as { bank?: { iban?: string; qrCreditor?: QrStructuredAddress } | null }).bank;
+    const frozenIban = compactIban(frozen?.iban ?? '');
+    if (frozenIban !== compactIban(input.iban) && !frozenOnReminder(ctx, row.document_id, compactIban(input.iban), input.reference)) {
+      throw new FrozenPaymentPartError(row.document_id, 'iban');
+    }
+    if (frozen?.qrCreditor === undefined || !sameAddress(frozen.qrCreditor, input.creditor)) {
+      throw new FrozenPaymentPartError(row.document_id, 'creditor');
+    }
+  }
+}
+
+/**
+ * Build the QR-bill payload for a given set of fields, returning the payload plus the reference it
+ * carries. The ONE way to a payload (the encoder is module-private): guard 2 runs first, so a payment part
+ * carrying an issued invoice's reference can name only its frozen account and creditor.
+ */
+export function buildQrBillPayload(ctx: QrGuardContext, input: BuildQrBillInput): QrBill {
+  assertNotFrozenRebuild(ctx, input);
   return {
     swissQrPayload: encodeSwissQrPayload(input),
     referenceType: input.referenceType,

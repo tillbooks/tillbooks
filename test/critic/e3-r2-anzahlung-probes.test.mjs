@@ -52,7 +52,10 @@ test('R2-1: three partial applications (1/3 each): the clearings add up to the r
     const available = 100000 - t.store.db.prepare('SELECT COALESCE(SUM(payment_amount_minor), 0) AS n FROM payment_allocation WHERE payment_id = ?').get(res.paymentId).n;
     must(allocatePayment(q4, { paymentId: res.paymentId, allocations: [{ documentId: inv.id, amountMinor: Math.min(inv.totalMinor, available) }], intent: PAYMENT_INTENTS.allocate, idempotencyKey: `r2-1-a${i}` }), `apply ${i}`);
   }
-  assert.equal(clearingCount(t), 3);
+  // Integration critic r2 (23.11.2026, no netting): three clearings that cover cash; the last one re-books the two
+  // earlier pairs as entries of their own (applied_minor 0), so five canonical rows in all.
+  assert.equal(t.store.db.prepare('SELECT COUNT(*) AS n FROM bank_anzahlung_vat_clearing WHERE workspace_id = ? AND applied_minor > 0').get(t.workspaceId).n, 3);
+  assert.equal(clearingCount(t), 5);
   assert.equal(balanceOf(t.store, t.workspaceId, '1300'), 0, `1300 residue after clearing a receipt tax of ${receiptTax}`);
   assert.equal(-balanceOf(t.store, t.workspaceId, '2200'), invoiceTax, '2200 holds the invoices\' tax once');
 });

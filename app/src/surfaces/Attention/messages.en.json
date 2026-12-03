@@ -37,13 +37,18 @@
       "open": "open"
     },
     "queue": {
+      "assetWarrantyDue": "Assets: warranty ends",
+      "assetRunPrepared": "Assets: depreciation run prepared",
       "qrMatch": "Reconciliation",
       "dunningRun": "Dunning",
       "reviewFlag": "Flags",
       "agentActionBank": "The agent's bank proposals",
-      "autopilot": "Autopilot"
+      "autopilot": "Autopilot",
+      "salesLineDirection": "Sales: purchase VAT code"
     },
     "queueLabel": {
+      "asset_warranty_due": "Warranties",
+      "asset_run_prepared": "Depreciation run",
       "qr_match": "Reconciliation",
       "dunning_run": "Dunning",
       "agent_action": "Proposals",
@@ -55,7 +60,8 @@
       "bank_fetch_failed": "Bank fetch",
       "bank_statement_gap": "Statement gaps",
       "bank_lines_waiting": "Bank lines",
-      "autopilot": "Autopilot"
+      "autopilot": "Autopilot",
+      "sales_line_wrong_vat_direction": "Purchase VAT code on a sale"
     },
     "collapsedWith": "also in {queue}",
     "overflow": {
@@ -67,6 +73,12 @@
       "open": "Open"
     },
     "item": {
+      "assetWarrantyDue": {
+        "title": "Warranty of {asset} ends on {date}"
+      },
+      "assetRunPrepared": {
+        "title": "Post the depreciation run {period} ({count} assets)"
+      },
       "bankLines": {
         "title": {
           "one": "1 bank line to book",
@@ -133,6 +145,10 @@
           "period_locked": "the period is closed",
           "invalid": "the template could not book"
         }
+      },
+      "salesLineDirection": {
+        "title": "{label}",
+        "subtitle": "Line {position}: {taxCode} is a VAT code for purchases"
       }
     },
     "events": {
@@ -149,6 +165,7 @@
       "count": "{count} waiting"
     },
     "act": {
+      "issueShort": "Issue",
       "openReconciliation": "Open in reconciliation",
       "openDunning": "Open reminder run",
       "openEntry": "Open entry",
@@ -172,7 +189,8 @@
         "confirm_gap": "Confirmed: nothing is missing in this gap.",
         "seen": "Marked as seen.",
         "undo": "Booking undone: a reversing entry was posted and the line is open again.",
-        "autobook_off": "Automatic booking is off for this rule."
+        "autobook_off": "Automatic booking is off for this rule.",
+        "book": "Booked."
       },
       "error": {
         "generic": "That did not work. The row stays: try again or open the page it belongs to.",
@@ -202,7 +220,9 @@
       "reimportStatement": "Re-import statement",
       "seen": "Seen",
       "undo": "Undo",
-      "autobookOff": "Automatic off"
+      "autobookOff": "Automatic off",
+      "bookShort": "Book",
+      "openSalesLine": "Open"
     },
     "kind": {
       "approve": "Approve",
@@ -364,9 +384,13 @@
       "undone": "Rule removed. The booking stays.",
       "undoFailed": "Rule not removed: {reason}",
       "confirm": "Rule: {counterparty} to {accounts}, VAT as here",
+      "confirmPayout": "Rule: book payouts from {processor} with all their parts from now on, your account changes stay",
+      "payoutParts": "all parts as the statement from {processor} states them",
       "confirmYes": "Approve and save the rule",
       "confirmNo": "Cancel",
       "error": {
+        "not_a_payout_booking": "The line is not booked as a payout with all its parts.",
+        "payout_rule_ambiguous": "Two parts of the same kind went to different accounts: the rule cannot tell which applies.",
         "no_counterparty": "The bank line names no counterparty.",
         "not_booked_to_accounts": "The line is not booked to accounts.",
         "permission_denied": "You may not save rules.",
@@ -412,7 +436,9 @@
       "attached": "Receipt attached.",
       "done": {
         "booked": "Booked.",
-        "noted": "Booked. Comment saved."
+        "noted": "Booked. Comment saved.",
+        "ignored": "Ignored. The line is done.",
+        "matched": "Matched. Nothing new was booked."
       },
       "approveAndReplace": "Approve, replaces rule “{name}”",
       "replacesRule": "Replaces rule “{name}”",
@@ -420,6 +446,23 @@
       "waysGroup": "Other ways",
       "toTurnover": "Book as turnover",
       "inBank": "Open in Bank"
+    },
+    "payoutPlan": {
+      "changed": "The payout changed. The item now shows its new breakdown: check it and book again.",
+      "entry": "Entry of {date}",
+      "account": "Account"
+    },
+    "recordCredit": {
+      "title": "Record an incoming payment",
+      "noRight": "You need the right to book payments for this.",
+      "close": "Close",
+      "save": "Record",
+      "bankAccount": "Bank account",
+      "pick": "Choose a bank account",
+      "amount": "Amount",
+      "valueDate": "Value date",
+      "reference": "Reference",
+      "payer": "Payer"
     }
   },
   "help": {
@@ -428,6 +471,166 @@
       "body": "Pendenzen shows what waits for you: bank bookings, other proposals and work to do. The chips at the top filter by section.\n\nEach row names the counterparty, the booking text, the account, the date and the amount. A small star before the account means a booking rule books it. A click opens one line beneath where you change the text, the account and the VAT code. The star on the right saves the booking as a rule; the speech bubble adds a comment for the agent.\n\nKeys: arrow up and down move between rows, Enter opens one, F approves, R rejects. After an approval the message briefly offers Undo.",
       "concepts": [],
       "docsPath": "introduction"
+    }
+  },
+  "lines": {
+    "col": {
+      "date": "Date",
+      "party": "Counterparty",
+      "text": "Booking text",
+      "books": "Books to",
+      "amount": "Amount"
+    },
+    "text": "Booking text",
+    "open": "This line's booking",
+    "chooseAccount": "Choose an account",
+    "source": {
+      "rule": "A rule books this line",
+      "agent": "The agent proposes this",
+      "new": "Saved as a rule when it books",
+      "agentText": "The agent proposes: “{text}”",
+      "payout": "Payout with all its parts, from the processor's statement",
+      "item": "An open invoice this payment settles",
+      "payoutName": "Payout {processor}",
+      "itemName": "Invoice {number}",
+      "agentName": "The agent's proposal"
+    },
+    "rule": {
+      "label": "Rule",
+      "group": "Rules for {party}",
+      "groupPlain": "Rules",
+      "none": "No rule",
+      "new": "New rule from this line",
+      "newShort": "New rule",
+      "newHint": "Booking saves it",
+      "newReplaces": "replaces «{name}» when it books",
+      "newSplit": "Only from a line with one account",
+      "effectOne": "To {account}",
+      "effectMany": "Split across {count} accounts",
+      "effectIgnore": "Do not book",
+      "matchIn": "money in",
+      "matchOut": "money out",
+      "matchText": "text contains «{text}»",
+      "ruleTip": "Rule: {match}",
+      "newHintNow": "Saves this line's booking as a rule now",
+      "newHintForm": "Opens the rule form",
+      "newHintNowReplaces": "Saves it now, replaces «{name}»",
+      "changed": "Rule changed",
+      "saveNow": "Save rule",
+      "newNeedsAccount": "Choose an account first"
+    },
+    "legs": {
+      "label": "Debit and credit",
+      "debit": "Debit",
+      "credit": "Credit",
+      "vat": "VAT",
+      "amount": "Amount",
+      "add": "Split",
+      "addContext": "Add a position",
+      "remove": "Remove position",
+      "ignored": "Not booked",
+      "matched": "Matched with the entry of {date}",
+      "item": "Open item {ref}",
+      "loading": "Working out debit and credit",
+      "none": "Choose an account to see debit and credit",
+      "preset": "The settlement books sales, fees and VAT",
+      "bank": "Bank",
+      "head": "Booking"
+    },
+    "facts": {
+      "valuta": "Value date",
+      "copyRef": "Copy reference",
+      "copyRefLabel": "Copy reference {ref}",
+      "openBeleg": "Open receipt",
+      "fx": "{amount} at {rate}",
+      "against": "against {account}",
+      "iban": "IBAN"
+    },
+    "act": {
+      "attach": "Attach a receipt",
+      "attachMissing": "Receipt missing: attach",
+      "link": "Match with an entry",
+      "unlink": "Undo the match",
+      "items": "Assign an open invoice",
+      "ignore": "Ignore",
+      "agent": "Ask the agent",
+      "split": "Split",
+      "rule": "Save as a rule",
+      "more": "More about {party}",
+      "moreTip": "More",
+      "book": "Book",
+      "approve": "Approve the proposal",
+      "reject": "Reject the proposal",
+      "bookRule": "Book and save as a rule",
+      "ignoreRule": "Ignore",
+      "match": "Match"
+    },
+    "pick": {
+      "accounts": "Accounts",
+      "items": "Open invoices",
+      "bills": "Open vendor bills",
+      "entries": "Entries on {account}, 30 days",
+      "noEntries": "No entry with this amount in 30 days",
+      "entry": "{date} {text}"
+    },
+    "staleWord": "changed",
+    "stale": "The rule changed since the suggestion. Booking books what you see.",
+    "steps": {
+      "kind": {
+        "payout": "Payout",
+        "sales": "Sales",
+        "fees": "Fees",
+        "transfers": "Passed on",
+        "reserve": "Reserve",
+        "other": "Other",
+        "booking": "Booking"
+      },
+      "label": "Steps of the booking",
+      "step": "Booking {n}",
+      "all": "All",
+      "allHead": "All bookings",
+      "allLegs": "{count} lines",
+      "seen": "seen",
+      "parts": "{count} parts",
+      "an": "to",
+      "vat": "VAT {amount} on {account}",
+      "vatPlain": "VAT {amount}",
+      "mixedVat": "mixed",
+      "bankIn": "Credit on the bank",
+      "bankOut": "Debit on the bank",
+      "payoutBooks": "Payout, {count} parts",
+      "partAccount": "Account of part {n}",
+      "stepAccount": "Account for every part: {step}",
+      "vatFixed": "The VAT is fixed by the processor's statement.",
+      "refusal": {
+        "input_vat_not_deductible": "This part keeps its input VAT code, and no input VAT is deductible on a private or equity account.",
+        "saldo_activity_changes": "Under the Saldo method a turnover part stays in its Tätigkeit: pick an account of the same approved Tätigkeit.",
+        "payout_tax_code_fixed": "The VAT is fixed by the processor's statement.",
+        "invalid_account": "The part cannot be booked on this account.",
+        "account_archived": "This account is archived.",
+        "payout_leg_not_overridable": "This part belongs to the payout itself and stays as it is."
+      },
+      "member": {
+        "payout": "Payout",
+        "sales": "Sale",
+        "fees": "Fee",
+        "transfers": "Passed on",
+        "reserve": "Reserve",
+        "other": "Event",
+        "booking": "Booking"
+      }
+    },
+    "statement": {
+      "account": "To account",
+      "totalIn": "Credited to the bank",
+      "totalOut": "Debited to the bank",
+      "via": "through {account}"
+    },
+    "view": {
+      "open": "Adjust the view",
+      "reset": "Back to the defaults",
+      "all": "All settings",
+      "label": "View of the bank bookings"
     }
   }
 }

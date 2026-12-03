@@ -21,8 +21,10 @@ function renderProv(props: ProvenanceProps) {
 
 describe('Provenance', () => {
   it('names a human actor and the date, with no trace link', () => {
-    renderProv({ origin: 'human', actor: 'mem_anna', timestamp: '2026-08-12T09:30:00Z' });
-    expect(screen.getByText(/Erfasst durch mem_anna/)).toBeTruthy();
+    renderProv({ origin: 'human', actor: 'user_3', timestamp: '2026-08-12T09:30:00Z' });
+    // Without a roster the seat is named by its kind, never by its raw id (UI pass 25.11.2026).
+    expect(screen.getByText(/Erfasst durch Person 3/)).toBeTruthy();
+    expect(screen.queryByText(/user_3/)).toBeNull();
     expect(screen.getByText(/12\.08\.2026/)).toBeTruthy();
     expect(screen.queryByText('Spur ansehen')).toBeNull();
   });

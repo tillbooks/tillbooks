@@ -1,0 +1,103 @@
+/* D243, layout C "Kassenbuch als Auszug": the Kassen as tiles, the day heads of the statement. Tokens only. */
+/* The Kassen in ONE row (the pick): as many columns as fit, each at least 14rem, so the statement starts high. The
+   old template mixed `auto-fill` with a `max-content` track, which CSS refuses, and every tile fell to its own
+   full-width row. One column on the phone. */
+.kasse-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: var(--t-space-2);
+  align-items: stretch;
+}
+.kasse-tile {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: var(--t-space-2) var(--t-space-3);
+  border: 0;
+  border-radius: var(--t-radius-card);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-card);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.kasse-tile--on {
+  background: var(--t-accent-soft);
+}
+.kasse-tile__t {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kasse-tile__b {
+  font-size: var(--t-font-xl);
+  white-space: nowrap;
+}
+.kasse-tile__s {
+  font-size: var(--t-font-sm);
+  color: var(--t-text-dim);
+  min-width: 0;
+}
+.kasse-tile__s > * {
+  white-space: normal;
+  min-width: 0;
+}
+.kasse-dayhead {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-1) var(--t-space-3);
+  align-items: center;
+  width: 100%;
+}
+.kasse-dayhead__d {
+  font-weight: 600;
+}
+.kasse-dayhead__n {
+  color: var(--t-text-dim);
+}
+.kasse-dayhead__acts {
+  margin-left: auto;
+  display: inline-flex;
+  gap: var(--t-space-1);
+  align-items: center;
+}
+.kasse-state {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  font-size: var(--t-font-sm);
+  color: var(--t-text-dim);
+}
+.kasse-state--open.kasse-state--today,
+.kasse-state--confirm {
+  color: var(--t-warn);
+}
+/* On the phone each Kasse is one compact line (class d): name left, balance right, its state below, so the four
+   tiles stay short and the statement starts in the first screen. Nothing scrolls sideways. */
+@media (max-width: 600px) {
+  .kasse-tiles {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--t-space-1);
+  }
+  .kasse-tile {
+    grid-template-columns: minmax(0, 1fr) max-content;
+    grid-template-areas:
+      't b'
+      's s';
+    column-gap: var(--t-space-2);
+    row-gap: 0;
+    padding: var(--t-space-1) var(--t-space-2);
+  }
+  .kasse-tile__t {
+    grid-area: t;
+  }
+  .kasse-tile__s {
+    grid-area: s;
+  }
+  .kasse-tile__b {
+    grid-area: b;
+    font-size: var(--t-font-body);
+  }
+}

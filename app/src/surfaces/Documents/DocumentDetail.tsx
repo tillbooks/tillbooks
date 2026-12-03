@@ -181,6 +181,9 @@ export function DocumentDetail({ justIssued = false, sendOutcome = null }: { jus
   const vatLoaded = vatLoadedFor === lines;
   const [busy, setBusy] = useState(false);
   const [showPdf, setShowPdf] = useState(false);
+  // Verkauf S1a (D232, A10 US-A10.6): an issued invoice shows what it was issued with ("Stand bei Ausstellung"),
+  // or, issued before the freeze, that it reads today's data ("Stand heute"). Never today's IBAN as its pay-to.
+  const [frozen, setFrozen] = useState<'issued' | 'today' | null>(null);
   const [showSend, setShowSend] = useState(false);
   // A13: the Gutschriften referencing this invoice (one read, the creditedDocumentId filter), and
   // the dialog that derives a new one. Loaded only for a posted invoice.
@@ -215,6 +218,7 @@ export function DocumentDetail({ justIssued = false, sendOutcome = null }: { jus
     }
     const d = body.document as DocumentDto;
     setDoc(d);
+    setFrozen(body.snapshot !== undefined && body.snapshot !== null ? 'issued' : body.legacyLive === true ? 'today' : null);
     setLines((body.lines as DocumentLine[]) ?? []);
     setHistory((body.history as HistoryEntry[]) ?? []);
     if (d.type === 'invoice' && d.postedEntryId !== null) {
@@ -262,6 +266,8 @@ export function DocumentDetail({ justIssued = false, sendOutcome = null }: { jus
         lines.map(async (l, i) => {
           const amount = l.lineTotalMinor ?? 0;
           if (l.taxCode === null || l.taxCode === undefined || l.taxCode === '' || amount <= 0) return;
+          // C02 S5.4: an optional quote position counts in no total, so its VAT is not in the summary.
+          if (l.optional === true) return;
           const { body } = await client.call('vat_preview', {
             workspaceId,
             amountMinor: amount,
@@ -436,6 +442,14 @@ export function DocumentDetail({ justIssued = false, sendOutcome = null }: { jus
         title={`${t(typeKey(doc.type))} ${doc.number ?? t('document.draftNumber')}`}
         actions={
           <>
+            {frozen !== null && (
+              <span
+                className="documents-frozen"
+                title={t(frozen === 'issued' ? 'document.detail.frozenIssuedHint' : 'document.detail.frozenTodayHint')}
+              >
+                {t(frozen === 'issued' ? 'document.detail.frozenIssued' : 'document.detail.frozenToday')}
+              </span>
+            )}
             {/* The PDF exists from issue onward, so the control appears exactly where it is legal
                 (M23): never on a draft, where the engine would refuse it anyway. */}
             {hasInvoiceArtifacts(doc) && (

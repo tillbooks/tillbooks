@@ -67,13 +67,13 @@ function setup(name = 'Muster Werkstatt AG') {
       idempotencyKey: `cat-${n}`,
     });
     assert.equal(cat.ok, true, JSON.stringify(cat));
-    const asset = createAsset(ctx, { categoryId: cat.category.id, name: `Drehbank ${n}`, acquisitionDate: '2026-01-10', acquisitionCostRappen: cost, idempotencyKey: `as-${n}` });
+    const asset = createAsset(ctx, { categoryId: cat.category.id, name: `Drehbank ${n}`, acquisitionDate: '2026-02-10', acquisitionCostRappen: cost, idempotencyKey: `as-${n}` });
     assert.equal(asset.ok, true, JSON.stringify(asset));
     return asset.asset.id;
   };
   const activeAsset = (cost = 1_200_000) => {
     const id = draftAsset(cost);
-    const acq = assetAcquire(ctx, { assetId: id, date: '2026-01-10', acquisitionCostRappen: cost, creditAccountId: acc('1020'), idempotencyKey: `acq-${id}` });
+    const acq = assetAcquire(ctx, { assetId: id, date: '2026-02-10', acquisitionCostRappen: cost, creditAccountId: acc('1020'), idempotencyKey: `acq-${id}` });
     assert.equal(acq.ok, true, JSON.stringify(acq));
     return { id, txnId: acq.transaction.id, entryId: acq.journalEntry.id };
   };

@@ -1,0 +1,177 @@
+/* Option C "Fluss der Stunden": five lanes from Offen to Verrechnet, one card per person and week, the opened card's
+   entries under the board. Tokens only; no card border, the selected card wears the selection fill. */
+
+.hours-board {
+  display: grid;
+  gap: var(--t-space-3);
+  min-width: 0;
+}
+
+.hours-board__lanes {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: var(--t-space-2);
+  align-items: start;
+}
+
+.hours-board__lane {
+  display: grid;
+  gap: var(--t-space-2);
+  min-width: 0;
+  align-content: start;
+}
+
+.hours-board__head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--t-space-2);
+  font-size: var(--t-font-sm);
+  color: var(--t-text-dim);
+}
+
+.hours-board__title {
+  font-weight: 600;
+  color: var(--t-text);
+}
+
+.hours-board__card {
+  display: grid;
+  gap: var(--t-space-0-5);
+  min-width: 0;
+  text-align: start;
+  padding: var(--t-space-2) var(--t-space-3);
+  border: 0;
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-soft);
+  color: var(--t-text);
+  font: inherit;
+  font-size: var(--t-font-sm);
+  cursor: pointer;
+}
+
+.hours-board__card:hover {
+  background: var(--t-bg-elev);
+}
+
+.hours-board__card--on {
+  background: var(--t-accent-soft);
+}
+
+.hours-board__who {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hours-board__projects {
+  color: var(--t-text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hours-board__figures {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--t-space-2);
+}
+
+.hours-board__mark {
+  color: var(--t-warn);
+  font-size: var(--t-font-xs);
+}
+
+.hours-board__under {
+  display: grid;
+  gap: var(--t-space-2);
+  min-width: 0;
+  padding: var(--t-space-3);
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-soft);
+}
+
+.hours-board__underHead {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-3);
+}
+
+.hours-board__spacer {
+  flex: 1 1 auto;
+}
+
+@media (max-width: 768px) {
+  .hours-board__lanes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* STOP 3 B15 (DESIGN "One ground"): a lane is a soft ground with a radius; a card sits on it elevated, with the card
+   edge. The head names the lane, its hours, and its entries (and value once approved). */
+.hours-board__lane {
+  gap: var(--t-space-1);
+  padding: var(--t-space-2);
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-soft);
+}
+
+.hours-board__head {
+  flex-wrap: wrap;
+  padding: 0 var(--t-space-1) var(--t-space-1);
+}
+
+.hours-board__sum {
+  margin-inline-start: auto;
+}
+
+.hours-board__meta {
+  flex: 1 1 100%;
+}
+
+.hours-board__card {
+  padding: var(--t-space-2);
+  border: 1px solid var(--t-border);
+  background: var(--t-bg-elev);
+}
+
+.hours-board__card:hover {
+  background: var(--t-bg-elev);
+  border-color: var(--t-border-strong);
+}
+
+.hours-board__card--on,
+.hours-board__card--on:hover {
+  background: var(--t-accent-soft);
+}
+
+.hours-board__who {
+  overflow: hidden;
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.hours-board__more {
+  justify-self: start;
+  padding: var(--t-space-0-5) var(--t-space-1);
+  border: 0;
+  background: none;
+  color: var(--t-text-dim);
+  font: inherit;
+  font-size: var(--t-font-sm);
+  cursor: pointer;
+}
+
+.hours-board__more:hover {
+  color: var(--t-text);
+}
+
+/* The lane ends in its act, glyph and word (round 2 #37). */
+.hours-board__act {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+}

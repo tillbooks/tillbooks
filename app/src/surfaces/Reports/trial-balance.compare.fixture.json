@@ -102,7 +102,7 @@
     },
     {
       "account": {
-        "id": "acc_22",
+        "id": "acc_24",
         "number": "2400",
         "name": "Langfristige Bankschulden",
         "type": "liability"
@@ -117,7 +117,7 @@
     },
     {
       "account": {
-        "id": "acc_25",
+        "id": "acc_27",
         "number": "2800",
         "name": "Grund-, Gesellschafter- oder Stiftungskapital",
         "type": "equity"
@@ -132,7 +132,7 @@
     },
     {
       "account": {
-        "id": "acc_30",
+        "id": "acc_32",
         "number": "3200",
         "name": "Erlöse aus Handelswaren",
         "type": "income"
@@ -147,7 +147,7 @@
     },
     {
       "account": {
-        "id": "acc_31",
+        "id": "acc_33",
         "number": "3400",
         "name": "Erlöse aus Dienstleistungen",
         "type": "income"
@@ -162,7 +162,7 @@
     },
     {
       "account": {
-        "id": "acc_33",
+        "id": "acc_35",
         "number": "3800",
         "name": "Rabatte, Skonti und Gutschriften",
         "type": "income"
@@ -177,7 +177,7 @@
     },
     {
       "account": {
-        "id": "acc_40",
+        "id": "acc_42",
         "number": "4900",
         "name": "Erhaltene Rabatte und Skonti",
         "type": "expense"
@@ -192,7 +192,7 @@
     },
     {
       "account": {
-        "id": "acc_42",
+        "id": "acc_44",
         "number": "5000",
         "name": "Löhne und Gehälter",
         "type": "expense"
@@ -207,7 +207,7 @@
     },
     {
       "account": {
-        "id": "acc_50",
+        "id": "acc_56",
         "number": "6500",
         "name": "Verwaltungs- und Bürokosten",
         "type": "expense"
@@ -222,7 +222,7 @@
     },
     {
       "account": {
-        "id": "acc_54",
+        "id": "acc_60",
         "number": "6800",
         "name": "Abschreibungen und Wertberichtigungen auf Positionen des Anlagevermögens",
         "type": "expense"
@@ -237,7 +237,7 @@
     },
     {
       "account": {
-        "id": "acc_55",
+        "id": "acc_61",
         "number": "6900",
         "name": "Finanzaufwand",
         "type": "expense"

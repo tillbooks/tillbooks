@@ -18,6 +18,7 @@ import { WorkspaceProvider } from '../../app/workspace';
 import { CapabilitiesContext, type Capabilities } from '../../lib/capabilities';
 import { Environments } from './Environments';
 import { CopyRefreshDialog } from './CopyRefreshDialog';
+import { maskedCopiesOf } from './useMaskedCopies';
 import { DeleteDialog } from './DeleteDialog';
 import { ResetDialog } from './ResetDialog';
 import { RailStatusMenu } from '../../app/RailStatusMenu';
@@ -165,12 +166,13 @@ describe('Environments surface: capability gating', () => {
 });
 
 describe('Copy / refresh dialog: the four phases and the error rows', () => {
-  function renderCopy(target: string, transport: Transport, capabilities: Capabilities = ALLOW) {
+  function renderCopy(target: string, transport: Transport, capabilities: Capabilities = ALLOW, maskedCopies = true) {
     return renderNode(
       <CopyRefreshDialog
         target={target}
         environments={[MAIN, TEST, DEVELOP]}
         canRetainSecrets
+        maskedCopies={maskedCopies}
         onClose={() => undefined}
         onDone={() => undefined}
       />,
@@ -183,7 +185,7 @@ describe('Copy / refresh dialog: the four phases and the error rows', () => {
     renderCopy('test', transportFor({}));
     expect(screen.getByText('Schnappschuss der Quelle')).toBeInTheDocument();
     expect(screen.getByText('Wiederherstellen ins Ziel')).toBeInTheDocument();
-    expect(screen.getByText('Anonymisieren')).toBeInTheDocument();
+    expect(screen.getByText('Maskieren')).toBeInTheDocument();
     expect(screen.getByText('Prüfen')).toBeInTheDocument();
   });
 
@@ -233,7 +235,73 @@ describe('Copy / refresh dialog: the four phases and the error rows', () => {
   it('marks every phase done and reports the summary on success', async () => {
     renderCopy('test', transportFor({ env_copy: at({ ok: true, summary: { workspacesCopied: 3, piiCellsMasked: 42 } }) }));
     await userEvent.click(screen.getByRole('button', { name: 'Kopieren und ersetzen' }));
-    expect(await screen.findByText(/3 Arbeitsbereiche kopiert, 42 Felder anonymisiert/)).toBeInTheDocument();
+    expect(await screen.findByText(/3 Arbeitsbereiche kopiert, 42 Felder maskiert/)).toBeInTheDocument();
+  });
+});
+
+describe('Copy / refresh dialog: D258, the masked copies stay hidden for the beta', () => {
+  function renderCopy(transport: Transport, maskedCopies: boolean) {
+    return renderNode(
+      <CopyRefreshDialog
+        target="test"
+        environments={[MAIN, TEST, DEVELOP]}
+        canRetainSecrets
+        maskedCopies={maskedCopies}
+        onClose={() => undefined}
+        onDone={() => undefined}
+      />,
+      transport,
+    );
+  }
+
+  it('offers neither masked level while environments.masked_copies is off, and copies raw after the name is typed', async () => {
+    const seen: Record<string, unknown>[] = [];
+    const transport: Transport = async (action, input) => {
+      if (action === 'env_copy') seen.push(input);
+      return action === 'env_copy' ? at({ ok: true, summary: { workspacesCopied: 1, piiCellsMasked: 0 } }) : at({ ok: false, error: 'unknown_action' }, 404);
+    };
+    renderCopy(transport, false);
+    expect(screen.queryByRole('radio', { name: 'Pseudonymisiert (empfohlen)' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('radio', { name: 'Maskiert, Beträge skaliert' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('radio', { name: 'Roh (1:1-Kopie)' })).not.toBeInTheDocument();
+    // The default is raw, never a hidden level, with its existing warning in view.
+    expect(screen.getByText('Roh (1:1-Kopie)')).toBeInTheDocument();
+    expect(screen.getByText(/Eine rohe 1:1-Kopie enthält echte Personendaten/)).toBeVisible();
+    const submit = screen.getByRole('button', { name: 'Kopieren und ersetzen' });
+    expect(submit).toBeDisabled();
+    await userEvent.type(screen.getByLabelText(/Zielname zur Bestätigung/), 'test');
+    expect(submit).toBeEnabled();
+    await userEvent.click(submit);
+    await screen.findByText(/1 Arbeitsbereiche kopiert/);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.sanitize).toBe('raw');
+  });
+
+  it('offers the masked levels again, pseudonymized first, while the setting is on', () => {
+    renderCopy(transportFor({}), true);
+    expect(screen.getByRole('radio', { name: 'Pseudonymisiert (empfohlen)' })).toBeChecked();
+    expect(screen.getByRole('radio', { name: 'Maskiert, Beträge skaliert' })).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: 'Roh (1:1-Kopie)' })).toBeInTheDocument();
+  });
+
+  it('explains the engine refusal of a masked copy in words, nothing changed (masked_copy_unavailable)', async () => {
+    renderCopy(transportFor({ env_copy: at({ ok: false, error: 'masked_copy_unavailable', sanitize: 'pseudonymize' }, 422) }), true);
+    await userEvent.click(screen.getByRole('button', { name: 'Kopieren und ersetzen' }));
+    expect(await screen.findByText(/Maskierte Kopien sind ausgeschaltet.*Neubau der Maskierung.*Es wurde nichts geändert\./)).toBeInTheDocument();
+  });
+
+  it('explains the engine refusal of an agent raw copy in words (raw_copy_needs_person)', async () => {
+    renderCopy(transportFor({ env_copy: at({ ok: false, error: 'raw_copy_needs_person', sanitize: 'raw' }, 422) }), false);
+    await userEvent.type(screen.getByLabelText(/Zielname zur Bestätigung/), 'test');
+    await userEvent.click(screen.getByRole('button', { name: 'Kopieren und ersetzen' }));
+    expect(await screen.findByText(/Nur eine Person kann sie machen, nicht der Agent\./)).toBeInTheDocument();
+  });
+
+  it('reads the setting as on only for the value on (unread, unreadable or off is off)', () => {
+    expect(maskedCopiesOf({ ok: true, setting: { value: 'on' } })).toBe(true);
+    expect(maskedCopiesOf({ ok: true, setting: { value: 'off' } })).toBe(false);
+    expect(maskedCopiesOf({ ok: false, error: 'unknown_setting' })).toBe(false);
+    expect(maskedCopiesOf(null)).toBe(false);
   });
 });
 

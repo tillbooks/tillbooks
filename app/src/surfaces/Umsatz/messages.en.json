@@ -381,5 +381,25 @@
       "concepts": [],
       "docsPath": "formats/till-settlement"
     }
+  },
+  "attention": {
+    "queue": {
+      "settlementPayoutOpen": "Payouts without a bank line"
+    },
+    "queueLabel": {
+      "settlement_payout_open": "Payouts without a bank line"
+    },
+    "item": {
+      "settlementPayoutOpen": {
+        "title": "{processor}: payout of {currency} 0.00 on {day}, parts to book: {count}"
+      },
+      "settlementOpenEvents": {
+        "title": "{processor}: open events with no bank line through {through}: {count}"
+      }
+    },
+    "act": {
+      "bookPayout": "Book with all its parts",
+      "openUmsatz": "Open turnover"
+    }
   }
 }

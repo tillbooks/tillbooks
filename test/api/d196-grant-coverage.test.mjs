@@ -31,3 +31,27 @@ test('the verbs the critics found standing stay out', () => {
     assert.ok(!GRANT_APPROVABLE_TOOLS.has(v), v);
   }
 });
+
+// D213 R3 (owner, 20.11.2026): the grant's second family. Pinned the same way: a widening of either family is a
+// deliberate, reviewed edit here, and the default stays the D196 reach.
+test('the grant families are pinned: bank (the default) and settlement, nothing else', async () => {
+  const { GRANT_FAMILY_TOOLS, GRANT_FAMILIES_DEFAULT } = await import('../../dist/core/agent/grantFamilies.js');
+  const { GRANT_REACHABLE_TOOLS } = await import('../../dist/core/agent/decisionGrant.js');
+  assert.deepEqual(Object.keys(GRANT_FAMILY_TOOLS).sort(), ['bank', 'settlement']);
+  assert.deepEqual([...GRANT_FAMILIES_DEFAULT], ['bank']);
+  assert.deepEqual([...GRANT_FAMILY_TOOLS.bank].sort(), [...GRANT_APPROVABLE_TOOLS].sort(), 'the default reach is D196\'s');
+  assert.deepEqual([...GRANT_FAMILY_TOOLS.settlement].sort(), ['import_settlement', 'pull_settlement', 'set_settlement_event_ignored']);
+  // D213 P4a re-cut (critic r3): the booking template is a person's click only, under the grant and the owner's word.
+  const { DECISION_PERSON_ONLY_TOOLS } = await import('../../dist/core/agent/decisionGrant.js');
+  assert.deepEqual([...DECISION_PERSON_ONLY_TOOLS], ['set_settlement_template']);
+  for (const v of DECISION_PERSON_ONLY_TOOLS) assert.ok(!GRANT_REACHABLE_TOOLS.has(v), `${v} is in no grant family`);
+  for (const v of GRANT_REACHABLE_TOOLS) {
+    const action = getAction(v);
+    assert.ok(action !== undefined && action.kind === 'write', `${v} is a registered write`);
+    assert.notEqual(action.consequenceTag, 'human-only', `${v} is not a person's act`);
+    const family = DIAL_CAPABILITY_FOR_ACTION[v];
+    if (family !== undefined) assert.ok(!GRANT_EXCLUDED_DIAL_FAMILIES.has(family), `${v} is not in an excluded family`);
+  }
+  // A person's act stays out of every family.
+  for (const v of ['resolve_settlement_event', 'set_settlement_source', 'book_settlement_payout', 'set_settlement_table_mapping']) assert.ok(!GRANT_REACHABLE_TOOLS.has(v), v);
+});

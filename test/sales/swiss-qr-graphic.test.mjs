@@ -34,7 +34,13 @@ import {
   SWISS_CROSS,
   PT_PER_MM,
 } from '../../dist/core/sales/swiss-qr-graphic.js';
-import { encodeSwissQrPayload } from '../../dist/core/sales/qrbill.js';
+import { buildQrBillPayload as buildQrBillPayloadS1a } from '../../dist/core/sales/qrbill.js';
+
+// Verkauf S1a (D232): the payload builder takes the workspace it judges against (guard 2); a fresh store holds no
+// frozen invoice, so the encoding under test is unchanged.
+import { SqliteStore as S1aStore } from '../../dist/core/store/sqlite-store.js';
+const S1A_GUARD = { workspaceId: 'ws_s1a_none', store: new S1aStore() };
+const encodeSwissQrPayload = (input) => buildQrBillPayloadS1a(S1A_GUARD, input).swissQrPayload;
 import { rasterizeSvgRects, rasterizePdfOps, decode } from '../fixtures/qr-decode.mjs';
 
 /** Render, rasterize at the harness's module density, and decode. Returns the decoder's result. */

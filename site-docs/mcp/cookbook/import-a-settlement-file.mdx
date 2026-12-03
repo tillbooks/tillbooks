@@ -1,0 +1,374 @@
+---
+title: "Import a settlement file"
+description: "Book a payment processor's sales, fees and payouts from a till-settlement/v1 file."
+---
+
+A shop's payment processor collected a sale, took its fee and paid the rest to the bank. The agent opens the
+clearing account, checks the file, proposes the booking template, reviews what the import would book and
+proposes the import. The format is described in [Settlement files](/formats/till-settlement).
+
+**Before you start:** MWST is configured (here effektiv, vereinbart) and the default tax codes are in the book.
+
+{/* GENERATED:calls START (generated from the server; do not edit) */}
+`till mcp` lists the essentials tools by default. A step marked "through `call_tool`" is not in that list: the agent sends it as `call_tool { name, args }`, exactly as shown. A person's step is the call the Studio sends when the person clicks.
+
+### 1. `create_account` (agent, through `call_tool`)
+
+The clearing account that mirrors the processor balance. Opening an account is not on the dial. Runs at once.
+
+```json
+{
+  "name": "create_account",
+  "args": {
+    "workspaceId": "<workspaceId>",
+    "number": "1095",
+    "name": "Durchlaufkonto Zahlmuster",
+    "type": "asset",
+    "idempotencyKey": "account-1095"
+  }
+}
+```
+
+### 2. `create_account` (agent, through `call_tool`)
+
+The expense account for the processor fees. Runs at once.
+
+```json
+{
+  "name": "create_account",
+  "args": {
+    "workspaceId": "<workspaceId>",
+    "number": "6940",
+    "name": "Zahlungsgebühren",
+    "type": "expense",
+    "idempotencyKey": "account-6940"
+  }
+}
+```
+
+### 3. `list_accounts` (agent)
+
+Read the account ids for the template. Runs at once.
+
+```json
+{
+  "workspaceId": "<workspaceId>"
+}
+```
+
+### 4. `validate_settlement` (agent, through `call_tool`)
+
+Check the file with the reader itself. It writes nothing. Runs at once.
+
+```json
+{
+  "name": "validate_settlement",
+  "args": {
+    "workspaceId": "<workspaceId>",
+    "settlement": {
+      "schema": "till-settlement/v1",
+      "source": {
+        "system": "muster-shop",
+        "processor": "zahlmuster"
+      },
+      "period": {
+        "from": "2026-07-01",
+        "to": "2026-07-31"
+      },
+      "currency": "CHF",
+      "events": [
+        {
+          "id": "sale-1001",
+          "kind": "sale",
+          "day": "2026-07-03",
+          "currency": "CHF",
+          "amount": "216.20",
+          "net": "200.00",
+          "vat": {
+            "amount": "16.20"
+          },
+          "document": {
+            "type": "client_invoice",
+            "number": "R-0001"
+          },
+          "counterparty": "Lena Beispiel",
+          "description": "Kursbuchung",
+          "refs": {
+            "chargeId": "ch_0001"
+          }
+        },
+        {
+          "id": "fee-1001",
+          "kind": "processing_fee",
+          "day": "2026-07-03",
+          "currency": "CHF",
+          "amount": "-6.49",
+          "net": "-6.49",
+          "vat": null,
+          "description": "Gebühr zur Zahlung ch_0001",
+          "refs": {
+            "chargeId": "ch_0001"
+          }
+        },
+        {
+          "id": "payout-0701",
+          "kind": "bank_payout",
+          "day": "2026-07-10",
+          "currency": "CHF",
+          "amount": "-209.71",
+          "net": "-209.71",
+          "vat": null,
+          "refs": {
+            "payoutId": "po_0001"
+          }
+        }
+      ]
+    }
+  }
+}
+```
+
+### 5. `set_settlement_template` (agent, through `call_tool`)
+
+The booking template decides every account and tax code, so it waits for a person. Kinds left out take their defaults: payouts and reserves skip, other asks a person. Drafts a Vorschlag in the `post` family: it does nothing until it is approved.
+
+```json
+{
+  "name": "set_settlement_template",
+  "args": {
+    "workspaceId": "<workspaceId>",
+    "system": "muster-shop",
+    "processor": "zahlmuster",
+    "clearingAccountId": "<id of account 1095>",
+    "kinds": {
+      "sale": {
+        "action": "book",
+        "accountId": "<id of account 3400>",
+        "taxCode": "UST81"
+      },
+      "refund": {
+        "action": "book",
+        "accountId": "<id of account 3400>",
+        "taxCode": "UST81"
+      },
+      "processing_fee": {
+        "action": "book",
+        "accountId": "<id of account 6940>",
+        "taxCode": null
+      },
+      "service_fee": {
+        "action": "book",
+        "accountId": "<id of account 6940>",
+        "taxCode": null
+      },
+      "third_party_payout": {
+        "action": "skip"
+      },
+      "third_party_payout_reversal": {
+        "action": "skip"
+      }
+    },
+    "idempotencyKey": "template-muster-shop"
+  }
+}
+```
+
+### 6. `approve_drafted_action` (person)
+
+The person approves the template. Runs at once.
+
+```json
+{
+  "workspaceId": "<workspaceId>",
+  "actionId": "<actionId from set_settlement_template>"
+}
+```
+
+### 7. `settlement_review` (agent, through `call_tool`)
+
+The review runs the real import and rolls it back. Show the person what it would book, and keep its reviewSha256. Runs at once.
+
+```json
+{
+  "name": "settlement_review",
+  "args": {
+    "workspaceId": "<workspaceId>",
+    "settlement": {
+      "schema": "till-settlement/v1",
+      "source": {
+        "system": "muster-shop",
+        "processor": "zahlmuster"
+      },
+      "period": {
+        "from": "2026-07-01",
+        "to": "2026-07-31"
+      },
+      "currency": "CHF",
+      "events": [
+        {
+          "id": "sale-1001",
+          "kind": "sale",
+          "day": "2026-07-03",
+          "currency": "CHF",
+          "amount": "216.20",
+          "net": "200.00",
+          "vat": {
+            "amount": "16.20"
+          },
+          "document": {
+            "type": "client_invoice",
+            "number": "R-0001"
+          },
+          "counterparty": "Lena Beispiel",
+          "description": "Kursbuchung",
+          "refs": {
+            "chargeId": "ch_0001"
+          }
+        },
+        {
+          "id": "fee-1001",
+          "kind": "processing_fee",
+          "day": "2026-07-03",
+          "currency": "CHF",
+          "amount": "-6.49",
+          "net": "-6.49",
+          "vat": null,
+          "description": "Gebühr zur Zahlung ch_0001",
+          "refs": {
+            "chargeId": "ch_0001"
+          }
+        },
+        {
+          "id": "payout-0701",
+          "kind": "bank_payout",
+          "day": "2026-07-10",
+          "currency": "CHF",
+          "amount": "-209.71",
+          "net": "-209.71",
+          "vat": null,
+          "refs": {
+            "payoutId": "po_0001"
+          }
+        }
+      ]
+    },
+    "from": "2026-07-01",
+    "to": "2026-07-31"
+  }
+}
+```
+
+### 8. `import_settlement` (agent, through `call_tool`)
+
+The import is a Vorschlag. When it runs, it refuses review_stale and books nothing if the file or the template changed since the review. Drafts a Vorschlag in the `post` family: it does nothing until it is approved.
+
+```json
+{
+  "name": "import_settlement",
+  "args": {
+    "workspaceId": "<workspaceId>",
+    "settlement": {
+      "schema": "till-settlement/v1",
+      "source": {
+        "system": "muster-shop",
+        "processor": "zahlmuster"
+      },
+      "period": {
+        "from": "2026-07-01",
+        "to": "2026-07-31"
+      },
+      "currency": "CHF",
+      "events": [
+        {
+          "id": "sale-1001",
+          "kind": "sale",
+          "day": "2026-07-03",
+          "currency": "CHF",
+          "amount": "216.20",
+          "net": "200.00",
+          "vat": {
+            "amount": "16.20"
+          },
+          "document": {
+            "type": "client_invoice",
+            "number": "R-0001"
+          },
+          "counterparty": "Lena Beispiel",
+          "description": "Kursbuchung",
+          "refs": {
+            "chargeId": "ch_0001"
+          }
+        },
+        {
+          "id": "fee-1001",
+          "kind": "processing_fee",
+          "day": "2026-07-03",
+          "currency": "CHF",
+          "amount": "-6.49",
+          "net": "-6.49",
+          "vat": null,
+          "description": "Gebühr zur Zahlung ch_0001",
+          "refs": {
+            "chargeId": "ch_0001"
+          }
+        },
+        {
+          "id": "payout-0701",
+          "kind": "bank_payout",
+          "day": "2026-07-10",
+          "currency": "CHF",
+          "amount": "-209.71",
+          "net": "-209.71",
+          "vat": null,
+          "refs": {
+            "payoutId": "po_0001"
+          }
+        }
+      ]
+    },
+    "expectReviewSha256": "<reviewSha256 from settlement_review>",
+    "idempotencyKey": "settlement-2026-07"
+  }
+}
+```
+
+### 9. `approve_drafted_action` (person)
+
+The person approves. The sale and the fee are booked; the payout skips, because the bank import books it. Runs at once.
+
+```json
+{
+  "workspaceId": "<workspaceId>",
+  "actionId": "<actionId from import_settlement>"
+}
+```
+
+### 10. `set_settlement_source` (agent)
+
+To pull the same document as a feed, TILL needs the shop's feed token. An agent never passes a token as an argument. Refused: `secret_as_argument`.
+
+```json
+{
+  "workspaceId": "<workspaceId>",
+  "system": "muster-shop",
+  "processor": "zahlmuster",
+  "baseUrl": "https://shop.example.ch",
+  "fromDate": "2026-07-01",
+  "feedToken": "<a token>",
+  "idempotencyKey": "source-muster-shop"
+}
+```
+{/* GENERATED:calls END */}
+
+## What only a person does here
+
+- Approve the template and the import. Both are in the `post` family.
+- Save a feed source. Pulling the same document from the shop over HTTPS (`pull_settlement`) needs a source
+  with a token. Saving it is a person's act, in the Studio under Bankkonten. An agent can ask for a one-time
+  paste link for the token, never pass the token itself. See [Permissions](/mcp/permissions#secrets).
+
+## What changes this recipe
+
+- A kind the template does not map refuses the whole file until it is mapped.
+- Importing the same file again books nothing new: every event answers `already_imported`.
+- `set_settlement_event_ignored` leaves one event off the books; it is a Vorschlag in the `post` family too.

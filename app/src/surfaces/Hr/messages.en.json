@@ -25,21 +25,64 @@
       "firstName": "First name",
       "lastName": "Last name",
       "pct": "Employment %",
-      "startsOn": "Start date",
+      "startsOn": "Starts",
       "ahv": "AHV no.",
-      "ahv_restricted": "AHV no. (restricted)"
+      "ahv_restricted": "AHV no. (restricted)",
+      "endsOn": "Leaves",
+      "archived": "Archived",
+      "contact": "Contact",
+      "contactMissing": "No contact",
+      "approver": "Approved by",
+      "owed": "Still owed",
+      "archivedFacet": "Archived",
+      "archivedShow": "Show archived",
+      "contactCreate": "Create a new contact from the name",
+      "contactNone": "No matching contact",
+      "search": "Search people",
+      "open": "Edit {name}",
+      "restore": "Restore",
+      "archive": "Archive",
+      "actions": "Actions for {name}",
+      "edit": "Edit person",
+      "login": "Login",
+      "loginNone": "No login",
+      "approverAny": "Anyone who may approve",
+      "save": "Save"
     },
     "absence": {
       "kind": {
         "vacation": "Vacation",
         "sick": "Sick",
-        "other": "Other"
+        "other": "Other",
+        "accident": "Accident",
+        "military_civil_service": "Military, civil service",
+        "maternity": "Maternity",
+        "paternity": "Paternity",
+        "child_care": "Care of a child",
+        "adoption": "Adoption",
+        "relative_care": "Care of a relative",
+        "training": "Training",
+        "compensation": "Time off in lieu"
       },
       "col": {
         "kind": "Type",
         "period": "Period"
       },
-      "cancelled": "Cancelled"
+      "cancelled": "Cancelled",
+      "half": {
+        "full": "Full day",
+        "am": "Morning",
+        "pm": "Afternoon",
+        "label": "Part of day"
+      },
+      "openEnd": "from {from}, open",
+      "add": "Record absence",
+      "from": "From",
+      "to": "To",
+      "cancel": "Cancel",
+      "actions": "Actions for the absence of {name} from {date}",
+      "search": "Person",
+      "open": "open"
     },
     "claim": {
       "title": "Claim",
@@ -61,15 +104,45 @@
       "self_approval": "You cannot approve your own claim.",
       "period_locked": "The period is locked; the reimbursement cannot post.",
       "invalid_transition": "That claim is not in a state that allows this.",
-      "receipt_required": "A receipt is required for a line over CHF 50.",
+      "receipt_required": "A receipt is required for lines over {amount}.",
       "empty_claim": "Add at least one line before submitting.",
       "needs_employee_contact": "Link a contact (vendor role) to the employee first.",
       "reason_required": "A reason is required to reject or reverse a claim.",
       "claim_reimbursed": "This claim has already been paid out. Reverse the payment first (under Payments), then the claim.",
-      "already_reversed": "This claim has already been reversed."
+      "already_reversed": "This claim has already been reversed.",
+      "needs_employee_link": "Your login is not linked to a person. Ask HR to link you under Employees.",
+      "payee_changed": "The person's contact changed since the approval.",
+      "invalid_ahv": "The AHV number is not valid. It has 13 digits, starts with 756 and ends with a check digit.",
+      "claimant_unlinked": "The person has no login, so TILL cannot check whether you are the person on this claim.",
+      "agent_cannot_approve": "The agent records expenses; only a person approves them.",
+      "needs_bank_account": "Choose the bank account that pays.",
+      "nothing_to_reimburse": "This claim owes the person nothing.",
+      "nothing_to_post": "Every line belongs to the payroll; there is nothing to post.",
+      "invalid_category": "This category does not exist or is switched off.",
+      "unit_line_no_vat": "Kilometres and meal allowances carry no VAT.",
+      "own_note_over_limit": "An own note is not enough for this amount; a receipt is needed.",
+      "claim_currency_is_base": "A claim stands in the book currency. Enter a foreign receipt as a line in its currency.",
+      "negative_claim": "The claim total is negative.",
+      "needs_account": "An account this posting needs is missing from the chart.",
+      "invalid_reference": "A linked record (project, cost centre or receipt) does not fit.",
+      "setting_off": "This is switched off in the settings.",
+      "not_found": "This entry no longer exists.",
+      "needs_reason": "Give a reason.",
+      "employee_has_open_claim": "A submitted claim of this person waits for a decision. Approve, reject or return it, then change the login.",
+      "needs_single_confirm": "The person has no login. Approve this claim on its own."
     },
     "hintTitle": {
       "readonly": "Read only"
+    },
+    "add": {
+      "claims": "Expenses",
+      "employees": "Person",
+      "absences": "Absence"
+    },
+    "person": {
+      "open": "{n} open",
+      "meta": "{pct} % · since {since}",
+      "record": "Record"
     }
   },
   "spesen": {
@@ -86,7 +159,13 @@
       "approve": "Approve & post",
       "reject": "Reject",
       "reimburse": "Prepare reimbursement",
-      "reverse": "Reverse"
+      "reverse": "Reverse",
+      "submit": "Submit claim",
+      "duplicate": "Copy",
+      "cancel": "Discard",
+      "return": "Return",
+      "new": "New claim",
+      "export": "Export as CSV"
     },
     "reverseDialog": {
       "title": "Reverse the expense claim “{title}”?",
@@ -95,7 +174,176 @@
       "cancel": "Cancel",
       "confirm": "Reverse claim"
     },
-    "rowActions": "Actions for expense claim {title}"
+    "rowActions": "Actions for expense claim {title}",
+    "approveDialog": {
+      "title": "Approve and post the expense claim «{title}»?",
+      "cancel": "Cancel",
+      "confirm": "Approve & post",
+      "notClaimant": "I am not the person on this claim",
+      "selfApproval": "I approve my own claim, nobody else can",
+      "reason": "Reason (optional)",
+      "date": "Posting of {date}",
+      "payable": "against {account}",
+      "warnings": "Warnings",
+      "payroll": "For the payroll"
+    },
+    "payDialog": {
+      "title": "Reimburse the expense claim «{title}»",
+      "confirm": "Post the reimbursement",
+      "account": "Bank account",
+      "accountChoose": "Choose a bank account",
+      "payeeConfirm": "Confirm the new contact as payee",
+      "summary": "{amount} on {date} to {payee}"
+    },
+    "warning": {
+      "vat_dropped_no_receipt": "No receipt, no input VAT: the code was removed",
+      "vat_without_receipt": "Input VAT without a receipt",
+      "future_date": "Date in the future",
+      "too_old": "Older than allowed",
+      "over_amount": "Over the maximum amount",
+      "over_category_cap": "Over the category's maximum",
+      "needs_text": "Description missing",
+      "needs_guests": "Guests missing",
+      "needs_receipt": "Receipt missing",
+      "vat_receipt_company": "Over CHF 400: the receipt must name the company",
+      "foreign_vat": "Foreign VAT is no input VAT",
+      "over_unit_rate": "Above the category rate",
+      "duplicate_amount": "Same amount on the same day",
+      "after_exit": "After the person left",
+      "salary_not_expense": "Belongs to the payroll",
+      "receipt_missing": "A line has no receipt"
+    },
+    "line": {
+      "add": "Add line",
+      "edit": "Edit",
+      "date": "Date",
+      "category": "Category",
+      "categoryChoose": "Choose a category",
+      "km": "Kilometres",
+      "meals": "Meals",
+      "unitPrice": "{price} per unit",
+      "amount": "Amount ({currency})",
+      "tax": "VAT",
+      "taxNone": "No VAT",
+      "merchant": "Merchant",
+      "description": "Description",
+      "project": "Project",
+      "projectNone": "No project",
+      "attach": "Attach receipt",
+      "ownNote": "Own note",
+      "receipt": "Receipt",
+      "save": "Save",
+      "ownNoteShort": "Own note",
+      "receiptMissing": "Receipt missing",
+      "warnings": "Warnings",
+      "empty": "No lines yet.",
+      "caption": "Lines of {title}",
+      "split": "Split",
+      "delete": "Remove",
+      "actions": "Actions for the line of {date}",
+      "splitAmount": "Amount to split off ({currency})",
+      "text": "Text",
+      "amountHead": "Amount",
+      "rate": "Rate {rate}",
+      "taxShortNone": "none",
+      "inputVat": "Input VAT",
+      "costCenter": "Cost centre",
+      "receiptAttached": "Receipt attached",
+      "receiptNone": "No receipt",
+      "ownNoteOf": "Own note: {note}",
+      "billable": "billable {project}",
+      "total": "Total {n} lines"
+    },
+    "history": {
+      "title": "History",
+      "action": {
+        "create": "Created",
+        "update": "Changed",
+        "submit": "Submitted",
+        "approve": "Approved and posted",
+        "reject": "Rejected",
+        "return": "Returned",
+        "cancel": "Cancelled",
+        "reimburse": "Reimbursed",
+        "reverse": "Reversed",
+        "reverse_reimbursement": "Reimbursement reversed",
+        "duplicate": "Copied",
+        "line_delete": "Line removed",
+        "line_split": "Line split",
+        "line_upsert": "Line recorded"
+      }
+    },
+    "col": {
+      "person": "Person",
+      "period": "Month",
+      "lines": "Lines",
+      "entry": "Posting",
+      "entryOpen": "Open",
+      "no": "No.",
+      "warned": "{n} lines with a warning",
+      "submitted": "Submitted"
+    },
+    "filter": {
+      "amount": "Amount",
+      "band": {
+        "upTo100": "up to 100",
+        "from100To500": "100 to 500",
+        "over500": "over 500"
+      },
+      "clear": "Clear filters"
+    },
+    "search": "Title or person",
+    "rowOpen": "Open claim {title}",
+    "bulk": {
+      "label": "Selected claims",
+      "count": "{n} selected",
+      "approve": "Approve & post",
+      "clear": "Clear selection",
+      "select": "Select {title}",
+      "selectAll": "Select all",
+      "title": "Approve and post {n} claims?"
+    },
+    "rejectDialog": {
+      "title": "Reject the expense claim «{title}»?",
+      "body": "The claim is rejected for good. For a corrected one, record a copy.",
+      "confirm": "Reject"
+    },
+    "returnDialog": {
+      "title": "Return the expense claim «{title}»?",
+      "body": "The claim goes back to the person as a draft so they can correct it.",
+      "confirm": "Return"
+    },
+    "cancelDialog": {
+      "title": "Discard the draft «{title}»?",
+      "body": "The draft is discarded and stays visible as a record.",
+      "confirm": "Discard"
+    },
+    "create": {
+      "save": "Create",
+      "personChoose": "Choose a person"
+    },
+    "note": {
+      "returned": "Returned: {reason}",
+      "rejected": "Rejected: {reason}",
+      "advance": "Advance {amount} offset"
+    },
+    "booking": {
+      "posted": "Open the entry",
+      "reversal": "Open the reversal"
+    },
+    "view": {
+      "label": "View",
+      "open": "Open",
+      "all": "All",
+      "mine": "Mine",
+      "empty": "Nothing open.",
+      "showAll": "Show all"
+    },
+    "owed": {
+      "onAccount": "Open on {account}",
+      "label": "Still owed"
+    },
+    "searchTitle": "Title"
   },
   "payroll": {
     "oss": {
@@ -107,7 +355,8 @@
       "first": "First export, full master data.",
       "mutations": "Changes since last export: {count}",
       "withAhv": "AHV numbers included",
-      "noAhv": "Created without AHV numbers (permission missing)"
+      "noAhv": "Created without AHV numbers (permission missing)",
+      "done": "Hand-off created"
     },
     "import": {
       "title": "Wage entry",
@@ -161,6 +410,7 @@
       "load": "The history could not be loaded.",
       "month_already_posted": "A wage journal for this month is already booked. Reverse it in the history below first, then post the corrected one.",
       "no_employees": "No employees yet.",
+      "needs_ahv_number": "A person in the hand-off has no AHV number. Enter it in the staff record, or allow a hand-off without it in the settings.",
       "unbalanced": "Debits and credits differ.",
       "period_locked": "The period is locked; the wage journal cannot post.",
       "unknown_account": "A line names an account that is not in the chart.",
@@ -178,14 +428,242 @@
       "thirteenth": "13th month salary",
       "correction": "Correction",
       "reasonOptional": "Reason for this payroll run (optional)"
+    },
+    "map": {
+      "title": "Map columns",
+      "saved": "Saved mapping",
+      "none": "None",
+      "apply": "Preview",
+      "cancel": "Cancel",
+      "missing": "Missing: {columns}",
+      "save": "Save mapping",
+      "name": "Payroll program name",
+      "saveCta": "Save",
+      "col": {
+        "account_number": "Account",
+        "debit_rappen": "Debit (Rappen)",
+        "credit_rappen": "Credit (Rappen)",
+        "cost_center": "Cost centre",
+        "description": "Text",
+        "date": "Date",
+        "project": "Project",
+        "wage_month": "Wage month"
+      },
+      "err": {
+        "mapping_name_taken": "A mapping with this name already exists.",
+        "invalid_input": "The mapping is incomplete.",
+        "forbidden": "You may not do this.",
+        "permission_denied": "You may not do this."
+      }
+    },
+    "reports": {
+      "title": "Payroll year",
+      "year": "Year",
+      "month": "Month",
+      "runs": "Payroll runs",
+      "noRun": "No wage journal",
+      "reversed": "{count} reversed",
+      "cost": "Wage cost",
+      "people": "People",
+      "fte": "Full-time equivalents",
+      "empty": "No wage journals this year.",
+      "loadFailed": "The payroll year could not be loaded.",
+      "recon": "AHV reconciliation",
+      "booked": "Booked wage",
+      "declared": "Declared AHV wage sum",
+      "difference": "Reconciliation",
+      "notDeclared": "Not entered yet",
+      "match": "Matches",
+      "diff": "Difference {amount}",
+      "declareLabel": "AHV wage sum {year} (CHF)",
+      "declare": "Enter",
+      "close": "Close",
+      "check2270": "Account 2270",
+      "check2270Balanced": "Balanced",
+      "check2270Empty": "No posting",
+      "check2270Missing": "Final statement missing: {insurers}",
+      "insurer": {
+        "ak": "Compensation fund",
+        "fak": "Family compensation fund",
+        "uvg": "Accident insurance",
+        "uvgz": "Supplementary accident insurance",
+        "bvg": "Pension fund",
+        "ktg": "Daily sickness allowance insurance"
+      },
+      "err": {
+        "invalid_input": "The amount is not valid.",
+        "forbidden": "You may not do this.",
+        "permission_denied": "You may not do this."
+      }
+    },
+    "page": {
+      "import": "Wage file",
+      "rowLabel": "Wage month {month}",
+      "strip": "Wage months {year}",
+      "tab": {
+        "month": "Wage months",
+        "settle": "Settlements",
+        "people": "Payroll master data",
+        "year": "Payroll year"
+      },
+      "col": {
+        "month": "Wage month",
+        "kind": "Kind",
+        "state": "State",
+        "cost": "Wage cost",
+        "paid": "Paid out"
+      },
+      "state": {
+        "booked": "Booked, payment open",
+        "paid": "Paid",
+        "reversed": "Reversed",
+        "none": "Nothing booked yet"
+      },
+      "step": {
+        "handoff": "1 Hand-off",
+        "file": "2 Wage file",
+        "book": "3 Entry {date}, {kind}",
+        "net": "4 Net wages",
+        "done": "done",
+        "open": "open"
+      },
+      "handoff": {
+        "none": "No hand-off before this entry"
+      },
+      "file": {
+        "one": "Wage file from the payroll office",
+        "lines": "Wage file with {count} lines"
+      },
+      "book": {
+        "entry": "Entry {entry}"
+      },
+      "empty": {
+        "title": "No wage month booked yet",
+        "hint": "Upload the wage file from your payroll office."
+      },
+      "month": {
+        "empty": "Nothing booked for {month} yet"
+      },
+      "kpi": {
+        "label": "Payroll year {year}",
+        "cost": "Wage cost {year}",
+        "paid": "Net wages paid",
+        "open": "Months not booked"
+      }
     }
   },
   "help": {
     "Hr": {
       "title": "HR",
-      "body": "HR bundles three loops: employees, absences and expenses. Personal data is specially protected: the AHV number renders masked, and without HR rights you see only your own entries. An expense can never be approved by the person who submitted it. Payroll itself happens outside TILL; this surface prepares the handoff for it.",
+      "body": "HR brings together staff, absences, expenses and payroll. A claim opens below its row with its lines, input VAT, warnings, history and decisions; Approve and Reimburse show the posting first. The gear shows the page as tabs or by person. Personal data is specially protected: the AHV number is masked, and anyone without staff rights sees only their own entries. A claim can never be approved by the person who submitted it.",
       "concepts": [],
       "docsPath": "introduction"
+    },
+    "Payroll": {
+      "title": "Payroll",
+      "body": "TILL computes no wage. Your payroll office delivers the wage file, TILL books it as one balanced entry, pays the net wages with a payment file and reconciles the year with the declared AHV wage sum. Each wage month shows its steps: hand-off, wage file, entry and net wages. How the page looks is your choice in the gear under “Show page as”. Wages and AHV numbers show only with the matching right.",
+      "concepts": [],
+      "docsPath": "introduction"
+    }
+  },
+  "netpay": {
+    "title": "Net wages",
+    "locked": "Needs the payroll right",
+    "oss": "TILL writes one payment file per run and books the payment. You upload the file in your eBanking; TILL sends nothing.",
+    "month": "Payroll month",
+    "bank": "Debit account",
+    "bankNone": "No bank account",
+    "read": "Read the net-pay list",
+    "pay": "Pay",
+    "done": "Payment file written",
+    "download": "Download pain.001",
+    "ibanWarning": "IBAN differs: the recorded one is paid",
+    "spesenLeftOpen": "{count} Spesen claims stay open",
+    "previewCaption": "Transfers {month}",
+    "runCaption": "Run {month}",
+    "offset": "of which advance offset {amount}",
+    "runs": "Net-pay runs",
+    "empty": "No net-pay run yet",
+    "openRun": "Open run {month}",
+    "col": {
+      "payee": "Payee",
+      "kind": "Kind",
+      "iban": "IBAN",
+      "amount": "Amount",
+      "month": "Month",
+      "date": "Pay day",
+      "count": "Payments",
+      "total": "Total",
+      "status": "Status"
+    },
+    "kind": {
+      "net": "Net wage",
+      "split": "Second account",
+      "garnish": "Wage garnishment",
+      "spesen": "Spesen"
+    },
+    "status": {
+      "standing": "Booked",
+      "reversed": "Reversed"
+    },
+    "err": {
+      "load": "The net-pay runs could not be loaded.",
+      "net_pay_off": "Paying net wages is switched off.",
+      "needs_employee_iban": "At least one person has no IBAN.",
+      "iban_mismatch": "An IBAN in the list differs from the recorded one.",
+      "control_total_mismatch": "The list total does not match.",
+      "month_already_paid": "A run for this month already stands.",
+      "unknown_employee": "A line names no known person."
+    }
+  },
+  "settle": {
+    "title": "Settlements",
+    "new": "Book a settlement",
+    "empty": "No settlement booked yet.",
+    "loadFailed": "The settlements could not be loaded.",
+    "close": "Close",
+    "preview": "Preview",
+    "book": "Book",
+    "legs": "Posting",
+    "entry": "Posting",
+    "direction": "Direction",
+    "payable": "Additional payment",
+    "refund": "Refund",
+    "col": {
+      "date": "Date",
+      "kind": "Kind",
+      "insurer": "Insurer",
+      "period": "Period",
+      "account": "Account",
+      "debit": "Debit",
+      "credit": "Credit"
+    },
+    "kind": {
+      "insurer_bill": "Bill",
+      "insurer_final": "Final statement",
+      "qst_remittance": "Withholding tax statement",
+      "qst_correction": "Withholding tax correction",
+      "eo_refund": "EO refund",
+      "kae_refund": "Short-time work compensation"
+    },
+    "amount": {
+      "contributionsMinor": "Contributions (CHF)",
+      "allowancesMinor": "Child allowances (CHF)",
+      "adminCostMinor": "Administration costs (CHF)",
+      "finalTotalMinor": "Final statement total (CHF)",
+      "akontoBilledMinor": "Akonto billed (CHF)",
+      "taxMinor": "Withholding tax (CHF)",
+      "commissionMinor": "Collection commission (CHF)",
+      "amountMinor": "Amount (CHF)"
+    },
+    "err": {
+      "invalid_input": "A field is missing or invalid.",
+      "statement_mismatch": "The amount does not match the statement.",
+      "nothing_to_post": "The final statement matches the Akonto.",
+      "feature_off": "This kind is switched off in the settings.",
+      "needs_commission": "Give the collection commission.",
+      "account_not_found": "An account is missing from the chart.",
+      "permission_denied": "You may not do that."
     }
   }
 }

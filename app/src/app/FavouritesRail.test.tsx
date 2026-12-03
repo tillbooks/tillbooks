@@ -110,9 +110,18 @@ describe('the section appears only when non-empty', () => {
   });
 });
 
-describe('D210: the section headings default to hidden', () => {
-  it('renders a pinned favourite with no Favoriten header button, no Menü header, and no pencil (the status menu carries it)', async () => {
+describe('D210: the section headings, hidden (a value since D222; the default shows the Favoriten title)', () => {
+  it('D222 default: a pinned favourite under the Favoriten title, no Menü header and no pencil in the rail', async () => {
     const engine = engineWithDefaults({ 'nav.favourites': [{ navId: 'journal' }] });
+    await renderRail('/overview', { engine });
+    expect(screen.getByRole('button', { name: 'Favoriten' })).toHaveAttribute('aria-expanded', 'true');
+    expect(within(lane()).getByRole('link', { name: 'Journal' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Menü' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Bearbeiten' })).toBeNull();
+  });
+
+  it('renders a pinned favourite with no Favoriten header button, no Menü header, and no pencil (the status menu carries it)', async () => {
+    const engine = engineWithDefaults({ 'nav.favourites': [{ navId: 'journal' }], 'nav.section_headers': 'hidden' });
     await renderRail('/overview', { engine });
     expect(within(lane()).getByRole('link', { name: 'Journal' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Favoriten' })).toBeNull();
@@ -121,7 +130,7 @@ describe('D210: the section headings default to hidden', () => {
   });
 
   it('keeps both sections open when headers are hidden, whatever a stored fold says', async () => {
-    const engine = engineWithDefaults({ 'nav.favourites': [{ navId: 'journal' }], 'nav.sections': { favourites: true, menu: true } });
+    const engine = engineWithDefaults({ 'nav.favourites': [{ navId: 'journal' }], 'nav.sections': { favourites: true, menu: true }, 'nav.section_headers': 'hidden' });
     await renderRail('/overview', { engine });
     expect(within(lane()).getByRole('link', { name: 'Journal' })).toBeInTheDocument();
     expect(tree()).toBeInTheDocument();
@@ -396,7 +405,7 @@ describe('EXACTLY ONE aria-current, whatever is folded (judge M4) and one open g
 
   it('a group the person closed over the lit row carries aria-current="location" instead', async () => {
     const { container } = await renderRail('/journal', {
-      engine: pinnedJournal({ 'nav.active_rule': 'tree', 'nav.expanded': { accounting: false } }),
+      engine: pinnedJournal({ 'nav.active_rule': 'tree', 'nav.expanded': { accounting: false }, 'nav.group_remember': 'stored' }),
     });
     expect(marks(container)).toHaveLength(1);
     expect(groupRow('Buchhaltung')).toHaveAttribute('aria-expanded', 'false');
@@ -405,7 +414,8 @@ describe('EXACTLY ONE aria-current, whatever is folded (judge M4) and one open g
 
   it('the lit row\'s group opens and a group opened by hand closes: one open group under the tree rule', async () => {
     const { container } = await renderRail('/journal', {
-      engine: pinnedJournal({ 'nav.active_rule': 'tree', 'nav.expanded': { sales: true } }),
+      // D211: the one-open-group rule is D135's accordion, now the setting `nav.group_open = one`.
+      engine: pinnedJournal({ 'nav.active_rule': 'tree', 'nav.expanded': { sales: true }, 'nav.group_open': 'one' }),
     });
     expect(groupRow('Buchhaltung')).toHaveAttribute('aria-expanded', 'true');
     expect(groupRow('Verkauf')).toHaveAttribute('aria-expanded', 'false');
@@ -421,7 +431,7 @@ describe('EXACTLY ONE aria-current, whatever is folded (judge M4) and one open g
   it('every rule, Favoriten folded: the tree row lights and its group opens', async () => {
     for (const rule of ['favourite', 'tree', 'both_soft']) {
       const { container, unmount } = await renderRail('/journal', {
-        engine: pinnedJournal({ 'nav.active_rule': rule, 'nav.sections': { favourites: true }, 'nav.expanded': { sales: true } }),
+        engine: pinnedJournal({ 'nav.active_rule': rule, 'nav.sections': { favourites: true }, 'nav.expanded': { sales: true }, 'nav.group_open': 'one' }),
       });
       expect(marks(container)).toHaveLength(1);
       expect(within(tree()).getByRole('treeitem', { name: 'Journal' })).toHaveAttribute('aria-current', 'page');
@@ -449,7 +459,9 @@ describe('the folding sections persist (nav.sections)', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Favoriten' }));
     await userEvent.click(screen.getByRole('button', { name: 'Menü' }));
     expect(screen.getByRole('button', { name: 'Favoriten' })).toHaveAttribute('aria-expanded', 'false');
-    expect(within(lane()).queryByRole('list')).toBeNull();
+    // D222 (`nav.favourites_view = fold`): folded, the list gives way to one row of the favourites' icons.
+    expect(lane().querySelector('.rail-fav-list')).toBeNull();
+    expect(lane().querySelector('.rail-fav-icons')).not.toBeNull();
     expect(screen.queryByRole('tree')).toBeNull();
     await settle();
     expect(engine.get(WS, 'nav.sections')).toEqual({ favourites: true, menu: true });

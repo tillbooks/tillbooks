@@ -23,6 +23,8 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
+  /* D214 U10: a way to another page, not a commit: ink, never the accent. */
+  color: var(--t-text);
   font-size: var(--t-font-md);
   line-height: var(--t-lh-md);
 }
@@ -33,9 +35,19 @@
   padding: 0;
 }
 
-/* D208 pick Rahmen A: no card, no radius, no border; the card is its heading on the page ground, and the rows
-   have no rule between them (the hover tint carries them). Row actions show on hover, as in Pendenzen. */
-.uebersicht-sugg {
+/* D214 point 2 (owner, 20.11.2026, pick A): a card like every tile on the page: the elevated ground, the card
+   radius and edge, the tile's padding, and the full width of its track (no cap). `overview.suggestions_frame`. */
+.uebersicht-sugg--card {
+  border: 1px solid transparent;
+  border-radius: var(--t-radius-card);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-card);
+  padding: var(--t-space-2) var(--t-space-3) var(--t-space-2);
+}
+
+/* `overview.suggestions_frame = none`, D208 pick Rahmen A: no card, no radius, no border; the card is its
+   heading on the page ground, and the rows have no rule between them (the hover tint carries them). */
+.uebersicht-sugg--bare {
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -70,4 +82,226 @@
 
 .uebersicht-sugg__none {
   padding: var(--t-space-1) 0;
+}
+
+/* --- D214 points 3 and 10 (U2), the rows of THIS card ---------------------------------------------------
+   D215: the card draws the shared Buchungszeile (`attention.open_line = full`, the default), which brings its own
+   column template, hover tint, action column and signed amount, so none of what follows applies to it. These
+   overrides now hold only for D208's compact row (`attention.open_line = compact`, `data-open-line='compact'`). Every row of the card shares ONE column template (the text,
+   then a fixed action column), so the dates and the amounts of all rows line up; the empty 20px box column
+   and the hint column take no room unless a row in the card has a hint; the text ends in an ellipsis in the
+   order name, booking text, account, never cut mid-glyph. */
+.uebersicht-sugg__list[data-open-line='compact'] {
+  --sugg-acts-w: 6rem;
+}
+
+.uebersicht-sugg__list[data-open-line='compact'] .pl-box,
+.uebersicht-sugg__list[data-open-line='compact'] .pl-hint-cell {
+  display: none;
+}
+
+.uebersicht-sugg__list[data-open-line='compact'] .pl-line {
+  position: relative;
+  grid-template-columns: minmax(0, 1fr) var(--sugg-acts-w);
+  padding: 0;
+}
+
+/* A hint (the missing Beleg) somewhere in the card: every row gets the hint column, so the rows still align. */
+.uebersicht-sugg__list[data-open-line='compact']:has(.pl-hint) .pl-line {
+  grid-template-columns: minmax(0, 1fr) 28px var(--sugg-acts-w);
+}
+
+.uebersicht-sugg__list[data-open-line='compact']:has(.pl-hint) .pl-hint-cell {
+  display: inline-flex;
+}
+
+.uebersicht-sugg__list[data-open-line='compact'] .pl-stateline,
+.uebersicht-sugg__list[data-open-line='compact'] .pl-open {
+  padding-left: 0;
+  padding-right: 0;
+}
+
+/* The action column has one width on every row; a status word ends in an ellipsis rather than pushing it. */
+.uebersicht-sugg__list[data-open-line='compact'] .pl-acts {
+  width: var(--sugg-acts-w);
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+/* The text: the name keeps its whole width first, then the booking text yields, the account first of all. */
+.uebersicht-sugg__list[data-open-line='compact'] .pl-sub .pl-dim {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.uebersicht-sugg__list[data-open-line='compact'] .pl-account {
+  flex: 0 1000 auto;
+  min-width: 0;
+}
+
+.uebersicht-sugg__list[data-open-line='compact'] .pl-account-text,
+.uebersicht-sugg__list[data-open-line='compact'] .pl-dim,
+.uebersicht-sugg__list[data-open-line='compact'] .pl-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* `attention.row_actions = column` (the default, pick B): always visible, dimmed at rest, full ink on the row's
+   hover or focus, on the open row and on touch. */
+.uebersicht-sugg__list[data-open-line='compact'][data-row-actions='column'] .pl-acts {
+  opacity: 0.45;
+}
+
+.uebersicht-sugg__list[data-open-line='compact'][data-row-actions='column'] .pl:hover .pl-acts,
+.uebersicht-sugg__list[data-open-line='compact'][data-row-actions='column'] .pl:focus-within .pl-acts,
+.uebersicht-sugg__list[data-open-line='compact'][data-row-actions='column'] .pl--open .pl-acts,
+.uebersicht-sugg__list[data-open-line='compact'][data-row-actions='column'] .pl--current .pl-acts {
+  opacity: 1;
+}
+
+/* `column_hover`: today's behaviour (hidden until the row is hovered or focused), in the same fixed column. */
+
+/* `over_date`: no action column; while the row is hovered or focused the glyphs stand where the date is. */
+.uebersicht-sugg__list[data-open-line='compact'][data-row-actions='over_date'] .pl-line {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.uebersicht-sugg__list[data-open-line='compact'][data-row-actions='over_date']:has(.pl-hint) .pl-line {
+  grid-template-columns: minmax(0, 1fr) 28px;
+}
+
+.uebersicht-sugg__list[data-open-line='compact'][data-row-actions='over_date'] .pl-acts {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: calc(8.5rem + var(--t-space-2));
+  width: 6.5rem;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.uebersicht-sugg__list[data-open-line='compact'][data-row-actions='over_date'] .pl:is(:hover, :focus-within, .pl--open) .pl-acts {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.uebersicht-sugg__list[data-open-line='compact'][data-row-actions='over_date'] .pl:is(:hover, :focus-within, .pl--open) .pl-date {
+  visibility: hidden;
+}
+
+@container pl-row (max-width: 46rem) {
+  /* Two lines: the date sits under the amount, so the glyphs take its place there. */
+  .uebersicht-sugg__list[data-open-line='compact'][data-row-actions='over_date'] .pl-acts {
+    top: 50%;
+    right: 0;
+    width: auto;
+  }
+}
+
+@media (hover: none) {
+  .uebersicht-sugg__list[data-open-line='compact'] .pl-acts,
+  .uebersicht-sugg__list[data-open-line='compact'][data-row-actions='over_date'] .pl-acts {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+/* A hovered row is ONE continuous tint over the whole row, never cell by cell: the row's own ground stays
+   clear and one layer behind it carries the tint, reaching `--t-row-hover-bleed` past the text with
+   `--t-row-hover-radius` (`appearance.row_hover`: inset 8px and 6px by default, full width with none). */
+.uebersicht-sugg__list[data-open-line='compact'] .pl {
+  position: relative;
+  isolation: isolate;
+}
+
+.uebersicht-sugg__list[data-open-line='compact'] .pl:hover,
+.uebersicht-sugg__list[data-open-line='compact'] .pl--open,
+.uebersicht-sugg__list[data-open-line='compact'] .pl--current {
+  background: transparent;
+}
+
+.uebersicht-sugg__list[data-open-line='compact'] .pl::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0 calc(-1 * var(--t-row-hover-bleed));
+  border-radius: var(--t-row-hover-radius);
+  background: transparent;
+  transition: background-color var(--t-motion-hover) var(--t-ease-out);
+  pointer-events: none;
+}
+
+.uebersicht-sugg__list[data-open-line='compact'] .pl:hover::before,
+.uebersicht-sugg__list[data-open-line='compact'] .pl--open::before,
+.uebersicht-sugg__list[data-open-line='compact'] .pl--current::before {
+  background: var(--t-bg-soft);
+}
+
+/* D214 render check (20.11.2026): the three glyphs keep fixed slots, Ablehnen, the star, Freigeben, so a row without
+   a star never shifts Ablehnen to the right. A status word (running, done) takes the whole column instead. */
+.uebersicht-sugg__list[data-open-line='compact'] .pl-acts {
+  display: inline-grid;
+  grid-template-columns: repeat(3, 28px);
+  justify-items: center;
+  justify-content: end;
+}
+
+.uebersicht-sugg__list[data-open-line='compact'] .pl-acts > .pl-star {
+  grid-column: 2;
+}
+
+.uebersicht-sugg__list[data-open-line='compact'] .pl-acts > :last-child {
+  grid-column: 3;
+}
+
+.uebersicht-sugg__list[data-open-line='compact'] .pl-acts:has(> .pl-hint-word, > [role='status']) {
+  display: inline-flex;
+}
+
+/* The minus sits against its figure ("CHF -129.90"), never in a centred box of its own (U5). This goes when D212
+   phase A's shared signed amount lands. */
+.uebersicht-sugg__list[data-open-line='compact'] .pl-sign {
+  min-width: 0;
+}
+
+/* --- D216 Z1, U3, U7: the card's rows on ONE grid -----------------------------------------------------------
+   The shown rows are subgrids of the card's `BzGrid`; the further rows' region is size-contained (it fills the
+   room a taller row gives the card) and so a grid of its own on the main grid's columns, copied by
+   `useBzColumnsFrom`. The card is the size container the narrow rules read (the date goes before a name is cut). */
+.uebersicht-sugg {
+  container: bz-list / inline-size;
+}
+
+.uebersicht-sugg__list.bz-sub {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.uebersicht-sugg__further.bz-grid {
+  display: grid;
+  row-gap: 0;
+  column-gap: var(--bz-gap, 16px);
+}
+
+.uebersicht-sugg__further.bz-grid > [data-fill-out] {
+  display: none;
+}
+
+/* D216 U7: in a narrow card "Alle ansehen" is its chevron, on the title's line; the words stay for a reader. */
+@container bz-list (max-width: 400px) {
+  .uebersicht-sugg > .uebersicht-widget__head {
+    flex-wrap: nowrap;
+  }
+
+  .uebersicht-sugg__all-word {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
 }

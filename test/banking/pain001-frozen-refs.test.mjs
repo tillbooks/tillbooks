@@ -33,7 +33,7 @@ import { makeContext } from '../../dist/core/context.js';
 import { fixedClock } from '../../dist/core/clock.js';
 import { sequenceIdGen, systemIdGen } from '../../dist/core/ids.js';
 import { createWorkspace } from '../../dist/core/setup/index.js';
-import { createVendorBill, postVendorBill } from '../../dist/core/purchase/index.js';
+import { createVendorBill, postVendorBill, voidVendorBill } from '../../dist/core/purchase/index.js';
 import { createContact, updateContact, anonymiseContact } from '../../dist/core/sales/index.js';
 import {
   createBankAccount,
@@ -43,10 +43,12 @@ import {
   generatePain001,
   validatePain001,
   discardPaymentBatch,
+  markBatchPaid,
 } from '../../dist/core/banking/index.js';
 import { compactReference } from '../../dist/core/banking/pain001.js';
 import { createBackup, restoreBackup } from '../../dist/core/data/portability.js';
 import { envCreate, envCopy } from '../../dist/core/landscape/index.js';
+import { withMaskedCopiesOn } from '../landscape/masked-copies-support.mjs';
 
 const AT = '2026-09-30T08:00:00.000Z';
 const WS_NAME = 'Synthetik Werkstatt GmbH';
@@ -110,7 +112,7 @@ function seedBatch(ctx, acc, bankAccountId, tag, { generate = true, parts = ['a'
       'create_contact',
     ).contact.id;
     const bill = must(
-      createVendorBill(ctx, {
+      createVendorBill(ctx, { taxCode: 'none',
         vendorId,
         billDate: '2026-09-01',
         vendorReference: `SYN-${tag}-${part}`,
@@ -128,7 +130,7 @@ function seedBatch(ctx, acc, bankAccountId, tag, { generate = true, parts = ['a'
     createPaymentBatch(ctx, {
       bankAccountId,
       itemIds: order === undefined ? bills : order.map((i) => bills[i]),
-      executionDate: '2026-10-05',
+      executionDate: '2027-01-11',
       idempotencyKey: `batch-${tag}`,
     }),
     'create_payment_batch',
@@ -188,7 +190,7 @@ test('(a) an env_copy (instance, raw) regenerates the byte-identical pain.001 in
   const dir = tmp('pain001-frozen-envcopy-');
   try {
     let sourceXml = null;
-    const deps = {
+    const deps = withMaskedCopiesOn({
       supportDir: dir,
       environmentsRoot: join(dir, 'environments'),
       mainDbPath: join(dir, 'main', 'till.db'),
@@ -205,7 +207,7 @@ test('(a) an env_copy (instance, raw) regenerates the byte-identical pain.001 in
         },
         minimal: (p) => new SqliteStore({ location: p }).close(),
       },
-    };
+    });
     must(envCreate(deps, { name: 'src', policy: 'synthetic', seed: 'paid', tierRank: 250, confirmed: true }), 'env_create src');
     must(envCreate(deps, { name: 'dst', policy: 'synthetic', seed: 'minimal', tierRank: 40, confirmed: true }), 'env_create dst');
     must(envCopy(deps, { source: 'src', target: 'dst', scope: 'instance', sanitize: 'raw', confirmed: true }), 'env_copy');
@@ -446,7 +448,7 @@ test('(d) the references are frozen at creation: a replay, a regeneration and a 
   const count = () => w.store.db.prepare('SELECT (SELECT COUNT(*) FROM payment_batch) + (SELECT COUNT(*) FROM payment_batch_item) AS n').get().n;
   const before = count();
   const itemIds = w.store.db.prepare('SELECT vendor_bill_id FROM payment_batch_item WHERE workspace_id = ? ORDER BY rowid').all(w.workspaceId).map((r) => r.vendor_bill_id);
-  const replay = must(createPaymentBatch(w.ctx, { bankAccountId: bank, itemIds, executionDate: '2026-10-05', idempotencyKey: 'batch-d' }), 'replay');
+  const replay = must(createPaymentBatch(w.ctx, { bankAccountId: bank, itemIds, executionDate: '2027-01-11', idempotencyKey: 'batch-d' }), 'replay');
   assert.equal(replay.batchId, batchId);
   assert.equal(count(), before, 'a replay writes nothing');
 
@@ -559,16 +561,25 @@ test('(f) D148: a C00 erasure of the vendor between two generations leaves the f
     )
     .run(other.workspaceId, otherBill, vendorId, vendorIban(999), AT);
 
+  // K1 (US-C00.9, owner decision 8): a generated but unpaid run leaves the bill OPEN, and an open vendor
+  // bill refuses the erasure. So the erasure happens once the run is paid; a paid run never regenerates
+  // (F5), so the retained record is asserted on the snapshot the file was rendered from.
+  assert.equal(anonymiseContact(w.ctx, { contactId: vendorId, idempotencyKey: 'fe-erase-open' }).error, 'open_documents');
+  const snapshot = () =>
+    w.store.db.prepare('SELECT creditor_name, creditor_iban, reference_value FROM payment_batch_item WHERE workspace_id = ? AND batch_id = ? ORDER BY seq').all(w.workspaceId, batchId);
+  const sent = snapshot();
+  must(markBatchPaid(w.ctx, { batchId, confirmation: true, valueDate: '2026-10-05', idempotencyKey: 'fe-paid' }), 'mark_batch_paid');
   // §H-TENANT for the owner's "refuse, discard first" rule too: the other workspace's DRAFT naming this
   // vendor must not refuse this workspace's erasure.
   const erased = must(anonymiseContact(w.ctx, { contactId: vendorId, idempotencyKey: 'fe-erase' }), 'contacts_anonymise');
   const kept = erased.retained.find((r) => r.table === 'payment_batch_item');
-  assert.deepEqual(kept?.columns, ['creditor_name', 'creditor_iban'], 'the report names the retained fields');
+  assert.deepEqual(kept?.columns, ['creditor_name', 'creditor_iban', 'creditor_address'], 'the report names the retained fields (D253: the frozen creditor address too)');
   assert.equal(kept?.rows, 1, 'one item of THIS workspace names the erased vendor; the other workspace is not counted');
   assert.match(kept?.reason ?? '', /business_record/);
   assert.equal(w.store.db.prepare('SELECT name FROM contact WHERE workspace_id = ? AND id = ?').get(w.workspaceId, vendorId).name, 'Anonymisiert');
 
-  assert.equal(regenerate(w.ctx, batchId, 'fe-regen'), xml, 'the payment file is a retained record: it regenerates as sent');
+  assert.deepEqual(snapshot(), sent, 'the payment file is a retained record: its snapshot is exactly what was sent');
+  assert.ok(xml.includes(sent[0].creditor_iban), 'and it is the snapshot the file carried');
   assert.notEqual(otherVendor, vendorId);
   store.close();
 });
@@ -586,7 +597,7 @@ test('(g) creating a batch for a vendor with no name is refused (creditor_name_m
 
   const count = () => w.store.db.prepare('SELECT COUNT(*) AS n FROM payment_batch WHERE workspace_id = ?').get(w.workspaceId).n;
   const before = count();
-  const res = createPaymentBatch(w.ctx, { bankAccountId: bank, itemIds: bills.map((b) => b.vendor_bill_id), executionDate: '2026-10-05', idempotencyKey: 'gn-again' });
+  const res = createPaymentBatch(w.ctx, { bankAccountId: bank, itemIds: bills.map((b) => b.vendor_bill_id), executionDate: '2027-01-11', idempotencyKey: 'gn-again' });
   assert.equal(res.ok, false);
   assert.equal(res.error, 'creditor_name_missing');
   assert.equal(res.vendorId, bills[0].vendor_id);
@@ -671,14 +682,14 @@ test('(i) erasure REFUSES while a live draft names the vendor; after the discard
   must(setCreditorBankProfile(w.ctx, { vendorId, iban: vendorIban(4242), idempotencyKey: 'i-cbp' }), 'set_creditor_bank_profile');
   const bill = (k, amount) => {
     const b = must(
-      createVendorBill(w.ctx, { vendorId, billDate: '2026-09-01', vendorReference: `SYN-i-${k}`, amountMinor: amount, expenseAccountId: w.acc('6500'), idempotencyKey: `i-bill-${k}` }),
+      createVendorBill(w.ctx, { taxCode: 'none', vendorId, billDate: '2026-09-01', vendorReference: `SYN-i-${k}`, amountMinor: amount, expenseAccountId: w.acc('6500'), idempotencyKey: `i-bill-${k}` }),
       'create_vendor_bill',
     );
     must(postVendorBill(w.ctx, { vendorBillId: b.vendorBillId, idempotencyKey: `i-post-${k}` }), 'post_vendor_bill');
     return b.vendorBillId;
   };
   const batch = (k, billId) =>
-    must(createPaymentBatch(w.ctx, { bankAccountId: bank, itemIds: [billId], executionDate: '2026-10-05', idempotencyKey: `i-batch-${k}` }), 'create_payment_batch').batchId;
+    must(createPaymentBatch(w.ctx, { bankAccountId: bank, itemIds: [billId], executionDate: '2027-01-11', idempotencyKey: `i-batch-${k}` }), 'create_payment_batch').batchId;
 
   const filed = batch('filed', bill('filed', 11_000));
   const filedXml = regenerate(w.ctx, filed, 'i-gen');
@@ -700,12 +711,22 @@ test('(i) erasure REFUSES while a live draft names the vendor; after the discard
   const refused = anonymiseContact(w.ctx, { contactId: vendorId, idempotencyKey: 'i-erase-refused' });
   assert.equal(refused.ok, false);
   assert.equal(refused.error, 'contact_in_open_payment_batch');
-  assert.deepEqual(refused.batches, [{ batchId: live, executionDate: '2026-10-05', items: 1 }], 'the draft is named, the discarded and the filed batch are not');
+  assert.deepEqual(refused.batches, [{ batchId: live, executionDate: '2027-01-11', items: 1 }], 'the draft is named, the discarded and the filed batch are not');
   assert.equal(w.store.db.prepare('SELECT name FROM contact WHERE workspace_id = ? AND id = ?').get(w.workspaceId, vendorId).name, nameBefore, 'nothing was erased');
   assert.equal(itemOf(dropped).creditor_name, 'Erfunden Einzel AG', 'nor cleared');
 
-  // Discard the draft, erase again: both never-filed snapshots are cleared, the filed one retained.
+  // Discard the draft. K1 (US-C00.9, owner decision 8): the three bills are still OPEN, which refuses on its
+  // own; the filed run is paid and the two never-filed bills are voided, then the erasure runs.
   must(discardPaymentBatch(w.ctx, { batchId: live, idempotencyKey: 'i-discard-live' }), 'discard_payment_batch');
+  const stillOpen = anonymiseContact(w.ctx, { contactId: vendorId, idempotencyKey: 'i-erase-open' });
+  assert.equal(stillOpen.error, 'open_documents');
+  assert.equal(stillOpen.vendorBills, 3);
+  const filedSnapshot = itemOf(filed);
+  must(markBatchPaid(w.ctx, { batchId: filed, confirmation: true, valueDate: '2026-10-05', idempotencyKey: 'i-paid' }), 'mark_batch_paid');
+  for (const b of [dropped, live]) {
+    const billId = w.store.db.prepare('SELECT vendor_bill_id AS b FROM payment_batch_item WHERE workspace_id = ? AND batch_id = ?').get(w.workspaceId, b).b;
+    must(voidVendorBill(w.ctx, { vendorBillId: billId, reason: 'nie bezahlt', idempotencyKey: `i-void-${b}` }), 'void_vendor_bill');
+  }
   const erased = must(anonymiseContact(w.ctx, { contactId: vendorId, idempotencyKey: 'i-erase' }), 'contacts_anonymise');
   const kept = erased.retained.find((r) => r.table === 'payment_batch_item');
   assert.equal(kept.rows, 1, 'only the filed item is retained under the retention duty');
@@ -718,7 +739,8 @@ test('(i) erasure REFUSES while a live draft names the vendor; after the discard
     assert.equal(cleared.creditor_iban, '', 'and its IBAN');
   }
   assert.equal(itemOf(filed).creditor_name, 'Erfunden Einzel AG', 'the filed snapshot is retained');
-  assert.equal(regenerate(w.ctx, filed, 'i-regen'), filedXml, 'and the filed batch still regenerates as sent');
+  assert.deepEqual(itemOf(filed), filedSnapshot, 'and the filed snapshot is exactly what the file carried');
+  assert.ok(filedXml.includes(filedSnapshot.creditor_iban));
 });
 
 // --- (j) critic r2 R2-6: the two tests the critic's mutations N12 and N14 survived ----------------------------
@@ -755,7 +777,7 @@ test('(j) a sanitized env_copy (pseudonymize) masks every frozen PII snapshot: c
   const dir = tmp('pain001-frozen-sanitize-');
   try {
     let source = null;
-    const deps = {
+    const deps = withMaskedCopiesOn({
       supportDir: dir,
       environmentsRoot: join(dir, 'environments'),
       mainDbPath: join(dir, 'main', 'till.db'),
@@ -776,7 +798,7 @@ test('(j) a sanitized env_copy (pseudonymize) masks every frozen PII snapshot: c
         },
         minimal: (p) => new SqliteStore({ location: p }).close(),
       },
-    };
+    });
     must(envCreate(deps, { name: 'src', policy: 'synthetic', seed: 'paid', tierRank: 250, confirmed: true }), 'env_create src');
     must(envCreate(deps, { name: 'dst', policy: 'synthetic', seed: 'minimal', tierRank: 40, confirmed: true }), 'env_create dst');
     must(envCopy(deps, { source: 'src', target: 'dst', scope: 'instance', sanitize: 'pseudonymize', confirmed: true }), 'env_copy');

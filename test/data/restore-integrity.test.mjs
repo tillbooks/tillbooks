@@ -199,7 +199,9 @@ test('a portal grant restores BESIDE the original as a revoked copy (the live li
 
     // Into an EMPTY book (the laptop died): the grant keeps the customer's link (its hash), and lands a
     // draft awaiting a new hand-over (D161.2), so a link revoked after the backup cannot open it.
-    const fresh = { ...freshDeps(), backupDir: join(dir, 'b2') };
+    // D258: a bundle another book made is a raw copy of that book, so a PERSON restores it (an agent seat is
+    // refused raw_copy_needs_person); the laptop-died restore is the owner's act anyway.
+    const fresh = { ...freshDeps(), backupDir: join(dir, 'b2'), actor: 'studio' };
     const empty = getAction('restore_backup').run(fresh, { source: bkp.artifactRef, newWorkspaceName: 'Neu AG', confirmed: true });
     assert.equal(empty.ok, true, JSON.stringify(empty));
     const moved = fresh.store.db.prepare('SELECT token_hash, revoked_at, sent_at, minted_draft FROM portal_grant WHERE workspace_id = ?').get(empty.workspaceId);

@@ -337,7 +337,9 @@ describe('D176: the rules sheet (Bankzeilen, Vorlagen)', () => {
   it('groups the rules, says an ignore rule and a Vorlage in words, and names a rule\'s next step', async () => {
     const { transport } = recording(happy());
     renderBank(transport);
-    await userEvent.click(await screen.findByRole('button', { name: 'Buchungsregeln (3)' }));
+    // D216 B1: the rules live in the title's ⋯ menu.
+    await userEvent.click(await screen.findByRole('button', { name: 'Weitere Aktionen für die Bank' }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Buchungsregeln (3)' }));
     const sheet = await screen.findByRole('dialog', { name: 'Buchungsregeln' });
     const bank = await within(sheet).findByRole('list', { name: 'Bankzeilen' });
     const manual = within(sheet).getByRole('list', { name: 'Vorlagen' });
@@ -352,7 +354,9 @@ describe('D176: the rules sheet (Bankzeilen, Vorlagen)', () => {
   it('"Neue Vorlage" saves a manual Vorlage with its sides, the rest and a same amount, and no bank line', async () => {
     const { transport, calls } = recording(happy({ list_bank_standards: ok({ standards: [] }), set_bank_standard: ok({ standard: { id: 'br_new' }, supersededId: null, unchanged: false }) }));
     renderBank(transport);
-    await userEvent.click(await screen.findByRole('button', { name: /^Buchungsregeln/ }));
+    // D216 B1: the rules live in the title's ⋯ menu.
+    await userEvent.click(await screen.findByRole('button', { name: 'Weitere Aktionen für die Bank' }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: /^Buchungsregeln/ }));
     const sheet = await screen.findByRole('dialog', { name: 'Buchungsregeln' });
     await userEvent.click(await within(sheet).findByRole('button', { name: 'Neue Vorlage' }));
     const form = within(sheet).getByRole('form', { name: 'Neue Vorlage' });
@@ -410,7 +414,9 @@ describe('D176: the rules sheet (Bankzeilen, Vorlagen)', () => {
       }),
     );
     renderBank(transport);
-    await userEvent.click(await screen.findByRole('button', { name: 'Buchungsregeln (3)' }));
+    // D216 B1: the rules live in the title's ⋯ menu.
+    await userEvent.click(await screen.findByRole('button', { name: 'Weitere Aktionen für die Bank' }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Buchungsregeln (3)' }));
     const sheet = await screen.findByRole('dialog', { name: 'Buchungsregeln' });
     await userEvent.click(await within(sheet).findByRole('button', { name: 'Neue Vorlage' }));
     const form = within(sheet).getByRole('form', { name: 'Neue Vorlage' });
@@ -437,7 +443,9 @@ describe('D176: the rules sheet (Bankzeilen, Vorlagen)', () => {
   it('Bearbeiten saves "Nicht buchen" with its reason and a "Nächster Schritt", by the rule\'s id', async () => {
     const { transport, calls } = recording(happy({ set_bank_standard: ok({ standard: { id: 'br_n2' }, supersededId: 'br_n', unchanged: false }) }));
     renderBank(transport);
-    await userEvent.click(await screen.findByRole('button', { name: 'Buchungsregeln (3)' }));
+    // D216 B1: the rules live in the title's ⋯ menu.
+    await userEvent.click(await screen.findByRole('button', { name: 'Weitere Aktionen für die Bank' }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Buchungsregeln (3)' }));
     const sheet = await screen.findByRole('dialog', { name: 'Buchungsregeln' });
     const item = (await within(sheet).findByText('Kursplattform')).closest('li') as HTMLElement;
     await userEvent.click(within(item).getByRole('button', { name: 'Bearbeiten' }));

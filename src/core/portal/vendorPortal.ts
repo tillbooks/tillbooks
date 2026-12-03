@@ -47,6 +47,7 @@ import {
 } from './grants.js';
 import type { PortalScope } from './grants.js';
 import { VENDOR_PORTAL_SCOPE_KINDS } from './enums.js';
+import { resolveContactRef, mergeIdentityRows } from '../sales/contact.js';
 
 // --- Shared helpers ------------------------------------------------------------------------------
 
@@ -161,11 +162,22 @@ function resolveSupplier(
     if (!isGrantLive(row, today(ctx))) return GRANT_INVALID();
     // FENCE 3 (scope): the grant must carry the scope this read needs.
     if (!grantHasScope(row, requiredScope)) return GRANT_INVALID();
-    return ok({ contactId: row.contact_id });
+    // FENCE 4 (security review of K1, MEDIUM): a grant whose contact is a merge tombstone denies, the
+    // same way as a revoked one. A merge revokes the source's grants (sales/contactMerge.ts); this is the
+    // read-side half, so a grant minted on a tombstone, or one a pre-K1 merge left live, cannot read.
+    // The token path never resolves the id: the outside party sees exactly `row.contact_id`. The SOURCE's
+    // token therefore loses its view on a merge. The SURVIVOR's token does gain what the merge moved onto
+    // its contact (the duplicate's purchase orders, and advices filed after the merge): that is the merge's
+    // meaning, the operator decided the two are one party (K1 code critic, security caveat).
+    const party = ctx.store.db
+      .prepare('SELECT merged_into_id FROM contact WHERE workspace_id = ? AND id = ?')
+      .get(ctx.workspaceId, row.contact_id) as { merged_into_id: string | null } | undefined;
+    if (party === undefined || party.merged_into_id !== null) return GRANT_INVALID();
+    return ok({ contactId: row.contact_id, viaToken: true });
   }
   // The operator preview path: a workspace-scoped, A24-gated read by an explicit contact id.
   if (typeof input.contactId === 'string' && input.contactId.length > 0) {
-    return ok({ contactId: input.contactId });
+    return ok({ contactId: input.contactId, viaToken: false });
   }
   return err('invalid_input', { field: 'grantToken|contactId' });
 }
@@ -263,20 +275,27 @@ export function vendorPortalListRemittances(
 ): Result {
   const resolved = resolveSupplier(ctx, input, 'remittance.read');
   if (!resolved.ok) return resolved;
-  const contactId = (resolved as unknown as { contactId: string }).contactId;
+  const { contactId, viaToken } = resolved as unknown as { contactId: string; viaToken: boolean };
   // The G00 saved-view seam (OP10): one unconditional `applySavedView` call over the `remittance_advice`
   // kind (the `listGrants` shape). A view's stored presets are for the advice history's layout; the
   // supplier CONTACT fence above is never widened by a view, so a saved view cannot cross the tenant
   // or contact isolation this capability exists to hold.
   const viewed = applySavedView(ctx, 'remittance_advice', input.savedViewId !== undefined ? { savedViewId: input.savedViewId } : {});
   if (!viewed.ok) return viewed;
+  // THE TOKEN PATH SEES EXACTLY ITS OWN CONTACT (security review of K1, MEDIUM): an outside party's token
+  // is never resolved, so the advices filed BEFORE a merge, which name the tombstone, stay out of the
+  // survivor's portal view. That split is BY DESIGN (critic finding 11), not a defect: they are immutable
+  // records of what was sent to the party as named then. An advice filed after the merge names the
+  // survivor (`createRemittanceAdvice`). Only the operator preview (an A24-gated workspace read) reads over
+  // the merge identity.
+  const identity = viaToken ? [contactId] : mergeIdentityRows(ctx, resolveContactRef(ctx, contactId)?.id ?? contactId);
   const rows = ctx.store.db
     .prepare(
       `SELECT * FROM remittance_advice
-        WHERE workspace_id = ? AND supplier_contact_id = ?
+        WHERE workspace_id = ? AND supplier_contact_id IN (${identity.map(() => '?').join(', ')})
         ORDER BY created_at DESC, id DESC`,
     )
-    .all(ctx.workspaceId, contactId) as RemittanceAdviceRow[];
+    .all(ctx.workspaceId, ...identity) as RemittanceAdviceRow[];
   return ok({ advices: rows.map((r) => mapAdvice(ctx, r)), total: rows.length });
 }
 
@@ -379,10 +398,15 @@ export function createRemittanceAdvice(ctx: WorkspaceContext, input: CreateRemit
   // A remittance advice is per-supplier: every settled bill must belong to ONE supplier (the normal
   // case, one payment to one vendor). A payment spanning vendors cannot be one advice, so it is
   // refused before any write (an honest, distinct code, not an oracle: it names a shape, not an id).
+  //
+  // K1 (code critic finding 4): a posted bill keeps naming a merged-away supplier, so each bill's supplier
+  // is compared and recorded as its SURVIVOR. A payment over S's pre-merge bill and T's bill is one
+  // supplier, and the advice names T, whose token can read it.
   let supplierContactId = '';
   for (const a of allocs) {
-    if (supplierContactId === '') supplierContactId = a.supplier_contact_id;
-    else if (a.supplier_contact_id !== supplierContactId) {
+    const supplier = resolveContactRef(ctx, a.supplier_contact_id)?.id ?? a.supplier_contact_id;
+    if (supplierContactId === '') supplierContactId = supplier;
+    else if (supplier !== supplierContactId) {
       return err('multiple_suppliers', { paymentId: input.paymentId });
     }
   }

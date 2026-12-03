@@ -69,7 +69,7 @@ test('R3-1 restore beside the original: the proposed vendor (vendor_contact_id f
 
     // And the commit that relies on the proposal (no vendorId given) lands on a vendor of THIS workspace.
     const account = t.store.db.prepare("SELECT id FROM account WHERE workspace_id = ? AND number = '6500'").get(r.ws).id;
-    const commit = captureCommit(r.ctx, { captureId: capId, target: { kind: 'vendor_bill', expenseAccountId: account }, idempotencyKey: 'c' });
+    const commit = captureCommit(r.ctx, { captureId: capId, target: { taxCode: 'none', kind: 'vendor_bill', expenseAccountId: account }, idempotencyKey: 'c' });
     assert.equal(commit.ok, true, `commit on the proposal after a restore: ${JSON.stringify(commit)}`);
     const bill = getVendorBill(r.ctx, { vendorBillId: commit.targetId });
     assert.equal(t.store.db.prepare('SELECT workspace_id FROM contact WHERE id = ?').get(bill.vendorBill.vendorId)?.workspace_id, r.ws);
@@ -106,7 +106,7 @@ test('R3-3 receipt_ref: a free-text value, or another workspace\'s file id, is c
     // names NO file of this workspace. Written straight to the column (A17's own attach verb may refuse
     // them; the column is what a restore copies).
     const intake = captureIntake(t.ctx, { contentBase64: b64(spc()), mime: 'application/pdf', filename: 'b.pdf', idempotencyKey: 'd' });
-    const commit = captureCommit(t.ctx, { captureId: intake.captureId, target: { kind: 'vendor_bill', vendorId: vendor.contact.id, expenseAccountId: t.acc('6500') }, idempotencyKey: 'c' });
+    const commit = captureCommit(t.ctx, { captureId: intake.captureId, target: { taxCode: 'none', kind: 'vendor_bill', vendorId: vendor.contact.id, expenseAccountId: t.acc('6500') }, idempotencyKey: 'c' });
     assert.equal(commit.ok, true, JSON.stringify(commit));
     const own = t.store.db.prepare('SELECT receipt_ref FROM vendor_bill WHERE id = ?').get(commit.targetId).receipt_ref;
     t.store.db.prepare("UPDATE vendor_bill SET receipt_ref = 'Ordner 2026/17' WHERE id = ?").run(commit.targetId);
@@ -170,7 +170,7 @@ test('R3-5 no restored A31 row names a SOURCE-workspace row, by any column or in
     const raster = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 3, 3, 3, 3]).toString('base64');
     const b = captureIntake(t.ctx, { contentBase64: raster, mime: 'image/png', filename: 'b.png', idempotencyKey: 'b' });
     assert.equal(captureExtract(t.ctx, { captureId: b.captureId, source: 'operator', qrPayload: spc({ 18: '88.20' }), idempotencyKey: 'q' }).ok, true);
-    assert.equal(captureCommit(t.ctx, { captureId: b.captureId, target: { kind: 'vendor_bill', vendorId: vendor.contact.id, expenseAccountId: t.acc('6500') }, idempotencyKey: 'c' }).ok, true);
+    assert.equal(captureCommit(t.ctx, { captureId: b.captureId, target: { taxCode: 'none', kind: 'vendor_bill', vendorId: vendor.contact.id, expenseAccountId: t.acc('6500') }, idempotencyKey: 'c' }).ok, true);
 
     const sourceIds = new Set();
     const tables = t.store.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all().map((r) => r.name);

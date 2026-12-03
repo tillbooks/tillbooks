@@ -151,7 +151,7 @@ describe('ImportDialog with MT940 and CSV (D178)', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Importieren' }));
     expect(await screen.findByText('Neu: 2 · Schon im Buch: 1 · Nicht gelesen: 1')).toBeInTheDocument();
     expect(screen.getByText('Zeile 7: Datum nicht lesbar')).toBeInTheDocument();
-    expect(screen.getByText('Eine neue Zeile gleicht einer Zeile aus einem anderen Dateiformat. Prüfe sie im Bankeingang.')).toBeInTheDocument();
+    expect(screen.getByText('Eine neue Zeile gleicht einer Zeile aus einem anderen Dateiformat. Prüfe sie in den Bankzeilen.')).toBeInTheDocument();
     const sent = calls.find((c) => c.action === 'import_bank_statement');
     expect(sent?.input).toMatchObject({
       format: 'csv',

@@ -3,7 +3,9 @@
     "inventory": "Stock on hand"
   },
   "stock": {
-    "route": { "title": "Stock on hand" },
+    "route": {
+      "title": "Stock on hand"
+    },
     "reason": {
       "receipt": "Receipt",
       "issue": "Issue",
@@ -26,6 +28,7 @@
     },
     "method": {
       "label": "Method",
+      "item": "Item method",
       "fifo": "FIFO",
       "weighted_avg": "Weighted average"
     },
@@ -38,14 +41,23 @@
       "posted": "Valuation posted.",
       "stetigkeit": "The valuation method differs from the last run (consistency, OR 958c)."
     },
-    "badge": { "low": "Low stock" },
+    "badge": {
+      "low": "Low stock"
+    },
     "search": "Search item or location",
     "emptyFiltered": "No stock matches this filter.",
-    "filter": { "clear": "Clear filters" },
+    "filter": {
+      "clear": "Clear filters"
+    },
     "empty": "No stock-tracked items.",
     "empty_cta": "Manage items",
-    "toast": { "dismiss": "Dismiss" },
-    "dialog": { "cancel": "Cancel", "save": "Save" },
+    "toast": {
+      "dismiss": "Dismiss"
+    },
+    "dialog": {
+      "cancel": "Cancel",
+      "save": "Save"
+    },
     "stocktake": {
       "title": "Stocktake",
       "open": "Start stocktake",
@@ -74,10 +86,129 @@
   },
   "help": {
     "Inventory": {
-      "title": "Stock on hand",
-      "body": "Stock on hand shows the quantity per item and location and flags low stock. Recording a movement is the one way stock changes; there is no direct overwrite. Valuation computes the period-end stock value and shows the entry before anything is posted. The stocktake counts, shows the difference, and posts it only after your review.",
+      "title": "Stock",
+      "body": "Stock shows each item's quantity and value, runs the count, values and posts the stock value, and keeps the locations with their lots and serial numbers. An item opens below its row: record a movement, transfer or correct it there. Stock changes only through movements. The valuation calculates first, shows you the run and posts only after you confirm. The gear picks whether the page shows four tasks or goes by location first.",
       "concepts": [],
       "docsPath": "introduction"
+    }
+  },
+  "lager": {
+    "title": "Stock",
+    "totalHint": "Stock value today, each item under its own valuation method",
+    "export": "Download the inventory list",
+    "toastClose": "Close",
+    "tabs": "Stock",
+    "tree": "Locations",
+    "tab": {
+      "bestand": "Stock",
+      "bewegungen": "Movements",
+      "inventur": "Count",
+      "bewertung": "Valuation",
+      "lagerorte": "Locations and lots"
+    },
+    "col": {
+      "number": "No.",
+      "item": "Item",
+      "location": "Location",
+      "onHand": "On hand",
+      "unit": "Unit",
+      "reorder": "Reorder point",
+      "value": "Value"
+    },
+    "search": "Item or number",
+    "view": {
+      "label": "View",
+      "low": "Below reorder point"
+    },
+    "locations": "{n} locations",
+    "low": "Below reorder point {n}",
+    "rowOpen": "Open {item}",
+    "placeFigures": "{n} items · {value}",
+    "emptyNoLocation": "No location yet.",
+    "addLocation": "Add a location",
+    "emptyNoStock": "Nothing in stock yet.",
+    "action": {
+      "move": "Movement",
+      "transfer": "Transfer",
+      "correct": "Correct"
+    },
+    "fig": {
+      "method": "Valuation",
+      "unitCost": "Unit cost"
+    },
+    "method": {
+      "weighted_average": "Moving average",
+      "fifo": "FIFO",
+      "standard_cost": "Standard cost"
+    },
+    "lot": {
+      "caption": "Lots",
+      "number": "Lot",
+      "expiry": "Expiry",
+      "status": "State"
+    },
+    "lotStatus": {
+      "open": "Open",
+      "held": "Held",
+      "expired": "Expired",
+      "closed": "Closed",
+      "archived": "Archived"
+    },
+    "serials": "Serial numbers {list}",
+    "lastMoves": "Last movements",
+    "noMoves": "No movement yet.",
+    "move": {
+      "date": "Date",
+      "kind": "Kind",
+      "ref": "Document",
+      "qty": "Quantity",
+      "after": "Stock after",
+      "text": "Text"
+    },
+    "moveType": {
+      "opening": "Opening",
+      "receipt": "Receipt",
+      "issue": "Issue",
+      "transfer_in": "Transfer",
+      "transfer_out": "Transfer",
+      "adjustment": "Correction",
+      "return": "Return",
+      "scrap": "Scrap",
+      "count": "Count"
+    },
+    "transfer": {
+      "from": "From",
+      "to": "To",
+      "saved": "Transfer recorded."
+    },
+    "val": {
+      "steps": "Valuation steps",
+      "step": {
+        "calc": "1 Calculate",
+        "rev": "2 Review",
+        "post": "3 Post",
+        "rec": "Reconciliation"
+      },
+      "calculate": "Calculate",
+      "next": "Next",
+      "book": "Post",
+      "change": "Change",
+      "writeDown": "Lower-of-cost write-down",
+      "writeDownLines": "{n} items",
+      "lastPosted": "Last posted as of",
+      "posted": "Valuation run posted.",
+      "subLedger": "Stock value per stock",
+      "account": "Per account",
+      "gap": "To post",
+      "state": "State",
+      "noAccounts": "No inventory accounts for this month.",
+      "recon": {
+        "balanced": "Balanced",
+        "drift": "Differs",
+        "unposted": "Not posted"
+      },
+      "confirmTitle": "Post the valuation run?",
+      "confirmBody": "This posts the stock value {value} as of {date}; the change {change} goes to the inventory account. The entry is immutable and can only be corrected by a reversing run."
     }
   }
 }

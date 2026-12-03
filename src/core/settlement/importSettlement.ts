@@ -143,6 +143,7 @@ import { dayModeRefusalOf, edgeVerdictOf, readConfirmEdgeDays, readFileDays, rea
 import { daysBetween, heldVerdictOf, holdsDayIds, isDayId, movedFromNeighbourOf, nearHeldOf, newDayModeOf, observedByDay, shiftDay, silentHeldDaysOf, swissTodayOf, tableEdgeDaysModeOf } from './dayMode.js';
 import type { HeldVerdict } from './dayMode.js';
 import { isGovernedSeat } from '../access/index.js';
+import { getSetting } from '../settings/settings.js';
 import type { KindRule, SettlementTemplate } from './template.js';
 
 /** The largest settlement text one call takes. */
@@ -168,6 +169,7 @@ export const SETTLEMENT_OUTCOME_TEXT: Readonly<Record<string, string>> = {
   test_event: 'the event belongs to a test payment, which settlement.test_events keeps off the books',
   handled_outside: 'a person marked this event handled outside the import (resolve_settlement_event handled_outside), so the import books nothing for it',
   ignored: 'a person ignored this event in the Umsatz review (set_settlement_event_ignored), so the import books nothing for it',
+  with_payout: 'settlement.book_with_bank_line books this event with its payout (the payout\'s bank line, or a payout of 0.00 in Pendenzen), so the import observes it and books nothing; transfer_only books it here',
   day_differs: 'the books already hold this day otherwise (another file, another door, or other amounts): nothing of the day is booked again; book the difference by hand',
   day_not_over: 'the day is today or later, so a whole-day table cannot list it whole yet: nothing of it is booked',
   edge_day_excluded: 'the first or last day of a whole-day file may be cut at a time of day, and settlement.table_edge_days leaves it out',
@@ -467,7 +469,7 @@ function sided(account: string, signedMinor: number, extra: Partial<LineInput> =
   return signedMinor > 0 ? { account, debit: signedMinor, ...extra } : { account, credit: 0 - signedMinor, ...extra };
 }
 
-type LinesOrRefusal = { lines: LineInput[] } | { code: string; detail?: Record<string, unknown> };
+export type LinesOrRefusal = { lines: LineInput[] } | { code: string; detail?: Record<string, unknown> };
 
 /**
  * Is the stated VAT one of the two honest one-round readings the B2 gate accepts on this base? Net-forward
@@ -481,8 +483,8 @@ function vatFits(ctx: WorkspaceContext, taxCode: string, day: string, netAbs: nu
   return split.ok && split.taxMinor === vatAbs && split.netMinor === netAbs;
 }
 
-/** The lines of one booked event, or the refusal that keeps it out of the books. */
-function linesFor(ctx: WorkspaceContext, template: SettlementTemplate, rule: Extract<KindRule, { action: 'book' }>, event: SettlementEvent): LinesOrRefusal {
+/** The lines of one booked event, or the refusal that keeps it out of the books. D216 W3: the payout breakdown books its members by the same lines. */
+export function linesFor(ctx: WorkspaceContext, template: SettlementTemplate, rule: Extract<KindRule, { action: 'book' }>, event: SettlementEvent): LinesOrRefusal {
   const amount = event.amountMinor;
   const net = event.netMinor;
   const vat = event.vatMinor ?? 0;
@@ -603,14 +605,15 @@ export interface ImportSettlementInternal {
 /**
  * The observed record (`settlement_feed_event`): every readable event of the document, FIRST sighting only
  * (append-only, unique per external id). `test` is the raw flag of that sighting; the live status is read
- * from `settlement_feed_flag` (`flags.ts`). The one writer, on both doors (paper critic r8 L5).
+ * from `settlement_feed_flag` (`flags.ts`). The one writer, on both doors (paper critic r8 L5). `description` is
+ * the producer's own words for the event (display only: it names a payout's part, never books anything).
  */
 function recordObserved(ctx: WorkspaceContext, doc: SettlementDocument, rawEvents: readonly RawFlagEvent[], pullId: string | null, skip: ReadonlySet<number> = new Set()): void {
   const rawTest = new Set(rawEvents.filter((r) => r.test).map((r) => r.id));
   const rawPayout = new Map(rawEvents.map((r) => [r.id, r.payoutId]));
   const insert = ctx.store.db.prepare(
-    `INSERT OR IGNORE INTO settlement_feed_event (id, workspace_id, source_system, source_processor, event_id, kind, day, amount_minor, net_minor, vat_minor, payout_ref, test, refs_json, pull_id, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT OR IGNORE INTO settlement_feed_event (id, workspace_id, source_system, source_processor, event_id, kind, day, amount_minor, net_minor, vat_minor, payout_ref, test, refs_json, pull_id, created_at, description)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const now = ctx.clock.now();
   for (const e of doc.events) {
@@ -631,6 +634,7 @@ function recordObserved(ctx: WorkspaceContext, doc: SettlementDocument, rawEvent
       e.refsJson,
       pullId,
       now,
+      e.description,
     );
   }
 }
@@ -708,6 +712,8 @@ export function importSettlement(ctx: WorkspaceContext, input: ImportSettlementI
     recordPayoutRefs(ctx, doc.system, doc.processor, rawEvents, pullId);
     const warnings = [...doc.warnings, ...keylessWarnings(doc, rawEvents)];
     const testModes = { events: testEventsModeOf(ctx), fees: testFeesModeOf(ctx) };
+    // D216 W3: the payout books the events (step 6 below), unless the setting keeps today's import.
+    const withPayout = getSetting<string>(ctx, 'settlement.book_with_bank_line') !== 'transfer_only';
     // R2, the from-date floor: only when a source row exists for this system and processor.
     const fromDate =
       (ctx.store.db
@@ -799,6 +805,12 @@ export function importSettlement(ctx: WorkspaceContext, input: ImportSettlementI
         if ('code' in built) {
           return { ...base, outcome: 'refused', code: built.code, sentence: SETTLEMENT_OUTCOME_TEXT[built.code] ?? built.code, ...(built.detail !== undefined ? { detail: built.detail } : {}) };
         }
+        // 6. D216 W3 (the owner's answer of 19.11.2026: the import books nothing for a source whose payouts book
+        // with their content): under `settlement.book_with_bank_line` = `breakdown` or `members_via_clearing` every
+        // event the import would book is observed and left to its payout's booking (`payoutBreakdown.ts`: the bank
+        // line, or the payout of 0.00 in Pendenzen), which books it and marks it. Read inside the event's savepoint;
+        // `transfer_only` books it here, exactly as before.
+        if (withPayout) return skippedAs(base, 'with_payout');
         const description = [e.description, e.counterparty].filter((s): s is string => s !== null).join(' - ');
         try {
           const done = ctx.store.tx(() => {

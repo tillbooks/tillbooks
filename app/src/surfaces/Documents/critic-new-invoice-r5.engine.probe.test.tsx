@@ -44,6 +44,11 @@ function world() {
   const deps = { store: new SqliteStore({ clock }), clock, ids: sequenceIdGen(), actor: 'user_1' };
   const ws = getAction('create_workspace').run(deps, { name: 'Probe GmbH', idempotencyKey: 'ws' }) as Row;
   const workspaceId = ws.workspaceId as string;
+  // Verkauf S1a (D232): this probe is about dates, not the issue preflight: the book issues as an existing one (the
+  // U3 row generation 21 writes), so an invoice without a creditor profile still issues without a payment part.
+  deps.store.db
+    .prepare("INSERT INTO workspace_setting (workspace_id, key, value_json, updated_at, updated_by) VALUES (?, 'invoices.issue_without_payment_part', '\"allow\"', '2026-01-01T00:00:00.000Z', 'system')")
+    .run(workspaceId);
   const run = (verb: string, input: Row) => handleRest(verb, { workspaceId, ...input }, deps) as RestResponse;
   const cfg = run('vat_configure', { method: 'effektiv', timing: 'soll', registered: true, idempotencyKey: 'cfg' });
   if (cfg.body.ok !== true) throw new Error(`vat_configure: ${JSON.stringify(cfg.body)}`);

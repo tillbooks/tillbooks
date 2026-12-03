@@ -1,0 +1,159 @@
+{
+  "nav": {
+    "einrichten": "Einrichten"
+  },
+  "attention": {
+    "queue": {
+      "setupVatHint": "MWST-Pflicht prüfen"
+    },
+    "queueLabel": {
+      "setup_vat_hint": "MWST-Pflicht prüfen"
+    },
+    "item": {
+      "setupVatHint": {
+        "title": "Umsatz {year} nähert sich der MWST-Pflicht",
+        "titleRolling": "Umsatz der letzten 12 Monate nähert sich der MWST-Pflicht",
+        "titleNoRate": "MWST-Grenze: Kurs CHF zu {currency} fehlt"
+      }
+    }
+  },
+  "einrichten": {
+    "title": "Einrichten",
+    "noWorkspace": "Wähle zuerst ein Buch.",
+    "total": {
+      "count": "{done} von {of}",
+      "tip": "Erledigt oder Standard, von dem, was dein Betrieb braucht"
+    },
+    "areas": {
+      "label": "Bereiche"
+    },
+    "goals": {
+      "label": "Ziele",
+      "more": "Weitere Schritte",
+      "missing": "Fehlt noch etwas",
+      "ready": "Geht schon"
+    },
+    "area": {
+      "count": "{done} von {of}"
+    },
+    "state": {
+      "done": "Erledigt",
+      "default": "Standard aktiv",
+      "open": "Offen",
+      "unavailable": "Noch nicht möglich",
+      "not_relevant": "Nicht relevant",
+      "locked": "Dafür fehlt dir das Leserecht"
+    },
+    "evidence": {
+      "count": "{n}",
+      "vatRegistered": "Registriert"
+    },
+    "asked": {
+      "tip": "Frage vom Agenten",
+      "one": "1 Frage",
+      "many": "{n} Fragen"
+    },
+    "menu": {
+      "label": "Aktionen für {step}",
+      "open": "Seite öffnen",
+      "skip": "Brauche ich nicht",
+      "unskip": "Wieder aufnehmen"
+    },
+    "save": "Speichern",
+    "field": {
+      "choose": "Wählen"
+    },
+    "legalForm": {
+      "einzelfirma": "Einzelfirma",
+      "gmbh": "GmbH",
+      "ag": "AG"
+    },
+    "act": {
+      "S1": "Backup erstellen"
+    },
+    "strip": {
+      "title": "Das geht",
+      "count": "{ready} von {all}",
+      "more": "{n} weitere zeigen",
+      "less": "Weniger zeigen",
+      "lessShort": "Weniger"
+    },
+    "outcome": {
+      "ready": "Geht",
+      "unavailable": "Noch nicht möglich",
+      "missing": "Es fehlt: {steps}"
+    },
+    "business": {
+      "title": "Dein Betrieb",
+      "open": "{n} offen",
+      "kind": "Was für ein Betrieb?",
+      "kindFailed": "Nicht übernommen. Unter Einstellungen, Bereiche geht es auch."
+    },
+    "question": {
+      "none": "Nichts davon",
+      "suggested": {
+        "betriebsart": "Vermutet aus der Betriebsart",
+        "areas": "Vermutet aus den Bereichen"
+      },
+      "choose": "wählen",
+      "reset": "Offen lassen"
+    },
+    "proposal": {
+      "one": "1 Antwort vom Agenten",
+      "many": "{n} Antworten vom Agenten",
+      "tip": "Antwort vom Agenten, wartet auf dich",
+      "confirm": "Bestätigen",
+      "reject": "Ablehnen",
+      "rejectReason": "Auf der Seite Einrichten abgelehnt",
+      "pair": "{topic}: {value}"
+    },
+    "aside": {
+      "title": "Nicht relevant"
+    },
+    "value": {
+      "calendarYear": "Kalenderjahr",
+      "fromDay": "ab {day}",
+      "kmu": "KMU-Kontenplan",
+      "accounts": "{n} Konten",
+      "contactsOne": "1 Kontakt",
+      "contactsMany": "{n} Kontakte",
+      "template": "Standardvorlage",
+      "templates": "{n} Vorlagen",
+      "days": "{n} Tage",
+      "levels": "{n} Stufen",
+      "bankOne": "1 Bankkonto",
+      "bankMany": "{n} Bankkonten",
+      "openingYear": "per {year}",
+      "vatEffektiv": "Effektiv",
+      "vatSaldo": "Saldosteuersatz",
+      "lastAt": "zuletzt {date}"
+    },
+    "cue": {
+      "tip": "Das macht dieser Schritt möglich"
+    },
+    "later": "Später",
+    "tabs": {
+      "label": "Ansicht",
+      "steps": "Schritte",
+      "business": "Dein Betrieb"
+    },
+    "betriebsart": {
+      "dienstleistung": "Dienstleistung",
+      "handel": "Handel",
+      "gastronomie": "Gastronomie",
+      "handwerk_bau": "Handwerk und Bau",
+      "verein": "Verein",
+      "alle": "Alle Bereiche",
+      "custom": "Eigene Auswahl"
+    },
+    "next": "Als Nächstes vorgeschlagen"
+  },
+  "help": {
+    "Einrichten": {
+      "title": "Einrichten",
+      "body": "Einrichten zeigt, was in deinem Buch steht, was noch offen ist und was jeder Schritt möglich macht. Oben steht, was schon geht. Darunter klappst du einen Bereich auf und erledigst einen Schritt direkt oder auf seiner Seite.\n\nRechts beantwortest du die Fragen zu deinem Betrieb; sie entscheiden, welche Schritte du brauchst. Antworten des Agenten bestätigst du mit einem Klick. Die MWST-Frage beantwortest nur du.\n\nEinrichten ist nie fertig und sperrt nichts. Im Zahnrad wählst du die Ansicht nach Bereichen oder nach Zielen.",
+      "concepts": [],
+      "docsPath": "introduction"
+    }
+  }
+}

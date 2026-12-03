@@ -1,0 +1,105 @@
+{
+  "kasse": {
+    "book": {
+      "form": "Kassenbuchung erfassen",
+      "direction": "Richtung",
+      "in": "Einnahme",
+      "out": "Ausgabe",
+      "all": "Alle",
+      "amount": "Betrag",
+      "reason": "Grund",
+      "partyFrom": "Von wem",
+      "partyTo": "An wen",
+      "purpose": "Wofür",
+      "date": "Datum",
+      "submit": "Buchen",
+      "booked": "Gebucht.",
+      "register": "Kasse",
+      "filterDirection": "Einnahmen oder Ausgaben",
+      "search": "Suchen",
+      "views": "Ansichten",
+      "saveView": "Ansicht speichern",
+      "saveViewContext": "Die Filter des Kassenbuchs",
+      "viewName": "Name der Ansicht",
+      "negativeDays": "An {n} Tagen war die Kasse negativ.",
+      "opening": "Anfangsbestand",
+      "col": {
+        "date": "Datum",
+        "beleg": "Beleg",
+        "text": "Text",
+        "reason": "Grund",
+        "party": "Partei",
+        "in": "Einnahme",
+        "out": "Ausgabe",
+        "balance": "Saldo",
+        "counter": "Gegenkonto"
+      },
+      "detail": {
+        "beleg": "Beleg",
+        "eigenbeleg": "Eigenbeleg",
+        "belege": "{n} Belege",
+        "noBeleg": "Kein Beleg",
+        "source": "Herkunft",
+        "booking": "Buchung",
+        "an": "an"
+      },
+      "source": {
+        "manual": "Im Kassenbuch gebucht",
+        "payment": "Zahlung",
+        "reversal": "Storno",
+        "import": "Import",
+        "other": "Andere Buchung"
+      },
+      "warning": {
+        "cash_party_missing": "Es fehlt, von wem oder an wen.",
+        "cash_purpose_missing": "Es fehlt, wofür.",
+        "cash_negative": "Damit wird die Kasse an einem Tag negativ."
+      },
+      "error": {
+        "generic": "Nicht gebucht ({code}).",
+        "needs_party": "Nicht gebucht: von wem oder an wen fehlt.",
+        "cash_would_go_negative": "Nicht gebucht: die Kasse würde an einem Tag negativ.",
+        "vat_code_direction_mismatch": "Nicht gebucht: der MWST-Code passt nicht zur Richtung.",
+        "needs_eigenbeleg_text": "Nicht gebucht: ohne Beleg braucht es einen Text.",
+        "needs_account": "Nicht gebucht: das Konto des Grunds fehlt im Kontenplan.",
+        "reason_archived": "Nicht gebucht: der Grund ist archiviert.",
+        "period_locked": "Nicht gebucht: die Periode ist gesperrt."
+      },
+      "period": "Monat",
+      "more": "Weitere",
+      "filter": "Filter",
+      "searchPlaceholder": "Text oder Partei",
+      "filterContext": "Einnahmen oder Ausgaben, Ansichten",
+      "belegAttached": "Beleg angehängt",
+      "belegMissing": "Beleg fehlt",
+      "reasonBySystem": "Vom Kassenbuch selbst gebucht (Tagesumsatz, Kassensturz oder Umbuchung), ohne eigenen Grund",
+      "balance": "Kassenbestand",
+      "belowZero": "Kasse unter null: {amount}",
+      "reverse": "Stornieren",
+      "reverseConfirm": "Storno buchen",
+      "reverseCancel": "Abbrechen",
+      "reversed": "Storniert.",
+      "fileName": "Kassenbuch",
+      "empty": {
+        "title": "Noch keine Einträge in diesem Monat.",
+        "hint": "Jede Einnahme und Ausgabe bar steht hier.",
+        "action": "Eintrag erfassen"
+      },
+      "partyPlaceholder": "Partei",
+      "purposePlaceholder": "Text"
+    }
+  },
+  "attention": {
+    "queue": {
+      "cashBookStale": "Kassenbuch ruht"
+    },
+    "queueLabel": {
+      "cash_book_stale": "Kassenbuch ruht"
+    },
+    "item": {
+      "cashBookStale": {
+        "title": "{register}: seit {days} Tagen keine Kassenbuchung (zuletzt {since})"
+      }
+    }
+  }
+}

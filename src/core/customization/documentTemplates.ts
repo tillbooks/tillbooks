@@ -30,8 +30,13 @@ import type { Result } from '../result.js';
 import { linkFile, listLinkedFiles } from '../files/files.js';
 import { applySavedView } from './views.js';
 
-/** §H-ENUM: the four templatable document kinds. Single source; the schema carries no CHECK. */
-export const DOCUMENT_TEMPLATE_KINDS: readonly string[] = ['invoice', 'credit_note', 'quote', 'dunning_run'];
+/**
+ * §H-ENUM: the templatable document kinds. Single source; the schema carries no CHECK. D235 W2 (D03 US-D03.30,
+ * US-D03.31) added the Auftragsbestätigung and the Lieferschein: each renders through its own default template
+ * (footer text, columns, language), and without one through the shipped layout.
+ */
+// D235 W4 (D03 US-D03.30, ord-proforma): `proforma`, the Proformarechnung of an order, behind sales_orders.proforma.
+export const DOCUMENT_TEMPLATE_KINDS: readonly string[] = ['invoice', 'credit_note', 'quote', 'dunning_run', 'order_confirmation', 'delivery_note', 'proforma'];
 
 /** §H-ENUM: how the render locale resolves. */
 export const TEMPLATE_LANGUAGE_MODES: readonly string[] = ['fixed', 'per_contact_lang'];
@@ -519,8 +524,9 @@ function resolvedFrom(
   templateId: string | null,
   snap: TemplateSnapshot,
   contactId: string | null,
+  lockedLocale?: string | null,
 ): ResolvedRenderTemplate {
-  const locale = resolveLocale(ctx, snap, contactId);
+  const locale = lockedLocale ?? resolveLocale(ctx, snap, contactId);
   return {
     templateId,
     locale,
@@ -545,14 +551,28 @@ export function resolveRenderTemplate(
     rowId?: string;
     templateId?: string | null;
     contactId?: string | null;
+    /** Verkauf S1a (D232): the locale frozen at issue; wins over the contact's language. */
+    locale?: string | null;
   },
 ): ResolvedRenderTemplate {
   if (input.templateId !== undefined && input.templateId !== null) {
     const row = readTemplate(ctx, input.templateId);
     if (row === undefined || row.document_kind !== input.documentKind) return BUILT_IN;
-    return resolvedFrom(ctx, row.id, snapshotOf(row), input.contactId ?? null);
+    return resolvedFrom(ctx, row.id, snapshotOf(row), input.contactId ?? null, input.locale ?? null);
   }
   if (input.table === undefined || input.rowId === undefined) return BUILT_IN;
+  // Verkauf S1a (D232, A10 US-A10.6): an issued invoice speaks the language it was issued in. Its frozen
+  // template and locale are in its `document_snapshot`, so a later change of the contact's `lang` re-languages
+  // neither its PDF nor its mail.
+  if (input.table === 'document') {
+    const frozenSnap = ctx.store.db
+      .prepare('SELECT payload_json FROM document_snapshot WHERE workspace_id = ? AND document_id = ?')
+      .get(ctx.workspaceId, input.rowId) as { payload_json: string } | undefined;
+    if (frozenSnap !== undefined) {
+      const t = (JSON.parse(frozenSnap.payload_json) as { template: { templateId: string | null; locale: string; footerLines: string[]; lineItemColumns?: string[] } }).template;
+      return { templateId: t.templateId, locale: t.locale, footerLines: t.footerLines, lineItemColumns: t.lineItemColumns ?? BUILT_IN.lineItemColumns };
+    }
+  }
   const frozen = ctx.store.db
     .prepare(
       `SELECT rendered_template_id, rendered_template_snapshot FROM ${input.table} WHERE workspace_id = ? AND id = ?`,

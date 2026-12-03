@@ -50,7 +50,7 @@ function run(t, seed, amounts, order = amounts.map((_, i) => i)) {
   const bills = amounts.map((a, i) => postedBill(t, { grossMinor: a, seed: `${seed}-${i}`, vendorName: `Lieferant ${seed} ${i}` }));
   for (const [i, b] of bills.entries()) must(setCreditorBankProfile(t.ctx, { vendorId: b.vendorId, iban: SAVINGS_IBAN, idempotencyKey: `${seed}-cbp-${i}` }));
   const batch = must(
-    createPaymentBatch(t.ctx, { bankAccountId: t.bankAccountId, itemIds: order.map((i) => bills[i].vendorBillId), executionDate: '2026-07-22', idempotencyKey: `${seed}-batch` }),
+    createPaymentBatch(t.ctx, { bankAccountId: t.bankAccountId, itemIds: order.map((i) => bills[i].vendorBillId), executionDate: '2027-01-11', idempotencyKey: `${seed}-batch` }),
   );
   const gen = must(generatePain001(t.ctx, { batchId: batch.batchId, idempotencyKey: `${seed}-gen` }));
   return { batchId: batch.batchId, bills, xml: Buffer.from(gen.xmlBase64, 'base64').toString('utf8') };

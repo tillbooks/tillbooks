@@ -1,0 +1,55 @@
+{
+  "kasseVerkauf": {
+    "title": "Verkauf",
+    "searchItem": "Artikel suchen",
+    "addLine": "Zeile hinzufügen",
+    "removeLine": "Zeile {n} entfernen",
+    "col": {
+      "what": "Artikel oder Text",
+      "qty": "Menge",
+      "price": "Preis",
+      "rate": "MWST",
+      "actions": "Aktionen",
+      "no": "Nr.",
+      "kind": "Art",
+      "amount": "Betrag"
+    },
+    "rate": {
+      "default": "Standard"
+    },
+    "total": "Total",
+    "tender": "Zahlungsart",
+    "tenders": {
+      "cash": "Bar",
+      "card": "Karte",
+      "twint": "TWINT"
+    },
+    "given": "Erhalten",
+    "change": "Rückgeld",
+    "sell": "Verkaufen",
+    "receipt": "Quittung",
+    "today": "Verkäufe heute",
+    "kind": {
+      "sale": "Verkauf",
+      "refund": "Rückgabe",
+      "void": "Storno"
+    },
+    "voided": "storniert",
+    "reprint": "Kopie drucken",
+    "refund": "Zurücknehmen",
+    "void": "Stornieren",
+    "voidReason": "Grund für das Storno",
+    "error": {
+      "generic": "Das ging nicht ({code}).",
+      "tenders_short": "Es fehlt noch Geld.",
+      "tenders_exceed_total": "Nur Bargeld gibt Rückgeld.",
+      "module_disabled": "Der Verkauf am Tresen ist ausgeschaltet.",
+      "empty_sale": "Der Verkauf ist leer.",
+      "needs_buyer_details": "Über der Grenze braucht die Quittung Name und Adresse der Käuferin.",
+      "gwg_identification_required": "Über der GwG-Grenze braucht es die Angaben zur Käuferin und die Unterlagen.",
+      "void_not_same_day": "Ein Verkauf von einem anderen Tag geht nur als Rückgabe.",
+      "refund_exceeds_sale": "Mehr als verkauft geht nicht zurück.",
+      "reason_required": "Bitte einen Grund angeben."
+    }
+  }
+}

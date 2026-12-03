@@ -90,6 +90,21 @@ const DECIDED = {
     "commitCrudRows is reached only from commitRoute, inside innerWrite('migration_commit_step')",
   'src/core/migration/crudCommit.ts|updateBankAccount|rowKey':
     "commitCrudRows is reached only from commitRoute, inside innerWrite('migration_commit_step')",
+  // G09 payroll_master and the sub-ledger opening classes (owner 02.12.2026).
+  'src/core/migration/payrollMaster.ts|upsertEmployee|`${key}:employee`':
+    "commitPayrollRows is reached only from commitRoute, inside innerWrite('migration_commit_step')",
+  'src/core/migration/payrollMaster.ts|setPayrollProfile|`${key}:profile`':
+    "commitPayrollRows is reached only from commitRoute, inside innerWrite('migration_commit_step')",
+  'src/core/migration/payrollMaster.ts|payrollPayoutProfileSet|`${key}:payout`':
+    "commitPayrollRows is reached only from commitRoute, inside innerWrite('migration_commit_step')",
+  'src/core/migration/subledgerOpening.ts|inventoryMove|key':
+    "writeRows runs from commitSubledgerStep (reached only from commitRoute, inside innerWrite('migration_commit_step')) or from dryRunTieOut inside discardingChanges, which always rolls back, memo included. sameMovement does NOT compare cost or date, so it is not the guard here; the commit's own guards are: the classifier reads a standing migration opening of the item as skip (same figures) or conflict (others), and the tie-out is re-read inside the commit transaction after the write, so a replayed movement at another value refuses the whole commit (stock_value_mismatch) and rolls it back",
+  'src/core/migration/subledgerOpening.ts|createAsset|`${key}:create`':
+    "writeRows runs from commitSubledgerStep (reached only from commitRoute, inside innerWrite('migration_commit_step')) or from dryRunTieOut inside discardingChanges, which always rolls back; a replayed asset whose number is not the row's refuses idempotency_key_conflict (writeAssetRow), never adopted",
+  'src/core/migration/subledgerOpening.ts|assetMigratedOpening|`${key}:open`':
+    'assetMigratedOpening memoises nothing under the key (it is only stored on its row) and opens only the draft asset created a line above, behind the draft-to-active guard and the asset_transaction_one_opening index, so there is no record to replay',
+  'src/core/migration/subledgerOpening.ts|inventoryMove|`migrollback:${step.id}:${rollbackKey}:${o.id}`':
+    "a replay needs the same item, location, quantity (the opening's negative), type and source document (ref_kind stock_movement, ref_id this opening), so a squatted movement under this key is itself a compensation of that very opening and counts as one (the opening reads compensated); any other shape refuses idempotency_key_conflict and the rollback transaction refuses whole",
 
   // --- Stock movements: the replay identity is the stock_movement row, and it is verified (K1). -------
   'src/core/inventory/adjust.ts|mintAdjustment|`${key}:${i}`':
@@ -110,13 +125,19 @@ const DECIDED = {
     'inventoryMove replays a key only for the SAME movement (sameMovement, K1) and refuses idempotency_key_conflict otherwise',
   'src/core/procurement/receipt.ts|inventoryMove|`gr:${line.id}:reversal`':
     'inventoryMove replays a key only for the SAME movement (sameMovement, K1) and refuses idempotency_key_conflict otherwise',
+  // D236 Einkauf (A55 supplier returns): the movement out at send and back at reversal, keyed by the minted line id.
+  'src/core/procurement/supplierReturn.ts|inventoryMove|`rs:${line.id}:out`':
+    'inventoryMove replays a key only for the SAME movement (sameMovement, K1) and refuses idempotency_key_conflict otherwise',
+  'src/core/procurement/supplierReturn.ts|inventoryMove|`rs:${line.id}:back`':
+    'inventoryMove replays a key only for the SAME movement (sameMovement, K1) and refuses idempotency_key_conflict otherwise',
   'src/core/procurement/landed_cost.ts|inventoryMove|`${v.id}:conf:${t.id}`':
     'inventoryMove replays a key only for the SAME movement (sameMovement, K1) and refuses idempotency_key_conflict otherwise',
   'src/core/procurement/landed_cost.ts|inventoryMove|`${v.id}:rev:${t.id}`':
     'inventoryMove replays a key only for the SAME movement (sameMovement, K1) and refuses idempotency_key_conflict otherwise',
   'src/core/sales/deliveryNotes.ts|recordStockMove|`${key}#${dl.id}`':
     'recordStockMove replays a key only for the SAME movement (sameStockMove, K1) and refuses idempotency_key_conflict otherwise',
-  'src/core/purchase/receipts.ts|recordStockMove|moveKey':
+  // D235 W1 (US-D03.27): the reversal's return movement per Lieferschein line, keyed like the issue's.
+  'src/core/sales/deliveryNotes.ts|recordStockMove|`${key ?? note.id}#reverse#${dl.id}`':
     'recordStockMove replays a key only for the SAME movement (sameStockMove, K1) and refuses idempotency_key_conflict otherwise',
   'src/core/stock/movements.ts|insertMovement|`${input.idempotencyKey}#in`':
     'a raw insert, not a replay: a taken key throws the stock_movement unique index inside recordStockMove\'s transaction, no row is adopted',
@@ -164,6 +185,20 @@ const DECIDED = {
     'an Attention OPTION: the input of a verb a human may choose to run, not a write this code performs',
   'src/core/banking/attentionProviders.ts|options.push|`attention:confirm-gap:${ctx.workspaceId}:${gap.gapId}:${ackGeneration(ctx, gap)}`':
     'an Attention OPTION: the input of a verb a human may choose to run, not a write this code performs',
+  // D216 W3: the Pendenz exits are a person's click on a live plan; the key carries the plan's digest, so a replay
+  // of the click replays its booking, and a plan that changed is a new question (the booking checks the digest).
+  'src/core/settlement/attentionProvider.ts|openEventsWithoutBankLine(ctx).map|`attention:book-open:${ctx.workspaceId}:${o.system}:${o.processor}:${o.throughDay}:${o.plan.planSha256.slice(0, 16)}`':
+    'a G15 decision option key, derived per item and plan: book_settlement_payout memoises under it in its own verb scope and re-checks the plan digest',
+  'src/core/settlement/attentionProvider.ts|openZeroPayouts(ctx) .map|`attention:book-payout:${ctx.workspaceId}:${p.system}:${p.processor}:${p.payoutEventId}:${p.plan.planSha256.slice(0, 16)}`':
+    'a G15 decision option key, derived per item and plan: book_settlement_payout memoises under it in its own verb scope and re-checks the plan digest',
+
+  // D234 W3 (US-A12.37): a READ hands the person a ready accrual_create input; nothing is written under the key here.
+  'src/core/recurring/yearEnd.ts|out.proposals.push|`recurring-year-end:${closingDate}:${ref}${retired === 0 ? \'\' : `:r${retired}`}`':
+    'a proposal option key in a read (the tax_provision_preview shape): the person sends it to accrual_create, which memoises under it in its own verb scope; a caller who claims it first only makes the same draft or none; a retired accrual moves it on by `:r<n>` (D235 critic r5)',
+
+  // D235 (US-D03.34): the Auftrag year-end proposal is the same shape, a READ handing over an accrual_create input.
+  'src/core/sales/yearEndAccrual.ts|out.proposals.push|idempotencyKey':
+    'a proposal option key in a read: the person sends it to accrual_create, which memoises under it in its own verb scope; a caller who claims it first only makes the same draft or none; a retired accrual moves it on by `:r<n>` (D235 critic r5)',
 
   // --- Known and decided elsewhere. -------------------------------------------------------------------
   'src/core/recurring/recurring.ts|invoke|tickKey':

@@ -171,7 +171,7 @@ export function supportActions(h: ActionHelpers): readonly ActionDef[] {
     ctxAction(
       'prepare_feedback',
       'write:final:outbound',
-      'Write a feedback report to ~/.till/feedback and return a mailto link for it. TILL cannot send: the report is handed to the operator to send from their own mail client.',
+      'Write a feedback report to ~/.till/feedback and return two links for it: issueUrl, a prefilled issue on the public GitHub repo (the default hand-off), and mailto. TILL cannot send: the operator opens one and submits it there.',
       ctxSchema({ ...reportFields, idempotencyKey: STR }, ['subject', 'message', 'idempotencyKey']),
       (ctx, input) =>
         refuseServedMachineScope(ctx) ??
@@ -181,7 +181,7 @@ export function supportActions(h: ActionHelpers): readonly ActionDef[] {
     ctxAction(
       'list_feedback',
       'read',
-      'List the feedback reports written on this computer. Every one reads "prepared": TILL hands a report to a mail client and cannot observe whether it was sent.',
+      'List the feedback reports written on this computer. Every one reads "prepared": TILL hands a report to GitHub or a mail client and cannot observe whether it was sent.',
       ctxSchema(),
       (ctx) => requireRead(ctx, true) ?? listFeedback(depsFor(ctx, supportDir, undefined)),
     ),

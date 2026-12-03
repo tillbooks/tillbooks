@@ -13,6 +13,7 @@ import { makeContext } from '../../dist/core/context.js';
 import { fixedClock } from '../../dist/core/clock.js';
 import { sequenceIdGen } from '../../dist/core/ids.js';
 import { createWorkspace } from '../../dist/core/setup/index.js';
+import { pinLegacyIssue } from '../fixtures/s1a-legacy-pin.mjs';
 
 export const AT = '2026-07-16T00:00:00.000Z';
 
@@ -31,6 +32,9 @@ export function setup({ actor = 'studio', at = AT, fiscalYearStart } = {}) {
     name: 'Acme AG',
     ...(fiscalYearStart === undefined ? {} : { fiscalYearStart }),
   });
+  pinLegacyIssue(deps.store.db, created.workspaceId); // Verkauf S1a (D232): an existing book (U3), this suite is not about the preflight
+  // ...and its file counts are about E00 files, not the archived invoice PDF of A10 US-A10.16.
+  deps.store.db.prepare("INSERT INTO workspace_setting (workspace_id, key, value_json, updated_at, updated_by) VALUES (?, 'documents.archive_pdf', 'false', '2026-01-01T00:00:00.000Z', 'system')").run(created.workspaceId);
   const workspaceId = created.workspaceId;
   const audit = recordingAudit();
   const ctx = makeContext(store, { workspaceId, actor, clock, ids, audit });
@@ -40,6 +44,7 @@ export function setup({ actor = 'studio', at = AT, fiscalYearStart } = {}) {
 /** A second context on the same store, so a tenant boundary is crossed for real. */
 export function newWorkspace(deps, name, { actor = 'studio' } = {}) {
   const workspaceId = createWorkspace(deps, { name }).workspaceId;
+  pinLegacyIssue(deps.store.db, workspaceId); // Verkauf S1a (D232): an existing book (U3)
   return makeContext(deps.store, { workspaceId, actor, clock: deps.clock, ids: deps.ids });
 }
 

@@ -49,12 +49,20 @@ const KNOWN = new Set([
   'allocation_direction_mismatch',
   'allocation_exceeds_open',
   'skonto_exceeds_open',
+  // D249: the write-off's VAT correction and its recovery.
+  'write_off_vat_needs_decision',
+  'write_off_exceeds_principal',
+  'recovery_exceeds_write_off',
+  'write_off_has_recovery',
+  'recovery_under_credit_note',
   'needs_counterparty',
   'needs_bank_account',
   'needs_account',
   'period_locked',
   'document_already_settled',
   'already_reversed',
+  'payment_refunded',
+  'advance_offset_in_claim',
   // `allocate_payment`'s own refusal, which the allocation-mode Werkbank also says up front.
   'nothing_to_allocate',
   'needs_fx_rate',
@@ -110,6 +118,12 @@ function paramsFor(error: Err, currency: string): TParams {
       open: money(error.openMinor, currency),
       skonto: money(error.skontoMinor, currency),
     };
+  }
+  if (code === 'write_off_vat_needs_decision' || code === 'recovery_exceeds_write_off') {
+    return { number: str(error.number) };
+  }
+  if (code === 'write_off_exceeds_principal') {
+    return { number: str(error.number), principal: money(error.principalMinor, currency) };
   }
   if (code === 'currency_mismatch') {
     return { payCur: str(error.paymentCurrency), docCur: str(error.documentCurrency) };

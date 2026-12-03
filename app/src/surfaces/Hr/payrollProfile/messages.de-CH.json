@@ -1,0 +1,99 @@
+{
+  "payrollProfile": {
+    "title": "Lohnstammdaten",
+    "empty": "Noch keine Personen",
+    "open": "{name} öffnen",
+    "detail": "Lohnstammdaten von {name}",
+    "close": "Schliessen",
+    "save": "Speichern",
+    "saved": "Gespeichert",
+    "none": "Keine Angabe",
+    "versions": "Stände",
+    "versionFrom": "Gültig ab {date}",
+    "refAge": "Referenzalter am {date}",
+    "sensitiveHidden": "Personaldaten gesperrt",
+    "col": {
+      "name": "Person",
+      "pct": "Pensum",
+      "holiday": "Ferien {year}"
+    },
+    "field": {
+      "personnelNumber": "Personalnummer",
+      "residenceMunicipality": "Wohngemeinde",
+      "residenceCanton": "Wohnkanton",
+      "workCanton": "Arbeitskanton",
+      "workplace": "Betriebsstätte",
+      "weeklyHours": "Wochenstunden",
+      "birthDate": "Geburtsdatum",
+      "sex": "Geschlecht",
+      "nationality": "Nationalität",
+      "permit": "Bewilligung",
+      "civilStatus": "Zivilstand",
+      "exitReason": "Austrittsgrund",
+      "lastWorkingDay": "Letzter Arbeitstag",
+      "sourceTax": {
+        "canton": "Quellensteuer-Kanton",
+        "tariffCode": "Tarifcode"
+      },
+      "spouseSwissOrC": "Ehepartner Schweizer oder mit C-Bewilligung",
+      "crossBorder": {
+        "residenceCountry": "Wohnsitzstaat",
+        "certificateOfResidence": "Ansässigkeitsbescheinigung"
+      },
+      "children": {
+        "title": "Kinder",
+        "firstName": "Vorname Kind {n}",
+        "birthDate": "Geburtsdatum Kind {n}"
+      },
+      "costCenterSplit": {
+        "title": "Kostenstellen",
+        "costCenter": "Kostenstelle {n}",
+        "pct": "Anteil in Prozent {n}"
+      },
+      "holidayWeeks": "Ferienwochen",
+      "holidayCarryoverDays": "Ferientage aus dem Vorjahr"
+    },
+    "sex": {
+      "f": "Frau",
+      "m": "Mann"
+    },
+    "civil": {
+      "ledig": "Ledig",
+      "verheiratet": "Verheiratet",
+      "eingetragen": "Eingetragene Partnerschaft",
+      "geschieden": "Geschieden",
+      "getrennt": "Getrennt",
+      "verwitwet": "Verwitwet",
+      "dissolved": "Aufgelöste Partnerschaft"
+    },
+    "ahv": {
+      "valid": "AHV-Nummer gültig",
+      "invalid": "AHV-Nummer ungültig",
+      "missing": "Keine AHV-Nummer"
+    },
+    "err": {
+      "load": "Die Personen konnten nicht geladen werden.",
+      "forbidden": "Dafür fehlt dir die Berechtigung.",
+      "feature_off": "Diese Angabe ist in den Einstellungen ausgeschaltet.",
+      "personnel_number_taken": "Diese Personalnummer hat schon jemand.",
+      "invalid_input": "Eine Angabe passt nicht.",
+      "not_found": "Diese Person gibt es nicht mehr."
+    },
+    "exit": {
+      "kuendigung_an": "Kündigung durch die Person",
+      "kuendigung_ag": "Kündigung durch die Firma",
+      "vereinbarung": "Aufhebungsvereinbarung",
+      "befristet": "Befristung abgelaufen",
+      "pensionierung": "Pensionierung",
+      "tod": "Todesfall",
+      "andere": "Anderer Grund"
+    },
+    "yesNo": {
+      "yes": "Ja",
+      "no": "Nein"
+    },
+    "absences": "Abwesenheiten",
+    "absencePay": "Lohnfortzahlung in Prozent, {absence}",
+    "absenceIncapacity": "Arbeitsunfähigkeit in Prozent, {absence}"
+  }
+}

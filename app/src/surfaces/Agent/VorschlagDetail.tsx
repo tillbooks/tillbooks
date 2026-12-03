@@ -31,7 +31,7 @@ import { VorschlagBelege } from './VorschlagBelege';
 import { RejectControl } from './RejectControl';
 import { CertaintyMark, SignedAmount } from './VorschlagRow';
 import { bankLineOf, essentials, readbackRows, type AccountNameMap, type DetailRow } from './vorschlagDetails';
-import { IBAN_CHANGE_VERB, actorWords, oldIbanText, recordRouteOf, rowFacts, settingValueWords, verbWords, type VorschlagItem } from './vorschlagView';
+import { IBAN_CHANGE_VERB, actorWords, oldIbanText, recordRouteOf, rowFacts, settingChangeWords, verbWords, type VorschlagItem } from './vorschlagView';
 import type { DialLevels } from './useDialLevels';
 import './VorschlagLine.css';
 import './VorschlagDetail.css';
@@ -206,11 +206,11 @@ export function VorschlagDetail({ item, dial = null, accountNames, busy = false,
         <dl className="vdet-change" aria-label={t('agent.vq.settingChange')}>
           <div>
             <dt>{t('agent.vq.settingNow')}</dt>
-            <dd>{settingValueWords(t, item.setting.current)}</dd>
+            <dd>{settingChangeWords(t, locale, item.setting, 'current')}</dd>
           </div>
           <div>
             <dt>{t('agent.vq.settingNew')}</dt>
-            <dd className="vdet-change-new">{settingValueWords(t, item.setting.value)}</dd>
+            <dd className="vdet-change-new">{settingChangeWords(t, locale, item.setting, 'value')}</dd>
           </div>
         </dl>
       )}

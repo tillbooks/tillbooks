@@ -7,6 +7,87 @@ compatibility promise yet, so back up before every upgrade.
 
 ## [Unreleased]
 
+## [1.0.0-beta.7] - 2026-12-03
+
+The Einrichten page, a shorter tool list for agents, a Kasse, and ten areas filled in. `till mcp` now
+lists 50 everyday tools instead of every verb, and `call_tool` still reaches all of them. The Kasse
+keeps the cash book and books counter sales. Ten areas, from contacts and sales to purchasing,
+projects and assets, gained what a comparison with the public documentation of other tools showed was
+missing. A new book opens on the Einrichten page, and moving in from another system now keeps your
+invoice numbers, your opening balance, your stock, your assets and your employees. **Database
+upgrade:** books from 1.0.0-beta.6 are upgraded when this version first opens them, and 1.0.0-beta.6
+refuses to open them afterwards. Back up before you update.
+
+### Added
+
+- The Einrichten page (Setup in English). A new book opens on one page that lists what your business
+  needs, area by area: Datenübernahme, Firma, Verkauf, Bank und Zahlungen, Betrieb, Buchhaltung, Team
+  und Agent, Sicherheit und Daten, Go-live. "Dein Betrieb" asks a few plain questions (what you sell,
+  which currencies, whether you have staff or assets) and hides what you do not need. "Das geht"
+  shows in one line what already works and what is still missing. An agent's answers wait as one
+  proposal that a person confirms with one click. The goals view is a setting (`setup.hub_layout`).
+  Agents read the state with `setup_status` and the `einrichten` prompt.
+- Continuing number ranges. Invoices, quotes and the other documents can carry on from the number
+  your old system reached (`documents.number_start.<type>`). A start number holds for the year it was
+  set in, and numbers are never shared between two documents (US-A10.15).
+- The opening balance as its own step, at `/opening-balance`: enter it or read it from a file, check
+  the preview, then a person posts it (`preview_opening_balances`, `set_opening_balances`).
+- Stock, the asset register and employees come over in the data migration. Stock arrives as its
+  opening position per item and location, assets with cost and accumulated depreciation, employees
+  with their master data and salary IBAN. These imports post nothing of their own; stock and assets
+  must tie out to the opening balance to the Rappen, or the step refuses. The wage history and lot or
+  serial tracked stock still do not come over.
+- The VAT hint. When turnover nears the threshold for VAT duty, a Pendenz says so
+  (`setup.vat_hint_turnover`; a Verein has its own threshold, `setup.vat_hint_turnover_verein`).
+
+- The Kasse. One Kassenbuch per Kasse, a cash count against the expected balance, a Z report and the
+  day's differences, and a year dossier. A counter sale (cash, card or TWINT) is booked as one entry
+  with its revenue split by VAT rate, and a receipt can be printed again or sent by email. Agents use
+  `cash_book`, `pos_sale_post` and the other `cash_*` and `pos_*` verbs (D243).
+- Lohn as a hand-off: TILL stores your payroll provider's wage file and books its settlement, accruals
+  and advances from the provider's statement. TILL computes no contributions itself (D242).
+- Your setup as one file. `config_export` writes the settings, form layouts and custom fields of a
+  workspace as one package (`till.config`); a person applies it to another book under Einstellungen >
+  Konfiguration, after `config_diff` shows what would change. Form layouts (which groups show, which
+  fields are required, what is prefilled) are their own setting per form (`forms_set`) (D227, D230).
+- A shop connection for Shopify: a person connects the store with the credentials of their own app,
+  previews the catalog and pushes it. The credentials are pasted on a one-time page, never into a
+  call (D229).
+- `explain_permission` tells an agent whether it may run a verb, and what would let it (D213).
+- A changed supplier IBAN can wait for a person's confirmation before TILL pays it (setting
+  `vendors.iban_change_confirm`; `confirm_creditor_iban`). New books start with the wait; a book that
+  exists when it upgrades keeps paying at once until you switch it on (D237).
+
+### Changed
+
+- `get_api_catalog` finds tools by the German, French and Italian words of the trade (QR-Rechnung,
+  Kontoauszug, relevé bancaire), with a per-call `synonyms: on | off` (default on). English results are
+  unchanged.
+- `till mcp` lists the `essentials` profile by default: 50 tools for a month of bookkeeping, about
+  60 KB of definitions instead of about 1.2 MB. `get_api_catalog { query }` finds any other verb and
+  `call_tool { name, args }` runs it under the same permissions and approval dial. `--profile full` or
+  `TILL_MCP_PROFILE=full` lists all 1158 verbs as before (D213).
+- Ten areas deepened from a benchmark against the public documentation of other tools: Kontakte,
+  Verkauf, Offene Posten and Mahnwesen, Wiederkehrend and Mandate, Aufträge, Lieferscheine and Deals,
+  Einkauf, Kreditoren and Zahlungen, Projekte and Zeit, Spesen and Personal, and Anlagen (D231 to
+  D241).
+- Feedback from the Studio opens a prefilled issue on GitHub; email stays available as a setting
+  (D217).
+
+### Fixed
+
+- A EUR invoice on a company profile with a QR-IBAN could not be issued. It is now paid into the
+  book's EUR account, as the QR-bill rules require (D250). Reminders and older invoices follow the
+  same account (D251).
+- An approved reminder or invoice proposal now goes stale when the account it would use changes, so
+  it never runs against an account you did not see (D252, D255).
+- CSV exports (Kassenbuch, time, claims, creditor reports and the payroll hand-off) guard cells that
+  a spreadsheet would run as a formula.
+- The agent setup guide (`llms-install.md`) reaches `whoami` in three calls on a fresh install:
+  `list_workspaces`, then `create_demo_workspace` through `call_tool`, then `whoami` with the
+  workspace id. The plugin install line is the documented two-step form, and the README, npm and
+  MCP registry entries state the same tool count.
+
 ## [1.0.0-beta.6] - 2026-11-18
 
 A calmer Studio, and turnover and bank gaps from any export. The menu, the Übersicht, Pendenzen, the

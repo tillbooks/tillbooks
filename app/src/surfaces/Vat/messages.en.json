@@ -29,10 +29,17 @@
     "error": {
       "unknownCode": "Unknown VAT code.",
       "archivedCode": "Code archived, choose another.",
-      "vatAccountTag": "Tag the revenue or expense line, not the VAT account itself."
+      "vatAccountTag": "Tag the revenue or expense line, not the VAT account itself.",
+      "wrongDirection": "A purchase code: choose a sales code."
     },
     "needsConfig": "VAT is not set up for this workspace yet.",
-    "needsConfigCta": "Set up VAT"
+    "needsConfigCta": "Set up VAT",
+    "hint": {
+      "abroad": "Place of supply abroad (Ziffer 221). Exempt in Switzerland with no option: AUSGENOMMEN (Ziffer 230)."
+    },
+    "warn": {
+      "abroadDomestic": "Customer in Switzerland: is the place of supply really abroad?"
+    }
   },
   "help": {
     "Vat": {

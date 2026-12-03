@@ -82,7 +82,7 @@ function makeWorkspace(name, env) {
     const created = createAsset(ctx, {
       categoryId,
       name: 'CNC Fräsmaschine',
-      acquisitionDate: '2026-01-10',
+      acquisitionDate: '2026-02-10',
       acquisitionCostRappen: cost,
       idempotencyKey: `as-${(n += 1)}`,
       ...over,
@@ -90,7 +90,7 @@ function makeWorkspace(name, env) {
     assert.equal(created.ok, true, JSON.stringify(created));
     const acq = assetAcquire(ctx, {
       assetId: created.asset.id,
-      date: '2026-01-10',
+      date: '2026-02-10',
       acquisitionCostRappen: cost,
       creditAccountId: acc('1020'),
       idempotencyKey: `acq-${n}`,

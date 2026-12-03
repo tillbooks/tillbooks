@@ -15,7 +15,15 @@ import assert from 'node:assert/strict';
 import { getAction } from '../../dist/api/registry.js';
 import { handleRest } from '../../dist/api/rest.js';
 import { makeContext } from '../../dist/core/context.js';
-import { fixture } from '../api/conformance-contract.mjs';
+import { fixture as conformanceFixture } from '../api/conformance-contract.mjs';
+import { unpinLegacyIssue } from '../fixtures/s1a-legacy-pin.mjs';
+
+/** Verkauf S1a (D232): this suite asserts a FRESH workspace's settings, so the shared world's U3 pin is undone. */
+function fixture() {
+  const fx = conformanceFixture();
+  unpinLegacyIssue(fx.deps.store.db, fx.workspaceId);
+  return fx;
+}
 import { freshDeps, mintWorkspace } from '../api/support.mjs';
 import { attentionList } from '../../dist/core/attention/index.js';
 import {

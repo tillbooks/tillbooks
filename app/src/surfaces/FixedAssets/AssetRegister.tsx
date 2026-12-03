@@ -18,6 +18,7 @@
  * it fails open, and the engine is the real gate. Write controls disable behind `manage_master_data`.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
@@ -25,11 +26,13 @@ import { CAP, useCapabilities } from '../../lib/capabilities';
 import { Select } from '../../components/Select';
 import { Field } from '../../components/Field';
 import { IconButton } from '../../components/IconButton';
+import { VOCABULARY } from '../../components/icons';
 import { useWorkspaceId } from '../../app/workspace';
 import { formatDate, formatMoney, useT } from '../../i18n';
 import { useCalendarFormat } from '../../lib/format';
 import { Status, type StatusKind } from '../../components/Status';
 import type { OverflowMenuItem } from '../../components/OverflowMenu';
+import { Link, useNavigate } from 'react-router-dom';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { FilterBar } from '../../components/FilterBar';
@@ -37,12 +40,38 @@ import { DataTable, type DataTableColumn } from '../../components/DataTable';
 import { DetailDrawer } from '../../components/DetailDrawer';
 import { Modal } from '../../components/Modal';
 import { ConsequenceLine } from '../../components/ConsequenceLine';
+import { TaxCodeCombobox, type TaxCodeLike } from '../../components/TaxCodeCombobox';
+import { displayRateBp } from '../../lib/vatRates';
 import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, Skeleton } from '../../components/states';
 import { optionalReason, useAskReason } from '../../lib/useAskReason';
+import { usePref } from '../../lib/prefs';
+import { PageViewMenu } from '../../components/PageViewMenu';
+import { ASSET_LIST_COLUMNS, ASSET_LIST_COLUMNS_DEFAULT } from '../../../../src/core/customization/prefDefs/assets.js';
+import { DateField } from '../../components/DateField';
 import './FixedAssets.css';
+import { ASSET_SETTINGS_HREF } from './assetSettings';
+import {
+  AssetFormGroups,
+  EMPTY_FORM,
+  createInputOf,
+  decliningRateMissing,
+  formFromAsset,
+  patchOf,
+  useAssetFormLayout,
+  privateShareDefaultPct,
+  type AssetFormDraft,
+  type AssetMasterFields,
+  type PickOption,
+} from './AssetForm';
+import { AssetRecordView, AssetRowDetail } from './AssetRowDetail';
+import { ExportMenu, ScheduleReport } from './AssetReports';
+import { usePhone } from './usePhone';
+import type { AssetRowPart } from './AssetRowParts';
+import { ExtraDepreciationDrawer, MethodChangeDrawer, SplitDrawer } from './AssetCorrections';
+import { AssetBillDrafts } from './AssetBillDrafts';
 
-const DEPRECIATION_METHODS = ['straight_line', 'declining_balance', 'units_of_production', 'none'] as const;
-type Method = (typeof DEPRECIATION_METHODS)[number];
+const AddGlyph = VOCABULARY.add.glyph;
+
 const ASSET_STATUSES = ['draft', 'active', 'fully_depreciated', 'disposed', 'archived'] as const;
 
 /** A fresh key per write, so a retry after a transport failure is a retry and not a second write. */
@@ -56,34 +85,89 @@ const ALERT_DIALOG = 'alertdialog' as const;
  * (NEEDS-ENGINE-DATA), lighting up only when the engine dials the verb, with no UI change here. */
 const DISPOSE_VERB = 'asset_dispose';
 
-export interface Asset {
+export interface Asset extends AssetMasterFields {
   id: string;
   number: string;
-  name: string;
-  categoryId: string;
   status: string;
-  acquisitionDate: string;
-  acquisitionCostRappen: number;
-  residualValueRappen: number;
-  usefulLifeMonths: number | null;
-  depreciationMethod: string;
   glAssetAccountId: string;
   glAccumDeprAccountId: string;
   glDeprExpenseAccountId: string;
-  serialNumber: string | null;
-  barcode: string | null;
-  manufacturer: string | null;
-  model: string | null;
-  warrantyUntil: string | null;
-  notes: string | null;
   accumulatedDeprRappen: number;
   netBookValueRappen: number;
+  /** D241 (an-meth-change): the last month a run charged, `YYYY-MM`, or null; a change starts after it. */
+  lastDepreciationPeriod?: string | null;
+}
+
+/** D241 (an-list-columns): the optional columns a stored list names, known ones only, in the fixed order. */
+export function assetListColumns(stored: unknown): string[] {
+  const list = Array.isArray(stored) ? stored.filter((x): x is string => typeof x === 'string') : [...ASSET_LIST_COLUMNS_DEFAULT];
+  return ASSET_LIST_COLUMNS.filter((c) => list.includes(c));
+}
+
+/** D241 (an-list-filters): the acquisition years the register holds, newest first. */
+export function acquisitionYears(assets: readonly { acquisitionDate: string }[]): string[] {
+  return [...new Set(assets.map((a) => a.acquisitionDate.slice(0, 4)).filter((y) => /^\d{4}$/.test(y)))].sort().reverse();
+}
+
+/** D241 (an-loc-responsible): one person of the workspace, a pick option for the responsible person. */
+export function peopleOf(body: unknown): PickOption[] {
+  const rows = (body as { members?: unknown })?.members;
+  if (!Array.isArray(rows)) return [];
+  return rows
+    .filter((r): r is Record<string, unknown> => r !== null && typeof r === 'object')
+    .filter((r) => r.kind !== 'agent' && typeof r.userId === 'string' && r.userId !== '')
+    .map((r) => ({ value: String(r.userId), label: String(r.displayName ?? '') || String(r.email ?? r.userId) }));
 }
 
 interface Category {
   id: string;
   code: string;
   name: string;
+  /** D241 (an-cat-rate): the category's degressive rate in bp, the prefill when the defaults read has none. */
+  decliningRateBp: number | null;
+}
+
+interface CostCenter {
+  id: string;
+  code: string;
+  name: string;
+}
+
+function parseCostCenters(body: unknown): CostCenter[] {
+  const rows = (body as { costCenters?: unknown })?.costCenters;
+  if (!Array.isArray(rows)) return [];
+  return rows
+    .filter((r): r is Record<string, unknown> => r !== null && typeof r === 'object')
+    .map((r) => ({ id: String(r.id ?? ''), code: String(r.code ?? ''), name: String(r.name ?? '') }))
+    .filter((c) => c.id !== '');
+}
+
+/** The vendor contacts (A17's rule: `vendor` or `both`) a supplier may be picked from. */
+function suppliersOf(body: unknown): PickOption[] {
+  const rows = (body as { contacts?: unknown })?.contacts;
+  if (!Array.isArray(rows)) return [];
+  return rows
+    .filter((r): r is Record<string, unknown> => r !== null && typeof r === 'object')
+    .filter((r) => (r.partyRole === 'vendor' || r.partyRole === 'both') && typeof r.id === 'string')
+    .map((r) => ({ value: String(r.id), label: String(r.name ?? r.id) }));
+}
+
+/** One posted vendor bill a purchase invoice may be picked from, with its vendor. */
+interface BillOption extends PickOption {
+  vendorId: string;
+}
+
+function billsOf(body: unknown, money: (minor: number) => string): BillOption[] {
+  const rows = (body as { bills?: unknown })?.bills;
+  if (!Array.isArray(rows)) return [];
+  return rows
+    .filter((r): r is Record<string, unknown> => r !== null && typeof r === 'object' && typeof r.id === 'string')
+    .filter((r) => r.status !== 'draft' && r.status !== 'void')
+    .map((r) => ({
+      value: String(r.id),
+      vendorId: String(r.vendorId ?? ''),
+      label: [formatDate(String(r.billDate ?? '')), str(r.vendorReference), money(num(r.grossMinor))].filter((x) => x !== null && x !== '').join(' · '),
+    }));
 }
 
 interface Account {
@@ -112,12 +196,46 @@ export interface LedgerEvent {
   proceedsDocumentStands: boolean | null;
 }
 
-/** D170: the four events `asset_transaction_reverse` takes back (depreciation goes with its run). */
-const REVERSIBLE_TYPES = new Set(['acquisition', 'additional_capitalisation', 'opening', 'disposal']);
+/** D170: the events `asset_transaction_reverse` takes back (depreciation goes with its run); D241 an-ch-extra adds
+ * the Zusatzabschreibung and the Wertberichtigung. */
+const REVERSIBLE_TYPES = new Set(['acquisition', 'additional_capitalisation', 'opening', 'disposal', 'extra_depreciation', 'impairment', 'split_out']);
+
+/** D241 an-stamm-split: the reverse refusals that have their own sentence in the confirm. */
+const REVERSE_REFUSALS = ['depreciation_posted', 'split_asset_has_events'] as const;
+
+/** The sentence key of a reverse refusal for the event's type, or null for the shared banner. */
+export function reverseRefusalKey(error: Err | null, type: string): string | null {
+  const code = String(error?.error ?? '');
+  if (!(REVERSE_REFUSALS as readonly string[]).includes(code)) return null;
+  return type === 'split_out' ? `assets.split.reverseRefusal.${code}` : null;
+}
 const REVERSE_VERB = 'asset_transaction_reverse';
+
+/** The migration classes a tie-out hold can name; anything else reads as the generic label. */
+const MIGRATION_HOLD_CLASSES: ReadonlySet<string> = new Set(['inventory', 'fixed_assets']);
+
+/**
+ * Critic round 3, M1: a reverse refused because the data migration holds it, in words, with the way to
+ * /migration. `owned_by migration_rollback_step` (the entry is one a migrated register tied out against)
+ * names the holding step; `migrated_opening` (the event itself came with the migration) says so. Null for
+ * any other refusal, which the shared banner or its own sentence words.
+ */
+export function migrationReverseRefusal(error: Err | null, t: (key: string, vars?: Record<string, string>) => string): string | null {
+  if (error === null) return null;
+  const facts = error as unknown as { error: string; verb?: unknown; dataClasses?: unknown };
+  if (facts.error === 'migrated_opening') return t('assets.ledger.migratedOpening');
+  if (facts.error !== 'owned_by' || facts.verb !== 'migration_rollback_step') return null;
+  const classes = Array.isArray(facts.dataClasses)
+    ? facts.dataClasses.filter((c): c is string => typeof c === 'string' && MIGRATION_HOLD_CLASSES.has(c))
+    : [];
+  const step = classes.length === 0 ? t('assets.ledger.migrationHoldClass.other') : classes.map((c) => t(`assets.ledger.migrationHoldClass.${c}`)).join(' / ');
+  return t('assets.ledger.migrationHold', { step });
+}
 
 const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
 const num = (v: unknown): number => (typeof v === 'number' ? v : 0);
+const numOrNull = (v: unknown): number | null => (typeof v === 'number' ? v : null);
+const boolOrNull = (v: unknown): boolean | null => (typeof v === 'boolean' ? v : typeof v === 'number' ? v === 1 : null);
 
 /** The account types A01 permits on the CREDIT side of a capitalisation (bank, creditor, equity). */
 const CREDIT_TYPES = new Set(['asset', 'liability', 'equity']);
@@ -196,6 +314,12 @@ export function disposalRefusal(body: unknown): { field: 'doc' | 'date'; key: st
   if (error === 'invalid_input' && reason === 'proceeds_from_document') return { field: 'doc', key: 'assets.disposal.refusal.proceeds_from_document', suggestedDate };
   if ((DATE_REFUSALS as readonly string[]).includes(error)) return { field: 'date', key: `assets.disposal.refusal.${error}`, suggestedDate };
   return null;
+}
+
+/** A boolean workspace setting as `settings_get` answers it; anything but `true` (a refusal included) is off. */
+export function settingOn(body: unknown): boolean {
+  const b = (body ?? {}) as { ok?: unknown; setting?: { value?: unknown } };
+  return b.ok !== false && b.setting?.value === true;
 }
 
 /** D192: how a linked disposal books its proceeds (the `assets.proceeds_booking` setting). */
@@ -290,6 +414,28 @@ function parseAssets(body: unknown): Asset[] | null {
       notes: str(a.notes),
       accumulatedDeprRappen: num(a.accumulatedDeprRappen),
       netBookValueRappen: num(a.netBookValueRappen),
+      lastDepreciationPeriod: str(a.lastDepreciationPeriod),
+      // D241: the master fields the area 11 rows add; each null where the engine has none.
+      decliningRateBp: numOrNull(a.decliningRateBp),
+      depreciationStartDate: str(a.depreciationStartDate),
+      costCenterId: str(a.costCenterId),
+      locationId: str(a.locationId),
+      responsibleUserId: str(a.responsibleUserId),
+      supplierContactId: str(a.supplierContactId),
+      purchaseDocumentType: str(a.purchaseDocumentType),
+      purchaseDocumentId: str(a.purchaseDocumentId),
+      purchaseCurrency: str(a.purchaseCurrency),
+      purchaseAmountMinor: numOrNull(a.purchaseAmountMinor),
+      purchaseFxRate: str(a.purchaseFxRate),
+      insuranceValueRappen: numOrNull(a.insuranceValueRappen),
+      inputTaxRappen: numOrNull(a.inputTaxRappen),
+      vatPropertyKind: str(a.vatPropertyKind),
+      privateShareBp: numOrNull(a.privateShareBp),
+      ownership: str(a.ownership),
+      leaseRemainingRappen: numOrNull(a.leaseRemainingRappen),
+      leaseEndDate: str(a.leaseEndDate),
+      pledged: boolOrNull(a.pledged),
+      retentionOfTitle: boolOrNull(a.retentionOfTitle),
     });
   }
   return out;
@@ -300,7 +446,12 @@ function parseCategories(body: unknown): Category[] {
   if (!Array.isArray(rows)) return [];
   return rows
     .filter((r): r is Record<string, unknown> => r !== null && typeof r === 'object')
-    .map((r) => ({ id: String(r.id ?? ''), code: String(r.code ?? ''), name: String(r.name ?? '') }))
+    .map((r) => ({
+      id: String(r.id ?? ''),
+      code: String(r.code ?? ''),
+      name: String(r.name ?? ''),
+      decliningRateBp: typeof r.decliningRateBp === 'number' ? r.decliningRateBp : null,
+    }))
     .filter((c) => c.id !== '');
 }
 
@@ -322,45 +473,87 @@ export function assetStatusKind(status: string): StatusKind {
   }
 }
 
-interface Draft {
-  categoryId: string;
-  name: string;
-  description: string;
-  acquisitionDate: string;
-  costMajor: string; // CHF major units, converted to Rappen on submit
-  depreciationMethod: Method;
-  usefulLifeMonths: string;
-  residualValuePct: string;
-  serialNumber: string;
-  location: string;
-  responsible: string;
-  notes: string;
-}
-
-const EMPTY_DRAFT: Draft = {
-  categoryId: '',
-  name: '',
-  description: '',
-  acquisitionDate: '',
-  costMajor: '',
-  depreciationMethod: 'straight_line',
-  usefulLifeMonths: '',
-  residualValuePct: '',
-  serialNumber: '',
-  location: '',
-  responsible: '',
-  notes: '',
-};
-
 interface AcqDraft {
   date: string;
   amountMajor: string; // CHF major units, converted to Rappen on submit
   creditAccountId: string;
   residualMajor: string; // primary acquisition only
   description: string;
+  /** D241 an-acq-vat (primary acquisition only): the input-tax code, '' for none. */
+  taxCode: string;
+  /** The Vorsteuer in CHF major units; prefilled from the code's rate until the person types it. */
+  inputTaxMajor: string;
+  inputTaxTouched: boolean;
+  /** The Vorsteuer account; '' lets the engine take `assets.input_tax_account` (1171, else 1170). */
+  vatAccountId: string;
+  /** D241 an-ch-capitalise-min: capitalise below `assets.capitalise_min_rappen` in this one case, with its reason. */
+  capitaliseAnyway: boolean;
+  capitaliseReason: string;
 }
 
-const EMPTY_ACQ: AcqDraft = { date: '', amountMajor: '', creditAccountId: '', residualMajor: '', description: '' };
+const EMPTY_ACQ: AcqDraft = {
+  date: '',
+  amountMajor: '',
+  creditAccountId: '',
+  residualMajor: '',
+  description: '',
+  taxCode: '',
+  inputTaxMajor: '',
+  inputTaxTouched: false,
+  vatAccountId: '',
+  capitaliseAnyway: false,
+  capitaliseReason: '',
+};
+
+/** D241 (an-ch-leasing, an-ch-capitalise-min, an-meth-picker): the acquire and master refusals with a sentence of their own. */
+const ACQUIRE_REFUSALS = ['asset_leased_not_capitalised', 'below_capitalisation_threshold', 'method_disabled'] as const;
+
+/** The sentence key of an acquire or master-form refusal, or null for the shared banner text. */
+export function acquireRefusalKey(error: Err | null): string | null {
+  if (error === null) return null;
+  const code = String(error.error ?? '');
+  if (code === 'invalid_input' && (error as { field?: unknown }).field === 'capitaliseBelowThresholdReason') {
+    return 'assets.acquisition.refusal.capitaliseBelowThresholdReason';
+  }
+  return (ACQUIRE_REFUSALS as readonly string[]).includes(code) ? `assets.acquisition.refusal.${code}` : null;
+}
+
+/** an-ch-capitalise-min: the per-call override, sent only while the person chose it. */
+export function capitaliseFields(d: Pick<AcqDraft, 'capitaliseAnyway' | 'capitaliseReason'>): { capitaliseBelowThreshold?: true; capitaliseBelowThresholdReason?: string } {
+  return d.capitaliseAnyway ? { capitaliseBelowThreshold: true, capitaliseBelowThresholdReason: d.capitaliseReason.trim() } : {};
+}
+
+/** D241 an-acq-vat: one workspace VAT code as `vat_codes` answers it. */
+function parseTaxCodes(body: unknown): TaxCodeLike[] {
+  const rows = (body as { taxCodes?: unknown })?.taxCodes;
+  if (!Array.isArray(rows)) return [];
+  return rows
+    .filter((r): r is Record<string, unknown> => r !== null && typeof r === 'object' && typeof r.code === 'string')
+    .filter((r) => r.active !== false)
+    .map((r) => ({
+      code: String(r.code),
+      kind: String(r.kind ?? ''),
+      rateBp: num(r.rateBp),
+      label: String(r.label ?? r.code),
+      ...(typeof r.formLine === 'string' ? { formLine: r.formLine } : {}),
+    }));
+}
+
+/** D241 an-acq-vat: the Vorsteuer a net cost carries at the code's rate on the purchase date, in Rappen. */
+export function inputTaxOf(costRappen: number, code: TaxCodeLike | undefined, date: string): number {
+  if (code === undefined || !Number.isFinite(costRappen) || costRappen <= 0) return 0;
+  return Math.round((costRappen * displayRateBp(code.kind, code.rateBp, date)) / 10000);
+}
+
+/** D241 an-acq-vat: the acquire fields of the input tax, only when a code is chosen. */
+export function inputTaxFields(d: Pick<AcqDraft, 'taxCode' | 'inputTaxMajor' | 'vatAccountId'>): { taxCode?: string; inputTaxRappen?: number; vatAccountId?: string } {
+  if (d.taxCode === '') return {};
+  return {
+    taxCode: d.taxCode,
+    inputTaxRappen: Math.round(Number(d.inputTaxMajor.trim() || '0') * 100),
+    ...(d.vatAccountId === '' ? {} : { vatAccountId: d.vatAccountId }),
+  };
+}
 
 /** H07: the opening-balance drawer inputs. Cost and accumulated are entered in major units and converted
  * to Rappen; the offset (equity/opening) account carries the net book value. */
@@ -391,6 +584,8 @@ interface DisposeDraft {
   counterparty: string;
   /** D191: the optional proceeds document, `invoice:<id>` or `payment:<id>`; '' links none. */
   proceedsDoc: string;
+  /** D241 an-disp-trade-in: the asset goes to the supplier against a new purchase, at its market value. */
+  tradeIn: boolean;
 }
 
 /** D191: one pickable proceeds document (an issued invoice or a standing incoming payment). */
@@ -419,6 +614,13 @@ function proceedsFields(key: string): { proceedsInvoiceId?: string; proceedsPaym
   return {};
 }
 
+/** D241 an-disp-trade-in: the trade-in flag, and the proceeds as the market value the engine checks them against
+ * (only while the person enters the amount; a linked invoice brings its own). */
+export function tradeInFields(tradeIn: boolean, derived: boolean, proceedsRappen: number): { tradeIn?: true; marketValueRappen?: number } {
+  if (!tradeIn) return {};
+  return derived ? { tradeIn: true } : { tradeIn: true, marketValueRappen: proceedsRappen };
+}
+
 /** H06: the previewed disposal journal (asset_disposal_preview), the exact entry a dispose will post. */
 interface DisposalPreviewLine {
   accountNumber: string;
@@ -433,14 +635,56 @@ interface DisposalPreview {
   proceedsRappen: number;
   gainLossRappen: number;
   lines: DisposalPreviewLine[];
-  /** D191: amount / currency / counterparty differences between the proceeds and the linked document. */
-  warnings: string[];
+  /** D191: amount / currency / counterparty differences between the proceeds and the linked document; D241 adds
+   * the trade-in, the related-party and the VAT notes. Each keeps the figure it names. */
+  warnings: DisposalWarning[];
   /** D192: the proceeds come from the linked invoice's sale line (the engine derived them). */
   proceedsFromDocument: boolean;
   /** D192: the account the proceeds (or the clearing) land on, as `number name`. */
   proceedsAccountLabel: string | null;
   /** D192: the Abgrenzung a sale across a year end posts with the disposal, or null. */
   abgrenzung: { kind: string; periodEnd: string; reversalDate: string; lines: DisposalPreviewLine[] } | null;
+}
+
+/** One engine warning on a disposal: its code and the amount it names (proceeds, or the value it compares to). */
+export interface DisposalWarning {
+  code: string;
+  proceedsRappen: number | null;
+  valueRappen: number | null;
+  saldoRateBp: number | null;
+}
+
+export function parseDisposalWarnings(raw: unknown): DisposalWarning[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((w): w is Record<string, unknown> => w !== null && typeof w === 'object' && typeof w.code === 'string' && w.code !== '')
+    .map((w) => ({ code: String(w.code), proceedsRappen: numOrNull(w.proceedsRappen), valueRappen: numOrNull(w.valueRappen), saldoRateBp: numOrNull(w.saldoRateBp) }));
+}
+
+/** The disposal warnings that have their own sentence (`assets.disposal.warning.<code>`). */
+const DISPOSAL_WARNINGS = [
+  'proceeds_amount_differs',
+  'proceeds_currency_differs',
+  'counterparty_differs',
+  'proceeds_payment_spans_invoices',
+  'proceeds_double_counted',
+  'proceeds_payment_partly_unallocated',
+  'proceeds_exceed_sale_line',
+  'sale_reduced',
+  'sale_in_other_month',
+  'sale_in_other_financial_year',
+  'abgrenzung_period_locked',
+  // D241
+  'trade_in',
+  'related_party_below_value',
+  'sale_without_vat_document',
+  'saldo_rate_of_activity',
+  'depreciated_past_disposal',
+] as const;
+
+/** D241: the sentence key of a disposal warning; a code without its own sentence gets the neutral one (D204). */
+export function disposalWarningKey(code: string): string {
+  return (DISPOSAL_WARNINGS as readonly string[]).includes(code) ? `assets.disposal.warning.${code}` : 'assets.disposal.warning.other';
 }
 
 function previewLinesOf(raw: unknown): DisposalPreviewLine[] {
@@ -475,9 +719,7 @@ function parseDisposalPreview(body: unknown): DisposalPreview | null {
     proceedsRappen: num(o.proceeds_rappen),
     gainLossRappen: num(o.gain_loss_rappen),
     lines,
-    warnings: Array.isArray(o.warnings)
-      ? o.warnings.map((w) => String((w as { code?: unknown })?.code ?? '')).filter((c) => c !== '')
-      : [],
+    warnings: parseDisposalWarnings(o.warnings),
     proceedsFromDocument: o.proceeds_from_document === true,
     proceedsAccountLabel:
       o.proceeds_account !== null && typeof o.proceeds_account === 'object'
@@ -495,6 +737,9 @@ function parseDisposalPreview(body: unknown): DisposalPreview | null {
   };
 }
 
+/** D241: the corrections (method change, extra depreciation) apply to an asset in use only. */
+const correctable = (a: { status: string }): boolean => a.status === 'active' || a.status === 'fully_depreciated';
+
 /** Today as YYYY-MM-DD, the transfer default (a physical move is normally recorded on the day). */
 const today = (): string => new Date().toISOString().slice(0, 10);
 
@@ -508,28 +753,14 @@ const EMPTY_DISPOSE: DisposeDraft = {
   reason: '',
   counterparty: '',
   proceedsDoc: '',
+  tradeIn: false,
 };
 
-function draftFrom(a: Asset): Draft {
-  return {
-    categoryId: a.categoryId,
-    name: a.name,
-    description: '',
-    acquisitionDate: a.acquisitionDate,
-    costMajor: (a.acquisitionCostRappen / 100).toFixed(2),
-    depreciationMethod: (DEPRECIATION_METHODS.includes(a.depreciationMethod as Method)
-      ? a.depreciationMethod
-      : 'straight_line') as Method,
-    usefulLifeMonths: a.usefulLifeMonths === null ? '' : String(a.usefulLifeMonths),
-    residualValuePct: '',
-    serialNumber: a.serialNumber ?? '',
-    location: '',
-    responsible: '',
-    notes: a.notes ?? '',
-  };
-}
+/** The phone list row's cells besides number and name (the pick's two lines). */
+const PHONE_LIST_COLUMNS = ['category', 'status', 'nbv'] as const;
 
 export function AssetRegister() {
+  const navigate = useNavigate();
   const t = useT();
   const cal = useCalendarFormat();
   const client = useClient();
@@ -541,26 +772,87 @@ export function AssetRegister() {
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
+  // D241 (an-list-filters): location, acquisition year and responsible person.
+  const [locationFilter, setLocationFilter] = useState('');
+  const [yearFilter, setYearFilter] = useState('');
+  const [responsibleFilter, setResponsibleFilter] = useState('');
+  // D241 (an-use-journal-link, layout A): the open row is the URL's `?asset=`, so a journal entry links to it.
+  const [params, setParams] = useSearchParams();
+  const openId = params.get('asset');
+  const setOpenId = useCallback(
+    (id: string | null) => {
+      setParams(
+        (cur) => {
+          const next = new URLSearchParams(cur);
+          if (id === null) next.delete('asset');
+          else next.set('asset', id);
+          return next;
+        },
+        { replace: true },
+      );
+    },
+    [setParams],
+  );
+  // UI pass 25.11.2026 (pick A): the step the opened asset shows on its right.
+  const [part, setPart] = useState<AssetRowPart>('plan');
+  // The page's layout (`assets.page_layout`): A `list` (default) or the kept C `split`; a phone shows C as the list.
+  const [storedLayout] = usePref<string>('assets.page_layout');
+  const splitLayout = storedLayout === 'split';
+  const phone = usePhone();
+  // D241 (an-list-columns): the person's columns.
+  const [storedColumns, setStoredColumns] = usePref<string[]>('assets.columns');
+  const shownColumns = assetListColumns(storedColumns);
+  // D241 (an-loc-bulk-studio, an-list-bulk): the selection, and whether archive and dispose run over it.
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const [bulkActions, setBulkActions] = useState(false);
+  const [bulkArchiving, setBulkArchiving] = useState(false);
+  const [bulkOutcome, setBulkOutcome] = useState<{ id: string; number: string; ok: boolean; error: Err | null }[] | null>(null);
+  const [disposeQueue, setDisposeQueue] = useState<string[]>([]);
+  // D241 (an-meth-change, an-ch-extra, an-acq-auto-draft): which corrections the workspace has switched on, and
+  // the asset a correction drawer is open for.
+  const [corrections, setCorrections] = useState({ methodChange: false, extra: false, draftFromBill: false, split: false });
+  // D241 an-ch-private-use: whether the form draws the private share, and the share it suggests.
+  const [privateUse, setPrivateUse] = useState({ on: false, defaultPct: '0.9' });
+  const [methodChanging, setMethodChanging] = useState<Asset | null>(null);
+  // D241 an-stamm-split: the asset the split drawer is open for.
+  const [splitting, setSplitting] = useState<Asset | null>(null);
+  const [extraDepreciating, setExtraDepreciating] = useState<Asset | null>(null);
+  const [billDraftsOpen, setBillDraftsOpen] = useState(false);
+  // D241: the pick lists of the master form.
+  const [costCenters, setCostCenters] = useState<CostCenter[]>([]);
+  const [people, setPeople] = useState<PickOption[]>([]);
+  const [suppliers, setSuppliers] = useState<PickOption[]>([]);
+  const [bills, setBills] = useState<BillOption[]>([]);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
   const [denied, setDenied] = useState(false);
   const [writeError, setWriteError] = useState<Err | null>(null);
   const [drawer, setDrawer] = useState<'closed' | 'create' | string>('closed');
-  const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
+  const [draft, setDraft] = useState<AssetFormDraft>(EMPTY_FORM);
+  const [draftBefore, setDraftBefore] = useState<AssetFormDraft>(EMPTY_FORM);
   const [editing, setEditing] = useState<Asset | null>(null);
   const [archiving, setArchiving] = useState<Asset | null>(null);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [acquiring, setAcquiring] = useState<Asset | null>(null);
   const [acqDraft, setAcqDraft] = useState<AcqDraft>(EMPTY_ACQ);
+  // D241 an-acq-vat: the workspace's VAT codes, read when the acquire drawer opens.
+  const [taxCodes, setTaxCodes] = useState<TaxCodeLike[]>([]);
+  // D241 an-ch-capitalise-min: the threshold the engine named when it refused, kept while the drawer is open.
+  const [acqThreshold, setAcqThreshold] = useState<number | null>(null);
   const [viewing, setViewing] = useState<Asset | null>(null);
   const [txns, setTxns] = useState<LedgerEvent[] | null>(null);
+  // STOP 3 (4, 39): the Belegnummer of each event's journal entry (`get_entry`), never the engine's id.
+  const [entryNumbers, setEntryNumbers] = useState<ReadonlyMap<string, string>>(new Map());
+  // STOP 3 (11): how many movements and maintenance entries the open asset has, shown after the part's word.
+  const [partCounts, setPartCounts] = useState<{ id: string; mov: number; mnt: number } | null>(null);
   // H07, opening balance: the draft asset being seeded and its input draft.
   const [opening, setOpening] = useState<Asset | null>(null);
   const [openDraft, setOpenDraft] = useState<OpeningDraft>(EMPTY_OPENING);
   // H05, transfer & location: the location list (transfer target + label dimension), the asset being
   // transferred, its draft, and its loaded history.
   const [locations, setLocations] = useState<AssetLocation[]>([]);
-  const [transferring, setTransferring] = useState<Asset | null>(null);
+  // D241 (an-loc-bulk-studio): one asset, or the selection, moves in one `asset_transfer`.
+  const [transferring, setTransferring] = useState<Asset[] | null>(null);
   const [transferDraft, setTransferDraft] = useState<TransferDraft>(EMPTY_TRANSFER);
   const [history, setHistory] = useState<AssetTransferRow[] | null>(null);
   // H06, disposal: the asset being disposed, its draft, and the live journal preview.
@@ -608,11 +900,24 @@ export function AssetRegister() {
     const listCall = trimmed
       ? client.call('asset_search', { workspaceId, query: trimmed })
       : client.call('asset_list', { workspaceId, includeArchived: true });
-    const [listed, cats, accts, locs] = await Promise.all([
+    const [listed, cats, accts, locs, centers, members, contacts, bulk, methodChange, extra, draftFromBill, split, privUse, privBp] = await Promise.all([
       listCall,
       client.call('asset_category_list', { workspaceId }),
       client.call('list_accounts', { workspaceId }),
       client.call('asset_location_list', { workspaceId, active: true }),
+      client.call('list_cost_centers', { workspaceId }),
+      client.call('list_members', { workspaceId }),
+      client.call('list_contacts', { workspaceId }),
+      client.call('settings_get', { workspaceId, key: 'assets.bulk_actions' }),
+      // D241 (an-meth-change, an-ch-extra, an-acq-auto-draft): each correction shows only while its setting is on.
+      client.call('settings_get', { workspaceId, key: 'assets.method_change' }),
+      client.call('settings_get', { workspaceId, key: 'assets.extra_depreciation' }),
+      client.call('settings_get', { workspaceId, key: 'assets.draft_from_bill' }),
+      // D241 an-stamm-split.
+      client.call('settings_get', { workspaceId, key: 'assets.split' }),
+      // D241 an-ch-private-use.
+      client.call('settings_get', { workspaceId, key: 'assets.private_use' }),
+      client.call('settings_get', { workspaceId, key: 'assets.private_share_bp' }),
     ]);
     if (isErr(listed.body)) {
       if (listed.body.error === 'permission_denied' || listed.status === 403) setDenied(true);
@@ -631,6 +936,17 @@ export function AssetRegister() {
     // Render the credit-account picker from the RECORDED payload, never a literal chart.
     if (!isErr(accts.body)) setAccounts(parseAccounts(accts.body));
     if (!isErr(locs.body)) setLocations(parseLocations(locs.body));
+    if (!isErr(centers.body)) setCostCenters(parseCostCenters(centers.body));
+    if (!isErr(members.body)) setPeople(peopleOf(members.body));
+    if (!isErr(contacts.body)) setSuppliers(suppliersOf(contacts.body));
+    setBulkActions(settingOn(bulk.body));
+    setCorrections({
+      methodChange: settingOn(methodChange.body),
+      extra: settingOn(extra.body),
+      draftFromBill: settingOn(draftFromBill.body),
+      split: settingOn(split.body),
+    });
+    setPrivateUse({ on: settingOn(privUse.body), defaultPct: isErr(privBp.body) ? '0.9' : privateShareDefaultPct(privBp.body) });
     setLoading(false);
   }, [client, workspaceId, search]);
 
@@ -643,9 +959,12 @@ export function AssetRegister() {
       assets.filter(
         (a) =>
           (categoryFilter === '' || a.categoryId === categoryFilter) &&
-          (statusFilter === '' || a.status === statusFilter),
+          (statusFilter === '' || a.status === statusFilter) &&
+          (locationFilter === '' || a.locationId === locationFilter) &&
+          (yearFilter === '' || a.acquisitionDate.startsWith(yearFilter)) &&
+          (responsibleFilter === '' || a.responsibleUserId === responsibleFilter),
       ),
-    [assets, categoryFilter, statusFilter],
+    [assets, categoryFilter, statusFilter, locationFilter, yearFilter, responsibleFilter],
   );
 
   const write = useCallback(
@@ -663,17 +982,27 @@ export function AssetRegister() {
     [client, workspaceId, load],
   );
 
+  // The purchase invoices a supplier may be linked to, read when the form opens (an-stamm-supplier).
+  const loadBills = useCallback(async () => {
+    if (workspaceId === null) return;
+    const res = await client.call('list_vendor_bills', { workspaceId });
+    setBills(isErr(res.body) ? [] : billsOf(res.body, money));
+  }, [client, workspaceId]);
   const openCreate = () => {
     setWriteError(null);
     setEditing(null);
-    setDraft(EMPTY_DRAFT);
+    setDraft(EMPTY_FORM);
+    setDraftBefore(EMPTY_FORM);
     setDrawer('create');
+    void loadBills();
   };
   const openEdit = (a: Asset) => {
     setWriteError(null);
     setEditing(a);
-    setDraft(draftFrom(a));
+    setDraft(formFromAsset(a));
+    setDraftBefore(formFromAsset(a));
     setDrawer(a.id);
+    void loadBills();
   };
   const closeDrawer = () => {
     setDrawer('closed');
@@ -688,65 +1017,48 @@ export function AssetRegister() {
       const resolved = await client.call('asset_category_resolve_defaults', { workspaceId, categoryId });
       if (isErr(resolved.body)) return;
       const defaults = (resolved.body as { defaults?: Record<string, unknown> }).defaults;
+      // The defaults read names no rate yet; the category list carries it (the engine inherits the same one).
+      const fromList = catById.get(categoryId)?.decliningRateBp ?? null;
       if (!defaults) return;
-      setDraft((d) => ({
-        ...d,
-        depreciationMethod: (DEPRECIATION_METHODS.includes(defaults.depreciationMethod as Method)
-          ? (defaults.depreciationMethod as Method)
-          : 'straight_line'),
-        usefulLifeMonths:
-          typeof defaults.usefulLifeMonths === 'number' ? String(defaults.usefulLifeMonths) : '',
-        residualValuePct:
-          typeof defaults.residualValuePct === 'number' && defaults.residualValuePct !== 0
-            ? String(defaults.residualValuePct)
-            : '',
-      }));
+      setDraft((d) => {
+        const method = String(defaults.depreciationMethod ?? '');
+        return {
+          ...d,
+          depreciationMethod: (['straight_line', 'declining_balance', 'units_of_production', 'none'].includes(method)
+            ? method
+            : 'straight_line') as AssetFormDraft['depreciationMethod'],
+          usefulLifeMonths: typeof defaults.usefulLifeMonths === 'number' ? String(defaults.usefulLifeMonths) : '',
+          // an-cat-rate / an-meth-declining-rate: the category's degressive rate, the asset's until changed here.
+          decliningRatePct:
+            typeof defaults.decliningRateBp === 'number'
+              ? String(defaults.decliningRateBp / 100)
+              : fromList !== null
+                ? String(fromList / 100)
+                : '',
+          residualMajor:
+            typeof defaults.residualValueRappen === 'number' && defaults.residualValueRappen > 0
+              ? (defaults.residualValueRappen / 100).toFixed(2)
+              : '',
+          costCenterId: d.costCenterId,
+        };
+      });
     },
-    [client, workspaceId],
+    [client, workspaceId, catById],
   );
 
   const financialLocked = editing !== null && editing.status !== 'draft';
   const terminal = editing !== null && (editing.status === 'archived' || editing.status === 'disposed');
 
   const submit = useCallback(async () => {
-    const costRappen = Math.round(Number(draft.costMajor.trim()) * 100);
-    const life = draft.usefulLifeMonths.trim();
-    const pct = draft.residualValuePct.trim();
     let ok = false;
     if (drawer === 'create') {
-      ok = await write('asset_create', {
-        categoryId: draft.categoryId,
-        name: draft.name.trim(),
-        description: draft.description.trim() === '' ? undefined : draft.description.trim(),
-        acquisitionDate: draft.acquisitionDate,
-        acquisitionCostRappen: costRappen,
-        depreciationMethod: draft.depreciationMethod,
-        usefulLifeMonths: draft.depreciationMethod === 'none' || life === '' ? undefined : Number(life),
-        residualValuePct: pct === '' ? undefined : Number(pct),
-        serialNumber: draft.serialNumber.trim() === '' ? undefined : draft.serialNumber.trim(),
-        locationId: draft.location.trim() === '' ? undefined : draft.location.trim(),
-        responsibleUserId: draft.responsible.trim() === '' ? undefined : draft.responsible.trim(),
-        notes: draft.notes.trim() === '' ? undefined : draft.notes.trim(),
-        idempotencyKey: newKey(),
-      });
+      ok = await write('asset_create', { ...createInputOf(draft), idempotencyKey: newKey() });
     } else {
-      // Descriptive patch always; the financial baseline only while still draft.
-      const patch: Record<string, unknown> = {
-        name: draft.name.trim(),
-        serialNumber: draft.serialNumber.trim() === '' ? '' : draft.serialNumber.trim(),
-        notes: draft.notes.trim() === '' ? '' : draft.notes.trim(),
-      };
-      if (!financialLocked) {
-        patch.acquisitionDate = draft.acquisitionDate;
-        patch.acquisitionCostRappen = costRappen;
-        patch.depreciationMethod = draft.depreciationMethod;
-        patch.usefulLifeMonths = draft.depreciationMethod === 'none' || life === '' ? null : Number(life);
-        if (pct !== '') patch.residualValuePct = Number(pct);
-      }
-      ok = await write('asset_update', { assetId: drawer, patch, idempotencyKey: newKey() });
+      // Only what changed; the financial baseline only while still draft (the engine is the gate).
+      ok = await write('asset_update', { assetId: drawer, patch: patchOf(draft, draftBefore, financialLocked), idempotencyKey: newKey() });
     }
     if (ok) closeDrawer();
-  }, [write, draft, drawer, financialLocked]);
+  }, [write, draft, draftBefore, drawer, financialLocked]);
 
   const confirmArchive = useCallback(async () => {
     if (archiving === null) return;
@@ -757,8 +1069,20 @@ export function AssetRegister() {
   // A draft asset acquires (primary), an active one adds capitalisation: one drawer, chosen by status.
   const openAcquire = (a: Asset) => {
     setWriteError(null);
-    setAcqDraft({ ...EMPTY_ACQ, date: a.acquisitionDate, amountMajor: a.status === 'draft' ? (a.acquisitionCostRappen / 100).toFixed(2) : '' });
+    // D241 an-acq-vat: the Vorsteuer account the engine would take (`assets.input_tax_account`, 1171 for
+    // investments, else 1170), shown as the visible default.
+    const vst = accounts.find((x) => x.number === '1171') ?? accounts.find((x) => x.number === '1170');
+    setAcqDraft({
+      ...EMPTY_ACQ,
+      date: a.acquisitionDate,
+      amountMajor: a.status === 'draft' ? (a.acquisitionCostRappen / 100).toFixed(2) : '',
+      vatAccountId: vst?.id ?? '',
+    });
     setAcquiring(a);
+    setAcqThreshold(null);
+    if (workspaceId !== null && a.status === 'draft') {
+      void client.call('vat_codes', { workspaceId }).then((res) => setTaxCodes(isErr(res.body) ? [] : parseTaxCodes(res.body)));
+    }
   };
   const closeAcquire = () => {
     setAcquiring(null);
@@ -766,6 +1090,14 @@ export function AssetRegister() {
   };
 
   const acqIsPrimary = acquiring !== null && acquiring.status === 'draft';
+
+  // D241 an-ch-capitalise-min: a refusal below the threshold opens the one-case override under the amount.
+  useEffect(() => {
+    if (writeError?.error === 'below_capitalisation_threshold') {
+      const min = (writeError as { thresholdRappen?: unknown }).thresholdRappen;
+      setAcqThreshold(typeof min === 'number' ? min : 0);
+    }
+  }, [writeError]);
 
   const submitAcquire = useCallback(async () => {
     if (acquiring === null) return;
@@ -780,6 +1112,8 @@ export function AssetRegister() {
         creditAccountId: acqDraft.creditAccountId,
         residualValueRappen: residual === '' ? undefined : Math.round(Number(residual) * 100),
         description: acqDraft.description.trim() === '' ? undefined : acqDraft.description.trim(),
+        ...inputTaxFields(acqDraft),
+        ...(acqThreshold !== null && amountRappen < acqThreshold ? capitaliseFields(acqDraft) : {}),
         idempotencyKey: newKey(),
       });
     } else {
@@ -793,10 +1127,12 @@ export function AssetRegister() {
       });
     }
     if (ok) closeAcquire();
-  }, [write, acquiring, acqDraft, acqIsPrimary]);
+  }, [write, acquiring, acqDraft, acqIsPrimary, acqThreshold]);
 
   const openTxns = useCallback(
     async (a: Asset) => {
+      setOpenId(a.id);
+      setPart('mov');
       setViewing(a);
       setTxns(null);
       if (workspaceId === null) return;
@@ -806,8 +1142,50 @@ export function AssetRegister() {
       setTxns(isErr(res.body) ? [] : parseLedger(res.body));
       setProceedsCheck(isErr(res.body) ? 'refuse' : parseProceedsCheck(res.body));
     },
-    [client, workspaceId],
+    [client, workspaceId, setOpenId],
   );
+
+  useEffect(() => {
+    if (workspaceId === null || txns === null) return undefined;
+    let live = true;
+    const ids = [...new Set(txns.map((tr) => tr.journalEntryId).filter((id) => id !== '' && !entryNumbers.has(id)))];
+    if (ids.length === 0) return undefined;
+    void Promise.all(
+      ids.map(async (id) => {
+        const res = await client.call('get_entry', { workspaceId, entryId: id });
+        const entry = isErr(res.body) ? undefined : (res.body as { entry?: { number?: unknown; ref?: unknown } }).entry;
+        const label = typeof entry?.number === 'string' && entry.number !== '' ? entry.number : typeof entry?.ref === 'string' && entry.ref !== '' ? entry.ref : '';
+        return [id, label] as const;
+      }),
+    ).then((pairs) => {
+      if (!live) return;
+      setEntryNumbers((cur) => {
+        const next = new Map(cur);
+        for (const [id, label] of pairs) next.set(id, label);
+        return next;
+      });
+    });
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client, workspaceId, txns]);
+
+  useEffect(() => {
+    if (workspaceId === null || openId === null) return undefined;
+    let live = true;
+    void Promise.all([
+      client.call('asset_ledger_get', { workspaceId, assetId: openId }),
+      client.call('asset_maintenance_log_list', { workspaceId, assetId: openId, status: 'completed' }),
+    ]).then(([ledger, log]) => {
+      if (!live) return;
+      const items = isErr(log.body) ? [] : (log.body as { items?: unknown }).items;
+      setPartCounts({ id: openId, mov: isErr(ledger.body) ? 0 : parseLedger(ledger.body).length, mnt: Array.isArray(items) ? items.length : 0 });
+    });
+    return () => {
+      live = false;
+    };
+  }, [client, workspaceId, openId]);
 
   // D170: take one event back. On success the ledger is re-read so the new correcting row and the
   // moved status show at once (write() already reloads the register list).
@@ -900,16 +1278,22 @@ export function AssetRegister() {
   // The transfer drawer is per-asset (the AssetDetail flow). It loads the asset's history alongside so
   // the timeline refreshes in place after a successful move.
   const openTransfer = useCallback(
-    async (a: Asset) => {
+    async (list: Asset[]) => {
       setWriteError(null);
       setTransferDraft({ ...EMPTY_TRANSFER, effectiveDate: today() });
-      setTransferring(a);
+      setTransferring(list);
       setHistory(null);
-      if (workspaceId === null) return;
-      const res = await client.call('asset_transfer_history', { workspaceId, assetId: a.id });
+      const only = list.length === 1 ? list[0] : undefined;
+      // Pick A: one asset moves in its own row (step Umbuchungen); a selection moves under the bulk bar.
+      if (only !== undefined) {
+        setOpenId(only.id);
+        setPart('trf');
+      }
+      if (workspaceId === null || only === undefined) return;
+      const res = await client.call('asset_transfer_history', { workspaceId, assetId: only.id });
       setHistory(isErr(res.body) ? [] : parseTransfers(res.body));
     },
-    [client, workspaceId],
+    [client, workspaceId, setOpenId],
   );
   const closeTransfer = () => {
     setTransferring(null);
@@ -918,11 +1302,11 @@ export function AssetRegister() {
   };
 
   const submitTransfer = useCallback(async () => {
-    if (transferring === null) return;
+    if (transferring === null || transferring.length === 0) return;
     const loc = transferDraft.toLocationId.trim();
     const resp = transferDraft.toResponsibleUserId.trim();
     const ok = await write('asset_transfer', {
-      assetIds: [transferring.id],
+      assetIds: transferring.map((a) => a.id),
       toLocationId: loc === '' ? undefined : loc,
       toResponsibleUserId: resp === '' ? undefined : resp,
       effectiveDate: transferDraft.effectiveDate,
@@ -931,11 +1315,17 @@ export function AssetRegister() {
     });
     if (ok) {
       // Reload the history in place; keep the drawer open so the move is visibly recorded.
-      if (workspaceId !== null) {
-        const res = await client.call('asset_transfer_history', { workspaceId, assetId: transferring.id });
+      const only = transferring.length === 1 ? transferring[0] : undefined;
+      if (workspaceId !== null && only !== undefined) {
+        const res = await client.call('asset_transfer_history', { workspaceId, assetId: only.id });
         setHistory(isErr(res.body) ? [] : parseTransfers(res.body));
       }
       setTransferDraft({ ...EMPTY_TRANSFER, effectiveDate: today() });
+      // A move of the selection is done once it is recorded: the drawer closes and the selection clears.
+      if (only === undefined) {
+        setSelected(new Set());
+        closeTransfer();
+      }
     }
   }, [write, transferring, transferDraft, client, workspaceId]);
 
@@ -945,6 +1335,9 @@ export function AssetRegister() {
 
   // --- H06, disposal -----------------------------------------------------------------------------
   const openDispose = (a: Asset) => {
+    // Pick A: the disposal is the asset's last step, in its own row (a selection walks the rows one by one).
+    setOpenId(a.id);
+    setPart('disp');
     setWriteError(null);
     setDispPreview(null);
     setDispDraft({ ...EMPTY_DISPOSE, disposalDate: today() });
@@ -976,6 +1369,59 @@ export function AssetRegister() {
     setDisposing(null);
     setDispDraft(EMPTY_DISPOSE);
     setDispPreview(null);
+    setDisposeQueue([]);
+  };
+  // D241 (an-list-bulk): a selection disposes one asset after the other, each with its own preview and its own
+  // `asset_dispose`. A posted one opens the next; closing the drawer ends the run.
+  const startDisposeQueue = (list: Asset[]) => {
+    const [first, ...rest] = list;
+    if (first === undefined) return;
+    openDispose(first);
+    setDisposeQueue(rest.map((a) => a.id));
+  };
+  const nextDispose = () => {
+    const [nextId, ...rest] = disposeQueue;
+    const next = assets.find((a) => a.id === nextId);
+    if (next === undefined) {
+      closeDispose();
+      setSelected(new Set());
+      return;
+    }
+    openDispose(next);
+    setDisposeQueue(rest);
+  };
+
+  // Pick A: a step belongs to its row. Another row opening (or this one closing) drops the steps of the old one.
+  useEffect(() => {
+    if (viewing !== null && viewing.id !== openId) setViewing(null);
+    if (transferring !== null && transferring.length === 1 && transferring[0]?.id !== openId) {
+      setTransferring(null);
+      setHistory(null);
+    }
+    if (disposing !== null && disposing.id !== openId) {
+      setDisposing(null);
+      setDispPreview(null);
+      setDisposeQueue([]);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openId]);
+  // C shows every part at once, so the chosen asset's movements and transfers load with it.
+  useEffect(() => {
+    if (!splitLayout || openId === null) return;
+    const a = assets.find((x) => x.id === openId);
+    if (a === undefined) return;
+    if (viewing?.id !== a.id) void openTxns(a);
+    if (a.status !== 'disposed' && a.status !== 'archived' && !(transferring?.length === 1 && transferring[0]?.id === a.id)) void openTransfer([a]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [splitLayout, openId, assets]);
+  const choosePart = (a: Asset, p: AssetRowPart) => {
+    if (p === 'mov') void openTxns(a);
+    else if (p === 'trf') void openTransfer([a]);
+    else if (p === 'disp') openDispose(a);
+    else {
+      if (disposing !== null) closeDispose();
+      setPart(p);
+    }
   };
 
   const dispProceedsRappen = Math.round(Number(dispDraft.proceedsMajor.trim() || '0') * 100);
@@ -1011,6 +1457,7 @@ export function AssetRegister() {
           : { proceedsRappen: dispProceedsRappen, proceedsAccountId: dispProceedsRappen > 0 ? dispDraft.proceedsAccountId : undefined }),
         gainLossAccountId: dispDraft.gainLossAccountId,
         ...proceedsFields(dispDraft.proceedsDoc),
+        ...tradeInFields(dispDraft.tradeIn, dispDerived, dispProceedsRappen),
       });
       if (cancelled) return;
       setDispPreview(isErr(res.body) ? null : parseDisposalPreview(res.body));
@@ -1036,6 +1483,7 @@ export function AssetRegister() {
     dispDraft.proceedsAccountId,
     dispDraft.gainLossAccountId,
     dispDraft.proceedsDoc,
+    dispDraft.tradeIn,
   ]);
 
   const submitDispose = useCallback(async () => {
@@ -1050,10 +1498,29 @@ export function AssetRegister() {
       reason: dispDraft.reason.trim() === '' ? undefined : dispDraft.reason.trim(),
       counterpartyName: dispDraft.counterparty.trim() === '' ? undefined : dispDraft.counterparty.trim(),
       ...(dispDerived || proceeds > 0 ? proceedsFields(dispDraft.proceedsDoc) : {}),
+      ...tradeInFields(dispDraft.tradeIn, dispDerived, proceeds),
       idempotencyKey: newKey(),
     });
-    if (ok) closeDispose();
-  }, [write, disposing, dispDraft, dispDerived]);
+    if (!ok) return;
+    if (disposeQueue.length > 0) nextDispose();
+    else closeDispose();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [write, disposing, dispDraft, dispDerived, disposeQueue]);
+
+  // D241 (an-list-bulk): archive the selection one asset after the other, each its own `asset_archive`; the
+  // outcome names every asset with done or the refusal its own call answered.
+  const confirmBulkArchive = useCallback(async () => {
+    if (workspaceId === null) return;
+    const outcome: { id: string; number: string; ok: boolean; error: Err | null }[] = [];
+    for (const a of assets.filter((x) => selected.has(x.id))) {
+      const res = await client.call('asset_archive', { workspaceId, assetId: a.id, idempotencyKey: newKey() });
+      outcome.push({ id: a.id, number: a.number, ok: !isErr(res.body), error: isErr(res.body) ? res.body : null });
+    }
+    setBulkOutcome(outcome);
+    setBulkArchiving(false);
+    setSelected(new Set());
+    await load();
+  }, [client, workspaceId, assets, selected, load]);
 
   const disposeValid =
     disposing !== null &&
@@ -1072,9 +1539,66 @@ export function AssetRegister() {
     [creditAccounts, acqDraft.creditAccountId],
   );
   const acqAmountRappen = Math.round(Number(acqDraft.amountMajor.trim() || '0') * 100);
+  // D241 an-acq-vat: the Vorsteuer follows the code's rate on the cost until the person types it (D152 rule 1).
+  const withTax = (d: AcqDraft): AcqDraft => {
+    if (d.inputTaxTouched || d.taxCode === '') return d;
+    const cost = Math.round(Number(d.amountMajor.trim() || '0') * 100);
+    const tax = inputTaxOf(cost, taxCodes.find((c) => c.code === d.taxCode), d.date);
+    return { ...d, inputTaxMajor: tax > 0 ? (tax / 100).toFixed(2) : '' };
+  };
+  const acqTax = acqIsPrimary ? inputTaxFields(acqDraft) : {};
+  const acqTaxRappen = acqTax.inputTaxRappen ?? 0;
+  const acqVatAccount = accounts.find((a) => a.id === acqDraft.vatAccountId) ?? null;
+  // The refusals that belong to the MWST field, each in its own words.
+  const acqTaxRefusal =
+    writeError?.error === 'input_tax_not_claimable'
+      ? 'assets.acquisition.refusal.input_tax_not_claimable'
+      : writeError?.error === 'invalid_input' && ['taxCode', 'inputTaxRappen', 'vatAccountId'].includes(String((writeError as { field?: unknown }).field))
+        ? `assets.acquisition.refusal.${String((writeError as { field?: unknown }).field)}`
+        : null;
+
+  const acqRefusal = acquireRefusalKey(writeError);
+  const acqBelowShown = acqIsPrimary && acqThreshold !== null && acqAmountRappen < acqThreshold;
 
   const noCategories = categories.length === 0;
 
+  // Every figure renders VERBATIM from the read models: acquisition cost and net book value from
+  // asset_list/asset_search; the UI computes no depreciation or NBV.
+  const ccById = useMemo(() => new Map(costCenters.map((c) => [c.id, c])), [costCenters]);
+  const personLabel = useCallback((id: string | null): string => (id === null ? '' : people.find((p) => p.value === id)?.label ?? id), [people]);
+  const optional: Record<string, DataTableColumn<Asset>> = {
+    category: { key: 'category', header: t('assets.register.col.category'), render: (a) => catById.get(a.categoryId)?.code ?? '-' },
+    status: {
+      key: 'status',
+      header: t('assets.register.col.status'),
+      render: (a) => <Status kind={assetStatusKind(a.status)} label={t(`assets.status.${a.status}`)} />,
+    },
+    acquired: { key: 'acquired', header: t('assets.register.col.acquired'), render: (a) => cal.date(a.acquisitionDate) },
+    cost: { key: 'cost', header: t('assets.register.col.cost'), numeric: true, render: (a) => money(a.acquisitionCostRappen) },
+    nbv: { key: 'nbv', header: t('assets.register.col.nbv'), numeric: true, render: (a) => money(a.netBookValueRappen) },
+    location: {
+      key: 'location',
+      header: t('assets.register.col.location'),
+      // Class j: the asset's Name is the one fill column; a place stops at its own short cut (12ch, its full words on
+      // hover), so a long place never takes the Name's width at 1512.
+      render: (a) =>
+        a.locationId === null ? (
+          ''
+        ) : (
+          <span className="fa-place" title={locLabel(a.locationId)}>
+            {locations.find((l) => l.id === a.locationId)?.name ?? locLabel(a.locationId)}
+          </span>
+        ),
+    },
+    responsible: { key: 'responsible', header: t('assets.register.col.responsible'), render: (a) => personLabel(a.responsibleUserId) },
+    costCenter: {
+      key: 'costCenter',
+      header: t('assets.register.col.costCenter'),
+      render: (a) => (a.costCenterId === null ? '' : ccById.get(a.costCenterId)?.code ?? a.costCenterId),
+    },
+    serial: { key: 'serial', header: t('assets.register.col.serial'), render: (a) => a.serialNumber ?? '' },
+    warranty: { key: 'warranty', header: t('assets.register.col.warranty'), render: (a) => (a.warrantyUntil === null ? '' : cal.date(a.warrantyUntil)) },
+  };
   // Every figure renders VERBATIM from the read models: acquisition cost and net book value from
   // asset_list/asset_search; the UI computes no depreciation or NBV.
   const assetColumns: DataTableColumn<Asset>[] = [
@@ -1084,22 +1608,23 @@ export function AssetRegister() {
       rowHeader: true,
       render: (a) => <span className="fa-code">{a.number}</span>,
     },
-    { key: 'name', header: t('assets.register.col.name'), render: (a) => a.name },
-    { key: 'category', header: t('assets.register.col.category'), render: (a) => catById.get(a.categoryId)?.code ?? '-' },
     {
-      key: 'status',
-      header: t('assets.register.col.status'),
-      render: (a) => <Status kind={assetStatusKind(a.status)} label={t(`assets.status.${a.status}`)} />,
+      key: 'name',
+      header: t('assets.register.col.name'),
+      fill: '12rem',
+      render: (a) => (
+        <span className="fa-lead" title={a.name}>
+          {a.name}
+        </span>
+      ),
     },
-    { key: 'acquired', header: t('assets.register.col.acquired'), render: (a) => cal.date(a.acquisitionDate) },
-    { key: 'cost', header: t('assets.register.col.cost'), numeric: true, render: (a) => money(a.acquisitionCostRappen) },
-    { key: 'nbv', header: t('assets.register.col.nbv'), numeric: true, render: (a) => money(a.netBookValueRappen) },
+    // Round 3 (new 7): a phone row is the pick's two lines: the name and its Buchwert, then number, category, status.
+    ...((phone ? PHONE_LIST_COLUMNS : shownColumns) as readonly string[]).map((c) => optional[c]).filter((c): c is DataTableColumn<Asset> => c !== undefined),
   ];
 
   // K-21: the row itself opens the asset (the edit drawer, or the read-only transactions for a
   // viewer), and every other verb sits behind ONE quiet overflow, destructive last. The row used to
   // carry up to six ghost buttons and measured 108.5px.
-  const openAsset = (a: Asset) => (canWrite ? openEdit(a) : void openTxns(a));
   const assetActions = (a: Asset): OverflowMenuItem[] => {
     const items: OverflowMenuItem[] = [];
     if (a.status === 'draft') {
@@ -1117,7 +1642,7 @@ export function AssetRegister() {
     items.push({ key: 'transactions', label: t('assets.acquisition.transactions'), onSelect: () => void openTxns(a) });
     if (canWrite) items.push({ key: 'edit', label: t('assets.register.edit'), onSelect: () => openEdit(a) });
     if (a.status !== 'disposed' && a.status !== 'archived') {
-      items.push({ key: 'transfer', label: t('assets.transfer.action'), onSelect: () => void openTransfer(a), disabled: !canWrite });
+      items.push({ key: 'transfer', label: t('assets.transfer.action'), onSelect: () => void openTransfer([a]), disabled: !canWrite });
     }
     if (a.status === 'active' || a.status === 'fully_depreciated') {
       items.push({ key: 'dispose', label: t('assets.disposal.action'), onSelect: () => openDispose(a), disabled: !canPost });
@@ -1144,6 +1669,7 @@ export function AssetRegister() {
     {
       key: 'type',
       header: t('assets.ledger.col.type'),
+      fill: true,
       render: (tr) => (
         <>
           {t(`assets.acquisition.txnType.${tr.type}`)}
@@ -1154,18 +1680,404 @@ export function AssetRegister() {
     { key: 'deltaCost', header: t('assets.ledger.col.deltaCost'), numeric: true, render: (tr) => (tr.deltaCostRappen === 0 ? '-' : money(tr.deltaCostRappen)) },
     { key: 'deltaAccum', header: t('assets.ledger.col.deltaAccum'), numeric: true, render: (tr) => (tr.deltaAccumDeprRappen === 0 ? '-' : money(tr.deltaAccumDeprRappen)) },
     { key: 'nbv', header: t('assets.ledger.col.nbv'), numeric: true, render: (tr) => money(tr.netBookValueAfterRappen) },
-    { key: 'journal', header: t('assets.ledger.col.journal'), render: (tr) => <span className="fa-code">{tr.journalEntryId || '-'}</span> },
+    {
+      key: 'journal',
+      header: t('assets.ledger.col.journal'),
+      render: (tr) =>
+        tr.journalEntryId === '' ? (
+          '-'
+        ) : (
+          <Link className="fa-ref fa-code" to={`/journal?entry=${encodeURIComponent(tr.journalEntryId)}`}>
+            {entryNumbers.get(tr.journalEntryId) || t('assets.ledger.openEntry')}
+          </Link>
+        ),
+    },
   ];
 
   const transferHistoryColumns: DataTableColumn<AssetTransferRow>[] = [
     { key: 'date', header: t('assets.transfer.col.date'), render: (h) => cal.date(h.date) },
     { key: 'from', header: t('assets.transfer.col.from'), render: (h) => locLabel(h.fromLocationId) },
     { key: 'to', header: t('assets.transfer.col.to'), render: (h) => locLabel(h.toLocationId) },
-    { key: 'reason', header: t('assets.transfer.col.reason'), render: (h) => h.description ?? '-' },
+    { key: 'reason', header: t('assets.transfer.col.reason'), fill: true, render: (h) => <span title={h.description ?? ''}>{h.description ?? '-'}</span> },
   ];
+
+  const formLayout = useAssetFormLayout(workspaceId);
 
   if (workspaceId === null) return <NoWorkspaceState body={t('assets.register.noWorkspace')} />;
   if (denied) return <PermissionDenied title={t('assets.register.title')} />;
+
+  const selectedAssets = assets.filter((a) => selected.has(a.id));
+  const supplierBills = bills.filter((b) => draft.supplierContactId === '' || b.vendorId === draft.supplierContactId);
+  const disposeStep =
+    disposing !== null && (disposeQueue.length > 0 || selected.size > 1)
+      ? t('assets.bulk.step', { n: String(selected.size - disposeQueue.length), of: String(selected.size) })
+      : null;
+
+  // The props an opened asset shares in both layouts (A: below its row; C: beside the list).
+  const shared = (a: Asset) => ({
+    asset: a,
+    workspaceId,
+    statusKind: assetStatusKind(a.status),
+    categoryLabel: (() => {
+      const c = catById.get(a.categoryId);
+      return c === undefined ? '' : `${c.code} ${c.name}`;
+    })(),
+    locationLabel: a.locationId === null ? '' : locLabel(a.locationId),
+    responsibleLabel: personLabel(a.responsibleUserId),
+    costCenterLabel: (() => {
+      const c = a.costCenterId === null ? undefined : ccById.get(a.costCenterId);
+      return c === undefined ? '' : `${c.code} ${c.name}`;
+    })(),
+    supplierLabel: a.supplierContactId === null ? '' : suppliers.find((x) => x.value === a.supplierContactId)?.label ?? '',
+    canWrite,
+    onEdit: () => openEdit(a),
+    // Round 3 (new 6): Mehr carries every verb of the row's own menu but the two the head shows as icons.
+    ...(canWrite && a.status !== 'disposed' && a.status !== 'archived' ? { onTransfer: () => void openTransfer([a]) } : {}),
+    more: [
+      ...assetActions(a).filter((m) => m.key !== 'edit' && m.key !== 'transfer'),
+      ...(corrections.methodChange && canPost && correctable(a)
+        ? [{ key: 'methodChange', label: t('assets.correction.methodChange'), onSelect: () => setMethodChanging(a) }]
+        : []),
+      ...(corrections.extra && canPost && correctable(a)
+        ? [{ key: 'extra', label: t('assets.correction.extra'), onSelect: () => setExtraDepreciating(a) }]
+        : []),
+    ],
+    ...(a.status === 'draft'
+      ? {
+          draftActs: (
+            <div className="fa-part-acts">
+              <button type="button" className="btn btn--secondary" disabled={!canPost} onClick={() => openOpening(a)}>
+                {t('assets.ledger.openingBalance')}
+              </button>
+              <button type="button" className="btn btn--primary" disabled={!canPost} onClick={() => openAcquire(a)}>
+                {t('assets.acquisition.record')}
+              </button>
+            </div>
+          ),
+        }
+      : {}),
+    ...(corrections.split && canPost && correctable(a) ? { onSplit: () => setSplitting(a) } : {}),
+  });
+  const openAsset = openId === null ? undefined : assets.find((a) => a.id === openId);
+  // C (`split`): the whole asset beside the list, every part at once; on a phone it is its own view with a back arrow.
+  const recordView = (a: Asset) => (
+    <AssetRecordView
+      {...shared(a)}
+      movNode={viewing?.id === a.id ? txnsNode : <Skeleton rows={2} />}
+      trfNode={transferring?.length === 1 && transferring[0]?.id === a.id ? transferNode : <Skeleton rows={2} />}
+      dispNode={disposing?.id === a.id ? disposeNode : null}
+      {...(canPost ? { onPrepareDispose: () => openDispose(a) } : {})}
+      {...(phone ? { onBack: () => setOpenId(null) } : {})}
+    />
+  );
+  const splitList = (
+    <ul className="fa-split-list" aria-label={t('assets.register.title')}>
+      {visible.map((a) => (
+        <li key={a.id}>
+          <button type="button" className="fa-split-item" aria-pressed={a.id === openId} onClick={() => setOpenId(a.id === openId ? null : a.id)}>
+            <span className="fa-split-name">
+              <span className="fa-code">{a.number}</span> {a.name}
+            </span>
+            <span className="fa-num t-money">{a.status === 'draft' || a.status === 'disposed' ? '' : money(a.netBookValueRappen)}</span>
+            <span className="fa-split-sub">
+              {[catById.get(a.categoryId)?.code ?? '', a.locationId === null ? '' : locLabel(a.locationId), t(`assets.status.${a.status}`)]
+                .filter((x) => x !== '')
+                .join(' \u00b7 ')}
+            </span>
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+
+  // Pick A: the asset's movements (H07 ledger, verbatim) are its step Bewegungen; Stornieren stays under each
+  // movement's Mehr.
+  const txnsNode = (
+    <section className="fa-part-stack" aria-label={t('assets.acquisition.transactions')}>
+      {txns === null ? (
+        <Skeleton rows={3} />
+      ) : txns.length === 0 ? (
+        <p className="fa-mute">{t('assets.row.mov.empty')}</p>
+      ) : (
+        <DataTable
+          columns={ledgerColumns}
+          rows={txns}
+          rowKey={(tr) => tr.id}
+          caption={t('assets.acquisition.transactions')}
+          rowActions={ledgerActions}
+          rowActionsLabel={(tr) => t('assets.ledger.reverseActionsLabel', { date: cal.date(tr.date) })}
+        />
+      )}
+    </section>
+  );
+  // Pick A: moving one asset is its step Umbuchungen (the history, then the move); moving a selection opens the same
+  // fields under the bulk bar. A move posts nothing.
+  const cancelTransfer = () => {
+    closeTransfer();
+    setPart('plan');
+  };
+  const transferForm =
+    transferring === null ? null : (
+      <div className="fa-part-stack">
+        {transferring.length > 1 && <p className="fa-mute">{t('assets.bulk.count', { n: String(transferring.length) })}</p>}
+        <div className="fa-part-fields">
+          {writeError && <ErrorBanner error={writeError} />}
+
+          <Field label={t('assets.transfer.toLocation')} id="fa-trf-loc">
+            <Select
+              id="fa-trf-loc"
+              value={transferDraft.toLocationId}
+              onChange={(value) => setTransferDraft({ ...transferDraft, toLocationId: value })}
+              options={[
+                { value: '', label: t('assets.transfer.keepLocation') },
+                ...locations.map((l) => ({ value: l.id, label: `${l.code} ${l.name}` })),
+              ]}
+              ariaLabel={t('assets.transfer.toLocation')}
+            />
+          </Field>
+          <Field label={t('assets.transfer.toResponsible')} id="fa-trf-resp">
+            <Select
+              id="fa-trf-resp"
+              value={transferDraft.toResponsibleUserId}
+              onChange={(value) => setTransferDraft({ ...transferDraft, toResponsibleUserId: value })}
+              options={[{ value: '', label: t('assets.transfer.keepResponsible') }, ...people]}
+              ariaLabel={t('assets.transfer.toResponsible')}
+            />
+          </Field>
+          <Field label={t('assets.transfer.effectiveDate')} id="fa-trf-date">
+            <DateField id="fa-trf-date" value={transferDraft.effectiveDate || null} onChange={(v) => setTransferDraft({ ...transferDraft, effectiveDate: (v ?? '') })} />
+          </Field>
+          <Field label={t('assets.transfer.reason')} id="fa-trf-reason">
+            <input className="field"
+              id="fa-trf-reason"
+              value={transferDraft.reason}
+              onChange={(e) => setTransferDraft({ ...transferDraft, reason: e.target.value })}
+            />
+          </Field>
+        </div>
+        <div className="fa-part-acts">
+          <button type="button" className="btn btn--ghost" onClick={cancelTransfer}>
+            {t('assets.register.cancel')}
+          </button>
+          <button
+            type="button"
+            className="btn btn--secondary"
+            onClick={() => void submitTransfer()}
+            disabled={!canWrite || !transferValid}
+          >
+            {t('assets.transfer.confirm')}
+          </button>
+        </div>
+      </div>
+    );
+  const transferNode =
+    transferring === null || transferring.length !== 1 ? null : (
+      <section className="fa-part-stack" aria-label={t('assets.transfer.title')}>
+        {history === null ? (
+          <Skeleton rows={2} />
+        ) : history.length === 0 ? (
+          <p className="fa-mute">{t('assets.row.trf.empty')}</p>
+        ) : (
+          <DataTable columns={transferHistoryColumns} rows={history} rowKey={(h) => h.id} caption={t('assets.transfer.history')} />
+        )}
+        {transferForm}
+      </section>
+    );
+  // Pick A: the disposal, in its own row as the asset's step Abgang: the fields, the engine's live preview, then
+  // Abgang buchen (brass: it posts). A selection walks the rows one by one and names the step.
+  const cancelDispose = () => {
+    closeDispose();
+    setPart('plan');
+  };
+  const disposeNode =
+    disposing === null ? null : (
+      <section className="fa-part-stack" aria-label={t('assets.disposal.title')}>
+        {disposeStep !== null && <p className="fa-mute">{disposeStep}</p>}
+        {writeError && <ErrorBanner error={writeError} />}
+
+        <Field
+          label={t('assets.disposal.date')}
+          id="fa-disp-date"
+          error={dispPreviewError?.field === 'date' ? t(dispPreviewError.key) : undefined}
+        >
+          <DateField id="fa-disp-date" value={dispDraft.disposalDate || null} onChange={(v) => {
+              setDispDateTouched(true);
+              setDispDraft({ ...dispDraft, disposalDate: (v ?? '') });
+            }} />
+        </Field>
+        <Field
+          label={t('assets.disposal.proceedsDoc')}
+          id="fa-disp-proceeds-doc"
+          info={
+            dispDraft.proceedsDoc === ''
+              ? t('assets.disposal.proceedsDocNone')
+              : dispDerived
+                ? t('assets.disposal.proceedsDocClears')
+                : t('assets.disposal.proceedsDocLinked')
+          }
+          error={dispPreviewError?.field === 'doc' ? t(dispPreviewError.key) : undefined}
+        >
+          <Select
+            id="fa-disp-proceeds-doc"
+            value={dispDraft.proceedsDoc}
+            onChange={(value) => setDispDraft({ ...dispDraft, proceedsDoc: value })}
+            options={[{ value: '', label: t('assets.disposal.proceedsDocNoneOption') }, ...proceedsChoices.map((o) => ({ value: o.key, label: o.label }))]}
+            ariaLabel={t('assets.disposal.proceedsDoc')}
+          />
+        </Field>
+        <span className="field-label-row">
+          <label className="fa-check">
+            <input
+              type="checkbox"
+              checked={dispDraft.tradeIn}
+              onChange={(e) => setDispDraft({ ...dispDraft, tradeIn: e.target.checked })}
+            />
+            <span>{t('assets.disposal.tradeIn')}</span>
+          </label>
+          <IconButton icon="info" small context={t('assets.disposal.tradeInInfo')} />
+        </span>
+        {!dispDerived && (
+        <Field label={dispDraft.tradeIn ? t('assets.disposal.marketValue') : t('assets.disposal.proceeds')} id="fa-disp-proceeds">
+          <input className="field"
+            id="fa-disp-proceeds"
+            type="number"
+            min={0}
+            step="0.01"
+            value={dispDraft.proceedsMajor}
+            onChange={(e) => setDispDraft({ ...dispDraft, proceedsMajor: e.target.value })}
+          />
+        </Field>
+        )}
+        {!dispDerived && dispProceedsRappen > 0 && (
+          <Field label={dispDraft.tradeIn ? t('assets.disposal.tradeInAccount') : t('assets.disposal.proceedsAccount')} id="fa-disp-proceeds-acc">
+            <Select
+              id="fa-disp-proceeds-acc"
+              value={dispDraft.proceedsAccountId}
+              onChange={(value) => setDispDraft({ ...dispDraft, proceedsAccountId: value })}
+              options={[
+                { value: '', label: t('assets.disposal.chooseAccount') },
+                ...proceedsAccounts.map((a) => ({ value: a.id, label: `${a.number} ${a.name}` })),
+              ]}
+              ariaLabel={dispDraft.tradeIn ? t('assets.disposal.tradeInAccount') : t('assets.disposal.proceedsAccount')}
+            />
+          </Field>
+        )}
+        <Field label={t('assets.disposal.gainLossAccount')} id="fa-disp-gl-acc">
+          <Select
+            id="fa-disp-gl-acc"
+            value={dispDraft.gainLossAccountId}
+            onChange={(value) => setDispDraft({ ...dispDraft, gainLossAccountId: value })}
+            options={[
+              { value: '', label: t('assets.disposal.chooseAccount') },
+              ...gainLossAccounts.map((a) => ({ value: a.id, label: `${a.number} ${a.name}` })),
+            ]}
+            ariaLabel={t('assets.disposal.gainLossAccount')}
+          />
+        </Field>
+        <Field label={t('assets.disposal.reason')} id="fa-disp-reason">
+          <input className="field"
+            id="fa-disp-reason"
+            value={dispDraft.reason}
+            onChange={(e) => setDispDraft({ ...dispDraft, reason: e.target.value })}
+          />
+        </Field>
+        <Field label={t('assets.disposal.counterparty')} id="fa-disp-counterparty">
+          <input className="field"
+            id="fa-disp-counterparty"
+            value={dispDraft.counterparty}
+            onChange={(e) => setDispDraft({ ...dispDraft, counterparty: e.target.value })}
+          />
+        </Field>
+
+        {dispPreview !== null && (
+          <div className="fa-preview" aria-label={t('assets.disposal.preview')}>
+            <span className="fa-preview-title">{t('assets.disposal.preview')}</span>
+            <div className="fa-preview-line">
+              <span>{t('assets.disposal.cost')}</span>
+              <span />
+              <span className="fa-num t-money">{money(dispPreview.acquisitionCostRappen)}</span>
+            </div>
+            <div className="fa-preview-line">
+              <span>{t('assets.disposal.accumulated')}</span>
+              <span />
+              <span className="fa-num t-money">{money(dispPreview.accumulatedDeprRappen)}</span>
+            </div>
+            <div className="fa-preview-line">
+              <span>{t('assets.disposal.nbv')}</span>
+              <span />
+              <span className="fa-num t-money">{money(dispPreview.netBookValueRappen)}</span>
+            </div>
+            {dispPreview.proceedsFromDocument && (
+              <div className="fa-preview-line" data-testid="fa-disp-derived">
+                <span>{t('assets.disposal.proceedsFromInvoice')}</span>
+                <span>{dispPreview.proceedsAccountLabel}</span>
+                <span className="fa-num t-money">{money(dispPreview.proceedsRappen)}</span>
+              </div>
+            )}
+            <div className="fa-preview-line">
+              <span>{dispPreview.gainLossRappen >= 0 ? t('assets.disposal.gain') : t('assets.disposal.loss')}</span>
+              <span />
+              <span className={`fa-num t-money ${dispPreview.gainLossRappen >= 0 ? 'fa-gain' : 'fa-loss'}`}>
+                {money(Math.abs(dispPreview.gainLossRappen))}
+              </span>
+            </div>
+            {dispPreview.warnings.map((w, i) => (
+              <p className="fa-hint" role="status" key={`${w.code}-${i}`} data-warning={w.code}>
+                {t(disposalWarningKey(w.code), {
+                  amount: money(w.proceedsRappen ?? 0),
+                  value: money(w.valueRappen ?? 0),
+                  rate: w.saldoRateBp === null ? '' : String(w.saldoRateBp / 100),
+                })}
+              </p>
+            ))}
+            <span className="fa-preview-title">{t('assets.disposal.journalPreview')}</span>
+            {dispPreview.lines.map((l, i) => (
+              <div className="fa-preview-line" key={`${l.accountNumber}-${i}`}>
+                <span>{l.debitRappen > 0 ? t('assets.acquisition.debit') : t('assets.acquisition.credit')}</span>
+                <span>
+                  {l.accountNumber} {l.accountName}
+                </span>
+                <span className="fa-num t-money">{money(l.debitRappen > 0 ? l.debitRappen : l.creditRappen)}</span>
+              </div>
+            ))}
+            {dispPreview.abgrenzung !== null && (
+              <>
+                <span className="fa-preview-title" data-testid="fa-disp-abgrenzung">
+                  {t('assets.disposal.abgrenzung', { date: formatDate(dispPreview.abgrenzung.periodEnd), reversal: formatDate(dispPreview.abgrenzung.reversalDate) })}
+                </span>
+                {dispPreview.abgrenzung.lines.map((l, i) => (
+                  <div className="fa-preview-line" key={`abg-${l.accountNumber}-${i}`}>
+                    <span>{l.debitRappen > 0 ? t('assets.acquisition.debit') : t('assets.acquisition.credit')}</span>
+                    <span>
+                      {l.accountNumber} {l.accountName}
+                    </span>
+                    <span className="fa-num t-money">{money(l.debitRappen > 0 ? l.debitRappen : l.creditRappen)}</span>
+                  </div>
+                ))}
+              </>
+            )}
+          </div>
+        )}
+        {/* C4: the shared consequence sentence for the disposal post. It renders nothing today, the
+            verb carries no dial capability in command-source (NEEDS-ENGINE-DATA). The journal preview
+            above is the operator's review; dialing the verb lights this sentence up too. */}
+        <ConsequenceLine verb={DISPOSE_VERB} />
+        <div className="fa-part-acts">
+          <button type="button" className="btn btn--ghost" onClick={cancelDispose}>
+            {t('assets.register.cancel')}
+          </button>
+          <button
+            type="button"
+            className="btn btn--accent"
+            data-money-commit="asset_dispose"
+            onClick={() => void submitDispose()}
+            disabled={!canPost || !disposeValid}
+          >
+            {t('assets.disposal.post')}
+          </button>
+        </div>
+      </section>
+    );
 
   return (
     <div className="fa">
@@ -1174,9 +2086,58 @@ export function AssetRegister() {
         help={<SurfaceHelp surface="FixedAssets" />}
         count={visible.length}
         actions={
-          <button type="button" className="btn btn--primary" onClick={openCreate} disabled={!canWrite || noCategories}>
-            {t('assets.register.new')}
-          </button>
+          <>
+            {/* D241 an-acq-auto-draft: the bill lines on asset accounts become drafts, while assets.draft_from_bill is on. */}
+            {corrections.draftFromBill && (
+              <IconButton
+                icon="import"
+                name={t('assets.billDrafts.open')}
+                context={t('assets.billDrafts.context')}
+                onClick={() => setBillDraftsOpen(true)}
+              />
+            )}
+            {/* STOP 3 (1, 14, 41): the register's import (the Übernahme report) and export, left of the gear. */}
+            <IconButton icon="import" context={t('assets.register.importHint')} onClick={() => navigate('/asset-reports?tab=import')} />
+            <ExportMenu report="register" params={{}} />
+            <PageViewMenu
+              keys={['assets.page_layout', 'assets.columns']}
+              allHref="/my-settings?area=assets"
+              name={t('assets.register.view')}
+              extra={(close) => (
+                <Link className="btn btn--ghost btn--sm page-view__all" to={ASSET_SETTINGS_HREF} onClick={close}>
+                  {t('assets.settings.context')}
+                </Link>
+              )}
+              lead={
+                <div className="page-view__choice" data-pref="assets.columns">
+                  <span className="page-view__label" id="fa-cols-label">
+                    {t('assets.register.columns')}
+                  </span>
+                  <div className="fa-colchips" role="group" aria-labelledby="fa-cols-label">
+                    {ASSET_LIST_COLUMNS.map((c) => {
+                      const pressed = shownColumns.includes(c);
+                      return (
+                        <button
+                          key={c}
+                          type="button"
+                          className="btn btn--ghost btn--sm fa-colchip"
+                          aria-pressed={pressed}
+                          onClick={() => void setStoredColumns(pressed ? shownColumns.filter((x) => x !== c) : ASSET_LIST_COLUMNS.filter((x) => x === c || shownColumns.includes(x)))}
+                        >
+                          {t(`assets.register.col.${c}`)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              }
+            />
+            {/* STOP 3 (a): creating an asset posts nothing, so it is the neutral button with the plus, never brass. */}
+            <button type="button" className="btn btn--secondary fa-new" onClick={openCreate} disabled={!canWrite || noCategories}>
+              <AddGlyph size={16} aria-hidden="true" />
+              {t('assets.register.new')}
+            </button>
+          </>
         }
       />
 
@@ -1185,11 +2146,14 @@ export function AssetRegister() {
         onSearchChange={setSearch}
         searchLabel={t('assets.register.searchPlaceholder')}
         searchPlaceholder={t('assets.register.searchPlaceholder')}
-        active={search.trim() !== '' || categoryFilter !== '' || statusFilter !== ''}
+        active={search.trim() !== '' || categoryFilter !== '' || statusFilter !== '' || locationFilter !== '' || yearFilter !== '' || responsibleFilter !== ''}
         onClear={() => {
           setSearch('');
           setCategoryFilter('');
           setStatusFilter('');
+          setLocationFilter('');
+          setYearFilter('');
+          setResponsibleFilter('');
         }}
         clearLabel={t('assets.register.filter.clear')}
         facets={[
@@ -1207,11 +2171,86 @@ export function AssetRegister() {
             value: statusFilter === '' ? null : statusFilter,
             onChange: (value) => setStatusFilter(value ?? ''),
           },
+          // D241 (an-list-filters): where it is, the year it came, who answers for it.
+          {
+            key: 'location',
+            label: t('assets.register.filter.location'),
+            options: locations.map((l) => ({ value: l.id, label: `${l.code} ${l.name}` })),
+            value: locationFilter === '' ? null : locationFilter,
+            onChange: (value) => setLocationFilter(value ?? ''),
+          },
+          {
+            key: 'year',
+            label: t('assets.register.filter.year'),
+            options: acquisitionYears(assets).map((y) => ({ value: y, label: y })),
+            value: yearFilter === '' ? null : yearFilter,
+            onChange: (value) => setYearFilter(value ?? ''),
+          },
+          {
+            key: 'responsible',
+            label: t('assets.register.filter.responsible'),
+            options: people,
+            value: responsibleFilter === '' ? null : responsibleFilter,
+            onChange: (value) => setResponsibleFilter(value ?? ''),
+          },
         ]}
       />
 
+      {/* D241 (an-loc-bulk-studio, an-list-bulk): what the selection can do. Moving several needs no setting;
+          archive and dispose show under assets.bulk_actions, each still its own call. */}
+      {canWrite && selected.size > 0 && (
+        <div className="fa-bulk" role="toolbar" aria-label={t('assets.bulk.label')}>
+          <span className="fa-num">{t('assets.bulk.count', { n: String(selected.size) })}</span>
+          <button type="button" className="btn btn--secondary" onClick={() => void openTransfer(selectedAssets)}>
+            {t('assets.transfer.action')}
+          </button>
+          {bulkActions && (
+            <>
+              <button type="button" className="btn btn--secondary" onClick={() => setBulkArchiving(true)}>
+                {t('assets.register.archive')}
+              </button>
+              <button
+                type="button"
+                className="btn btn--secondary"
+                disabled={!canPost}
+                onClick={() => startDisposeQueue(selectedAssets.filter((a) => a.status === 'active' || a.status === 'fully_depreciated'))}
+              >
+                {t('assets.disposal.action')}
+              </button>
+            </>
+          )}
+          <IconButton icon="close" small name={t('assets.bulk.clear')} context={t('assets.bulk.label')} onClick={() => setSelected(new Set())} />
+        </div>
+      )}
+      {transferring !== null && transferring.length > 1 && <section className="fa-bulk-panel" aria-label={t('assets.transfer.title')}>{transferForm}</section>}
+      {bulkOutcome !== null && (
+        <ul className="fa-bulk-outcome" aria-label={t('assets.bulk.outcome')}>
+          {bulkOutcome.map((r) => (
+            <li key={r.id}>
+              <span className="fa-code">{r.number}</span>{' '}
+              {r.ok ? <Status kind="success" label={t('assets.bulk.done')} /> : <ErrorBanner error={r.error ?? undefined} />}
+            </li>
+          ))}
+        </ul>
+      )}
+
       {failed ? (
         <ErrorBanner message={t('assets.register.error.transport')} onRetry={() => void load()} />
+      ) : splitLayout && visible.length > 0 ? (
+        phone ? (
+          openAsset !== undefined ? recordView(openAsset) : splitList
+        ) : (
+          <div className="fa-split">
+            <div className="fa-split-side">{splitList}</div>
+            <div className="fa-split-main">
+              {openAsset !== undefined ? (
+                recordView(openAsset)
+              ) : (
+                <ScheduleReport compact />
+              )}
+            </div>
+          </div>
+        )
       ) : (
         <DataTable
           columns={assetColumns}
@@ -1220,8 +2259,48 @@ export function AssetRegister() {
           caption={t('assets.register.title')}
           loading={loading}
           rowClassName={(a) => (a.status === 'archived' ? 'fa-row-archived' : undefined)}
-          onRowClick={openAsset}
-          rowLabel={(a) => t('assets.register.rowOpen', { number: a.number, name: a.name })}
+          {...(canWrite
+            ? {
+                selection: {
+                  isSelected: (a: Asset) => selected.has(a.id),
+                  onToggle: (a: Asset) =>
+                    setSelected((cur) => {
+                      const next = new Set(cur);
+                      if (next.has(a.id)) next.delete(a.id);
+                      else next.add(a.id);
+                      return next;
+                    }),
+                  label: (a: Asset) => t('assets.bulk.select', { number: a.number }),
+                  allLabel: t('assets.bulk.selectAll'),
+                  onToggleAll: (next: boolean) => setSelected(next ? new Set(visible.map((a) => a.id)) : new Set()),
+                },
+              }
+            : {})}
+          expand={{
+            render: (a) => (
+              <AssetRowDetail
+                {...shared(a)}
+                part={part}
+                onPart={(p) => choosePart(a, p)}
+                {...(partCounts !== null && partCounts.id === a.id ? { counts: { mov: partCounts.mov, mnt: partCounts.mnt } } : {})}
+                partNode={
+                  part === 'mov' && viewing?.id === a.id
+                    ? txnsNode
+                    : part === 'trf' && transferring?.length === 1 && transferring[0]?.id === a.id
+                      ? transferNode
+                      : part === 'disp' && disposing?.id === a.id
+                        ? disposeNode
+                        : null
+                }
+              />
+            ),
+            label: (a) => t('assets.register.rowOpen', { number: a.number, name: a.name }),
+            openKey: openId,
+            onOpenChange: (id) => {
+              setPart('plan');
+              setOpenId(id);
+            },
+          }}
           rowActions={assetActions}
           rowActionsLabel={(a) => t('assets.register.rowActionsFor', { number: a.number })}
           emptyState={
@@ -1239,6 +2318,7 @@ export function AssetRegister() {
         onClose={closeDrawer}
         title={drawer === 'create' ? t('assets.register.form.createTitle') : t('assets.register.form.editTitle')}
         closeLabel={t('assets.common.close')}
+        {...(formLayout.gear === null ? {} : { headerExtra: formLayout.gear })}
         footer={
           <>
             <button type="button" className="btn btn--ghost" onClick={closeDrawer}>
@@ -1246,9 +2326,9 @@ export function AssetRegister() {
             </button>
             <button
               type="button"
-              className="btn btn--primary"
+              className="btn btn--secondary"
               onClick={() => void submit()}
-              disabled={!canWrite || terminal || (drawer === 'create' && draft.categoryId === '')}
+              disabled={!canWrite || terminal || (drawer === 'create' && draft.categoryId === '') || (!financialLocked && decliningRateMissing(draft))}
             >
               {t('assets.register.save')}
             </button>
@@ -1262,78 +2342,26 @@ export function AssetRegister() {
           </p>
         )}
         {financialLocked && <div className="fa-locked-note">{t('assets.register.form.locked')}</div>}
-        {writeError && <ErrorBanner error={writeError} />}
-
-        {drawer === 'create' && (
-            <Field label={t('assets.register.field.category')} id="fa-cat">
-              <Select
-                id="fa-cat"
-                value={draft.categoryId}
-                onChange={(value) => void onCategoryChange(value)}
-                options={[
-                  { value: '', label: t('assets.register.field.chooseCategory') },
-                  ...categories.map((c) => ({ value: c.id, label: `${c.code} ${c.name}` })),
-                ]}
-                ariaLabel={t('assets.register.field.category')}
-              />
-            </Field>
-          )}
-
-          <Field label={t('assets.register.field.name')} id="fa-name">
-            <input className="field" id="fa-name" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
-          </Field>
-          <Field label={t('assets.register.field.acquired')} id="fa-date">
-            <input className="field"
-              id="fa-date"
-              type="date"
-              value={draft.acquisitionDate}
-              disabled={financialLocked}
-              onChange={(e) => setDraft({ ...draft, acquisitionDate: e.target.value })}
-            />
-          </Field>
-          <Field label={t('assets.register.field.cost')} id="fa-cost">
-            <input className="field"
-              id="fa-cost"
-              type="number"
-              min={0}
-              step="0.01"
-              value={draft.costMajor}
-              disabled={financialLocked}
-              onChange={(e) => setDraft({ ...draft, costMajor: e.target.value })}
-            />
-          </Field>
-          <Field label={t('assets.register.field.method')} id="fa-method">
-            <Select
-              id="fa-method"
-              value={draft.depreciationMethod}
-              disabled={financialLocked}
-              onChange={(value) => setDraft({ ...draft, depreciationMethod: value as Method })}
-              options={DEPRECIATION_METHODS.map((m) => ({ value: m, label: t(`assets.method.${m}`) }))}
-              ariaLabel={t('assets.register.field.method')}
-            />
-          </Field>
-          {draft.depreciationMethod !== 'none' && (
-            <Field label={t('assets.register.field.life')} id="fa-life">
-              <input className="field"
-                id="fa-life"
-                type="number"
-                min={1}
-                value={draft.usefulLifeMonths}
-                disabled={financialLocked}
-                onChange={(e) => setDraft({ ...draft, usefulLifeMonths: e.target.value })}
-              />
-            </Field>
-          )}
-          <Field label={t('assets.register.field.serial')} id="fa-serial">
-            <input className="field"
-              id="fa-serial"
-              value={draft.serialNumber}
-              onChange={(e) => setDraft({ ...draft, serialNumber: e.target.value })}
-            />
-          </Field>
-          <Field label={t('assets.register.field.notes')} id="fa-notes">
-            <input className="field" id="fa-notes" value={draft.notes} onChange={(e) => setDraft({ ...draft, notes: e.target.value })} />
-          </Field>
+        {writeError && (
+          <ErrorBanner error={writeError} {...(writeError.error === 'method_disabled' ? { message: t('assets.acquisition.refusal.method_disabled') } : {})} />
+        )}
+        <AssetFormGroups
+          draft={draft}
+          onChange={setDraft}
+          mode={drawer === 'create' ? 'create' : 'edit'}
+          locked={financialLocked}
+          order={formLayout.order}
+          isHidden={formLayout.isHidden}
+          categories={categories.map((c) => ({ value: c.id, label: `${c.code} ${c.name}` }))}
+          onCategoryChange={(id) => void onCategoryChange(id)}
+          costCenters={costCenters.map((c) => ({ value: c.id, label: `${c.code} ${c.name}` }))}
+          locations={locations.map((l) => ({ value: l.id, label: `${l.code} ${l.name}` }))}
+          people={people}
+          suppliers={suppliers}
+          bills={supplierBills}
+          privateUse={privateUse.on}
+          privateShareDefaultPct={privateUse.defaultPct}
+        />
       </DetailDrawer>
 
       <Modal
@@ -1357,6 +2385,26 @@ export function AssetRegister() {
         {writeError && <ErrorBanner error={writeError} />}
       </Modal>
 
+      <Modal
+        open={bulkArchiving}
+        role={ALERT_DIALOG}
+        onClose={() => setBulkArchiving(false)}
+        title={t('assets.register.archive')}
+        closeLabel={t('assets.common.close')}
+        footer={
+          <>
+            <button type="button" className="btn btn--ghost" onClick={() => setBulkArchiving(false)}>
+              {t('assets.register.cancel')}
+            </button>
+            <button type="button" className="btn btn--danger" onClick={() => void confirmBulkArchive()}>
+              {t('assets.register.archive')}
+            </button>
+          </>
+        }
+      >
+        <p>{t('assets.bulk.confirmArchive', { n: String(selected.size) })}</p>
+      </Modal>
+
       <DetailDrawer
         open={acquiring !== null}
         onClose={closeAcquire}
@@ -1372,7 +2420,14 @@ export function AssetRegister() {
               className="btn btn--accent"
               data-money-commit="asset_acquire asset_add_capitalisation"
               onClick={() => void submitAcquire()}
-              disabled={!canPost || acqDraft.date === '' || acqAmountRappen <= 0 || acqDraft.creditAccountId === ''}
+              disabled={
+                !canPost ||
+                acqDraft.date === '' ||
+                acqAmountRappen <= 0 ||
+                acqDraft.creditAccountId === '' ||
+                (acqTax.taxCode !== undefined && acqTaxRappen <= 0) ||
+                (acqBelowShown && acqDraft.capitaliseAnyway && acqDraft.capitaliseReason.trim() === '')
+              }
             >
               {t('assets.acquisition.post')}
             </button>
@@ -1384,15 +2439,12 @@ export function AssetRegister() {
             {t('assets.register.form.numberLabel')}: <strong>{acquiring.number}</strong> · {acquiring.name}
           </p>
         )}
-        {writeError && <ErrorBanner error={writeError} />}
+        {writeError && acqTaxRefusal === null && writeError.error !== 'below_capitalisation_threshold' && acqRefusal !== 'assets.acquisition.refusal.capitaliseBelowThresholdReason' && (
+          <ErrorBanner error={writeError} {...(acqRefusal === null ? {} : { message: t(acqRefusal) })} />
+        )}
 
           <Field label={t('assets.acquisition.date')} id="fa-acq-date">
-            <input className="field"
-              id="fa-acq-date"
-              type="date"
-              value={acqDraft.date}
-              onChange={(e) => setAcqDraft({ ...acqDraft, date: e.target.value })}
-            />
+            <DateField id="fa-acq-date" value={acqDraft.date || null} onChange={(v) => setAcqDraft(withTax({ ...acqDraft, date: (v ?? '') }))} />
           </Field>
           <Field label={acqIsPrimary ? t('assets.acquisition.cost') : t('assets.acquisition.amount')} id="fa-acq-amount">
             <input className="field"
@@ -1401,9 +2453,89 @@ export function AssetRegister() {
               min={0}
               step="0.01"
               value={acqDraft.amountMajor}
-              onChange={(e) => setAcqDraft({ ...acqDraft, amountMajor: e.target.value })}
+              onChange={(e) => setAcqDraft(withTax({ ...acqDraft, amountMajor: e.target.value }))}
             />
           </Field>
+          {/* D241 an-ch-capitalise-min: below the threshold the engine refuses and says to book an expense; one case
+              may be capitalised anyway, with the reason the engine requires and audits. */}
+          {acqBelowShown && (
+            <div role="alert" className="fa-hint" data-testid="fa-acq-below">
+              <p>{t('assets.acquisition.refusal.below_capitalisation_threshold', { min: money(acqThreshold) })}</p>
+              <label className="fa-check">
+                <input
+                  type="checkbox"
+                  checked={acqDraft.capitaliseAnyway}
+                  onChange={(e) => setAcqDraft({ ...acqDraft, capitaliseAnyway: e.target.checked })}
+                />
+                <span>{t('assets.acquisition.capitaliseAnyway')}</span>
+              </label>
+              {acqDraft.capitaliseAnyway && (
+                <Field
+                  label={t('assets.acquisition.capitaliseReason')}
+                  id="fa-acq-capitalise-reason"
+                  size="full"
+                  error={acqRefusal === 'assets.acquisition.refusal.capitaliseBelowThresholdReason' ? t(acqRefusal) : undefined}
+                >
+                  <input
+                    className="field"
+                    id="fa-acq-capitalise-reason"
+                    value={acqDraft.capitaliseReason}
+                    maxLength={200}
+                    onChange={(e) => setAcqDraft({ ...acqDraft, capitaliseReason: e.target.value })}
+                  />
+                </Field>
+              )}
+            </div>
+          )}
+          {/* D241 an-acq-vat: the input tax of a purchase, only on the primary acquisition and only where the
+              workspace has VAT codes (D152 rule 2). */}
+          {acqIsPrimary && taxCodes.length > 0 && (
+            <div className="form-row">
+              <span className="field-label-row">
+                <span>{t('assets.acquisition.taxCode')}</span>
+                <IconButton icon="info" small context={t('assets.acquisition.taxCodeInfo')} />
+              </span>
+              <TaxCodeCombobox
+                label={t('assets.acquisition.taxCode')}
+                codes={taxCodes}
+                value={acqDraft.taxCode}
+                direction="out"
+                humanLabels={{ date: acqDraft.date }}
+                onChange={(code) => setAcqDraft(withTax({ ...acqDraft, taxCode: code, inputTaxTouched: code === '' ? false : acqDraft.inputTaxTouched }))}
+              />
+              {acqTaxRefusal !== null && (
+                <p className="field-error" role="alert">
+                  {t(acqTaxRefusal)}
+                </p>
+              )}
+            </div>
+          )}
+          {acqIsPrimary && acqDraft.taxCode !== '' && (
+            <>
+              <Field label={t('assets.acquisition.inputTax')} id="fa-acq-input-tax" size="amount">
+                <input className="field"
+                  id="fa-acq-input-tax"
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  value={acqDraft.inputTaxMajor}
+                  onChange={(e) => setAcqDraft({ ...acqDraft, inputTaxMajor: e.target.value, inputTaxTouched: true })}
+                />
+              </Field>
+              <Field label={t('assets.acquisition.vatAccount')} id="fa-acq-vat-account">
+                <Select
+                  id="fa-acq-vat-account"
+                  value={acqDraft.vatAccountId}
+                  onChange={(value) => setAcqDraft({ ...acqDraft, vatAccountId: value })}
+                  options={[
+                    { value: '', label: t('assets.acquisition.vatAccountDefault') },
+                    ...accounts.filter((a) => a.type === 'asset').map((a) => ({ value: a.id, label: `${a.number} ${a.name}` })),
+                  ]}
+                  ariaLabel={t('assets.acquisition.vatAccount')}
+                />
+              </Field>
+            </>
+          )}
           <Field label={t('assets.acquisition.creditAccount')} id="fa-acq-credit">
             <Select
               id="fa-acq-credit"
@@ -1443,47 +2575,23 @@ export function AssetRegister() {
               <span>{assetGlAccount ? `${assetGlAccount.number} ${assetGlAccount.name}` : '-'}</span>
               <span className="fa-num t-money">{money(acqAmountRappen)}</span>
             </div>
+            {acqTaxRappen > 0 && (
+              <div className="fa-preview-line" data-testid="fa-acq-vat-line">
+                <span>{t('assets.acquisition.debit')}</span>
+                <span>{acqVatAccount ? `${acqVatAccount.number} ${acqVatAccount.name}` : t('assets.acquisition.vatAccountDefault')}</span>
+                <span className="fa-num t-money">{money(acqTaxRappen)}</span>
+              </div>
+            )}
             <div className="fa-preview-line">
               <span>{t('assets.acquisition.credit')}</span>
               <span>{acqCreditAccount ? `${acqCreditAccount.number} ${acqCreditAccount.name}` : '-'}</span>
-              <span className="fa-num t-money">{money(acqAmountRappen)}</span>
+              <span className="fa-num t-money">{money(acqAmountRappen + acqTaxRappen)}</span>
             </div>
           </div>
           {/* C4: the shared consequence sentence for the acquisition post. It renders nothing today,
               the verb carries no dial capability in command-source (NEEDS-ENGINE-DATA). */}
           <ConsequenceLine verb={acqIsPrimary ? 'asset_acquire' : 'asset_add_capitalisation'} />
       </DetailDrawer>
-
-      {viewing !== null && (
-        <DetailDrawer
-          open
-          onClose={() => setViewing(null)}
-          title={t('assets.acquisition.transactions')}
-          headerExtra={<IconButton icon="info" small context={t('assets.ledger.subtitle')} />}
-          closeLabel={t('assets.common.close')}
-          footer={
-            <button type="button" className="btn btn--ghost" onClick={() => setViewing(null)}>
-              {t('assets.register.cancel')}
-            </button>
-          }
-        >
-          <p className="fa-hint">
-            {t('assets.register.form.numberLabel')}: <strong>{viewing.number}</strong> · {viewing.name}
-          </p>
-          {txns === null ? (
-            <Skeleton rows={3} />
-          ) : (
-            <DataTable
-              columns={ledgerColumns}
-              rows={txns}
-              rowKey={(tr) => tr.id}
-              rowActions={ledgerActions}
-              rowActionsLabel={(tr) => t('assets.ledger.reverseActionsLabel', { date: cal.date(tr.date) })}
-              emptyState={<EmptyState title={t('assets.ledger.empty.title')} hint={t('assets.ledger.empty.hint')} />}
-            />
-          )}
-        </DetailDrawer>
-      )}
 
       {/* D170: taking an event back is a money-path correction, so it asks WHY first, in an alertdialog. */}
       <Modal
@@ -1531,7 +2639,21 @@ export function AssetRegister() {
               )}
             </div>
           )}
-          {writeError && writeError.error !== 'proceeds_settled' && <ErrorBanner error={writeError} />}
+          {writeError && writeError.error !== 'proceeds_settled' && (() => {
+            const held = migrationReverseRefusal(writeError, t);
+            if (held !== null) {
+              return (
+                <>
+                  <ErrorBanner error={writeError} message={held} />
+                  <Link className="link-inline" to="/migration">
+                    {t('assets.ledger.goToMigration')}
+                  </Link>
+                </>
+              );
+            }
+            const key = reverseRefusalKey(writeError, reversingTxn?.type ?? '');
+            return key === null ? <ErrorBanner error={writeError} /> : <ErrorBanner error={writeError} message={t(key)} />;
+          })()}
           {askReason && (
             <Field label={t('assets.ledger.reverseReason')} id="fa-reverse-reason">
               <input className="field"
@@ -1546,268 +2668,52 @@ export function AssetRegister() {
         </div>
       </Modal>
 
-      {transferring !== null && (
-        <DetailDrawer
-          open
-          onClose={closeTransfer}
-          title={t('assets.transfer.title')}
-          closeLabel={t('assets.common.close')}
-          footer={
-            <>
-              <button type="button" className="btn btn--ghost" onClick={closeTransfer}>
-                {t('assets.register.cancel')}
-              </button>
-              <button
-                type="button"
-                className="btn btn--primary"
-                onClick={() => void submitTransfer()}
-                disabled={!canWrite || !transferValid}
-              >
-                {t('assets.transfer.confirm')}
-              </button>
-            </>
-          }
-        >
-          <p className="fa-hint">
-            {t('assets.register.form.numberLabel')}: <strong>{transferring.number}</strong> · {transferring.name}
-          </p>
-          <p className="fa-hint">{t('assets.transfer.nonPosting')}</p>
-          {writeError && <ErrorBanner error={writeError} />}
-
-          <Field label={t('assets.transfer.toLocation')} id="fa-trf-loc">
-            <Select
-              id="fa-trf-loc"
-              value={transferDraft.toLocationId}
-              onChange={(value) => setTransferDraft({ ...transferDraft, toLocationId: value })}
-              options={[
-                { value: '', label: t('assets.transfer.keepLocation') },
-                ...locations.map((l) => ({ value: l.id, label: `${l.code} ${l.name}` })),
-              ]}
-              ariaLabel={t('assets.transfer.toLocation')}
-            />
-          </Field>
-          <Field label={t('assets.transfer.toResponsible')} id="fa-trf-resp">
-            <input className="field"
-              id="fa-trf-resp"
-              value={transferDraft.toResponsibleUserId}
-              onChange={(e) => setTransferDraft({ ...transferDraft, toResponsibleUserId: e.target.value })}
-            />
-          </Field>
-          <Field label={t('assets.transfer.effectiveDate')} id="fa-trf-date">
-            <input className="field"
-              id="fa-trf-date"
-              type="date"
-              value={transferDraft.effectiveDate}
-              onChange={(e) => setTransferDraft({ ...transferDraft, effectiveDate: e.target.value })}
-            />
-          </Field>
-          <Field label={t('assets.transfer.reason')} id="fa-trf-reason">
-            <input className="field"
-              id="fa-trf-reason"
-              value={transferDraft.reason}
-              onChange={(e) => setTransferDraft({ ...transferDraft, reason: e.target.value })}
-            />
-          </Field>
-
-          <h3 className="fa-drawer-subtitle">{t('assets.transfer.history')}</h3>
-          {history === null ? (
-            <Skeleton rows={2} />
-          ) : (
-            <DataTable
-              columns={transferHistoryColumns}
-              rows={history}
-              rowKey={(h) => h.id}
-              emptyState={<EmptyState title={t('assets.transfer.empty.title')} hint={t('assets.transfer.empty.hint')} />}
-            />
-          )}
-        </DetailDrawer>
+      {billDraftsOpen && (
+        <AssetBillDrafts
+          workspaceId={workspaceId}
+          canWrite={canWrite}
+          supplierName={(id) => suppliers.find((x) => x.value === id)?.label ?? ''}
+          accountName={(id) => {
+            const acc = accounts.find((x) => x.id === id);
+            return acc === undefined ? '' : `${acc.number} ${acc.name}`;
+          }}
+          onClose={() => setBillDraftsOpen(false)}
+          onDrafted={load}
+        />
       )}
-
-      {disposing !== null && (
-        <DetailDrawer
-          open
-          onClose={closeDispose}
-          title={t('assets.disposal.title')}
-          closeLabel={t('assets.common.close')}
-          footer={
-            <>
-              <button type="button" className="btn btn--ghost" onClick={closeDispose}>
-                {t('assets.register.cancel')}
-              </button>
-              <button
-                type="button"
-                className="btn btn--accent"
-                data-money-commit="asset_dispose"
-                onClick={() => void submitDispose()}
-                disabled={!canPost || !disposeValid}
-              >
-                {t('assets.disposal.post')}
-              </button>
-            </>
-          }
-        >
-          <p className="fa-hint">
-            {t('assets.register.form.numberLabel')}: <strong>{disposing.number}</strong> · {disposing.name}
-          </p>
-          <p className="fa-hint">{t('assets.disposal.explainer')}</p>
-          {writeError && <ErrorBanner error={writeError} />}
-
-          <Field
-            label={t('assets.disposal.date')}
-            id="fa-disp-date"
-            error={dispPreviewError?.field === 'date' ? t(dispPreviewError.key) : undefined}
-          >
-            <input className="field"
-              id="fa-disp-date"
-              type="date"
-              value={dispDraft.disposalDate}
-              onChange={(e) => {
-                setDispDateTouched(true);
-                setDispDraft({ ...dispDraft, disposalDate: e.target.value });
-              }}
-            />
-          </Field>
-          <Field
-            label={t('assets.disposal.proceedsDoc')}
-            id="fa-disp-proceeds-doc"
-            info={
-              dispDraft.proceedsDoc === ''
-                ? t('assets.disposal.proceedsDocNone')
-                : dispDerived
-                  ? t('assets.disposal.proceedsDocClears')
-                  : t('assets.disposal.proceedsDocLinked')
-            }
-            error={dispPreviewError?.field === 'doc' ? t(dispPreviewError.key) : undefined}
-          >
-            <Select
-              id="fa-disp-proceeds-doc"
-              value={dispDraft.proceedsDoc}
-              onChange={(value) => setDispDraft({ ...dispDraft, proceedsDoc: value })}
-              options={[{ value: '', label: t('assets.disposal.proceedsDocNoneOption') }, ...proceedsChoices.map((o) => ({ value: o.key, label: o.label }))]}
-              ariaLabel={t('assets.disposal.proceedsDoc')}
-            />
-          </Field>
-          {!dispDerived && (
-          <Field label={t('assets.disposal.proceeds')} id="fa-disp-proceeds">
-            <input className="field"
-              id="fa-disp-proceeds"
-              type="number"
-              min={0}
-              step="0.01"
-              value={dispDraft.proceedsMajor}
-              onChange={(e) => setDispDraft({ ...dispDraft, proceedsMajor: e.target.value })}
-            />
-          </Field>
-          )}
-          {!dispDerived && dispProceedsRappen > 0 && (
-            <Field label={t('assets.disposal.proceedsAccount')} id="fa-disp-proceeds-acc">
-              <Select
-                id="fa-disp-proceeds-acc"
-                value={dispDraft.proceedsAccountId}
-                onChange={(value) => setDispDraft({ ...dispDraft, proceedsAccountId: value })}
-                options={[
-                  { value: '', label: t('assets.disposal.chooseAccount') },
-                  ...proceedsAccounts.map((a) => ({ value: a.id, label: `${a.number} ${a.name}` })),
-                ]}
-                ariaLabel={t('assets.disposal.proceedsAccount')}
-              />
-            </Field>
-          )}
-          <Field label={t('assets.disposal.gainLossAccount')} id="fa-disp-gl-acc">
-            <Select
-              id="fa-disp-gl-acc"
-              value={dispDraft.gainLossAccountId}
-              onChange={(value) => setDispDraft({ ...dispDraft, gainLossAccountId: value })}
-              options={[
-                { value: '', label: t('assets.disposal.chooseAccount') },
-                ...gainLossAccounts.map((a) => ({ value: a.id, label: `${a.number} ${a.name}` })),
-              ]}
-              ariaLabel={t('assets.disposal.gainLossAccount')}
-            />
-          </Field>
-          <Field label={t('assets.disposal.reason')} id="fa-disp-reason">
-            <input className="field"
-              id="fa-disp-reason"
-              value={dispDraft.reason}
-              onChange={(e) => setDispDraft({ ...dispDraft, reason: e.target.value })}
-            />
-          </Field>
-          <Field label={t('assets.disposal.counterparty')} id="fa-disp-counterparty">
-            <input className="field"
-              id="fa-disp-counterparty"
-              value={dispDraft.counterparty}
-              onChange={(e) => setDispDraft({ ...dispDraft, counterparty: e.target.value })}
-            />
-          </Field>
-
-          {dispPreview !== null && (
-            <div className="fa-preview" aria-label={t('assets.disposal.preview')}>
-              <span className="fa-preview-title">{t('assets.disposal.preview')}</span>
-              <div className="fa-preview-line">
-                <span>{t('assets.disposal.cost')}</span>
-                <span />
-                <span className="fa-num t-money">{money(dispPreview.acquisitionCostRappen)}</span>
-              </div>
-              <div className="fa-preview-line">
-                <span>{t('assets.disposal.accumulated')}</span>
-                <span />
-                <span className="fa-num t-money">{money(dispPreview.accumulatedDeprRappen)}</span>
-              </div>
-              <div className="fa-preview-line">
-                <span>{t('assets.disposal.nbv')}</span>
-                <span />
-                <span className="fa-num t-money">{money(dispPreview.netBookValueRappen)}</span>
-              </div>
-              {dispPreview.proceedsFromDocument && (
-                <div className="fa-preview-line" data-testid="fa-disp-derived">
-                  <span>{t('assets.disposal.proceedsFromInvoice')}</span>
-                  <span>{dispPreview.proceedsAccountLabel}</span>
-                  <span className="fa-num t-money">{money(dispPreview.proceedsRappen)}</span>
-                </div>
-              )}
-              <div className="fa-preview-line">
-                <span>{dispPreview.gainLossRappen >= 0 ? t('assets.disposal.gain') : t('assets.disposal.loss')}</span>
-                <span />
-                <span className={`fa-num t-money ${dispPreview.gainLossRappen >= 0 ? 'fa-gain' : 'fa-loss'}`}>
-                  {money(Math.abs(dispPreview.gainLossRappen))}
-                </span>
-              </div>
-              {dispPreview.warnings.map((w) => (
-                <p className="fa-hint" key={w}>{t(`assets.disposal.warning.${w}`)}</p>
-              ))}
-              <span className="fa-preview-title">{t('assets.disposal.journalPreview')}</span>
-              {dispPreview.lines.map((l, i) => (
-                <div className="fa-preview-line" key={`${l.accountNumber}-${i}`}>
-                  <span>{l.debitRappen > 0 ? t('assets.acquisition.debit') : t('assets.acquisition.credit')}</span>
-                  <span>
-                    {l.accountNumber} {l.accountName}
-                  </span>
-                  <span className="fa-num t-money">{money(l.debitRappen > 0 ? l.debitRappen : l.creditRappen)}</span>
-                </div>
-              ))}
-              {dispPreview.abgrenzung !== null && (
-                <>
-                  <span className="fa-preview-title" data-testid="fa-disp-abgrenzung">
-                    {t('assets.disposal.abgrenzung', { date: formatDate(dispPreview.abgrenzung.periodEnd), reversal: formatDate(dispPreview.abgrenzung.reversalDate) })}
-                  </span>
-                  {dispPreview.abgrenzung.lines.map((l, i) => (
-                    <div className="fa-preview-line" key={`abg-${l.accountNumber}-${i}`}>
-                      <span>{l.debitRappen > 0 ? t('assets.acquisition.debit') : t('assets.acquisition.credit')}</span>
-                      <span>
-                        {l.accountNumber} {l.accountName}
-                      </span>
-                      <span className="fa-num t-money">{money(l.debitRappen > 0 ? l.debitRappen : l.creditRappen)}</span>
-                    </div>
-                  ))}
-                </>
-              )}
-            </div>
-          )}
-          {/* C4: the shared consequence sentence for the disposal post. It renders nothing today, the
-              verb carries no dial capability in command-source (NEEDS-ENGINE-DATA). The journal preview
-              above is the operator's review; dialing the verb lights this sentence up too. */}
-          <ConsequenceLine verb={DISPOSE_VERB} />
-        </DetailDrawer>
+      {methodChanging !== null && (
+        <MethodChangeDrawer
+          asset={methodChanging}
+          workspaceId={workspaceId}
+          canPost={canPost}
+          onClose={() => setMethodChanging(null)}
+          onDone={async () => {
+            setMethodChanging(null);
+            await load();
+          }}
+        />
+      )}
+      {splitting !== null && (
+        <SplitDrawer
+          asset={splitting}
+          workspaceId={workspaceId}
+          canPost={canPost}
+          onClose={() => setSplitting(null)}
+          onDone={load}
+        />
+      )}
+      {extraDepreciating !== null && (
+        <ExtraDepreciationDrawer
+          asset={extraDepreciating}
+          workspaceId={workspaceId}
+          canPost={canPost}
+          accounts={accounts}
+          onClose={() => setExtraDepreciating(null)}
+          onDone={async () => {
+            setExtraDepreciating(null);
+            await load();
+          }}
+        />
       )}
 
       {opening !== null && (
@@ -1840,12 +2746,7 @@ export function AssetRegister() {
           {writeError && <ErrorBanner error={writeError} />}
 
           <Field label={t('assets.ledger.date')} id="fa-open-date">
-            <input className="field"
-              id="fa-open-date"
-              type="date"
-              value={openDraft.date}
-              onChange={(e) => setOpenDraft({ ...openDraft, date: e.target.value })}
-            />
+            <DateField id="fa-open-date" value={openDraft.date || null} onChange={(v) => setOpenDraft({ ...openDraft, date: (v ?? '') })} />
           </Field>
           <Field label={t('assets.ledger.cost')} id="fa-open-cost">
             <input className="field"

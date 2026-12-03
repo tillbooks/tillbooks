@@ -51,7 +51,7 @@ import type { IdGen } from '../ids.js';
 import { ledgerPorts } from '../ledger/index.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
-import { acceptQuote, getDocument, listDocuments, buildQrBill } from '../sales/index.js';
+import { acceptQuote, getDocument, listDocuments, buildQrBill, quoteFigures } from '../sales/index.js';
 import { listOpenItems } from '../debtors/openItems.js';
 import { applySavedView } from '../customization/views.js';
 import {
@@ -850,12 +850,38 @@ export function resolveToken(deps: PortalTokenDeps, input: { token?: unknown }):
     const view = getDocument(ctx, { documentId: scope.id });
     if (!view.ok) continue;
     const d = (view as unknown as { document: Record<string, unknown> }).document;
+    const lines = (view as unknown as {
+      lines: { position: number; description: string | null; quantityMilli: number; unitPriceMinor: number; lineTotalMinor: number; taxCode: string | null; optional: boolean }[];
+    }).lines;
+    // C02 S5.9: the customer sees what he picks from: every position (the options marked), the
+    // required total with its VAT and gross, the options' subtotal apart, and once accepted, the
+    // accepted figures. Read from the frozen lines (S5.10), never stored.
+    const figures = quoteFigures(ctx, scope.id);
     quotes.push({
       id: scope.id,
       number: d.number ?? null,
       status: d.status,
       currency: d.currency,
       totalMinor: d.totalMinor,
+      lines: lines.map((l) => ({
+        position: l.position,
+        description: l.description,
+        quantityMilli: l.quantityMilli,
+        unitPriceMinor: l.unitPriceMinor,
+        lineTotalMinor: l.lineTotalMinor,
+        taxCode: l.taxCode,
+        optional: l.optional,
+      })),
+      vatMinor: figures?.offeredVatMinor ?? null,
+      grossMinor: figures?.offeredGrossMinor ?? null,
+      optionsTotalMinor: figures?.optionsTotalMinor ?? 0,
+      ...(figures?.accepted !== undefined
+        ? {
+            pickedOptions: figures.accepted.pickedOptions,
+            acceptedTotalMinor: figures.accepted.totalMinor,
+            acceptedGrossMinor: figures.accepted.grossMinor,
+          }
+        : {}),
     });
   }
 
@@ -910,7 +936,7 @@ export function resolveToken(deps: PortalTokenDeps, input: { token?: unknown }):
  */
 export function portalQuoteAccept(
   deps: PortalTokenDeps,
-  input: { token?: unknown; quoteId?: unknown; idempotencyKey?: string },
+  input: { token?: unknown; quoteId?: unknown; pickedOptions?: number[]; idempotencyKey?: string },
 ): Result {
   const row = grantByToken(deps, input.token);
   if (row === undefined) return GRANT_DENIED();
@@ -979,6 +1005,8 @@ export function portalQuoteAccept(
       acceptQuote(ctx, {
         quoteId,
         actor: `portal:${row.id}`,
+        // C02 S5.9: the customer's picks, validated server-side against THIS quote by acceptQuote.
+        ...(input.pickedOptions !== undefined ? { pickedOptions: input.pickedOptions } : {}),
         ...(scopedIdempotencyKey !== undefined ? { idempotencyKey: scopedIdempotencyKey } : {}),
       }),
     );
@@ -991,9 +1019,13 @@ export function portalQuoteAccept(
   });
   if (!accepted.ok) return accepted;
 
+  // S5.9: the result echoes what the customer accepted, so the page can confirm the figure.
+  const figures = (accepted as unknown as { figures?: { accepted?: { totalMinor: number; grossMinor: number | null } } }).figures;
   return ok({
     grantId: row.id,
     quoteId,
     ...(accepted as unknown as Record<string, unknown>),
+    acceptedTotalMinor: figures?.accepted?.totalMinor ?? null,
+    acceptedGrossMinor: figures?.accepted?.grossMinor ?? null,
   });
 }

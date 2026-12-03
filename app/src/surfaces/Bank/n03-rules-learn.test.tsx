@@ -10,7 +10,7 @@
  * Every name and figure is invented for this file.
  */
 import { describe, it, expect } from 'vitest';
-import { render, screen, within, waitFor } from '@testing-library/react';
+import { act, render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 
@@ -315,6 +315,7 @@ function bankEngine(lines: unknown[], extra: Record<string, RestResponse | Handl
 function renderBank(transport: Transport, path = '/bank?tab=booked') {
   const store = new PrefsStore(null, null, { useCache: false });
   store.seed('bank.detail_position', 'automatic');
+  store.seed('bank.docked_list', 'table');
   return render(
     <CapabilitiesContext.Provider value={caps}>
       <TillClientProvider client={new TillClient(transport)}>
@@ -362,6 +363,32 @@ describe('N03: "Als Regel speichern" on a booked line', () => {
     const { transport } = bankEngine([bookedLine('bt_3', { proposedRuleId: 'br_tel', ruleChanged: true })]);
     renderBank(transport);
     const area = await openLine('bt_3');
+    expect(await within(area).findByRole('button', { name: 'Als Regel speichern' })).toBeInTheDocument();
+  });
+
+  it('D216 W3 (critic LOW), D221: a booked processor payout line offers the source\'s payout rule, never a rule from its booking', async () => {
+    const payout = ok({
+      match: 'one',
+      matches: [{ system: 'kurswerk', processor: 'zahlfix', day: '2026-10-14', amountMinor: -8_990, composition: { events: [{ eventId: 'ev_1', kind: 'sale', day: '2026-10-12', amountMinor: 8_990 }], residualMinor: 0 } }],
+    });
+    const { transport, calls } = bankEngine([bookedLine('bt_5', {})], { settlement_payout_for_bank_line: payout });
+    renderBank(transport);
+    const area = await openLine('bt_5');
+    await waitFor(() => expect(calls.some((c) => c.action === 'settlement_payout_for_bank_line' && c.input.bankTxnId === 'bt_5')).toBe(true));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+    // D221: the one save offered is the payout rule of the source (its title says so), not the N03 rule sheet.
+    const save = within(area).getByRole('button', { name: 'Als Regel speichern' });
+    expect(save.getAttribute('title') ?? '').toMatch(/^Regel: Auszahlungen von zahlfix/);
+    expect(within(area).getAllByRole('button', { name: 'Als Regel speichern' })).toHaveLength(1);
+    expect(calls.some((c) => c.action === 'backtest_bank_rule')).toBe(false);
+  });
+
+  it('D216 W3: a booked line that is no payout still offers it (the read answers no match)', async () => {
+    const { transport } = bankEngine([bookedLine('bt_6', {})], { settlement_payout_for_bank_line: ok({ match: 'none', matches: [] }) });
+    renderBank(transport);
+    const area = await openLine('bt_6');
     expect(await within(area).findByRole('button', { name: 'Als Regel speichern' })).toBeInTheDocument();
   });
 

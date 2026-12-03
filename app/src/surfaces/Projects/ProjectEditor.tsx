@@ -26,10 +26,14 @@ import { useT, formatMoney } from '../../i18n';
 import { Modal } from '../../components/Modal';
 import { Field } from '../../components/Field';
 import { Select } from '../../components/Select';
+import { DateField } from '../../components/DateField';
 import { ErrorBanner } from '../../components/states';
 import type { Err } from '../../lib/client';
-import { idemKey, parseAmountToMinor } from './model';
-import type { ContactOption, Project } from './model';
+import { BILLING_METHODS, idemKey, parseAmountToMinor, parseHours } from './model';
+import type { BillingMethod, ContactOption, Project } from './model';
+import { PROJECT_SETTING_DEFAULTS, shows } from './projectSettings';
+import type { ProjectSettings, ShownGroups } from './projectSettings';
+import { ConfirmDialog } from '../Accounts/ConfirmDialog';
 
 const CURRENCY_OPTIONS = ['CHF', 'EUR', 'USD'] as const;
 
@@ -41,6 +45,11 @@ export interface ProjectEditorProps {
   /** Every project that may serve as a parent (the surface excludes the project itself). */
   parentOptions: readonly Project[];
   baseCurrency: string;
+  /** D239: the project settings and the `project` form groups this workspace shows. */
+  settings?: ProjectSettings;
+  groups?: ShownGroups;
+  /** D239 pj-proj-manager: the seated members a project may name as responsible. */
+  members?: readonly { userId: string; name: string }[];
   onClose: () => void;
   onSaved: () => void;
 }
@@ -52,6 +61,9 @@ export function ProjectEditor({
   contacts,
   parentOptions,
   baseCurrency,
+  settings = PROJECT_SETTING_DEFAULTS,
+  groups = null,
+  members = [],
   onClose,
   onSaved,
 }: ProjectEditorProps) {
@@ -65,11 +77,19 @@ export function ProjectEditor({
   const [code, setCode] = useState(project?.code ?? '');
   const [currency, setCurrency] = useState(project?.currency ?? baseCurrency);
   const [budget, setBudget] = useState(project !== undefined ? (project.budgetMinor / 100).toFixed(2) : '');
-  const [budgetHours, setBudgetHours] = useState(project !== undefined ? String(project.budgetHours) : '');
+  const [budgetHours, setBudgetHours] = useState(project !== undefined && project.budgetHours > 0 ? String(project.budgetHours).replace('.', ',') : '');
   const [startsOn, setStartsOn] = useState(project?.startsOn ?? '');
   const [endsOn, setEndsOn] = useState(project?.endsOn ?? '');
   const [parentId, setParentId] = useState(project?.parentId ?? '');
   const [fxRate, setFxRate] = useState('');
+  // D239 (B00): the record fields.
+  const [billingMethod, setBillingMethod] = useState<BillingMethod>(project?.billingMethod ?? settings.defaultBillingMethod);
+  const [fixedFee, setFixedFee] = useState(project?.fixedFeeMinor != null ? (project.fixedFeeMinor / 100).toFixed(2) : '');
+  const [kind, setKind] = useState<'client' | 'internal'>(project?.kind ?? 'client');
+  const [managerUserId, setManagerUserId] = useState(project?.managerUserId ?? '');
+  const [description, setDescription] = useState(project?.description ?? '');
+  const [customerReference, setCustomerReference] = useState(project?.customerReference ?? '');
+  const [askClientChange, setAskClientChange] = useState(false);
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [error, setError] = useState<Err | null>(null);
   const [saving, setSaving] = useState(false);
@@ -81,14 +101,17 @@ export function ProjectEditor({
     return minor === null ? null : formatMoney(minor, currency);
   }, [budget, currency]);
 
-  async function save() {
+  async function save(confirmClientChange = false) {
     setFieldError(null);
     setError(null);
 
     const budgetMinor = budget.trim() === '' ? 0 : parseAmountToMinor(budget);
     if (budgetMinor === null) return setFieldError(t('project.editor.invalidBudget'));
-    const hours = budgetHours.trim() === '' ? 0 : Number(budgetHours);
-    if (!Number.isInteger(hours) || hours < 0) return setFieldError(t('project.editor.invalidHours'));
+    const hours = parseHours(budgetHours);
+    if (hours === null) return setFieldError(t('project.editor.invalidHours'));
+    const effectiveMethod: BillingMethod = kind === 'internal' ? 'none' : billingMethod;
+    const feeMinor = effectiveMethod === 'fixed' ? (fixedFee.trim() === '' ? 0 : parseAmountToMinor(fixedFee)) : null;
+    if (effectiveMethod === 'fixed' && feeMinor === null) return setFieldError(t('project.editor.invalidBudget'));
 
     setSaving(true);
     const shared = {
@@ -99,6 +122,12 @@ export function ProjectEditor({
       budgetHours: hours,
       currency,
       ...(nonBase && fxRate.trim() !== '' ? { fxRate: fxRate.trim() } : {}),
+      kind,
+      billingMethod: effectiveMethod,
+      fixedFeeMinor: feeMinor,
+      ...(shows(groups, 'team') ? { managerUserId: managerUserId === '' ? null : managerUserId } : {}),
+      ...(shows(groups, 'customer') ? { customerReference: customerReference.trim() === '' ? null : customerReference.trim() } : {}),
+      ...(shows(groups, 'more') ? { description: description.trim() === '' ? null : description.trim() } : {}),
     };
     const resp =
       mode === 'create'
@@ -120,10 +149,16 @@ export function ProjectEditor({
               parentId: parentId === '' ? null : parentId,
               ...shared,
             },
+            ...(confirmClientChange ? { confirmClientChange: true } : {}),
             idempotencyKey: idemKey('proj-edit'),
           });
     setSaving(false);
     if (isErr(resp.body)) {
+      // D239 pj-proj-billed-change: hours are billed, so a client change is confirmed first.
+      if (resp.body.error === 'client_change_needs_confirm') {
+        setAskClientChange(true);
+        return;
+      }
       setError(resp.body);
       return;
     }
@@ -136,7 +171,7 @@ export function ProjectEditor({
       <button type="button" className="btn btn--secondary" onClick={onClose}>
         {t('project.editor.cancel')}
       </button>
-      <button type="submit" form={formId} className="btn btn--primary" disabled={saving || contacts.length === 0}>
+      <button type="submit" form={formId} className="btn btn--secondary" disabled={saving || contacts.length === 0}>
         {t('project.editor.save')}
       </button>
     </>
@@ -192,6 +227,24 @@ export function ProjectEditor({
           />
         </Field>
 
+        {shows(groups, 'billing') && (
+          <div className="projects-field-row form-line">
+            <Field label={t('project.editor.billingMethod')}>
+              <Select
+                value={kind === 'internal' ? 'none' : billingMethod}
+                onChange={(val) => setBillingMethod(val as BillingMethod)}
+                options={BILLING_METHODS.filter((m) => kind !== 'internal' || m === 'none').map((m) => ({ value: m, label: t(`project.billing.${m}`) }))}
+                ariaLabel={t('project.editor.billingMethod')}
+              />
+            </Field>
+            {billingMethod === 'fixed' && kind !== 'internal' && (
+              <Field label={t('project.editor.fixedFee', { currency })} size="amount">
+                <input className="field" type="text" inputMode="decimal" value={fixedFee} onChange={(e) => setFixedFee(e.target.value)} />
+              </Field>
+            )}
+          </div>
+        )}
+
         <div className="projects-field-row form-line">
           <Field label={t('project.editor.currency')} size="code">
             <Select
@@ -215,7 +268,7 @@ export function ProjectEditor({
             />
           </Field>
           <Field label={t('project.editor.budgetHours')} size="code">
-            <input className="field" type="text" inputMode="numeric" value={budgetHours} onChange={(e) => setBudgetHours(e.target.value)} />
+            <input className="field" type="text" inputMode="decimal" value={budgetHours} onChange={(e) => setBudgetHours(e.target.value)} />
           </Field>
         </div>
 
@@ -227,12 +280,48 @@ export function ProjectEditor({
 
         <div className="projects-field-row form-line">
           <Field label={t('project.editor.startsOn')} size="date">
-            <input className="field" type="date" value={startsOn} onChange={(e) => setStartsOn(e.target.value)} />
+            <DateField value={startsOn === '' ? null : startsOn} onChange={(iso) => setStartsOn(iso ?? '')} ariaLabel={t('project.editor.startsOn')} />
           </Field>
           <Field label={t('project.editor.endsOn')} size="date">
-            <input className="field" type="date" value={endsOn} onChange={(e) => setEndsOn(e.target.value)} />
+            <DateField value={endsOn === '' ? null : endsOn} onChange={(iso) => setEndsOn(iso ?? '')} ariaLabel={t('project.editor.endsOn')} />
           </Field>
         </div>
+
+        {shows(groups, 'team') && (
+          <Field label={t('project.editor.manager')}>
+            <Select
+              value={managerUserId}
+              onChange={(val) => setManagerUserId(val)}
+              options={[{ value: '', label: t('project.editor.managerNone') }, ...members.map((m) => ({ value: m.userId, label: m.name }))]}
+              ariaLabel={t('project.editor.manager')}
+            />
+          </Field>
+        )}
+
+        {shows(groups, 'customer') && (
+          <Field label={t('project.editor.customerReference')} size="short">
+            <input className="field" type="text" value={customerReference} onChange={(e) => setCustomerReference(e.target.value)} />
+          </Field>
+        )}
+
+        {shows(groups, 'more') && (
+          <>
+            <Field label={t('project.editor.kind')}>
+              <Select
+                value={kind}
+                onChange={(val) => setKind(val as 'client' | 'internal')}
+                options={[
+                  { value: 'client', label: t('project.kind.client') },
+                  { value: 'internal', label: t('project.kind.internal') },
+                ]}
+                ariaLabel={t('project.editor.kind')}
+              />
+            </Field>
+            <Field label={t('project.editor.description')}>
+              <textarea className="field" rows={3} value={description} onChange={(e) => setDescription(e.target.value)} />
+            </Field>
+          </>
+        )}
 
         <Field label={t('project.editor.parent')}>
           <Select
@@ -255,6 +344,18 @@ export function ProjectEditor({
             (a save that landed before the book moved on is never "not changed") and never shows a raw key. */}
         {error !== null && <ErrorBanner error={error} />}
       </form>
+      {askClientChange && (
+        <ConfirmDialog
+          message={t('project.confirm.clientChange')}
+          confirmLabel={t('project.confirm.clientChangeConfirm')}
+          cancelLabel={t('project.confirm.cancel')}
+          onConfirm={() => {
+            setAskClientChange(false);
+            void save(true);
+          }}
+          onCancel={() => setAskClientChange(false)}
+        />
+      )}
     </Modal>
   );
 }

@@ -283,7 +283,8 @@ test('commit produces a DRAFT vendor bill and posts NOTHING (P3), idempotent on 
 
   const commit = captureCommit(t.ctx, {
     captureId: cap,
-    target: { kind: 'vendor_bill', vendorId: vendor.contact.id, billDate: '2026-03-01', expenseAccountId: t.acc('6500') },
+    // D237 (kr-use-capture-vat): the paper shows 8.1 %, so the commit names the input code on purpose.
+    target: { taxCode: 'VST-M', kind: 'vendor_bill', vendorId: vendor.contact.id, billDate: '2026-03-01', expenseAccountId: t.acc('6500') },
     idempotencyKey: 'commit-1',
   });
   assert.equal(commit.ok, true, JSON.stringify(commit));
@@ -303,7 +304,8 @@ test('commit produces a DRAFT vendor bill and posts NOTHING (P3), idempotent on 
   const billsBefore = t.store.db.prepare('SELECT COUNT(*) AS n FROM vendor_bill WHERE workspace_id = ?').get(t.workspaceId).n;
   const again = captureCommit(t.ctx, {
     captureId: cap,
-    target: { kind: 'vendor_bill', vendorId: vendor.contact.id, billDate: '2026-03-01', expenseAccountId: t.acc('6500') },
+    // D237 (kr-use-capture-vat): the paper shows 8.1 %, so the commit names the input code on purpose.
+    target: { taxCode: 'VST-M', kind: 'vendor_bill', vendorId: vendor.contact.id, billDate: '2026-03-01', expenseAccountId: t.acc('6500') },
     idempotencyKey: 'commit-1',
   });
   assert.equal(again.targetId, commit.targetId);
@@ -345,11 +347,12 @@ test('commit with a tax code then post: the bill carries the code and the 1170 V
   const noCode = drop(t.ctx, spcPayload({ swico: '//S1/10/10201410/11/190512/30/106017086/40/0:30' }), 'tax-2').captureId;
   const commitNone = captureCommit(t.ctx, {
     captureId: noCode,
-    target: { kind: 'vendor_bill', vendorId: vendor.contact.id, billDate: '2026-03-01', expenseAccountId: t.acc('6500'), taxCode: null },
+    target: { kind: 'vendor_bill', vendorId: vendor.contact.id, billDate: '2026-03-01', expenseAccountId: t.acc('6500'), taxCode: 'none' },
     idempotencyKey: 'commit-tax-2',
   });
+  // D237 (kr-use-null-code): "keine MWST" is chosen on purpose and stored as `none`; a null code is refused.
   assert.equal(commitNone.ok, true, JSON.stringify(commitNone));
-  assert.equal(getVendorBill(t.ctx, { vendorBillId: commitNone.targetId }).vendorBill.taxCode, null);
+  assert.equal(getVendorBill(t.ctx, { vendorBillId: commitNone.targetId }).vendorBill.taxCode, 'none');
   const postedNone = postVendorBill(t.ctx, { vendorBillId: commitNone.targetId, idempotencyKey: 'post-tax-2' });
   assert.equal(postedNone.ok, true, JSON.stringify(postedNone));
   assert.deepEqual(
@@ -366,14 +369,14 @@ test('commit refuses when the capture is not in needs_review, and a missing vend
   const cap = drop(t.ctx, spcPayload(), 'inv').captureId;
   // no vendor supplied and no UID match: the delegated createVendorBill would refuse, and the
   // corrections/writes inside the transaction roll back (nothing memoised).
-  const noVendor = captureCommit(t.ctx, { captureId: cap, target: { kind: 'vendor_bill', expenseAccountId: t.acc('6500') }, idempotencyKey: 'nv' });
+  const noVendor = captureCommit(t.ctx, { captureId: cap, target: { taxCode: 'none', kind: 'vendor_bill', expenseAccountId: t.acc('6500') }, idempotencyKey: 'nv' });
   assert.equal(noVendor.ok, false);
   assert.equal(noVendor.error, 'needs_vendor');
   // the capture is untouched and re-committable
   assert.equal(getCapture(t.ctx, { captureId: cap }).capture.status, 'needs_review');
 
   captureDiscard(t.ctx, { captureId: cap, idempotencyKey: 'd' });
-  const onDiscarded = captureCommit(t.ctx, { captureId: cap, target: { kind: 'vendor_bill' }, idempotencyKey: 'x' });
+  const onDiscarded = captureCommit(t.ctx, { captureId: cap, target: { taxCode: 'none', kind: 'vendor_bill' }, idempotencyKey: 'x' });
   assert.equal(onDiscarded.error, 'invalid_state');
 });
 
@@ -384,8 +387,43 @@ test('§H-TENANT: a capture is invisible and un-committable from another workspa
   const cap = drop(t.ctx, spcPayload(), 'ten').captureId;
   const b = secondWorkspace(t);
   assert.equal(getCapture(b.ctx, { captureId: cap }).error, 'not_found');
-  assert.equal(captureCommit(b.ctx, { captureId: cap, target: { kind: 'vendor_bill' }, idempotencyKey: 'z' }).error, 'not_found');
+  assert.equal(captureCommit(b.ctx, { captureId: cap, target: { taxCode: 'none', kind: 'vendor_bill' }, idempotencyKey: 'z' }).error, 'not_found');
   assert.equal(captureDiscard(b.ctx, { captureId: cap, idempotencyKey: 'zz' }).error, 'not_found');
   // and B's queue does not see A's capture
   assert.equal(listCaptures(b.ctx, {}).captures.length, 0);
+});
+
+test('D237 kr-use-capture-multirate: two VAT rates are refused needs_split with one bill per rate proposed; a breakdown off the amount is invalid_input', () => {
+  const t = setup();
+  const vendor = createContact(t.ctx, { partyRole: 'vendor', name: 'Lieferant GmbH', idempotencyKey: 'mr-v' });
+  const two = (amount, key) => {
+    const payload = spcPayload({ swico: '//S1/10/4711/11/260301/32/8.1:1000.00;2.6:50.00' }).replace('1081.00', amount);
+    return drop(t.ctx, payload, key).captureId;
+  };
+  const target = { taxCode: 'VST-M', kind: 'vendor_bill', vendorId: vendor.contact.id, billDate: '2026-03-01', expenseAccountId: t.acc('6500') };
+  const split = captureCommit(t.ctx, { captureId: two('1132.30', 'mr-1'), target, idempotencyKey: 'mr-c1' });
+  assert.equal(split.ok, false);
+  assert.equal(split.error, 'needs_split');
+  assert.deepEqual(
+    split.proposedSplit.map((p) => [p.rate, p.netMinor, p.taxMinor, p.grossMinor, p.suggestedTaxCode]),
+    [[8.1, 100000, 8100, 108100, 'VST-M'], [2.6, 5000, 130, 5130, 'VST-M26']],
+  );
+  const off = captureCommit(t.ctx, { captureId: two('1500.00', 'mr-2'), target, idempotencyKey: 'mr-c2' });
+  assert.equal(off.error, 'invalid_input');
+  assert.equal(off.field, 'vat_breakdown');
+});
+
+test('D237 kr-ch-s1-skonto: under bills.capture_skonto = on the S1 /40/ conditions become the bill\'s Skonto term; off, none', async () => {
+  const { settingsSet } = await import('../../dist/core/settings/settings.js');
+  const t = setup();
+  const vendor = createContact(t.ctx, { partyRole: 'vendor', name: 'Lieferant GmbH', idempotencyKey: 's1-v' });
+  const target = { taxCode: 'VST-M', kind: 'vendor_bill', vendorId: vendor.contact.id, billDate: '2026-03-01', expenseAccountId: t.acc('6500') };
+  const off = captureCommit(t.ctx, { captureId: drop(t.ctx, spcPayload({ swico: '//S1/10/5001/11/260301/32/8.1/40/2:10;0:30' }), 's1-a').captureId, target, idempotencyKey: 's1-c1' });
+  assert.equal(off.ok, true, JSON.stringify(off));
+  assert.equal(t.store.db.prepare("SELECT COUNT(*) AS n FROM skonto_term WHERE scope_kind = 'bill'").get().n, 0);
+  assert.equal(settingsSet(t.ctx, { key: 'bills.capture_skonto', value: 'on', idempotencyKey: 's1-on' }).ok, true);
+  const on = captureCommit(t.ctx, { captureId: drop(t.ctx, spcPayload({ swico: '//S1/10/5002/11/260301/32/8.1/40/2:10;0:30' }), 's1-b').captureId, target, idempotencyKey: 's1-c2' });
+  assert.equal(on.ok, true, JSON.stringify(on));
+  const term = t.store.db.prepare("SELECT * FROM skonto_term WHERE scope_kind = 'bill' AND scope_id = ?").get(on.targetId);
+  assert.deepEqual([term.rate_bp, term.until_date], [200, '2026-03-11']);
 });

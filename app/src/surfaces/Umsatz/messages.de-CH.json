@@ -381,5 +381,25 @@
       "concepts": [],
       "docsPath": "formats/till-settlement"
     }
+  },
+  "attention": {
+    "queue": {
+      "settlementPayoutOpen": "Auszahlungen ohne Bankzeile"
+    },
+    "queueLabel": {
+      "settlement_payout_open": "Auszahlungen ohne Bankzeile"
+    },
+    "item": {
+      "settlementPayoutOpen": {
+        "title": "{processor}: Auszahlung von {currency} 0.00 am {day}, Teile zu buchen: {count}"
+      },
+      "settlementOpenEvents": {
+        "title": "{processor}: offene Ereignisse ohne Bankzeile bis {through}: {count}"
+      }
+    },
+    "act": {
+      "bookPayout": "Mit allen Teilen buchen",
+      "openUmsatz": "Umsatz öffnen"
+    }
   }
 }

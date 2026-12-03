@@ -382,7 +382,7 @@ const EXEMPTIONS: { file: string; title: string; reason: string }[] = [
   },
   {
     file: 'app/ErrorBoundary.test.tsx',
-    title: 'produces a working mailto and clipboard payload with the transport dead',
+    title: 'produces a working GitHub issue link and clipboard payload with the transport dead',
     reason:
       'the only role="status" on this path is the "Bericht kopiert" confirmation, which carries ' +
       'no aria-busy and is not a skeleton. The crash path never consults the engine at all, which ' +

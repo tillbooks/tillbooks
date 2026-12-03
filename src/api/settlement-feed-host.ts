@@ -24,8 +24,11 @@
 import { spawnSync } from 'node:child_process';
 
 import type { SettlementFeedFetch, SettlementFeedPort } from '../core/context.js';
+import { SETTLEMENT_TOKEN_SERVICE } from '../core/secrets/pasteSession.js';
+import { hostSecretSources } from './secret-sources-host.js';
 
-export const SETTLEMENT_KEYCHAIN_SERVICE = 'till-settlement-feed';
+/** The Keychain service of TILL's own feed tokens (one name, shared with the engine's paste references). */
+export const SETTLEMENT_KEYCHAIN_SERVICE = SETTLEMENT_TOKEN_SERVICE;
 const TOKEN_SHAPE = /^[A-Za-z0-9._~+/=-]{16,512}$/;
 const REF_SHAPE = /^stl-[0-9a-f]{8,64}$/;
 
@@ -152,8 +155,11 @@ export function keychainSettlementFeedPort(): SettlementFeedPort {
     storeToken: store.storeToken,
     deleteToken: store.deleteToken,
     hasToken: store.hasToken,
+    // D213 R2: the readers a secret REFERENCE is resolved through at pull time (the engine checks the setting).
+    secretSources: hostSecretSources(),
     fetchFeed(req) {
-      const token = store.read(req.tokenRef);
+      // D213 R2: a token the engine resolved from a reference, else the one this store keeps under the locator.
+      const token = req.token !== undefined ? (TOKEN_SHAPE.test(req.token) ? req.token : null) : store.read(req.tokenRef);
       if (token === null) return { kind: 'no_token' };
       const answer = childFetch({ url: req.url, token, timeoutMs: req.timeoutMs, maxBytes: req.maxBytes });
       // Critic r1 F6: a producer or a proxy that echoes the request must never hand the token back into an

@@ -139,7 +139,7 @@ export function importLines(t, spec, { ctx = t.ctx, bankAccountId = t.bankAccoun
 export function postedBill(t, { grossMinor, seed, vendorName = 'Druckerei Tannenbach AG', vendorReference } = {}) {
   const vendor = must(createContact(t.ctx, { partyRole: 'vendor', name: vendorName, idempotencyKey: `v-${seed}` }), 'vendor').contact.id;
   const bill = must(
-    createVendorBill(t.ctx, {
+    createVendorBill(t.ctx, { taxCode: 'none',
       vendorId: vendor,
       billDate: '2026-07-01',
       dueDate: '2026-07-20',

@@ -62,4 +62,48 @@ CREATE TABLE IF NOT EXISTS price_list_item (
 -- seek rather than a scan of the history. workspace_id first, matching the house §H-TENANT convention.
 CREATE INDEX IF NOT EXISTS price_list_item_resolution
 ON price_list_item (workspace_id, price_list_id, item_id, valid_from);
+-- D00 S5a/S6 (US-D00.23, .24, .29): one row per bulk act on the catalog (a bulk set, a bulk archive, a revert,
+-- an agent upsert, an import commit). APPEND-ONLY: a row is never updated; a revert is a NEW row naming the act it
+-- reverts (revert_of). changes_json holds, per item, the before and after value of every column the act changed,
+-- so the way back (items_bulk_update revertOf) restores exactly those values. created_item_ids_json lists the rows
+-- an upsert or import created (their way back is archive_item). selection_digest is the hash the dry run answered.
+CREATE TABLE IF NOT EXISTS item_bulk_act (
+  id                    TEXT PRIMARY KEY,
+  workspace_id          TEXT NOT NULL REFERENCES workspace(id),
+  kind                  TEXT NOT NULL,
+  actor                 TEXT NOT NULL,
+  created_at            TEXT NOT NULL,
+  reason                TEXT,
+  selection_digest      TEXT NOT NULL,
+  revert_of             TEXT REFERENCES item_bulk_act(id),
+  partial               INTEGER NOT NULL DEFAULT 0,
+  changes_json          TEXT NOT NULL,
+  created_item_ids_json TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX IF NOT EXISTS item_bulk_act_ws ON item_bulk_act (workspace_id, created_at);
+-- The act is the way back's record: never edited, never deleted (integration critic, MINOR). A revert is its own act.
+CREATE TRIGGER IF NOT EXISTS item_bulk_act_no_update
+BEFORE UPDATE ON item_bulk_act
+BEGIN
+  SELECT RAISE(ABORT, 'item_bulk_act_immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS item_bulk_act_no_delete
+BEFORE DELETE ON item_bulk_act
+BEGIN
+  SELECT RAISE(ABORT, 'item_bulk_act_immutable');
+END;
+
+-- D00 S6 (US-D00.24): a classified import file, kept until it is committed or expires. rows_json holds every row as
+-- classified (new, changed field by field, unchanged, refused) with the matched item id; matched_digest is the
+-- digest of the matched items at preview time, which the commit re-checks per row (stale_preview).
+CREATE TABLE IF NOT EXISTS item_import_preview (
+  id             TEXT PRIMARY KEY,
+  workspace_id   TEXT NOT NULL REFERENCES workspace(id),
+  actor          TEXT NOT NULL,
+  created_at     TEXT NOT NULL,
+  expires_at     TEXT NOT NULL,
+  rows_json      TEXT NOT NULL,
+  matched_digest TEXT NOT NULL,
+  committed_act  TEXT
+);
 `;

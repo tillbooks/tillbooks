@@ -295,6 +295,28 @@ export function parseSwicoS1(raw: string): { present: boolean; uid: string | nul
     else notes.push({ key: 'invoice_date', reason: 'unparseable' });
   }
 
+  // D237 (kr-use-swico-31, Fehler): `/31/` is the VAT date, the Leistungsdatum that prices the rate (A06),
+  // either one date (YYMMDD) or a period (YYMMDDYYMMDD). It used to be read and dropped, so a bill for a
+  // 2023 supply invoiced in 2024 priced at the 2024 rate. One date lands `high`; for a period the END date
+  // lands `medium` (a rate change inside the period is split pro rata by the person, never guessed) and
+  // the start rides a note, so the review shows both.
+  const vat31 = tags.get('31');
+  if (vat31 !== undefined && vat31.length > 0) {
+    const digits = vat31.replace(/\D/g, '');
+    if (digits.length === 6) {
+      const iso = swicoDateToIso(digits);
+      if (iso !== null) push('supply_date', iso);
+      else notes.push({ key: 'supply_date', reason: 'unparseable' });
+    } else if (digits.length === 12) {
+      const from = swicoDateToIso(digits.slice(0, 6));
+      const to = swicoDateToIso(digits.slice(6));
+      if (from !== null && to !== null) {
+        push('supply_date', to, 'medium');
+        notes.push({ key: 'supply_date', reason: `supply_period:${from}..${to}` });
+      } else notes.push({ key: 'supply_date', reason: 'unparseable' });
+    } else notes.push({ key: 'supply_date', reason: 'unparseable' });
+  }
+
   const custRef = tags.get('20');
   if (custRef !== undefined && custRef.length > 0) push('customer_reference', custRef);
 

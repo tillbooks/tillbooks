@@ -22,6 +22,7 @@
  * `rememberIdempotent`).
  */
 
+import { isMethodEnabled } from './depreciation/service.js';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
@@ -73,6 +74,90 @@ interface AssetRow {
   created_at: string;
   updated_at: string;
   created_by: string | null;
+  // D241 (anSchema.ts), all nullable.
+  depreciation_start_date?: string | null;
+  [extra: string]: unknown;
+}
+
+/**
+ * D241: the descriptive fields of the picked rows (an-stamm-fx, -supplier, -cost-center, -insurance,
+ * an-ch-vat-zeitwert, -private-use, -leasing, -anhang). None of them posts by itself, so none is part
+ * of the frozen financial baseline: each stays editable on any non-terminal asset. `kind` drives the
+ * boundary check and the mapping (camelCase at the verb, snake_case in the row).
+ */
+type ExtraKind = 'text' | 'date' | 'rappen' | 'bp' | 'bool' | 'currency' | 'rate' | 'enum_property' | 'enum_ownership';
+export const ASSET_EXTRA_FIELDS: readonly { key: string; col: string; kind: ExtraKind }[] = [
+  { key: 'purchaseCurrency', col: 'purchase_currency', kind: 'currency' },
+  { key: 'purchaseAmountMinor', col: 'purchase_amount_minor', kind: 'rappen' },
+  { key: 'purchaseFxRate', col: 'purchase_fx_rate', kind: 'rate' },
+  { key: 'costCenterId', col: 'cost_center_id', kind: 'text' },
+  { key: 'supplierContactId', col: 'supplier_contact_id', kind: 'text' },
+  { key: 'purchaseDocumentType', col: 'purchase_document_type', kind: 'text' },
+  { key: 'purchaseDocumentId', col: 'purchase_document_id', kind: 'text' },
+  { key: 'insuranceValueRappen', col: 'insurance_value_rappen', kind: 'rappen' },
+  { key: 'inputTaxRappen', col: 'input_tax_rappen', kind: 'rappen' },
+  { key: 'vatPropertyKind', col: 'vat_property_kind', kind: 'enum_property' },
+  { key: 'privateShareBp', col: 'private_share_bp', kind: 'bp' },
+  { key: 'ownership', col: 'ownership', kind: 'enum_ownership' },
+  { key: 'leaseRemainingRappen', col: 'lease_remaining_rappen', kind: 'rappen' },
+  { key: 'leaseEndDate', col: 'lease_end_date', kind: 'date' },
+  { key: 'pledged', col: 'pledged', kind: 'bool' },
+  { key: 'retentionOfTitle', col: 'retention_of_title', kind: 'bool' },
+];
+
+/** Validate and normalise one D241 extra field. Returns `{ value }` (null clears) or `{ error }`. */
+function normaliseExtra(kind: ExtraKind, key: string, raw: unknown): { value: string | number | null } | { error: Result } {
+  if (raw === null || raw === '') return { value: null };
+  const bad = () => ({ error: err('invalid_input', { field: key }) });
+  switch (kind) {
+    case 'text':
+      return typeof raw === 'string' ? { value: raw.trim().slice(0, 200) || null } : bad();
+    case 'date':
+      return typeof raw === 'string' && ISO_DATE.test(raw.trim()) ? { value: raw.trim() } : bad();
+    case 'currency':
+      return typeof raw === 'string' && /^[A-Za-z]{3}$/.test(raw.trim()) ? { value: raw.trim().toUpperCase() } : bad();
+    case 'rate':
+      if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return { value: String(raw) };
+      return typeof raw === 'string' && /^\d+(\.\d+)?$/.test(raw.trim()) && Number(raw) > 0 ? { value: raw.trim() } : bad();
+    case 'rappen':
+      return typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 0 ? { value: raw } : bad();
+    case 'bp':
+      return typeof raw === 'number' && Number.isInteger(raw) && raw >= 0 && raw <= 10_000 ? { value: raw } : bad();
+    case 'bool':
+      return typeof raw === 'boolean' ? { value: raw ? 1 : 0 } : bad();
+    case 'enum_property':
+      return raw === 'movable' || raw === 'immovable' ? { value: raw } : bad();
+    case 'enum_ownership':
+      if (raw === 'owned') return { value: null };
+      return raw === 'leased' ? { value: raw } : bad();
+  }
+}
+
+/** an-stamm-location-ref (Fix): a location, person or cost centre must belong to THIS workspace. They
+ * were stored unchecked (soft references), so an id from another book, or a typo, sat on the asset.
+ * Returns a refusal or undefined. */
+function checkReferences(
+  ctx: WorkspaceContext,
+  refs: { locationId?: unknown; responsibleUserId?: unknown; costCenterId?: unknown; supplierContactId?: unknown },
+): Result | undefined {
+  const has = (sql: string, id: string): boolean => ctx.store.db.prepare(sql).get(ctx.workspaceId, id) !== undefined;
+  if (typeof refs.locationId === 'string' && refs.locationId.length > 0
+    && !has('SELECT 1 FROM asset_location WHERE workspace_id = ? AND id = ?', refs.locationId)) {
+    return err('invalid_reference', { field: 'locationId', reason: 'not_found' });
+  }
+  if (typeof refs.responsibleUserId === 'string' && refs.responsibleUserId.length > 0
+    && !has('SELECT 1 FROM workspace_member WHERE workspace_id = ? AND user_id = ?', refs.responsibleUserId)) {
+    return err('invalid_reference', { field: 'responsibleUserId', reason: 'not_a_member' });
+  }
+  if (typeof refs.costCenterId === 'string' && refs.costCenterId.length > 0
+    && !has('SELECT 1 FROM cost_center WHERE workspace_id = ? AND id = ?', refs.costCenterId)) {
+    return err('invalid_reference', { field: 'costCenterId', reason: 'not_found' });
+  }
+  if (typeof refs.supplierContactId === 'string' && refs.supplierContactId.length > 0
+    && !has('SELECT 1 FROM contact WHERE workspace_id = ? AND id = ?', refs.supplierContactId)) {
+    return err('invalid_reference', { field: 'supplierContactId', reason: 'not_found' });
+  }
+  return undefined;
 }
 
 interface CategoryRow {
@@ -85,6 +170,8 @@ interface CategoryRow {
   gl_accum_depr_account_id: string;
   gl_depr_expense_account_id: string;
   active: number;
+  declining_rate_bp: number | null;
+  vat_property_kind: string | null;
 }
 
 interface AccountRow {
@@ -127,6 +214,16 @@ function mapAsset(row: AssetRow) {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     createdBy: row.created_by,
+    // D241. NULL start reads as the purchase date (an-stamm-in-service).
+    depreciationStartDate: typeof row.depreciation_start_date === 'string' ? row.depreciation_start_date : null,
+    ...Object.fromEntries(
+      ASSET_EXTRA_FIELDS.map((f) => {
+        const v = row[f.col];
+        if (f.kind === 'bool') return [f.key, v === 1];
+        if (f.kind === 'enum_ownership') return [f.key, v === 'leased' ? 'leased' : 'owned'];
+        return [f.key, v === undefined ? null : v];
+      }),
+    ),
   };
 }
 
@@ -140,7 +237,8 @@ function readCategory(ctx: WorkspaceContext, id: string): CategoryRow | undefine
   return ctx.store.db
     .prepare(
       `SELECT id, depreciation_method, useful_life_months, residual_value_pct, residual_value_rappen,
-              gl_asset_account_id, gl_accum_depr_account_id, gl_depr_expense_account_id, active
+              gl_asset_account_id, gl_accum_depr_account_id, gl_depr_expense_account_id, active,
+              declining_rate_bp, vat_property_kind
          FROM asset_category WHERE workspace_id = ? AND id = ?`,
     )
     .get(ctx.workspaceId, id) as CategoryRow | undefined;
@@ -280,7 +378,11 @@ export interface CreateAssetInput {
   model?: string | null;
   warrantyUntil?: string | null;
   notes?: string | null;
+  /** an-stamm-in-service: when depreciation starts, if not the purchase date. */
+  depreciationStartDate?: string | null;
   idempotencyKey?: string;
+  /** The D241 extra fields (ASSET_EXTRA_FIELDS), validated at the boundary. */
+  [extra: string]: unknown;
 }
 
 /** Generate the next `FA-####` number free in this workspace. Deterministic and collision-safe: it
@@ -330,6 +432,8 @@ export function createAsset(ctx: WorkspaceContext, input: CreateAssetInput): Res
   const usefulLifeMonths =
     input.usefulLifeMonths !== undefined ? input.usefulLifeMonths : cat.useful_life_months;
   const deprErr = validateDepreciation({ method, usefulLifeMonths });
+  // D241: a method the workspace switched off (the Sofortabschreibung until enabled) takes no new asset.
+  if (deprErr === undefined && !isMethodEnabled(ctx, method)) return err('method_disabled', { depreciationMethod: method });
   if (deprErr !== undefined) return deprErr;
 
   if (input.residualValuePct !== undefined && input.residualValuePct !== null) {
@@ -357,8 +461,19 @@ export function createAsset(ctx: WorkspaceContext, input: CreateAssetInput): Res
       return err('invalid_total_units', { totalEstimatedUnits: input.totalEstimatedUnits });
     }
   }
+  // an-cat-rate: the category's degressive rate is the default; an explicit input overrides it.
+  // an-meth-declining-rate (Fix): a degressive asset with NO rate was stored as NULL and then never
+  // charged, filed as zero_amount by every run. NULL is refused now; 0 stays the deliberate
+  // "never depreciates" (H03 §8).
+  const inheritedRate = typeof cat.declining_rate_bp === 'number' ? cat.declining_rate_bp : null;
+  // A Sofortabschreibung below 100 % continues at this rate after its share (US-H03.10), so it keeps it.
   const decliningRateBp =
-    method === 'declining_balance' && typeof input.decliningRateBp === 'number' ? input.decliningRateBp : null;
+    method === 'declining_balance' || method === 'immediate'
+      ? (typeof input.decliningRateBp === 'number' ? input.decliningRateBp : inheritedRate)
+      : null;
+  if (method === 'declining_balance' && decliningRateBp === null) {
+    return err('missing_declining_rate', { depreciationMethod: method, field: 'decliningRateBp' });
+  }
   const totalEstimatedUnits =
     method === 'units_of_production' && typeof input.totalEstimatedUnits === 'number' ? input.totalEstimatedUnits : null;
 
@@ -386,6 +501,27 @@ export function createAsset(ctx: WorkspaceContext, input: CreateAssetInput): Res
   }
 
   const usefulLifeFinal = method === 'none' ? null : (usefulLifeMonths as number);
+
+  // an-stamm-in-service: an own depreciation start, never before the purchase.
+  let depreciationStart: string | null = null;
+  if (input.depreciationStartDate !== undefined && input.depreciationStartDate !== null && input.depreciationStartDate !== '') {
+    const d = typeof input.depreciationStartDate === 'string' ? input.depreciationStartDate.trim() : '';
+    if (!ISO_DATE.test(d)) return err('invalid_input', { field: 'depreciationStartDate' });
+    if (d < acquisitionDate) return err('depreciation_start_before_acquisition', { depreciationStartDate: d, acquisitionDate });
+    depreciationStart = d;
+  }
+  const extras: { col: string; value: string | number | null }[] = [];
+  for (const f of ASSET_EXTRA_FIELDS) {
+    if (input[f.key] === undefined) continue;
+    const n = normaliseExtra(f.kind, f.key, input[f.key]);
+    if ('error' in n) return n.error;
+    extras.push({ col: f.col, value: n.value });
+  }
+  if (input.vatPropertyKind === undefined && typeof cat.vat_property_kind === 'string') {
+    extras.push({ col: 'vat_property_kind', value: cat.vat_property_kind });
+  }
+  const refErr = checkReferences(ctx, input);
+  if (refErr !== undefined) return refErr;
 
   const run = (): Result => {
     // The uniqueness guard lives HERE, inside the (memoised) transaction, and it THROWS rather than
@@ -444,6 +580,12 @@ export function createAsset(ctx: WorkspaceContext, input: CreateAssetInput): Res
         now,
         ctx.actor,
       );
+    const d241 = [...extras, ...(depreciationStart !== null ? [{ col: 'depreciation_start_date', value: depreciationStart }] : [])];
+    if (d241.length > 0) {
+      ctx.store.db
+        .prepare(`UPDATE asset SET ${d241.map((e) => `${e.col} = ?`).join(', ')} WHERE workspace_id = ? AND id = ?`)
+        .run(...d241.map((e) => e.value), ctx.workspaceId, id);
+    }
     return ok({ asset: mapAsset(readAsset(ctx, id) as AssetRow) });
   };
 
@@ -480,6 +622,9 @@ const FINANCIAL_FIELDS = [
   'glAssetAccountId',
   'glAccumDeprAccountId',
   'glDeprExpenseAccountId',
+  // D241: the depreciation start and the degressive rate decide what posts, so they freeze too.
+  'depreciationStartDate',
+  'decliningRateBp',
 ] as const;
 
 export interface UpdateAssetInput {
@@ -515,6 +660,9 @@ export function updateAsset(ctx: WorkspaceContext, input: UpdateAssetInput): Res
 
   const method =
     patch.depreciationMethod !== undefined ? String(patch.depreciationMethod) : current.depreciation_method;
+  if (patch.depreciationMethod !== undefined && method !== current.depreciation_method && !isMethodEnabled(ctx, method)) {
+    return err('method_disabled', { depreciationMethod: method });
+  }
   const usefulLifeMonths =
     patch.usefulLifeMonths !== undefined
       ? (patch.usefulLifeMonths as number | null)
@@ -571,6 +719,38 @@ export function updateAsset(ctx: WorkspaceContext, input: UpdateAssetInput): Res
 
   const usefulLifeFinal = method === 'none' ? null : usefulLifeMonths;
 
+  // D241 on update: the reference check (an-stamm-location-ref), the extras, the start, the rate.
+  const refErr = checkReferences(ctx, patch);
+  if (refErr !== undefined) return refErr;
+  const extras: { col: string; value: string | number | null }[] = [];
+  for (const f of ASSET_EXTRA_FIELDS) {
+    if (patch[f.key] === undefined) continue;
+    const n = normaliseExtra(f.kind, f.key, patch[f.key]);
+    if ('error' in n) return n.error;
+    extras.push({ col: f.col, value: n.value });
+  }
+  if (patch.depreciationStartDate !== undefined) {
+    const raw = patch.depreciationStartDate;
+    if (raw === null || raw === '') extras.push({ col: 'depreciation_start_date', value: null });
+    else {
+      const d = typeof raw === 'string' ? raw.trim() : '';
+      if (!ISO_DATE.test(d)) return err('invalid_input', { field: 'depreciationStartDate' });
+      if (d < acquisitionDate) return err('depreciation_start_before_acquisition', { depreciationStartDate: d, acquisitionDate });
+      extras.push({ col: 'depreciation_start_date', value: d });
+    }
+  }
+  let rateNext = current.declining_rate_bp;
+  if (patch.decliningRateBp !== undefined) {
+    const r = patch.decliningRateBp;
+    if (r !== null && (typeof r !== 'number' || !Number.isInteger(r) || r < 0)) return err('invalid_declining_rate', { decliningRateBp: r });
+    rateNext = r as number | null;
+  }
+  if (method !== 'declining_balance' && method !== 'immediate') rateNext = null;
+  if (method === 'declining_balance' && rateNext === null && (patch.decliningRateBp !== undefined || patch.depreciationMethod !== undefined)) {
+    return err('missing_declining_rate', { depreciationMethod: method, field: 'decliningRateBp' });
+  }
+  if (rateNext !== current.declining_rate_bp) extras.push({ col: 'declining_rate_bp', value: rateNext });
+
   // A descriptive helper: undefined leaves the column, '' clears it to NULL.
   const desc = (key: string, col: string | null): string | null => {
     if (patch[key] === undefined) return col;
@@ -615,6 +795,11 @@ export function updateAsset(ctx: WorkspaceContext, input: UpdateAssetInput): Res
         ctx.workspaceId,
         input.assetId,
       );
+    if (extras.length > 0) {
+      ctx.store.db
+        .prepare(`UPDATE asset SET ${extras.map((e) => `${e.col} = ?`).join(', ')} WHERE workspace_id = ? AND id = ?`)
+        .run(...extras.map((e) => e.value), ctx.workspaceId, input.assetId);
+    }
     return ok({ asset: mapAsset(readAsset(ctx, input.assetId as string) as AssetRow) });
   };
 

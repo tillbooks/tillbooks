@@ -31,6 +31,7 @@ import { listOpenItems } from '../../dist/core/debtors/index.js';
 import { recordPayment, PAYMENT_INTENTS } from '../../dist/core/payments/index.js';
 import { getAction, POST_ENTRY_SOURCES } from '../../dist/api/registry.js';
 import { handleRest } from '../../dist/api/rest.js';
+import { pinLegacyIssue } from '../fixtures/s1a-legacy-pin.mjs';
 
 function movableClock(start) {
   let at = start;
@@ -42,6 +43,7 @@ function setup(start = '2026-07-16T00:00:00.000Z') {
   const ids = sequenceIdGen();
   const store = new SqliteStore({ clock });
   const workspaceId = createWorkspace({ store, clock, ids }, { name: 'Nomadik GmbH' }).workspaceId;
+  pinLegacyIssue(store.db, workspaceId); // Verkauf S1a (D232): an existing book (U3), this suite is not about the preflight
   const ctx = makeContext(store, {
     workspaceId, actor: 'user_1', clock, ids, ...ledgerPorts({ store, workspaceId, ids }),
   });

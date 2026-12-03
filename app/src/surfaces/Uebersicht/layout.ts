@@ -25,7 +25,8 @@ import {
 } from '../../../../src/core/customization/prefDefs/overview.js';
 
 export type OverviewContent = 'bexio' | 'trends' | 'figures';
-export type BankActionPlace = 'tile' | 'card' | 'bar';
+/** D214 point 6 adds `footer`: the waiting count and Bankzeilen buchen as the bank card's last line. */
+export type BankActionPlace = 'tile' | 'card' | 'bar' | 'footer';
 export type { OverviewTileId, OverviewWidgetId };
 
 /** Anything arranged on the page: an id, and whether it shows. */
@@ -51,7 +52,8 @@ export type CompareMode = (typeof OVERVIEW_COMPARE_MODES)[number];
 export interface TileSlot extends Slot<OverviewTileId> {
   w?: 'single' | 'double' | 'full';
   compare?: CompareMode;
-  trend?: true;
+  /** D216 U3: the card's own choice of its twelve-month line; absent follows `overview.figure_trend`. */
+  trend?: boolean;
 }
 
 const COMPARE_SET: ReadonlySet<string> = new Set(OVERVIEW_COMPARE_MODES);
@@ -107,7 +109,7 @@ function tileOf(raw: unknown): TileSlot | null {
     on: on !== false,
     ...(w === 'single' || w === 'double' || (w === 'full' && spansRow(id)) ? { w } : {}),
     ...(typeof compare === 'string' && COMPARE_SET.has(compare) ? { compare: compare as CompareMode } : {}),
-    ...(trend === true ? { trend: true as const } : {}),
+    ...(typeof trend === 'boolean' ? { trend } : {}),
   };
 }
 
@@ -118,7 +120,7 @@ function storedTile(s: TileSlot): TileSlot {
     on: s.on,
     ...(s.w !== undefined ? { w: s.w } : {}),
     ...(s.compare !== undefined ? { compare: s.compare } : {}),
-    ...(s.trend === true ? { trend: true as const } : {}),
+    ...(typeof s.trend === 'boolean' ? { trend: s.trend } : {}),
   };
 }
 
@@ -223,13 +225,22 @@ export function setTileCompare(slots: readonly TileSlot[], id: string, mode: Com
   });
 }
 
-/** D186: the tile `id` with its twelve-month line switched on or off, a new array. */
-export function toggleTileTrend(slots: readonly TileSlot[], id: string): TileSlot[] {
+/**
+ * D186: the tile `id` with its twelve-month line switched on or off, a new array. D216 U3: `byDefault` is the
+ * person's `overview.figure_trend` (on by default); a card that matches it stores nothing, one that differs says so.
+ */
+export function toggleTileTrend(slots: readonly TileSlot[], id: string, byDefault = false): TileSlot[] {
   return slots.map((s) => {
     if (s.id !== id) return s;
     const { trend, ...rest } = s;
-    return trend === true ? rest : { ...rest, trend: true as const };
+    const next = !(trend ?? byDefault);
+    return next === byDefault ? rest : { ...rest, trend: next };
   });
+}
+
+/** D216 U3: whether a card shows its twelve-month line: its own choice, else the person's default. */
+export function trendShown(slot: Pick<TileSlot, 'trend'>, byDefault: boolean): boolean {
+  return slot.trend ?? byDefault;
 }
 
 /** The cards with `id` switched between half and full width, a new array. */
@@ -274,7 +285,7 @@ export function viewLayout(view: { filters?: unknown; columns?: unknown }): View
     out.custom = { from: f.from, to: f.to };
   }
   if (Array.isArray(f.widgets)) out.widgets = storedSlots(f.widgets, widgetOf);
-  if (f.bankAction === 'tile' || f.bankAction === 'card' || f.bankAction === 'bar') out.bankAction = f.bankAction;
+  if (f.bankAction === 'tile' || f.bankAction === 'card' || f.bankAction === 'bar' || f.bankAction === 'footer') out.bankAction = f.bankAction;
   if (Array.isArray(f.tiles)) {
     out.tiles = storedSlots(f.tiles, tileOf);
     return out;
@@ -308,7 +319,7 @@ export function asContent(value: unknown): OverviewContent {
 }
 
 export function asBankPlace(value: unknown): BankActionPlace {
-  return value === 'card' || value === 'bar' ? value : 'tile';
+  return value === 'card' || value === 'bar' || value === 'footer' ? value : 'tile';
 }
 
 /** The twelve calendar months ending with the month of `to` (an ISO day): the charts' window. */

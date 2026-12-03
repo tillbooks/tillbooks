@@ -16,12 +16,19 @@ import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { CAP, useCapabilities } from '../../lib/capabilities';
 import { useWorkspaceId } from '../../app/workspace';
-import { useT, formatDate, formatMoney } from '../../i18n';
+import { useT, useI18n, formatDate, formatMoney } from '../../i18n';
 import { EmptyState, ErrorBanner, PermissionDenied, Skeleton, refusalText } from '../../components/states';
 import { DataTable, type DataTableColumn } from '../../components/DataTable';
 import { Select } from '../../components/Select';
+import { DateField } from '../../components/DateField';
 import { Status, type StatusKind } from '../../components/Status';
+import { TaxCodePicker } from '../Vat/TaxCodePicker';
+import type { VatCode } from '../Vat/types';
 import { formatMinutes } from './model';
+import { SavedViewPicker, type SavedViewDto } from '../Customization/SavedViewPicker';
+import { IconButton } from '../../components/IconButton';
+import { csvText, downloadCsv } from '../../lib/csv';
+import { usePhone } from '../Projects/usePhone';
 import './Retainers.css';
 
 const newKey = () => crypto.randomUUID();
@@ -30,14 +37,134 @@ interface Retainer {
   id: string;
   contactId: string;
   projectId: string | null;
-  period: 'monthly' | 'quarterly';
+  period: RetainerPeriod;
   feeRappen: number;
   includedHours: number;
+  /** D234 W1 (US-B04.17): the included time in minutes (includedHours is its read alias). */
+  includedMinutes?: number;
   capRappen: number | null;
   rollover: boolean;
   currency: string;
   startsOn: string;
   status: 'draft' | 'active' | 'ended';
+  /** US-B04.6: the fee's VAT code (required in a VAT-registered book). */
+  taxCode?: string | null;
+  /** US-B04.10: true once any period was billed; the identity fields are then read only. */
+  hasDraws?: boolean;
+  /** US-B04.11: closed periods that still wait to be billed. */
+  pendingPeriods?: string[];
+  /** D234 W1 (US-B04.15): the Mandat's own name, fee text and payment terms. */
+  name?: string | null;
+  feeText?: string | null;
+  dueDays?: number | null;
+  /** D234 W1: US-B04.19 fee timing, US-B04.21 overuse and rollover limit, US-B04.22 cap mode, US-B04.20 notice. */
+  feeTiming?: 'arrears' | 'advance';
+  overuse?: 'bill' | 'carry';
+  rolloverMaxMinutes?: number | null;
+  capMode?: 'coverage' | 'ceiling';
+  noticeDays?: number | null;
+  /** D234 W1 (US-B04.14): the last run outcome; a failed one stays until it drafts. */
+  lastRun?: { periodKey: string; outcome: string; error: string | null } | null;
+  /** D234 W5 (A12 US-A12.23, the Mandat half): who changed the Mandat, what kind of change and when, oldest first. */
+  history?: readonly RetainerChange[];
+}
+
+/** One row of a Mandat's history (`retainer_list` row `history`, from the audit chain). */
+interface RetainerChange {
+  action: string;
+  actor: string | null;
+  at: string;
+}
+
+/** B04 §H-ENUM mirror (`src/core/retainers/enums.ts` RETAINER_PERIODS). */
+type RetainerPeriod = 'monthly' | 'quarterly' | 'half_yearly' | 'yearly';
+const RETAINER_PERIODS: readonly RetainerPeriod[] = ['monthly', 'quarterly', 'half_yearly', 'yearly'];
+
+/** Hours typed in quarter-hour steps, as whole minutes (US-B04.17). */
+function quarterMinutes(hours: string): number {
+  if (hours.trim() === '') return 0;
+  return Math.round((Number(hours) * 60) / 15) * 15;
+}
+
+function minutesOf(r: Retainer): number {
+  return typeof r.includedMinutes === 'number' ? r.includedMinutes : r.includedHours * 60;
+}
+
+/** The edit dialog's fields, as typed (CHF and hours as text until saved). */
+interface EditDraft {
+  contactId: string;
+  projectId: string;
+  period: string;
+  fee: string;
+  includedHours: string;
+  cap: string;
+  rollover: boolean;
+  taxCode: string;
+  reason: string;
+  name: string;
+  feeText: string;
+  dueDays: string;
+  feeTiming: string;
+  overuse: string;
+  capMode: string;
+  rolloverMaxHours: string;
+  noticeDays: string;
+  /** US-B04.18: the month from which a fee or hours change applies (empty: at once). */
+  fromMonth: string;
+}
+
+function editDraftOf(r: Retainer): EditDraft {
+  return {
+    contactId: r.contactId,
+    projectId: r.projectId ?? '',
+    period: r.period,
+    fee: (r.feeRappen / 100).toFixed(2),
+    includedHours: String(minutesOf(r) / 60),
+    cap: r.capRappen === null ? '' : (r.capRappen / 100).toFixed(2),
+    rollover: r.rollover,
+    taxCode: r.taxCode ?? '',
+    reason: '',
+    name: r.name ?? '',
+    feeText: r.feeText ?? '',
+    dueDays: r.dueDays === null || r.dueDays === undefined ? '' : String(r.dueDays),
+    feeTiming: r.feeTiming ?? 'arrears',
+    overuse: r.overuse ?? 'bill',
+    capMode: r.capMode ?? 'coverage',
+    rolloverMaxHours: r.rolloverMaxMinutes === null || r.rolloverMaxMinutes === undefined ? '' : String(r.rolloverMaxMinutes / 60),
+    noticeDays: r.noticeDays === null || r.noticeDays === undefined ? '' : String(r.noticeDays),
+    fromMonth: '',
+  };
+}
+
+/** US-B04.10: only the fields the person changed go into the patch. */
+function editPatch(r: Retainer, d: EditDraft): Record<string, unknown> {
+  const patch: Record<string, unknown> = {};
+  const fee = Math.round(Number(d.fee) * 100);
+  if (fee !== r.feeRappen) patch.feeRappen = Number.isFinite(fee) ? fee : d.fee;
+  const minutes = quarterMinutes(d.includedHours);
+  if (minutes !== minutesOf(r)) patch.includedMinutes = minutes;
+  const cap = d.cap === '' ? null : Math.round(Number(d.cap) * 100);
+  if (cap !== r.capRappen) patch.capRappen = cap;
+  if (d.rollover !== r.rollover) patch.rollover = d.rollover;
+  if (d.taxCode !== (r.taxCode ?? '')) patch.taxCode = d.taxCode === '' ? null : d.taxCode;
+  // D234 W1: the record members (empty text or number clears).
+  if (d.name.trim() !== (r.name ?? '')) patch.name = d.name.trim() === '' ? null : d.name.trim();
+  if (d.feeText.trim() !== (r.feeText ?? '')) patch.feeText = d.feeText.trim() === '' ? null : d.feeText.trim();
+  const due = d.dueDays === '' ? null : Math.trunc(Number(d.dueDays));
+  if (due !== (r.dueDays ?? null)) patch.dueDays = due;
+  if (d.feeTiming !== (r.feeTiming ?? 'arrears')) patch.feeTiming = d.feeTiming;
+  if (d.overuse !== (r.overuse ?? 'bill')) patch.overuse = d.overuse;
+  if (d.capMode !== (r.capMode ?? 'coverage')) patch.capMode = d.capMode;
+  const limit = d.rolloverMaxHours === '' ? null : quarterMinutes(d.rolloverMaxHours);
+  if (limit !== (r.rolloverMaxMinutes ?? null)) patch.rolloverMaxMinutes = limit;
+  const notice = d.noticeDays === '' ? null : Math.trunc(Number(d.noticeDays));
+  if (notice !== (r.noticeDays ?? null)) patch.noticeDays = notice;
+  if (!r.hasDraws) {
+    if (d.period !== r.period) patch.period = d.period;
+    if (d.contactId !== r.contactId) patch.contactId = d.contactId;
+    if (d.projectId !== (r.projectId ?? '')) patch.projectId = d.projectId === '' ? null : d.projectId;
+  }
+  return patch;
 }
 
 interface BurnDown {
@@ -60,18 +187,54 @@ function parseRetainers(body: unknown): Retainer[] {
 }
 
 /** The period_key that CONTAINS a month input (`YYYY-MM`), for the retainer's period type. */
-function periodKeyFromMonth(period: 'monthly' | 'quarterly', month: string): string {
+function periodKeyFromMonth(period: RetainerPeriod, month: string): string {
   if (period === 'monthly') return month;
   const year = month.slice(0, 4);
   const m = Number(month.slice(5, 7));
+  if (period === 'yearly') return year;
+  if (period === 'half_yearly') return `${year}-H${m <= 6 ? 1 : 2}`;
   return `${year}-Q${Math.floor((m - 1) / 3) + 1}`;
 }
 
 /** A retainer's state as the one `Status` word (K-22): a running retainer is under way. */
 const RETAINER_STATUS_KIND: Record<string, StatusKind> = { active: 'pending', closed: 'inactive' };
 
-export function Retainers() {
+/** D234 W3: how the Wiederkehrend page (layout A) mounts the Mandate tab. */
+/**
+ * D234 W6 (the Mandate half of US-A12.35): the Mandate as CSV on the machine side (P11), the Serien export's shape:
+ * semicolon-separated, integer Rappen, ISO dates, the header row always. Every cell through the shared guarded
+ * `csvCell`, so a name a spreadsheet would read as a formula is defused.
+ */
+export function mandateCsv(retainers: readonly Retainer[], contactName: (id: string) => string): string {
+  const header = ['id', 'name', 'customer', 'period', 'feeRappen', 'includedMinutes', 'capRappen', 'currency', 'startsOn', 'status'];
+  const rows = retainers.map((r) => [
+    r.id,
+    r.name ?? '',
+    contactName(r.contactId),
+    r.period,
+    r.feeRappen,
+    r.includedMinutes ?? Math.round(r.includedHours * 60),
+    r.capRappen ?? '',
+    r.currency,
+    r.startsOn,
+    r.status,
+  ]);
+  return csvText([header, ...rows]);
+}
+
+export interface RetainersProps {
+  /** Inside the page: the tab names it, so no title of its own. */
+  embedded?: boolean;
+  /** The page's «Offen» line: only the Mandate whose last period failed to draft. */
+  openOnly?: boolean;
+  /** US-A12.33: the columns shown besides the customer (`retainers.columns`); undefined shows all. */
+  visibleColumns?: readonly string[];
+}
+
+export function Retainers({ embedded = false, openOnly = false, visibleColumns }: RetainersProps = {}) {
   const t = useT();
+  const { locale } = useI18n();
+  const phone = usePhone();
   const client = useClient();
   const workspaceId = useWorkspaceId();
   const navigate = useNavigate();
@@ -81,6 +244,9 @@ export function Retainers() {
   const canManage = can(CAP.retainerManage);
 
   const [retainers, setRetainers] = useState<Retainer[]>([]);
+  // B04 US-B04.26: the saved views on `retainer`, through the list's own savedViewId seam.
+  const [views, setViews] = useState<readonly SavedViewDto[]>([]);
+  const [savedViewId, setSavedViewId] = useState<string | null>(null);
   const [burn, setBurn] = useState<Map<string, BurnDown>>(new Map());
   const [contactNames, setContactNames] = useState<Map<string, string>>(new Map());
   const [contacts, setContacts] = useState<{ id: string; name: string }[]>([]);
@@ -93,9 +259,18 @@ export function Retainers() {
   const [busy, setBusy] = useState(false);
 
   const [creating, setCreating] = useState(false);
-  const [draft, setDraft] = useState({ contactId: '', projectId: '', period: 'monthly', fee: '', includedHours: '', cap: '', rollover: false, startsOn: '' });
+  const [draft, setDraft] = useState({ contactId: '', projectId: '', period: 'monthly', fee: '', includedHours: '', cap: '', rollover: false, startsOn: '', taxCode: '', name: '', currency: 'CHF' });
+  const [codes, setCodes] = useState<VatCode[]>([]);
+  const [editFor, setEditFor] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState<EditDraft | null>(null);
+  const [pendingNotice, setPendingNotice] = useState<string[] | null>(null);
   const [genFor, setGenFor] = useState<string | null>(null);
   const [genMonth, setGenMonth] = useState('');
+  // US-B04.20 (D234 W1): the end dialog, an agreed last day and, inside the notice period, a reason.
+  const [endFor, setEndFor] = useState<string | null>(null);
+  const [endDate, setEndDate] = useState('');
+  const [endReason, setEndReason] = useState('');
+  const [endAsk, setEndAsk] = useState(false);
 
   const load = useCallback(async () => {
     if (workspaceId === null || !canRead) {
@@ -106,11 +281,15 @@ export function Retainers() {
     setLoading(true);
     setFailed(false);
     setDenied(false);
-    const [listed, contactList, projectList] = await Promise.all([
-      client.call('retainer_list', { workspaceId }),
+    const [listed, contactList, projectList, codeList, viewList] = await Promise.all([
+      client.call('retainer_list', { workspaceId, ...(savedViewId !== null ? { savedViewId } : {}) }),
       client.call('list_contacts', { workspaceId }),
       client.call('project_list', { workspaceId }),
+      client.call('vat_codes', { workspaceId }),
+      client.call('list_saved_views', { workspaceId, entityKind: 'retainer' }),
     ]);
+    if (viewList !== undefined && !isErr(viewList.body)) setViews(((viewList.body as { savedViews?: SavedViewDto[] }).savedViews ?? []) as SavedViewDto[]);
+    if (!isErr(codeList.body)) setCodes(((codeList.body as { taxCodes?: VatCode[] }).taxCodes ?? []).filter((c) => c.active));
     if (!isErr(contactList.body)) {
       const raw = (contactList.body as { contacts?: unknown }).contacts;
       if (Array.isArray(raw)) {
@@ -148,7 +327,7 @@ export function Retainers() {
     });
     setBurn(map);
     setLoading(false);
-  }, [client, workspaceId, canRead]);
+  }, [client, workspaceId, canRead, savedViewId]);
 
   useEffect(() => {
     void load();
@@ -182,16 +361,19 @@ export function Retainers() {
       ...(draft.projectId === '' ? {} : { projectId: draft.projectId }),
       period: draft.period,
       feeRappen: Number.isFinite(fee) ? fee : draft.fee,
-      includedHours: draft.includedHours === '' ? 0 : Math.trunc(Number(draft.includedHours)),
+      includedMinutes: quarterMinutes(draft.includedHours),
+      ...(draft.name.trim() === '' ? {} : { name: draft.name.trim() }),
+      ...(draft.currency === 'CHF' ? {} : { currency: draft.currency }),
       ...(cap === undefined ? {} : { capRappen: cap }),
       rollover: draft.rollover,
       startsOn: draft.startsOn,
+      ...(draft.taxCode === '' ? {} : { taxCode: draft.taxCode }),
       idempotencyKey: newKey(),
     });
     if (body !== null) {
       if (body.warning === 'cap_below_included') setWarning(t('retainer.warning.cap_below_included'));
       setCreating(false);
-      setDraft({ contactId: '', projectId: '', period: 'monthly', fee: '', includedHours: '', cap: '', rollover: false, startsOn: '' });
+      setDraft({ contactId: '', projectId: '', period: 'monthly', fee: '', includedHours: '', cap: '', rollover: false, startsOn: '', taxCode: '', name: '', currency: 'CHF' });
     }
   }, [write, draft, t]);
 
@@ -213,11 +395,96 @@ export function Retainers() {
     [write, genMonth, navigate],
   );
 
+  // US-B04.10/.11: save the edit. A coverage change while a closed period waits to be billed comes back
+  // `period_pending`: the dialog then offers to bill that period first, or to apply the change to it
+  // with a reason (the audited override).
+  const saveEdit = useCallback(
+    async (retainer: Retainer, applyToPending: boolean) => {
+      if (editDraft === null || workspaceId === null) return;
+      const full = editPatch(retainer, editDraft);
+      // US-B04.18: "ab Periode" stores the fee and hours change as the one pending change; the other
+      // members are saved at once in the same call only when no period is set.
+      const from = editDraft.fromMonth === '' ? null : periodKeyFromMonth(retainer.period, editDraft.fromMonth);
+      const patch =
+        from === null
+          ? full
+          : Object.fromEntries(Object.entries(full).filter(([k]) => k === 'feeRappen' || k === 'includedMinutes'));
+      if (Object.keys(patch).length === 0) {
+        setEditFor(null);
+        return;
+      }
+      setWriteError(null);
+      setBusy(true);
+      const response = await client.call('retainer_update', {
+        workspaceId,
+        retainerId: retainer.id,
+        patch,
+        ...(from !== null ? { effectiveFrom: from } : {}),
+        ...(applyToPending && from === null ? { applyToPending: true, reason: editDraft.reason } : {}),
+        idempotencyKey: newKey(),
+      });
+      setBusy(false);
+      if (isErr(response.body)) {
+        const periods = (response.body as { periods?: unknown }).periods;
+        if (response.body.error === 'period_pending' && Array.isArray(periods)) {
+          setPendingNotice(periods.filter((p): p is string => typeof p === 'string'));
+          return;
+        }
+        setWriteError(response.body);
+        return;
+      }
+      setPendingNotice(null);
+      setEditFor(null);
+      setEditDraft(null);
+      await load();
+    },
+    [client, workspaceId, editDraft, load],
+  );
+
+  // US-B04.20: end the Mandat now or at a set day. An end inside the agreed notice period comes back
+  // `needs_confirmation`: the dialog then asks for the reason and confirms (never refused, OR Art. 404).
+  const endMandat = useCallback(
+    async (retainer: Retainer, confirm: boolean) => {
+      if (workspaceId === null) return;
+      setWriteError(null);
+      setBusy(true);
+      const response = await client.call('retainer_close', {
+        workspaceId,
+        retainerId: retainer.id,
+        ...(endDate === '' ? {} : { endsOn: endDate }),
+        ...(confirm ? { confirm: true, reason: endReason } : {}),
+        idempotencyKey: newKey(),
+      });
+      setBusy(false);
+      if (isErr(response.body)) {
+        if (response.body.error === 'needs_confirmation') {
+          setEndAsk(true);
+          return;
+        }
+        setWriteError(response.body);
+        return;
+      }
+      setEndFor(null);
+      setEndAsk(false);
+      await load();
+    },
+    [client, workspaceId, endDate, endReason, load],
+  );
+
+  const openEdit = (r: Retainer) => {
+    setGenFor(null);
+    setEndFor(null);
+    setPendingNotice(null);
+    setEditFor(r.id);
+    setEditDraft(editDraftOf(r));
+  };
+
   const errorMessage = (error: Err): string => {
     const known = [
       'invalid_fee',
       'invalid_hours',
       'period_not_closed',
+      'earlier_period_open',
       'period_pending',
       'retainer_not_found',
       'retainer_not_active',
@@ -225,6 +492,11 @@ export function Retainers() {
       'currency_mismatch',
       'retainer_has_draws',
       'retainer_ended',
+      'invalid_input',
+      'not_found',
+      'wrong_vat_direction',
+      'needs_confirmation',
+      'invalid_state',
     ];
     return refusalText(t, error, {
       own: 'retainer.error',
@@ -237,8 +509,12 @@ export function Retainers() {
   // The retainer list is the shared DataTable now (D118 B2). The fee is numeric (right-aligned,
   // tabular); the burn-down stays a glyph+number bar (never colour alone); the actions column hosts
   // the Generieren/Beenden controls, the inline generate form and the "seit" date.
+  const burnKey = [...burn.values()].map((b) => b.periodKey).find((k) => /^\d{4}-\d{2}$/.test(k)) ?? null;
+  const burnPeriod =
+    burnKey === null ? null : new Intl.DateTimeFormat(locale, { month: 'long', timeZone: 'UTC' }).format(new Date(`${burnKey}-01T12:00:00.000Z`));
   const retainerColumns: DataTableColumn<Retainer>[] = [
-    { key: 'contact', header: t('retainer.col.contact'), render: (r) => contactLabel(r.contactId) },
+    // US-B04.15: the Mandat's name before the customer.
+    { key: 'contact', header: t('retainer.col.contact'), render: (r) => (r.name ? `${r.name} · ${contactLabel(r.contactId)}` : contactLabel(r.contactId)) },
     {
       key: 'period',
       header: t('retainer.col.period'),
@@ -252,7 +528,8 @@ export function Retainers() {
     },
     {
       key: 'burndown',
-      header: t('retainer.col.burndown'),
+      // #29: the period the figure covers, in the head ("Verbrauch November").
+      header: burnPeriod === null ? t('retainer.col.burndown') : `${t('retainer.col.burndown')} ${burnPeriod}`,
       render: (r) => {
         const b = burn.get(r.id);
         if (b === undefined) return '–';
@@ -263,28 +540,43 @@ export function Retainers() {
               <span className="retainer-burn-fill" style={{ transform: `scaleX(${pct / 100})` }} />
             </div>
             <span className="retainer-burn-label">
-              {formatMinutes(b.coveredMinutes)} / {formatMinutes(b.coverageMinutes)}
+              {t('retainer.burndown.of', { used: formatMinutes(b.coveredMinutes), total: formatMinutes(b.coverageMinutes) })}
               {b.carryoverInMinutes > 0 && ` (${t('retainer.burndown.carryover')} ${formatMinutes(b.carryoverInMinutes)})`}
-              {b.overCapMinutes > 0 && (
-                <>
-                  {' '}
-                  <Status
-                    className="retainer-overcap"
-                    kind="warn"
-                    label={`${t('retainer.burndown.overcap')} ${formatMinutes(b.overCapMinutes)}`}
-                  />
-                </>
-              )}
             </span>
           </div>
         );
       },
     },
+    // #29: the hours past the cap in a column of their own, shown while any Mandat has some.
+    ...([...burn.values()].some((b) => b.overCapMinutes > 0)
+      ? [
+          {
+            key: 'overage',
+            header: t('retainer.col.overage'),
+            numeric: true,
+            render: (r: Retainer) => {
+              const b = burn.get(r.id);
+              return b === undefined || b.overCapMinutes === 0 ? '' : <Status className="retainer-overcap" kind="warn" label={formatMinutes(b.overCapMinutes)} />;
+            },
+          } satisfies DataTableColumn<Retainer>,
+        ]
+      : []),
     {
       key: 'status',
       header: t('retainer.col.status'),
       render: (r) => (
-        <Status kind={RETAINER_STATUS_KIND[r.status] ?? 'neutral'} label={t(`retainer.status.${r.status}`)} />
+        <>
+          <Status kind={RETAINER_STATUS_KIND[r.status] ?? 'neutral'} label={t(`retainer.status.${r.status}`)} />
+          {/* US-B04.14: a failed period stays visible until it drafts; its code on hover. */}
+          {r.lastRun?.outcome === 'failed' && (
+            <>
+              {' '}
+              <span title={refusalText(t, r.lastRun.error ?? 'transport', { own: 'retainer.error', fallback: 'retainer.error.transport' })}>
+                <Status kind="warn" label={t('retainer.run.failed', { period: r.lastRun.periodKey })} />
+              </span>
+            </>
+          )}
+        </>
       ),
     },
     { key: 'since', header: t('retainer.col.since'), render: (r) => formatDate(r.startsOn) },
@@ -292,20 +584,26 @@ export function Retainers() {
 
   // K-21: Generieren and Beenden sit behind the row's one overflow; Beenden, which ends the retainer,
   // comes last and is marked destructive.
+  // US-B04.10: "Bearbeiten" is shown to everyone; without retainer.manage it is disabled and says why.
   const retainerActions = (r: Retainer) =>
-    r.status === 'active'
+    !canManage
+      ? [{ key: 'edit', label: t('retainer.action.editDenied'), disabled: true, onSelect: () => undefined }]
+      : r.status === 'active'
       ? [
-          { key: 'generate', label: t('retainer.action.generate'), onSelect: () => { setGenFor(r.id); setGenMonth(''); } },
+          { key: 'edit', label: t('retainer.action.edit'), disabled: busy, onSelect: () => openEdit(r) },
+          { key: 'generate', label: t('retainer.action.generate'), onSelect: () => { setEditFor(null); setEndFor(null); setGenFor(r.id); setGenMonth(''); } },
           {
             key: 'close',
             label: t('retainer.action.close'),
             danger: true,
             disabled: busy,
-            onSelect: () => void write('retainer_close', { retainerId: r.id, idempotencyKey: newKey() }),
+            onSelect: () => { setEditFor(null); setGenFor(null); setEndFor(r.id); setEndDate(''); setEndReason(''); setEndAsk(false); },
           },
         ]
       : [];
   const generating = genFor === null ? undefined : retainers.find((r) => r.id === genFor);
+  const editing = editFor === null ? undefined : retainers.find((r) => r.id === editFor);
+  const ending = endFor === null ? undefined : retainers.find((r) => r.id === endFor);
 
   if (!canRead || denied) {
     return (
@@ -318,14 +616,32 @@ export function Retainers() {
     );
   }
 
+  const shownRetainers = openOnly ? retainers.filter((r) => r.lastRun?.outcome === 'failed') : retainers;
+  const shownColumns =
+    visibleColumns === undefined ? retainerColumns : retainerColumns.filter((c) => c.key === 'contact' || visibleColumns.includes(c.key));
+
   return (
-    <section className="retainer" aria-labelledby="retainer-title">
+    <section className="retainer" {...(embedded ? { 'aria-label': t('retainer.tab.title') } : { 'aria-labelledby': 'retainer-title' })}>
       <div className="retainer-head">
-        <h2 id="retainer-title" className="time-rates-title">
-          {t('retainer.tab.title')}
-        </h2>
+        {embedded ? null : (
+          <h2 id="retainer-title" className="time-rates-title">
+            {t('retainer.tab.title')}
+          </h2>
+        )}
+        {views.length > 0 ? (
+          <SavedViewPicker
+            views={views}
+            selected={savedViewId}
+            label={t('retainer.savedView')}
+            defaultOptionLabel={t('retainer.savedViewDefault')}
+            personalGroupLabel={t('retainer.savedViewPersonal')}
+            sharedGroupLabel={t('retainer.savedViewShared')}
+            onSelect={setSavedViewId}
+          />
+        ) : null}
         {canManage && retainers.length > 0 && (
           <div className="retainer-head-actions">
+            <IconButton icon="download" context={t('retainer.action.export')} onClick={() => downloadCsv('mandate.csv', mandateCsv(retainers, contactLabel))} />
             <button
               type="button"
               className="btn btn--secondary btn--sm"
@@ -355,6 +671,7 @@ export function Retainers() {
           aria-label={t('retainer.action.create')}
           onSubmit={(e) => {
             e.preventDefault();
+            if (draft.startsOn === '') return;
             void createRetainer();
           }}
         >
@@ -387,10 +704,7 @@ export function Retainers() {
             <Select
               value={draft.period}
               onChange={(val) => setDraft({ ...draft, period: val })}
-              options={[
-                { value: 'monthly', label: t('retainer.field.period.monthly') },
-                { value: 'quarterly', label: t('retainer.field.period.quarterly') },
-              ]}
+              options={RETAINER_PERIODS.map((p) => ({ value: p, label: t(`retainer.field.period.${p}`) }))}
               ariaLabel={t('retainer.field.periodLabel')}
             />
           </div>
@@ -400,16 +714,34 @@ export function Retainers() {
           </label>
           <label className="time-field">
             <span>{t('retainer.field.included')}</span>
-            <input className="field" type="number" min="0" value={draft.includedHours} onChange={(e) => setDraft({ ...draft, includedHours: e.target.value })} />
+            <input className="field" type="number" min="0" step="0.25" value={draft.includedHours} onChange={(e) => setDraft({ ...draft, includedHours: e.target.value })} />
           </label>
           <label className="time-field">
             <span>{t('retainer.field.cap')}</span>
             <input className="field" type="number" min="0.05" step="0.05" value={draft.cap} onChange={(e) => setDraft({ ...draft, cap: e.target.value })} />
           </label>
+          <div className="time-field">
+            <span>{t('retainer.field.taxCode')}</span>
+            <TaxCodePicker ariaLabel={t('retainer.field.taxCode')} codes={codes} value={draft.taxCode} onChange={(code) => setDraft({ ...draft, taxCode: code })} direction="sales" />
+          </div>
           <label className="time-field">
             <span>{t('retainer.field.startsOn')}</span>
-            <input className="field" type="date" value={draft.startsOn} onChange={(e) => setDraft({ ...draft, startsOn: e.target.value })} required />
+            <DateField value={draft.startsOn === '' ? null : draft.startsOn} onChange={(iso) => setDraft({ ...draft, startsOn: iso ?? '' })} ariaLabel={t('retainer.field.startsOn')} />
           </label>
+          <label className="time-field">
+            <span>{t('retainer.field.name')}</span>
+            <input className="field" type="text" maxLength={500} value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
+          </label>
+          {/* US-B04.16: the Mandat's currency (an EUR client), fixed once a period is billed. */}
+          <div className="time-field">
+            <span>{t('retainer.field.currency')}</span>
+            <Select
+              value={draft.currency}
+              onChange={(val) => setDraft({ ...draft, currency: val })}
+              options={[{ value: 'CHF', label: 'CHF' }, { value: 'EUR', label: 'EUR' }]}
+              ariaLabel={t('retainer.field.currency')}
+            />
+          </div>
           <label className="time-field time-field--check">
             <input type="checkbox" checked={draft.rollover} onChange={(e) => setDraft({ ...draft, rollover: e.target.checked })} />
             <span>{t('retainer.field.rollover')}</span>
@@ -438,15 +770,256 @@ export function Retainers() {
         />
       ) : (
         <>
+          {phone ? (
+            // The phone: a two-line row per Mandat (STOP 3 B3), never the squeezed desktop table.
+            <ul className="pz-rows" aria-label={t('retainer.tableCaption')}>
+              {shownRetainers.map((r) => {
+                const b = burn.get(r.id);
+                return (
+                  <li key={r.id} className="pz-row">
+                    <div className="pz-row__button">
+                      <span className="pz-row__title">{r.name ? `${r.name} · ${contactLabel(r.contactId)}` : contactLabel(r.contactId)}</span>
+                      <span className="pz-row__figure t-money">{formatMoney(r.feeRappen, r.currency)}</span>
+                      <span className="pz-row__meta">
+                        {[
+                          t(`retainer.field.period.${r.period}`),
+                          ...(b === undefined ? [] : [t('retainer.burndown.of', { used: formatMinutes(b.coveredMinutes), total: formatMinutes(b.coverageMinutes) })]),
+                        ].join(' · ')}
+                      </span>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
           <DataTable
-            columns={retainerColumns}
-            rows={retainers}
+            columns={shownColumns}
+            rows={shownRetainers}
             rowKey={(r) => r.id}
             caption={t('retainer.tableCaption')}
-            rowActions={canManage ? retainerActions : undefined}
+            rowActions={retainerActions}
             rowActionsLabel={(r) => t('retainer.rowActions', { contact: contactLabel(r.contactId) })}
-            isRowCurrent={(r) => r.id === genFor}
+            isRowCurrent={(r) => r.id === genFor || r.id === editFor || r.id === endFor}
           />
+          )}
+          {/* US-B04.10: the row opens in place under the table with its fields (layout A). */}
+          {editing !== undefined && editDraft !== null && (
+            <form
+              className="time-editor retainer-form"
+              aria-label={t('retainer.action.edit')}
+              onSubmit={(e) => {
+                e.preventDefault();
+                void saveEdit(editing, false);
+              }}
+            >
+              <div className="time-field">
+                <span>{t('retainer.field.contact')}</span>
+                <Select
+                  value={editDraft.contactId}
+                  onChange={(val) => setEditDraft({ ...editDraft, contactId: val })}
+                  options={contacts.map((c) => ({ value: c.id, label: c.name }))}
+                  ariaLabel={t('retainer.field.contact')}
+                  disabled={editing.hasDraws === true}
+                />
+              </div>
+              <div className="time-field">
+                <span>{t('retainer.field.project')}</span>
+                <Select
+                  value={editDraft.projectId}
+                  onChange={(val) => setEditDraft({ ...editDraft, projectId: val })}
+                  options={[{ value: '', label: t('retainer.field.projectAll') }, ...projects.map((p) => ({ value: p.id, label: p.label }))]}
+                  ariaLabel={t('retainer.field.project')}
+                  disabled={editing.hasDraws === true}
+                />
+              </div>
+              <div className="time-field">
+                <span>{t('retainer.field.periodLabel')}</span>
+                <Select
+                  value={editDraft.period}
+                  onChange={(val) => setEditDraft({ ...editDraft, period: val })}
+                  options={RETAINER_PERIODS.map((p) => ({ value: p, label: t(`retainer.field.period.${p}`) }))}
+                  ariaLabel={t('retainer.field.periodLabel')}
+                  disabled={editing.hasDraws === true}
+                />
+              </div>
+              <label className="time-field">
+                <span>{t('retainer.field.fee')}</span>
+                <input className="field" type="number" min="0.05" step="0.05" value={editDraft.fee} onChange={(e) => setEditDraft({ ...editDraft, fee: e.target.value })} required />
+              </label>
+              <label className="time-field">
+                <span>{t('retainer.field.included')}</span>
+                <input className="field" type="number" min="0" step="0.25" value={editDraft.includedHours} onChange={(e) => setEditDraft({ ...editDraft, includedHours: e.target.value })} />
+              </label>
+              <label className="time-field">
+                <span title={t('retainer.field.fromMonthHint')}>{t('retainer.field.fromMonth')}</span>
+                <DateField value={editDraft.fromMonth === '' ? null : `${editDraft.fromMonth}-01`} onChange={(iso) => setEditDraft({ ...editDraft, fromMonth: iso === null ? '' : iso.slice(0, 7) })} ariaLabel={t('retainer.field.fromMonth')} />
+              </label>
+              <label className="time-field">
+                <span>{t('retainer.field.cap')}</span>
+                <input className="field" type="number" min="0.05" step="0.05" value={editDraft.cap} onChange={(e) => setEditDraft({ ...editDraft, cap: e.target.value })} />
+              </label>
+              <div className="time-field">
+                <span>{t('retainer.field.taxCode')}</span>
+                <TaxCodePicker ariaLabel={t('retainer.field.taxCode')} codes={codes} value={editDraft.taxCode} onChange={(code) => setEditDraft({ ...editDraft, taxCode: code })} direction="sales" />
+              </div>
+              <label className="time-field time-field--check">
+                <input type="checkbox" checked={editDraft.rollover} onChange={(e) => setEditDraft({ ...editDraft, rollover: e.target.checked })} />
+                <span>{t('retainer.field.rollover')}</span>
+              </label>
+              <label className="time-field">
+                <span>{t('retainer.field.name')}</span>
+                <input className="field" type="text" maxLength={500} value={editDraft.name} onChange={(e) => setEditDraft({ ...editDraft, name: e.target.value })} />
+              </label>
+              <label className="time-field">
+                <span title={t('retainer.field.feeTextHint')}>{t('retainer.field.feeText')}</span>
+                <input className="field" type="text" maxLength={500} value={editDraft.feeText} placeholder={t('retainer.field.feeTextPlaceholder')} onChange={(e) => setEditDraft({ ...editDraft, feeText: e.target.value })} />
+              </label>
+              <label className="time-field">
+                <span>{t('retainer.field.dueDays')}</span>
+                <input className="field" type="number" min="0" step="1" value={editDraft.dueDays} onChange={(e) => setEditDraft({ ...editDraft, dueDays: e.target.value })} />
+              </label>
+              <div className="time-field">
+                <span>{t('retainer.field.feeTiming')}</span>
+                <Select
+                  value={editDraft.feeTiming}
+                  onChange={(val) => setEditDraft({ ...editDraft, feeTiming: val })}
+                  options={[
+                    { value: 'arrears', label: t('retainer.field.feeTimingValue.arrears') },
+                    { value: 'advance', label: t('retainer.field.feeTimingValue.advance') },
+                  ]}
+                  ariaLabel={t('retainer.field.feeTiming')}
+                />
+              </div>
+              {/* The "more" group (D234 §6b): off until opened. */}
+              <details className="retainer-more">
+                <summary>{t('retainer.field.more')}</summary>
+                <div className="time-field">
+                  <span>{t('retainer.field.capMode')}</span>
+                  <Select
+                    value={editDraft.capMode}
+                    onChange={(val) => setEditDraft({ ...editDraft, capMode: val })}
+                    options={[
+                      { value: 'coverage', label: t('retainer.field.capModeValue.coverage') },
+                      { value: 'ceiling', label: t('retainer.field.capModeValue.ceiling') },
+                    ]}
+                    ariaLabel={t('retainer.field.capMode')}
+                  />
+                </div>
+                <div className="time-field">
+                  <span>{t('retainer.field.overuse')}</span>
+                  <Select
+                    value={editDraft.overuse}
+                    onChange={(val) => setEditDraft({ ...editDraft, overuse: val })}
+                    options={[
+                      { value: 'bill', label: t('retainer.field.overuseValue.bill') },
+                      { value: 'carry', label: t('retainer.field.overuseValue.carry') },
+                    ]}
+                    ariaLabel={t('retainer.field.overuse')}
+                  />
+                </div>
+                <label className="time-field">
+                  <span>{t('retainer.field.rolloverMax')}</span>
+                  <input className="field" type="number" min="0" step="0.25" value={editDraft.rolloverMaxHours} onChange={(e) => setEditDraft({ ...editDraft, rolloverMaxHours: e.target.value })} />
+                </label>
+                <label className="time-field">
+                  <span>{t('retainer.field.noticeDays')}</span>
+                  <input className="field" type="number" min="0" step="1" value={editDraft.noticeDays} onChange={(e) => setEditDraft({ ...editDraft, noticeDays: e.target.value })} />
+                </label>
+              </details>
+              {/* D234 W5 (US-A12.23): the Verlauf in the opened row, newest first (the Serie's twin). */}
+              {(editing.history ?? []).length > 0 ? (
+                <DataTable
+                  columns={[
+                    { key: 'at', header: t('retainer.changes.at'), render: (c: RetainerChange) => formatDate(c.at.slice(0, 10)) },
+                    { key: 'actor', header: t('retainer.changes.actor'), render: (c: RetainerChange) => c.actor ?? '' },
+                    { key: 'what', header: t('retainer.changes.what'), render: (c: RetainerChange) => t(`audit.action.${c.action}`) },
+                  ]}
+                  rows={[...(editing.history ?? [])].reverse()}
+                  rowKey={(c) => `${c.at}:${c.action}`}
+                  caption={t('retainer.changes.title')}
+                />
+              ) : null}
+              {pendingNotice !== null && (
+                <div className="retainer-pending" role="alert">
+                  <Status kind="warn" label={t('retainer.pending.notice', { periods: pendingNotice.join(', ') })} />
+                  <div className="time-editor-actions">
+                    <button
+                      type="button"
+                      className="btn btn--secondary btn--sm"
+                      onClick={() => {
+                        const first = pendingNotice[0] ?? '';
+                        setEditFor(null);
+                        setPendingNotice(null);
+                        setGenFor(editing.id);
+                        setGenMonth(editing.period === 'monthly' ? first : '');
+                      }}
+                    >
+                      {t('retainer.pending.billFirst')}
+                    </button>
+                  </div>
+                  <label className="time-field">
+                    <span>{t('retainer.pending.reason')}</span>
+                    <input className="field" type="text" value={editDraft.reason} onChange={(e) => setEditDraft({ ...editDraft, reason: e.target.value })} />
+                  </label>
+                  <div className="time-editor-actions">
+                    <button
+                      type="button"
+                      className="btn btn--secondary btn--sm"
+                      disabled={busy || editDraft.reason.trim() === ''}
+                      onClick={() => void saveEdit(editing, true)}
+                    >
+                      {t('retainer.pending.applyAnyway')}
+                    </button>
+                  </div>
+                </div>
+              )}
+              <div className="time-editor-actions">
+                <button type="submit" className="btn btn--secondary btn--sm" disabled={busy}>
+                  {t('retainer.action.save')}
+                </button>
+                <button type="button" className="btn btn--ghost btn--sm" onClick={() => { setEditFor(null); setPendingNotice(null); }}>
+                  {t('retainer.action.cancel')}
+                </button>
+              </div>
+            </form>
+          )}
+          {ending !== undefined && (
+            <form
+              className="time-editor"
+              aria-label={t('retainer.action.close')}
+              onSubmit={(e) => {
+                e.preventDefault();
+                void endMandat(ending, false);
+              }}
+            >
+              <label className="time-field">
+                <span title={t('retainer.end.dayHint')}>{t('retainer.end.day')}</span>
+                <DateField value={endDate === '' ? null : endDate} onChange={(iso) => setEndDate(iso ?? '')} ariaLabel={t('retainer.end.day')} />
+              </label>
+              {endAsk && (
+                <div className="retainer-pending" role="alert">
+                  <Status kind="warn" label={t('retainer.error.needs_confirmation')} />
+                  <label className="time-field">
+                    <span>{t('retainer.pending.reason')}</span>
+                    <input className="field" type="text" value={endReason} onChange={(e) => setEndReason(e.target.value)} />
+                  </label>
+                  <div className="time-editor-actions">
+                    <button type="button" className="btn btn--secondary btn--sm" disabled={busy || endReason.trim() === ''} onClick={() => void endMandat(ending, true)}>
+                      {t('retainer.end.confirm')}
+                    </button>
+                  </div>
+                </div>
+              )}
+              <div className="time-editor-actions">
+                <button type="submit" className="btn btn--secondary btn--sm" disabled={busy}>
+                  {t('retainer.action.close')}
+                </button>
+                <button type="button" className="btn btn--ghost btn--sm" onClick={() => setEndFor(null)}>
+                  {t('retainer.action.cancel')}
+                </button>
+              </div>
+            </form>
+          )}
           {/* The period a retainer bills for, asked under the table (K-21), not inside a cell. */}
           {generating !== undefined && (
             <form
@@ -454,12 +1027,13 @@ export function Retainers() {
               aria-label={t('retainer.action.generate')}
               onSubmit={(e) => {
                 e.preventDefault();
+                if (genMonth === '') return;
                 void generate(generating);
               }}
             >
               <label className="time-field">
                 <span>{t('retainer.field.genPeriod')}</span>
-                <input className="field" type="month" value={genMonth} onChange={(e) => setGenMonth(e.target.value)} required />
+                <DateField value={genMonth === '' ? null : `${genMonth}-01`} onChange={(iso) => setGenMonth(iso === null ? '' : iso.slice(0, 7))} ariaLabel={t('retainer.field.genPeriod')} />
               </label>
               <div className="time-editor-actions">
                 <button type="submit" className="btn btn--secondary btn--sm" disabled={busy || genMonth === ''}>

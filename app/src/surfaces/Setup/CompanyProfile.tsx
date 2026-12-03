@@ -408,6 +408,16 @@ export function legalFormFromName(name: string): (typeof LEGAL_FORMS)[number] {
 /** The MWST choice the first-hour panel offers while the workspace has no method yet (A05 US-A05.1). */
 const VAT_CHOICES = ['effektiv', 'saldo', 'none'] as const;
 
+/** D257 item 2: the workspace setting that decides what the MWST choice pre-selects (D172). */
+const VAT_PRESELECT_SETTING = 'vat.setup_preselect';
+
+/** The stored pre-selection when it is `effektiv`, else `none` (also for an unreadable answer). */
+function vatPresetOf(body: unknown): 'none' | 'effektiv' {
+  const setting = body !== null && typeof body === 'object' ? (body as { setting?: unknown }).setting : undefined;
+  const value = setting !== null && typeof setting === 'object' ? (setting as { value?: unknown }).value : undefined;
+  return value === 'effektiv' ? 'effektiv' : 'none';
+}
+
 type FirstHourError =
   | { field: 'name' | 'uid' | 'mwstNo' | 'legalForm' | 'fiscal' | 'vat' | 'iban' | 'address' | 'creditorName' | 'terms' | 'generic'; err: Err };
 
@@ -568,8 +578,36 @@ function FirstHourPanel({
   // The MWST choice is asked ONCE: while the workspace has no method. Afterwards the badges say what
   // is stored and `/vat` owns the change (it is period-aligned, not a field on a form).
   const vatUnset = profile.vatMethod == null;
-  const [vatChoice, setVatChoice] = useState<(typeof VAT_CHOICES)[number]>('effektiv');
-  const [vatTiming, setVatTiming] = useState<'soll' | 'ist'>('soll');
+  /**
+   * D257 item 2 (beta audit A1): what the choice PRE-SELECTS is the workspace setting
+   * `vat.setup_preselect`, `none` by default and while it is unread, and an untouched `none` saves
+   * nothing: no first Speichern (an IBAN alone, say) registers the book for MWST unless a person picked
+   * it. `vatPicked` is the person's own pick; a touched timing counts as one. A pre-selected `effektiv`
+   * (the setting's alternative) saves as before. Saldo never saves here: it needs the approved rates,
+   * which only `/vat` asks for (audit A2, `invalid_saldo_rate`), so picking it shows the way there.
+   */
+  const [vatPreset, setVatPreset] = useState<'none' | 'effektiv'>('none');
+  const [vatPicked, setVatPicked] = useState<(typeof VAT_CHOICES)[number] | null>(null);
+  const vatChoice = vatPicked ?? vatPreset;
+  const setVatChoice = (choice: (typeof VAT_CHOICES)[number]) => setVatPicked(choice);
+  const [vatTiming, setVatTimingRaw] = useState<'soll' | 'ist'>('soll');
+  const setVatTiming = (timing: 'soll' | 'ist') => {
+    setVatTimingRaw(timing);
+    setVatPicked(vatChoice);
+  };
+  useEffect(() => {
+    if (!vatUnset) return undefined;
+    let live = true;
+    void client.call('settings_get', { workspaceId, key: VAT_PRESELECT_SETTING }).then(
+      ({ body }) => {
+        if (live && !isErr(body) && vatPresetOf(body) === 'effektiv') setVatPreset('effektiv');
+      },
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [client, workspaceId, vatUnset]);
   const [vatDone, setVatDone] = useState(false);
   /**
    * Set when `vat_configure` landed and the default code set still has to be seeded; cleared only
@@ -636,7 +674,10 @@ function FirstHourPanel({
 
   const identityDirty = name !== baseline.name || legalForm !== baseline.legalForm || uid !== baseline.uid || mwstNo !== baseline.mwstNo;
   const fiscalDirty = !locked && (baseCurrency !== baseline.baseCurrency || fiscalYearStart !== baseline.fiscalYearStart);
-  const vatDirty = canManageVat && ((offerVat && !vatDone) || seedPending);
+  // A1: the capture is dirty only for a real answer (picked, or a pre-selected registered method), and
+  // never for Saldo, which `/vat` completes with its rates.
+  const vatAnswered = vatChoice !== 'saldo' && (vatPicked !== null || vatChoice !== 'none');
+  const vatDirty = canManageVat && ((offerVat && !vatDone && vatAnswered) || seedPending);
   const termsDirty = terms.trim() !== baseline.terms;
   const creditorDirty =
     iban !== baseline.iban ||
@@ -705,7 +746,7 @@ function FirstHourPanel({
       // A retry after a failed seed re-sends the seed only: the method is already stored.
       let vatOk = true;
       let seedNeeded = seedPending;
-      if (offerVat && !vatDone) {
+      if (offerVat && !vatDone && vatAnswered) {
         const registered = vatChoice !== 'none';
         const configured = await run('vat_configure', {
           workspaceId,
@@ -846,7 +887,12 @@ function FirstHourPanel({
               options={VAT_CHOICES.map((choice) => ({ value: choice, label: t(`company.vatChoice.${choice}`) }))}
               ariaLabel={t('company.vatMethod.label')}
             />
-            {vatChoice !== 'none' && (
+            {vatChoice === 'saldo' && (
+              <Link to="/vat" className="setup-inline-link link-inline">
+                {t('company.firstHour.vatSetUp')}
+              </Link>
+            )}
+            {vatChoice === 'effektiv' && (
               <div className="setup-vat-timing">
                 <label htmlFor={ids.vatTiming}>{t('company.vatTiming.label')}</label>
                 <Select

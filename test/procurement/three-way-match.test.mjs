@@ -73,12 +73,17 @@ function sentPo(s, key, qty, unit) {
   return { poId: po.poId, lineId };
 }
 
-/** A CHF bill (amountIsGross false, no VAT) whose net is its base: convertible without posting. */
+/**
+ * A POSTED CHF bill (amountIsGross false, no VAT). D236 (decision e16): only a posted bill's match consumes at
+ * once; a draft's match is a preview (`test/procurement/d236-match-draft.test.mjs`), so these suites post.
+ */
 function chfBill(s, key, netRappen) {
-  return must(
-    call(s.deps, 'create_vendor_bill', { workspaceId: s.workspaceId, vendorId: s.vendor, billDate: '2026-03-05', amountMinor: netRappen, amountIsGross: false, expenseAccountId: s.accId('6500'), idempotencyKey: `${key}-bill` }),
+  const id = must(
+    call(s.deps, 'create_vendor_bill', { taxCode: 'none', workspaceId: s.workspaceId, vendorId: s.vendor, billDate: '2026-03-05', amountMinor: netRappen, amountIsGross: false, expenseAccountId: s.accId('6500'), idempotencyKey: `${key}-bill` }),
     'create_vendor_bill',
   ).vendorBillId;
+  must(call(s.deps, 'post_vendor_bill', { workspaceId: s.workspaceId, vendorBillId: id, idempotencyKey: `${key}-bill-post` }), 'post_vendor_bill');
+  return id;
 }
 
 /** Receive `qty` via the D02 receipt path (increments po_line.received_qty). */
@@ -282,7 +287,7 @@ test('I04 tenant: a bill in another workspace is invisible to create/evaluate', 
   must(call(deps, 'po_send', { workspaceId: a.workspaceId, poId: poA.poId, idempotencyKey: 'ta-send' }), 'send A');
   const lineA = call(deps, 'po_get', { workspaceId: a.workspaceId, poId: poA.poId }).lines[0].id;
   must(call(deps, 'receipt_record', { workspaceId: a.workspaceId, poId: poA.poId, locationId: locA, lines: [{ poLineId: lineA, qty: 5 }], idempotencyKey: 'ta-r' }), 'receive A');
-  const billA = must(call(deps, 'create_vendor_bill', { workspaceId: a.workspaceId, vendorId: vendorA, billDate: '2026-03-05', amountMinor: 50000, amountIsGross: false, expenseAccountId: a.accId('6500'), idempotencyKey: 'ta-bill' }), 'bill A').vendorBillId;
+  const billA = must(call(deps, 'create_vendor_bill', { taxCode: 'none', workspaceId: a.workspaceId, vendorId: vendorA, billDate: '2026-03-05', amountMinor: 50000, amountIsGross: false, expenseAccountId: a.accId('6500'), idempotencyKey: 'ta-bill' }), 'bill A').vendorBillId;
 
   // Workspace B cannot see A's bill.
   refused(call(deps, 'match_three_way_evaluate', { workspaceId: b.workspaceId, billId: billA }), 'not_found', 'B evaluates A bill');

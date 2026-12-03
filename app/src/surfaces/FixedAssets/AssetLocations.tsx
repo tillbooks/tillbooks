@@ -13,6 +13,7 @@
  * fails open, and the engine is the real gate. Write controls disable behind `manage_master_data`; a
  * click that slips through still surfaces the engine's own `permission_denied`.
  */
+import { VOCABULARY } from '../../components/icons';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { useClient } from '../../lib/client-context';
@@ -32,6 +33,9 @@ import { Status } from '../../components/Status';
 import { DetailDrawer } from '../../components/DetailDrawer';
 import { Modal } from '../../components/Modal';
 import './FixedAssets.css';
+import { ASSET_SETTINGS_HREF } from './assetSettings';
+
+const AddGlyph = VOCABULARY.add.glyph;
 
 /** A fresh key per write, so a retry after a transport failure is a retry and not a second write. */
 const newKey = () => crypto.randomUUID();
@@ -240,10 +244,13 @@ export function AssetLocations() {
     <div className="fa">
       <SurfaceHeader
         title={t('assets.locations.title')}
+        settingsHref={ASSET_SETTINGS_HREF}
+        settingsContext={t('assets.settings.context')}
         help={<SurfaceHelp surface="FixedAssets" />}
         actions={
           <>
-            <button type="button" className="btn btn--primary" onClick={openCreate} disabled={!canWrite}>
+            <button type="button" className="btn btn--secondary" onClick={openCreate} disabled={!canWrite}>
+              <AddGlyph size={16} aria-hidden="true" />
               {t('assets.locations.new')}
             </button>
           </>
@@ -307,7 +314,7 @@ export function AssetLocations() {
             </button>
             <button
               type="button"
-              className="btn btn--primary"
+              className="btn btn--secondary"
               onClick={() => void submit()}
               disabled={!canWrite || draft.name.trim() === '' || (drawer === 'create' && draft.code.trim() === '')}
             >

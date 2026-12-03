@@ -20,7 +20,18 @@
           },
           {
             "group": "Agent interface",
-            "pages": ["mcp/overview", "mcp/run-inside-agent"]
+            "pages": ["mcp/overview", "mcp/run-inside-agent", "mcp/permissions", "mcp/tools-json"]
+          },
+          {
+            "group": "Agent cookbook",
+            "pages": [
+              "mcp/cookbook/connect-a-bank",
+              "mcp/cookbook/import-a-settlement-file",
+              "mcp/cookbook/close-a-month",
+              "mcp/cookbook/prepare-the-mwst",
+              "mcp/cookbook/autobook",
+              "mcp/cookbook/review-and-reject-drafts"
+            ]
           },
           {
             "group": "Switzerland",

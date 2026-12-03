@@ -62,6 +62,8 @@ export const BANK_PROPOSAL_REASONS = [
   'rule_ignore',
   // D177 (A39 §16.1): a rule whose only unknowns are computed (`factor`) legs: prefilled, one click, `check`.
   'rule_computed',
+  // D212 phase B (D216 W3): a processor's payout booked with all its parts (sales, fees, transfers, the reserve).
+  'payout_breakdown',
   'history',
   'journal_history',
   'model_suggested',
@@ -78,7 +80,8 @@ export type ReasonCode = (typeof BANK_PROPOSAL_REASONS)[number];
 export const CONTROL_ACCOUNT_NUMBERS: readonly string[] = ['1100', '2000'];
 
 /** What happens to the part of a settlement that does not match the open amount (`bankLines.ts`). */
-export const BANK_LINE_REMAINDER_MODES = ['leave_open', 'write_off', 'on_account'] as const;
+/** `fee` (US-A14.13, D233): an invoice's shortfall booked as Bankspesen the payer's bank deducted. */
+export const BANK_LINE_REMAINDER_MODES = ['leave_open', 'write_off', 'on_account', 'fee'] as const;
 export type RemainderMode = (typeof BANK_LINE_REMAINDER_MODES)[number];
 
 // --- Option reads (other capabilities' verbs) -----------------------------------------------------
@@ -385,6 +388,27 @@ export interface DraftLeg {
    * effective rate behind the `fx_counter_leg` consequence. `amountMinor` stays the CHF the bank booked.
    */
   fx?: { currency: string; amountMinor: number };
+  /**
+   * D216 W3: the VAT the settlement feed STATES for this leg (positive Rappen), on a payout breakdown only. Sent as
+   * proposed: the engine books exactly this VAT, never one figured from the gross.
+   */
+  taxAmountMinor?: number;
+}
+
+/**
+ * D216 W3: the payout an `accounts` target books with all its parts (the engine's `BankLinePayoutRef`). Sent exactly
+ * as the proposal carries it; the booking re-plans and refuses `payout_breakdown_changed` when `planSha256` differs.
+ */
+export interface PayoutSettlementRef {
+  system: string;
+  processor: string;
+  payoutEventId: string;
+  planSha256: string;
+  /**
+   * D218/D221 (critic r1 CR-2): the parts booked on another account, by leg index: a payout rule's kept account moves
+   * or an agent's. Carried EXACTLY as proposed, so "Alle sicheren buchen" books what made the line sure.
+   */
+  overrides?: readonly { leg: number; accountId: string; reason?: string }[];
 }
 
 /**
@@ -453,7 +477,7 @@ export type DraftTarget =
    * `viaAccountId` (D175): the whole entry routes through this Durchlaufkonto, which nets to zero.
    * `acknowledgeFx` (D178 E3, A39 §17.4): the person read the `fx_counter_leg` consequence of an FX leg.
    */
-  | { kind: 'accounts'; legs: DraftLeg[]; viaAccountId?: string; acknowledgeFx?: boolean }
+  | { kind: 'accounts'; legs: DraftLeg[]; viaAccountId?: string; acknowledgeFx?: boolean; settlement?: PayoutSettlementRef }
   /**
    * D175: book by a Buchungsregel. The ENGINE expands it (`expandRule`): each asked leg takes the typed
    * amount, the rest leg the line minus the others. The Studio checks only "is every ask a positive
@@ -535,6 +559,52 @@ export function draftFromVorschlag(v: LineVorschlag | undefined): RowDraft | nul
   return target === null ? null : { target, source: 'agent' };
 }
 
+/** D216 W3: a target's `settlement` marker, or null when any of its four parts is missing. */
+export function settlementRefOf(raw: unknown): PayoutSettlementRef | null {
+  const s = rec(raw);
+  const system = str(s?.system);
+  const processor = str(s?.processor);
+  const payoutEventId = str(s?.payoutEventId);
+  const planSha256 = str(s?.planSha256);
+  if (system === null || processor === null || payoutEventId === null || planSha256 === null) return null;
+  const moves = s?.overrides;
+  const overrides = Array.isArray(moves)
+    ? moves.flatMap((o) => {
+        const x = rec(o);
+        const leg = x?.leg;
+        const accountId = str(x?.accountId);
+        const reason = str(x?.reason);
+        return typeof leg === 'number' && Number.isSafeInteger(leg) && accountId !== null ? [{ leg, accountId, ...(reason !== null ? { reason } : {}) }] : [];
+      })
+    : [];
+  return { system, processor, payoutEventId, planSha256, ...(overrides.length > 0 ? { overrides } : {}) };
+}
+
+/** D216 W3: the draft is a payout booked with all its parts (read-only on the line, sent exactly as proposed). */
+export function isPayoutTarget(target: DraftTarget | null): target is Extract<DraftTarget, { kind: 'accounts' }> & { settlement: PayoutSettlementRef } {
+  return target !== null && target.kind === 'accounts' && target.settlement !== undefined;
+}
+
+/** D216 W3: what a `payout_breakdown` proposal says about itself (`reasonParams`), or null for any other line. */
+export interface PayoutBreakdownFacts {
+  /** The engine's refusal when it could not plan the payout (the proposal's target is then null). */
+  refused: string | null;
+  membersBooked: number | null;
+  membersOnClearing: number | null;
+  residualMinor: number | null;
+}
+
+export function payoutBreakdownOf(line: BankInboxLine): PayoutBreakdownFacts | null {
+  if ((line.proposal?.reasonCode as string | undefined) !== 'payout_breakdown') return null;
+  const params = (line.proposal?.reasonParams ?? {}) as Record<string, unknown>;
+  return {
+    refused: line.proposal?.target === null || line.proposal?.target === undefined ? (str(params.refused) ?? 'payout_plan_refused') : null,
+    membersBooked: num(params.membersBooked),
+    membersOnClearing: num(params.membersOnClearing),
+    residualMinor: num(params.residualMinor),
+  };
+}
+
 /** Any engine-shaped `target` (a proposal's, a Vorschlag's payload) as a draft target. */
 export function draftTargetOf(
   raw: unknown,
@@ -555,12 +625,22 @@ export function draftTargetOf(
         const fx = rec(l.fx);
         const fxCurrency = str(fx?.currency);
         const fxMinor = num(fx?.amountMinor);
-        legs.push({ accountId, amountMinor, taxCode: str(l.taxCode) ?? '', ...(fxCurrency !== null && fxMinor !== null ? { fx: { currency: fxCurrency, amountMinor: fxMinor } } : {}) });
+        const taxAmountMinor = num(l.taxAmountMinor);
+        legs.push({
+          accountId,
+          amountMinor,
+          taxCode: str(l.taxCode) ?? '',
+          ...(fxCurrency !== null && fxMinor !== null ? { fx: { currency: fxCurrency, amountMinor: fxMinor } } : {}),
+          ...(taxAmountMinor !== null ? { taxAmountMinor } : {}),
+        });
       }
       if (legs.length === 0) return null;
       const via = str(t.viaAccountId);
       const ack = t.acknowledgeFx === true ? { acknowledgeFx: true } : {};
-      return via === null ? { kind: 'accounts', legs, ...ack } : { kind: 'accounts', legs, viaAccountId: via, ...ack };
+      // D216 W3: the payout marker rides the target untouched; a marker missing any part is no marker at all.
+      const settlement = settlementRefOf(t.settlement);
+      const marked = settlement !== null ? { settlement } : {};
+      return via === null ? { kind: 'accounts', legs, ...ack, ...marked } : { kind: 'accounts', legs, viaAccountId: via, ...ack, ...marked };
     }
     case 'rule': {
       // D175: `asks` is a record legIndex to Rappen on the wire (empty on a proposal, filled on an agent's
@@ -678,9 +758,24 @@ export function bookTargetOf(target: DraftTarget): Record<string, unknown> {
           amountMinor: l.amountMinor,
           ...(l.taxCode !== '' ? { taxCode: l.taxCode } : {}),
           ...(l.fx !== undefined ? { fx: { currency: l.fx.currency, amountMinor: l.fx.amountMinor } } : {}),
+          // D216 W3: the feed's stated VAT, on a payout breakdown's legs only (the marker below goes with it).
+          ...(l.taxAmountMinor !== undefined && target.settlement !== undefined ? { taxAmountMinor: l.taxAmountMinor } : {}),
         })),
         ...(target.viaAccountId !== undefined && target.viaAccountId !== '' ? { viaAccountId: target.viaAccountId } : {}),
         ...(target.acknowledgeFx === true && target.legs.some((l) => l.fx !== undefined) ? { acknowledgeFx: true } : {}),
+        // D216 W3: the payout marker exactly as proposed, its plan digest included.
+        ...(target.settlement !== undefined
+          ? {
+              settlement: {
+                system: target.settlement.system,
+                processor: target.settlement.processor,
+                payoutEventId: target.settlement.payoutEventId,
+                planSha256: target.settlement.planSha256,
+                // D221 (critic r1 CR-2): the parts' moves exactly as proposed (a payout rule's), never dropped.
+                ...(target.settlement.overrides !== undefined && target.settlement.overrides.length > 0 ? { overrides: target.settlement.overrides.map((o) => ({ ...o })) } : {}),
+              },
+            }
+          : {}),
       };
     case 'allocations':
       return {
@@ -765,7 +860,7 @@ export function targetKey(target: DraftTarget | null): string {
   if (target === null) return '';
   switch (target.kind) {
     case 'accounts':
-      return `accounts:${target.viaAccountId ?? ''}:${target.legs.map((l) => `${l.accountId}/${l.taxCode}/${l.amountMinor}${l.fx !== undefined ? `/${l.fx.currency}${l.fx.amountMinor}` : ''}`).join('|')}${target.acknowledgeFx === true ? ':fx' : ''}`;
+      return `accounts:${target.viaAccountId ?? ''}:${target.legs.map((l) => `${l.accountId}/${l.taxCode}/${l.amountMinor}${l.fx !== undefined ? `/${l.fx.currency}${l.fx.amountMinor}` : ''}${l.taxAmountMinor !== undefined ? `/v${l.taxAmountMinor}` : ''}`).join('|')}${target.acknowledgeFx === true ? ':fx' : ''}${target.settlement !== undefined ? `:payout:${target.settlement.payoutEventId}:${target.settlement.planSha256}:${(target.settlement.overrides ?? []).map((o) => `${o.leg}>${o.accountId}`).join(',')}` : ''}`;
     case 'allocations':
       return `allocations:${target.allocations.map((a) => `${a.documentId}/${a.amountMinor}`).join('|')}:${target.remainder ?? ''}`;
     case 'contact':
@@ -958,7 +1053,7 @@ export const BANK_RULE_SCOPES = ['bank', 'manual'] as const;
 export type RuleScope = (typeof BANK_RULE_SCOPES)[number];
 
 /** D176: a bank rule books its legs, or proposes "Nicht buchen". */
-export const BANK_RULE_OUTCOMES = ['legs', 'ignore'] as const;
+export const BANK_RULE_OUTCOMES = ['legs', 'ignore', 'payout'] as const;
 export type RuleOutcome = (typeof BANK_RULE_OUTCOMES)[number];
 
 /** D175: one leg of a Buchungsregel, the engine's `RecipeLeg` (mirrored as a shape, never as figures). */

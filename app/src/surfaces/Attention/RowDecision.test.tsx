@@ -31,6 +31,13 @@ import { Attention } from './index';
 import { consequenceSentence } from '../../lib/approval-tiers';
 import listAccountsFixture from '../Accounts/list-accounts.fixture.json';
 import { groupedOf } from './testing';
+import { prefsStore as compactPrefs } from '../Bank/test-prefs';
+import { PrefsProvider } from '../../lib/prefs';
+
+/** D215 point 8: this suite pins D208's compact line, now the setting value `attention.open_line = compact`. */
+// D214 point 9: this suite also pins the worded decision buttons of the to-do rows (`attention.todo_actions = text`).
+// D216: these suites pin the to-do chevron that opens the reason in place, the setting value `attention.todo_chevron = on`.
+const COMPACT_LINE = { 'attention.open_line': 'compact', 'attention.todo_actions': 'text', 'attention.todo_chevron': 'on', 'appearance.list_date': 'full' } as const;
 
 type Handler = (input: Record<string, unknown>) => RestResponse | Promise<RestResponse>;
 type Canned = Record<string, RestResponse | Handler>;
@@ -190,12 +197,14 @@ function renderHub(canned: Canned, caps?: Partial<Capabilities>) {
     <TillClientProvider client={client}>
       <I18nProvider>
         <WorkspaceProvider initialId="ws_test">
+          <PrefsProvider store={compactPrefs(COMPACT_LINE)}>
           <CapabilitiesContext.Provider value={capabilities}>
             <MemoryRouter initialEntries={['/attention']}>
               <Attention />
               <Where />
             </MemoryRouter>
           </CapabilitiesContext.Provider>
+          </PrefsProvider>
         </WorkspaceProvider>
       </I18nProvider>
     </TillClientProvider>,
@@ -223,8 +232,10 @@ function openDetails() {
 
 describe('the credit row', () => {
   it('renders the reason sentence and the two exits, states NO posting on a dismiss-only row, and offers no apply the engine did not propose', async () => {
-    renderHub({ attention_list: ok(summaryOf([creditItem('c1')])) });
+    const { container } = renderHub({ attention_list: ok(summaryOf([creditItem('c1')])) });
     expect(await screen.findByText('Zahlung ohne Zuordnung')).toBeInTheDocument();
+    // The events zone reads on its own; let it settle so its update never lands after the test (act()).
+    await waitFor(() => expect(container.querySelector('.att-events-empty[role="status"]')).toBeNull());
     // The reason is words on demand: not on the face, in place behind the chevron.
     expect(screen.queryByText(/Keine offene Rechnung zu dieser Referenz/)).toBeNull();
     openDetails();
@@ -290,7 +301,10 @@ describe('the credit row', () => {
     // N4 M5: the button names the job, and the group has the (i); D207: no hub triage ⋯.
     const open = within(item).getByRole('button', { name: 'Zahlungen zuordnen' });
     expect(open).toHaveAttribute('aria-expanded', 'false');
+    // D216 P2: the act and the (i) sit in the row's end, on the to-dos' right edge (on a phone across both lines).
+    expect(open.closest('.att-row-end')).not.toBeNull();
     expect(within(item).getByRole('button', { name: 'Info' })).toBeInTheDocument();
+    expect(within(item).getByRole('button', { name: 'Info' }).closest('.att-row-end')).not.toBeNull();
     expect(within(item).queryByRole('button', { name: /Aktionen für 2 Zahlungen ohne Zuordnung/ })).toBeNull();
     // Its total is one signed figure, its sign (if any) in the danger ink only; D208: no lead glyph.
     expect(item.querySelector('.att-lead .att-kind')).toBeNull();
@@ -486,14 +500,14 @@ describe('the agent proposal row (D167: the Vorschlag line, decided here)', () =
             actor: 'agent',
             dialCapability: 'post',
             actionTool: 'post_entry',
-            payload: { workspaceId: 'ws_test', date: '2026-09-04', source: 'manual', idempotencyKey: 'k-idem-1', lines: [{ account: 'acc_50', debit: 50000 }, { account: 'acc_2', credit: 50000 }] },
+            payload: { workspaceId: 'ws_test', date: '2026-09-04', source: 'manual', idempotencyKey: 'k-idem-1', lines: [{ account: 'acc_56', debit: 50000 }, { account: 'acc_2', credit: 50000 }] },
             status: 'pending',
             createdAt: '2026-09-05T07:00:00.000Z',
           },
         ],
       }),
       get_agent_dial: ok({ rows: [{ capability: 'post', stored: 'ask', effective: 'ask', strongDefault: false }] }),
-      // The PINNED recording (acc_50 is 6500, acc_2 is 1020), never hand-typed accounts.
+      // The PINNED recording (acc_56 is 6500, acc_2 is 1020), never hand-typed accounts.
       list_accounts: ok({ accounts: listAccountsFixture.accounts }),
     });
     // D201: Details open in place from the row's chevron (the title is words, N4 M4).
@@ -743,12 +757,14 @@ describe('§H-TENANT: an act in flight does not outlive a workspace switch (crit
       <TillClientProvider client={new TillClient(fakeTransport(canned, calls))}>
         <I18nProvider>
           <WorkspaceProvider initialId="ws_a">
+            <PrefsProvider store={compactPrefs(COMPACT_LINE)}>
             <CapabilitiesContext.Provider value={{ whoami: null, can: () => true, refresh: () => undefined }}>
               <MemoryRouter initialEntries={['/attention']}>
                 <Switcher />
                 <Attention />
               </MemoryRouter>
             </CapabilitiesContext.Provider>
+            </PrefsProvider>
           </WorkspaceProvider>
         </I18nProvider>
       </TillClientProvider>,

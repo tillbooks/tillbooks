@@ -15,7 +15,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { useClient } from '../../lib/client-context';
 import { isErr } from '../../lib/client';
-import { parseChart, parseTaxCodes, type ChartAccount, type TaxCode } from '../Bank/model';
+import { parseBankAccounts, parseBills, parseChart, parseInbox, parseInvoices, parseTaxCodes, type BankInboxLine, type BillOption, type ChartAccount, type InvoiceOption, type TaxCode } from '../Bank/model';
 import type { DraftedAction } from '../Agent/model';
 import type { VorschlagItem } from '../Agent/vorschlagView';
 
@@ -37,6 +37,14 @@ export interface RuleInfo {
   legs: { accountId: string; taxCode: string | null }[];
   /** `legs` or `ignore` ("Nicht buchen"). */
   outcome: string;
+  /** D215: what the rule matches, for its second line in the rule dropdown. */
+  counterpartyLabel: string | null;
+  direction: 'in' | 'out' | null;
+  /** D215: each leg's account number and name as the rules read named them (an account the chart lacks). */
+  legNames: { accountNumber: string; accountName: string }[];
+  /** D215: an ignore rule's reason and note ("Nicht buchen" picked in the rule dropdown decides with them). */
+  ignoreReason: string | null;
+  ignoreNote: string | null;
   /** What an edit must carry over unchanged (the edit replaces the whole rule). */
   label: string | null;
   matchText: string | null;
@@ -66,10 +74,19 @@ export interface LineContext {
   taxCodes: readonly TaxCode[];
   /** D210: the workspace has a turnover template (Bank's "Vorlage für Umsatz" presets); null while unknown. */
   turnoverTemplates: boolean | null;
+  /**
+   * D215 (`attention.open_line = full`): the open bank lines whole (the facts of the full Buchungszeile), each Bankkonto's
+   * ledger account (the bank side of the legs), the open invoices and the posted vendor bills (offene Rechnung).
+   * Empty unless the context was read `full`.
+   */
+  inbox: ReadonlyMap<string, BankInboxLine>;
+  bankLedgers: ReadonlyMap<string, string>;
+  invoices: readonly InvoiceOption[];
+  bills: readonly BillOption[];
   reload: () => void;
 }
 
-const EMPTY: Omit<LineContext, 'reload'> = { lines: new Map(), rules: new Map(), chart: [], taxCodes: [], turnoverTemplates: null };
+const EMPTY: Omit<LineContext, 'reload'> = { lines: new Map(), rules: new Map(), chart: [], taxCodes: [], turnoverTemplates: null, inbox: new Map(), bankLedgers: new Map(), invoices: [], bills: [] };
 
 /** D210: whether `get_settlement_template` answered a template with a clearing account; null when it did not answer. */
 export function hasTurnoverTemplate(body: unknown): boolean | null {
@@ -124,8 +141,20 @@ export function parseRules(body: unknown): Map<string, RuleInfo> {
           return [{ accountId, taxCode: str(x.taxCode), amount, ...(x.against === true ? { against: true as const } : {}), ...(description !== null ? { description } : {}) }];
         })
       : [];
+    const direction = s.direction === 'in' || s.direction === 'out' ? s.direction : null;
+    const legNames = Array.isArray(s.legs)
+      ? s.legs.flatMap((l) => {
+          const x = rec(l);
+          return str(x.accountId) === null ? [] : [{ accountNumber: str(x.accountNumber) ?? '', accountName: str(x.accountName) ?? '' }];
+        })
+      : [];
     out.set(id, {
       id,
+      counterpartyLabel: str(s.counterpartyLabel),
+      direction,
+      legNames,
+      ignoreReason: str(s.ignoreReason),
+      ignoreNote: str(s.ignoreNote),
       name: str(s.label) ?? str(s.counterpartyLabel) ?? [str(s.accountNumber), str(s.accountName), str(s.taxCode)].filter((x): x is string => x !== null).join(' '),
       outcome: str(s.outcome) ?? 'legs',
       setAt: str(s.setAt) ?? '',
@@ -147,11 +176,25 @@ export function ruleWords(t: (key: string) => string, rule: RuleInfo): string {
   return rule.outcome === 'ignore' ? t('attention.autoRule.ignoreRule') : t('attention.line.unnamedRule');
 }
 
+/** D215: the open lines whole, by id (a refused or unreadable read is none). */
+export function parseInboxLines(body: unknown): Map<string, BankInboxLine> {
+  const parsed = body === null || body === undefined ? null : parseInbox(body);
+  return new Map((parsed?.lines ?? []).map((l) => [l.bankTxnId, l]));
+}
+
+/** D215: each Bankkonto's ledger account, by the Bankkonto's id. */
+export function parseBankLedgers(body: unknown): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const a of body === null || body === undefined ? [] : parseBankAccounts(body)) if (a.ledgerAccountId !== null) out.set(a.id, a.ledgerAccountId);
+  return out;
+}
+
 /**
  * The list's context, read while `enabled`, and again whenever `refreshKey` changes (the list re-read after a
- * decision) or `reload` is called (after an attach).
+ * decision) or `reload` is called (after an attach). `full` (D215, `attention.open_line = full`) also reads the
+ * Bankkonten and the open items the full Buchungszeile needs.
  */
-export function useLineContext(enabled: boolean, workspaceId: string | null, refreshKey = ''): LineContext {
+export function useLineContext(enabled: boolean, workspaceId: string | null, refreshKey = '', full = false): LineContext {
   const client = useClient();
   const [ctx, setCtx] = useState<Omit<LineContext, 'reload'>>(EMPTY);
   const [nonce, setNonce] = useState(0);
@@ -181,7 +224,11 @@ export function useLineContext(enabled: boolean, workspaceId: string | null, ref
       read('vat_codes'),
       // D210: the turnover templates decide where "Als Umsatz buchen" leads (Bank's presets, or Umsatz Regeln).
       read('get_settlement_template'),
-    ]).then(([inbox, standards, chart, tax, templates]) => {
+      // D215: the full Buchungszeile's bank side and open items, only when it is the person's line.
+      full ? read('list_bank_accounts') : Promise.resolve(null),
+      full ? read('list_open_items') : Promise.resolve(null),
+      full ? read('list_vendor_bills', { status: 'posted' }) : Promise.resolve(null),
+    ]).then(([inbox, standards, chart, tax, templates, banks, items, bills]) => {
       if (!live || active.current !== ws) return;
       setCtx({
         lines: parseLines(inbox),
@@ -189,12 +236,16 @@ export function useLineContext(enabled: boolean, workspaceId: string | null, ref
         chart: parseChart(chart),
         taxCodes: parseTaxCodes(tax),
         turnoverTemplates: hasTurnoverTemplate(templates),
+        inbox: full ? parseInboxLines(inbox) : new Map(),
+        bankLedgers: parseBankLedgers(banks),
+        invoices: items === null ? [] : parseInvoices(items),
+        bills: bills === null ? [] : parseBills(bills),
       });
     });
     return () => {
       live = false;
     };
-  }, [client, enabled, workspaceId, nonce, refreshKey]);
+  }, [client, enabled, workspaceId, nonce, refreshKey, full]);
 
   const reload = useCallback(() => setNonce((n) => n + 1), []);
   return { ...ctx, reload };
@@ -260,7 +311,10 @@ export function sourceOf(action: Pick<DraftedAction, 'actionTool' | 'payload' | 
     const legs = draftLegs(action);
     if (line !== undefined && line.standardId !== null && line.reasonCode !== null && RULE_REASONS.has(line.reasonCode) && legs !== null) {
       const rule = ctx.rules.get(line.standardId);
-      if (rule !== undefined && rule.legs.length > 0 && [...new Set(legs.map(sig))].sort().join(',') === [...new Set(rule.legs.map(sig))].sort().join(',')) {
+      // Critic D215 M1: the Durchlaufkonto is part of what a rule books: a draft without it (or with another) is not
+      // the rule's booking, whatever its accounts and codes.
+      const sameVia = (str(target.viaAccountId) ?? null) === (rule?.viaAccountId ?? null);
+      if (rule !== undefined && sameVia && rule.legs.length > 0 && [...new Set(legs.map(sig))].sort().join(',') === [...new Set(rule.legs.map(sig))].sort().join(',')) {
         return { kind: 'rule', rule };
       }
     }
@@ -334,8 +388,12 @@ export function missingBeleg(action: Pick<VorschlagItem, 'actionTool' | 'payload
   return legs.some((l) => l.taxCode !== null && VORSTEUER_KINDS.has(kinds.get(l.taxCode) ?? ''));
 }
 
-/** The booking text as the booking would carry it today: the Vorschlag's own, else the engine's default. */
-export function prefillText(action: Pick<VorschlagItem, 'payload' | 'lineFacts'>): string {
+/**
+ * The booking text as the booking would carry it today. D216 W8: what approving posts (\`postsText\`, the engine's
+ * \`bank.booking_text\`), when the engine says it; else the Vorschlag's own, else the engine's default.
+ */
+export function prefillText(action: Pick<VorschlagItem, 'payload' | 'lineFacts'> & { postsText?: string | null }): string {
+  if (typeof action.postsText === 'string' && action.postsText !== '') return action.postsText;
   const own = str(action.payload.text);
   if (own !== null) return own;
   const f = action.lineFacts ?? null;

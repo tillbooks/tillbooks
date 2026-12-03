@@ -12,6 +12,7 @@ import { Component, createContext, useContext, type ReactNode } from 'react';
 import { useT } from '../i18n';
 import { useFeedback } from '../components/FeedbackProvider';
 import { useAttentionSummary } from '../surfaces/Attention/attentionSummary';
+import { usePref } from '../lib/prefs';
 
 /* ------------------------------------------------------------------ the per-slot error boundary */
 
@@ -92,7 +93,7 @@ export function AgentBadge() {
  * spending ZERO accent. It shows a count or nothing (F-05, K-02 D137): NOTHING while loading and
  * nothing for a true zero (a placeholder glyph beside the label read as a broken figure), a muted
  * WARNING glyph on failure (which CLEARS any previous number rather than leaving a stale one), and
- * the number otherwise (`99+` past the cap). When `visibleQueues == 0` the total is
+ * the number otherwise (`999+` past the cap, D222). When `visibleQueues == 0` the total is
  * null and the row renders label-only, because hiding it would leave the padlock unreachable (story
  * 4.5); the row still opens the hub. On a workspace switch the count clears BEFORE the new one arrives
  * and an in-flight answer for a no-longer-active workspace is discarded (stories 6.1, 6.2).
@@ -110,6 +111,9 @@ export function useAttentionBadge(): AttentionBadgeState {
   // show read as a stray dot beside "Pendenzen" for the first second of every load; the badge now
   // shows a count or is absent (the F-05 rule), and the row does not reflow because the badge sits
   // at the row's end, outside the label's measure.
+  const [counts] = usePref<string>('nav.counts');
+  // D222: `nav.counts = none` turns every count off, Pendenzen's included.
+  if (counts === 'none') return { kind: 'none' };
   if (state.status === 'error') return { kind: 'error' };
   if (state.status !== 'ok') return { kind: 'none' };
   // ok: total === null is the denied case (label only). Zero renders NOTHING (F-05, friction ledger
@@ -117,7 +121,41 @@ export function useAttentionBadge(): AttentionBadgeState {
   // render on an empty queue read as a broken figure beside a strip that said nothing waits.
   const total = state.data.total;
   if (total === null || total === 0) return { kind: 'none' };
-  return { kind: 'count', shown: total > 99 ? '99+' : String(total) };
+  return { kind: 'count', shown: shownCount(total) };
+}
+
+/** The shown form of a menu count: the number, or `999+` past the cap. D222: 2-3 digit counts read in full (the
+ *  owner's real-shaped data: Pendenzen 147, Bankzeilen 134); it was `99+` before. */
+function shownCount(n: number): string {
+  return n > 999 ? '999+' : String(n);
+}
+
+/**
+ * D222: the count of what waits for ONE page (its route), from the same shared summary the Pendenzen badge reads.
+ * The engine sums the queues per route (`routes[]`), so the Studio never sums (D211 point 3). `nav.counts` decides
+ * which rows count at all: `all` (the default) every page with something waiting, `pending_only` only Pendenzen,
+ * `none` no row. A loading, failed or zero count renders nothing, like the badge (F-05).
+ */
+export function useRouteCount(path: string): AttentionBadgeState {
+  const state = useAttentionSummary();
+  const [counts] = usePref<string>('nav.counts');
+  if (counts === 'none' || counts === 'pending_only') return { kind: 'none' };
+  if (state.status !== 'ok') return { kind: 'none' };
+  const hit = state.data.routes.find((r) => r.route === path);
+  return hit === undefined ? { kind: 'none' } : { kind: 'count', shown: shownCount(hit.count) };
+}
+
+/** D222: what waits on a folded group's pages: the engine's per-route counts of the group's own paths, added. No
+ *  list is counted here; every figure added is the engine's (D211 point 3). `null` when nothing waits or counts are
+ *  off (`nav.counts`, `nav.folded_count`). */
+export function useGroupCount(paths: readonly string[]): string | null {
+  const state = useAttentionSummary();
+  const [counts] = usePref<string>('nav.counts');
+  const [folded] = usePref<string>('nav.folded_count');
+  if (counts === 'none' || counts === 'pending_only' || folded === 'none' || state.status !== 'ok') return null;
+  const hits = state.data.routes.filter((r) => paths.includes(r.route));
+  if (hits.length === 0) return null;
+  return shownCount(hits.reduce((s, r) => s + r.count, 0));
 }
 
 /** The words of a badge state, for an accessible name: the count is never colour or position alone. */

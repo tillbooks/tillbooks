@@ -7,6 +7,7 @@
 // mints `pbatch_<uuid>`. Four pain.001 reference elements are derived from those ids, and all four
 // are `Max35Text` in the ISO 20022 schema. The suite therefore cannot see the length defect at all.
 
+import { runAsBatchSettlement } from '../../dist/core/payments/batchSettlement.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -47,7 +48,7 @@ function mkVendor(ctx, seed) {
 
 function mkBill(ctx, acc, vendor, seed, amountMinor, extra = {}) {
   const bill = must(
-    createVendorBill(ctx, {
+    createVendorBill(ctx, { taxCode: 'none',
       vendorId: vendor,
       billDate: '2026-03-01',
       amountMinor,
@@ -91,7 +92,7 @@ test('CRITIC A18-1: MsgId/PmtInfId/InstrId/EndToEndId must fit Max35Text with pr
   must(setCreditorBankProfile(ctx, { vendorId: vendor, iban: PLAIN_IBAN, idempotencyKey: 'p1-cbp' }), 'set_creditor_bank_profile');
 
   const batch = must(
-    createPaymentBatch(ctx, { bankAccountId, itemIds: [bill], executionDate: '2026-03-20', idempotencyKey: 'p1-batch' }),
+    createPaymentBatch(ctx, { bankAccountId, itemIds: [bill], executionDate: '2027-01-11', idempotencyKey: 'p1-batch' }),
     'create_payment_batch',
   );
   const generated = must(generatePain001(ctx, { batchId: batch.batchId, idempotencyKey: 'p1-gen' }), 'generate_pain001');
@@ -130,7 +131,7 @@ test('CRITIC A18-2: the same bill twice in one selection must not become two pay
   const batch = createPaymentBatch(ctx, {
     bankAccountId,
     itemIds: [bill, bill], // the SAME bill id, twice
-    executionDate: '2026-03-20',
+    executionDate: '2027-01-11',
     idempotencyKey: 'p2-batch',
   });
 
@@ -168,7 +169,7 @@ test('CRITIC A18-2b: and the ledger side of that same duplicate cannot be booked
   const batch = createPaymentBatch(ctx, {
     bankAccountId,
     itemIds: [bill, bill],
-    executionDate: '2026-03-20',
+    executionDate: '2027-01-11',
     idempotencyKey: 'p2b-batch',
   });
   if (batch.ok === false) return; // covered by A18-2
@@ -208,7 +209,7 @@ test('CRITIC A18-3: a bill batched against a mistyped IBAN must be recoverable w
   const WRONG = IID_BOUNDARY[29999];
   must(setCreditorBankProfile(ctx, { vendorId: vendor, iban: PLAIN_IBAN, idempotencyKey: 'p3-cbp' }), 'set_creditor_bank_profile');
   const batch = must(
-    createPaymentBatch(ctx, { bankAccountId, itemIds: [bill], executionDate: '2026-03-20', idempotencyKey: 'p3-batch' }),
+    createPaymentBatch(ctx, { bankAccountId, itemIds: [bill], executionDate: '2027-01-11', idempotencyKey: 'p3-batch' }),
     'create_payment_batch',
   );
 
@@ -247,7 +248,7 @@ test('CRITIC A18-4: a rejection on item 2 rolls item 1 back (savepoint nesting i
     must(setCreditorBankProfile(ctx, { vendorId: v, iban: PLAIN_IBAN, idempotencyKey: `${k}-cbp` }), 'set_creditor_bank_profile');
   }
   const batch = must(
-    createPaymentBatch(ctx, { bankAccountId, itemIds: [billA, billB], executionDate: '2026-03-20', idempotencyKey: 'p4-batch' }),
+    createPaymentBatch(ctx, { bankAccountId, itemIds: [billA, billB], executionDate: '2027-01-11', idempotencyKey: 'p4-batch' }),
     'create_payment_batch',
   );
   must(generatePain001(ctx, { batchId: batch.batchId, idempotencyKey: 'p4-gen' }), 'generate_pain001');
@@ -255,8 +256,11 @@ test('CRITIC A18-4: a rejection on item 2 rolls item 1 back (savepoint nesting i
   // Sabotage item 2 the way reality does: bill B gets settled by an ordinary A14 payment in between
   // (the bookkeeper paid it manually from e-banking and recorded it), so its allocation now exceeds
   // the open amount and recordPayment must refuse it.
+  // D237 (kr-pay-double): a hand payment of a bill in a live run is refused at the door now, so the race is
+  // staged through the one door past that guard (the run's own settlement seam), which is what a bank line
+  // booked by another path amounts to.
   must(
-    recordPayment(ctx, {
+    runAsBatchSettlement(() => recordPayment(ctx, {
       direction: 'outgoing',
       date: '2026-03-19',
       amountMinor: 60000,
@@ -270,7 +274,7 @@ test('CRITIC A18-4: a rejection on item 2 rolls item 1 back (savepoint nesting i
       intent: PAYMENT_INTENTS.record,
       source: 'manual',
       idempotencyKey: 'p4-manual',
-    }),
+    })),
     'record_payment (the manual one that races the batch)',
   );
 
@@ -323,7 +327,7 @@ test('CRITIC A18-5: a bill paid outside A18 cannot be re-batched, and a PARTIAL 
   );
 
   const batch = must(
-    createPaymentBatch(ctx, { bankAccountId, itemIds: [bill], executionDate: '2026-03-20', idempotencyKey: 'p5-batch' }),
+    createPaymentBatch(ctx, { bankAccountId, itemIds: [bill], executionDate: '2027-01-11', idempotencyKey: 'p5-batch' }),
     'create_payment_batch',
   );
   const generated = must(generatePain001(ctx, { batchId: batch.batchId, idempotencyKey: 'p5-gen' }), 'generate_pain001');
@@ -338,7 +342,7 @@ test('CRITIC A18-5: a bill paid outside A18 cannot be re-batched, and a PARTIAL 
   const again = createPaymentBatch(ctx, {
     bankAccountId,
     itemIds: [bill],
-    executionDate: '2026-03-25',
+    executionDate: '2027-01-11',
     idempotencyKey: 'p5-batch-2',
   });
   assert.equal(again.ok, false);
@@ -371,7 +375,8 @@ test('CRITIC A18-6: a EUR bill emits EUR in the file and books the base-currency
   must(setCreditorBankProfile(ctx, { vendorId: vendor, iban: PLAIN_IBAN, idempotencyKey: 'p6-cbp' }), 'set_creditor_bank_profile');
 
   const batch = must(
-    createPaymentBatch(ctx, { bankAccountId, itemIds: [bill], executionDate: '2026-03-20', idempotencyKey: 'p6-batch' }),
+    // D237 (kr-pay-debit-ccy): a EUR run from the CHF account says the bank converts.
+    createPaymentBatch(ctx, { bankAccountId, itemIds: [bill], executionDate: '2027-01-11', confirmConversion: true, idempotencyKey: 'p6-batch' }),
     'create_payment_batch',
   );
   const generated = must(generatePain001(ctx, { batchId: batch.batchId, idempotencyKey: 'p6-gen' }), 'generate_pain001');
@@ -421,7 +426,7 @@ test('CRITIC A18-7: every A18 read and write is tenant-scoped', () => {
   const billA = mkBill(ctxA, accFor(wsA), vendorA, 'p7a', 50000);
   must(setCreditorBankProfile(ctxA, { vendorId: vendorA, iban: PLAIN_IBAN, idempotencyKey: 'p7-cbp' }), 'set_creditor_bank_profile');
   const batchA = must(
-    createPaymentBatch(ctxA, { bankAccountId: bankA, itemIds: [billA], executionDate: '2026-03-20', idempotencyKey: 'p7-batch' }),
+    createPaymentBatch(ctxA, { bankAccountId: bankA, itemIds: [billA], executionDate: '2027-01-11', idempotencyKey: 'p7-batch' }),
     'create_payment_batch',
   );
   must(generatePain001(ctxA, { batchId: batchA.batchId, idempotencyKey: 'p7-gen' }), 'generate_pain001');
@@ -458,7 +463,7 @@ test('CRITIC A18-8: the three routing shapes stay mutually exclusive in the emit
   must(setCreditorBankProfile(ctx, { vendorId: vFt, iban: PLAIN_IBAN, idempotencyKey: 'p8ft-cbp' }), 'cbp');
 
   const batch = must(
-    createPaymentBatch(ctx, { bankAccountId, itemIds: [bQr, bSc, bFt], executionDate: '2026-03-20', idempotencyKey: 'p8-batch' }),
+    createPaymentBatch(ctx, { bankAccountId, itemIds: [bQr, bSc, bFt], executionDate: '2027-01-11', idempotencyKey: 'p8-batch' }),
     'create_payment_batch',
   );
   const xml = xmlOf(must(generatePain001(ctx, { batchId: batch.batchId, idempotencyKey: 'p8-gen' }), 'generate_pain001'));
@@ -486,7 +491,7 @@ test('CRITIC A18-8: the three routing shapes stay mutually exclusive in the emit
   const refused = createPaymentBatch(ctx, {
     bankAccountId,
     itemIds: [bBad],
-    executionDate: '2026-03-20',
+    executionDate: '2027-01-11',
     idempotencyKey: 'p8bad-batch',
   });
   assert.equal(refused.ok, false);
@@ -504,7 +509,7 @@ test('CRITIC A18-9: generate_pain001 writes no journal row, and a paid batch can
   const bill = mkBill(ctx, acc, vendor, 'p9', 100000);
   must(setCreditorBankProfile(ctx, { vendorId: vendor, iban: PLAIN_IBAN, idempotencyKey: 'p9-cbp' }), 'cbp');
   const batch = must(
-    createPaymentBatch(ctx, { bankAccountId, itemIds: [bill], executionDate: '2026-03-20', idempotencyKey: 'p9-batch' }),
+    createPaymentBatch(ctx, { bankAccountId, itemIds: [bill], executionDate: '2027-01-11', idempotencyKey: 'p9-batch' }),
     'create_payment_batch',
   );
 
@@ -548,7 +553,7 @@ test('CRITIC A18-10: regeneration is byte-identical even when the wall clock has
   const bill = mkBill(ctx, acc, vendor, 'p10', 100000);
   must(setCreditorBankProfile(ctx, { vendorId: vendor, iban: PLAIN_IBAN, idempotencyKey: 'p10-cbp' }), 'cbp');
   const batch = must(
-    createPaymentBatch(ctx, { bankAccountId, itemIds: [bill], executionDate: '2026-03-20', idempotencyKey: 'p10-batch' }),
+    createPaymentBatch(ctx, { bankAccountId, itemIds: [bill], executionDate: '2027-01-11', idempotencyKey: 'p10-batch' }),
     'create_payment_batch',
   );
   const first = must(generatePain001(ctx, { batchId: batch.batchId, idempotencyKey: 'p10-gen' }), 'generate_pain001');
@@ -623,7 +628,7 @@ test('CRITIC A18-13: the full creditor IBAN must be readable from some A18 verb 
   const bill = mkBill(ctx, acc, vendor, 'p13', 100000);
   must(setCreditorBankProfile(ctx, { vendorId: vendor, iban: PLAIN_IBAN, idempotencyKey: 'p13-cbp' }), 'cbp');
   const batch = must(
-    createPaymentBatch(ctx, { bankAccountId, itemIds: [bill], executionDate: '2026-03-20', idempotencyKey: 'p13-batch' }),
+    createPaymentBatch(ctx, { bankAccountId, itemIds: [bill], executionDate: '2027-01-11', idempotencyKey: 'p13-batch' }),
     'create_payment_batch',
   );
   const full = PLAIN_IBAN.replace(/\s/g, '');

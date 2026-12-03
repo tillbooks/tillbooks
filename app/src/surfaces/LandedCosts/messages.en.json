@@ -3,13 +3,13 @@
     "landedCosts": "Landed costs"
   },
   "landedCosts": {
+    "fromBill": { "name": "Record landed costs", "context": "Split this bill onto receipts as landed costs" },
     "title": "Landed costs",
     "create": "New voucher",
     "needsPermission": "Requires the landed-cost permission.",
     "empty": "No landed-cost vouchers yet.",
     "confirm": "Confirm allocation",
     "reverse": "Reverse",
-    "reverseReason": "Reversed from the Landed Costs surface",
     "journal": "Journal entry",
     "close": "Close",
     "itemIdTooltip": "Item ID: {id}",
@@ -27,16 +27,36 @@
     },
     "reverseDialog": {
       "title": "Reverse allocation",
-      "body": "This posts a reversing journal entry and removes the capitalised cost from the inventory value of the items. The original entry stays on the ledger."
+      "body": "This posts a reversing journal entry and removes the capitalised cost from the inventory value of the items. The original entry stays on the ledger.",
+      "reason": "Reason (optional)"
     },
     "form": {
       "receipt": "Goods receipt",
       "component": "Cost type",
-      "amount": "Amount (CHF)",
+      "amount": "Amount ({currency})",
       "method": "Allocation method",
       "inventoryAccount": "Inventory account",
       "clearingAccount": "Clearing account",
-      "submit": "Create voucher"
+      "submit": "Create voucher",
+      "fromBill": "From a bill",
+      "deductiblePercent": "Deductible %",
+      "deductibleInfo": "Deductible import VAT is input tax and never goes into stock. Under the effective method only the non-deductible part of a reduced deduction counts here.",
+      "costLine": "Cost line {n}",
+      "addCostLine": "Cost line",
+      "currency": "Currency",
+      "fxRate": "Rate",
+      "receiptLines": "Received lines",
+      "pickLine": "Select {receipt} {item}",
+      "weightOf": "Weight of {receipt} {item} in kg",
+      "volumeOf": "Volume of {receipt} {item} in litres",
+      "pickAll": "All free lines",
+      "varianceAccount": "Variance account",
+      "varianceInfo": "For the part that cannot go into stock (goods already sold, standard cost). Empty: the account from the settings.",
+      "shareFor": "Share for {item}",
+      "estimate": "Estimate",
+      "estimateActual": "Actual costs",
+      "estimateNew": "Estimated costs",
+      "estimateClears": "Clears {number}"
     },
     "component": {
       "freight": "Freight",
@@ -44,7 +64,8 @@
       "insurance": "Insurance",
       "handling": "Handling",
       "brokerage": "Brokerage",
-      "other": "Other"
+      "other": "Other",
+      "import_vat": "Import VAT (non-deductible)"
     },
     "method": {
       "by_value": "By value",
@@ -57,7 +78,8 @@
     "status": {
       "draft": "Draft",
       "allocated": "Allocated",
-      "reversed": "Reversed"
+      "reversed": "Reversed",
+      "cancelled": "Discarded"
     },
     "col": {
       "number": "Number",
@@ -68,7 +90,13 @@
       "item": "Item",
       "baseValue": "Base value",
       "allocated": "Allocated",
-      "unitImpact": "Per unit"
+      "unitImpact": "Per unit",
+      "share": "Share %",
+      "receipt": "Receipt",
+      "qty": "Qty",
+      "heldBy": "Allocated by",
+      "weightKg": "Weight (kg)",
+      "volumeL": "Volume (l)"
     },
     "errors": {
       "already_allocated": "One of these receipt lines is already allocated under another voucher.",
@@ -77,10 +105,34 @@
       "period_locked": "The effective period is locked.",
       "invalid_reference": "A referenced receipt line or account was not found.",
       "invalid_amount": "The amount must be a positive figure.",
-      "allocation_residual": "The allocation did not distribute the full total."
+      "allocation_residual": "The allocation did not distribute the full total.",
+      "needs_fx_rate": "Landed costs in a foreign currency need a rate.",
+      "import_vat_not_capitalisable": "Deductible import VAT is input tax and does not go into stock. Enter only the non-deductible part (deductible % below 100).",
+      "missing_measure": "Not every chosen line has a weight or volume. Enter it or choose another split.",
+      "variance_account_required": "Some of the goods are already gone. Choose a variance account or set one in the settings.",
+      "landed_cost_variance_not_permitted": "This voucher allows no variance, but some of the goods are already gone.",
+      "manual_shares_required": "Enter a share for every line.",
+      "manual_shares_must_sum_to_one": "The shares must add up to 100 %.",
+      "invalid_manual_share": "A share is not valid.",
+      "posting_verification_failed": "The posting did not match the split and was not saved.",
+      "landed_cost_estimates_off": "Estimated landed costs are turned off in the settings.",
+      "not_found": "The voucher was not found.",
+      "invalid_input": "An entry is not valid.",
+      "line_already_billed": "A line is already billed.",
+      "has_landed_cost": "This goods receipt carries landed cost. Reverse the landed-cost voucher first."
     },
     "moreActions": "More actions for voucher {number}",
-    "search": "Search cost vouchers"
+    "search": "Search cost vouchers",
+    "discard": "Discard",
+    "discardDialog": {
+      "title": "Discard the draft",
+      "body": "The draft is discarded. Nothing was booked yet, and its receipt lines are free again."
+    },
+    "evv": {
+      "label": "Customs assessment",
+      "save": "File the customs assessment"
+    },
+    "clearSearch": "Clear search"
   },
   "help": {
     "LandedCosts": {
@@ -88,6 +140,19 @@
       "body": "Freight, duty and handling that belong to a posted goods receipt are collected here on a landed-cost voucher.\n\nThe preview shows how the costs spread across the received lines before anything is written. On confirmation the amounts flow into the inventory value of the items and one balanced entry is posted.\n\nA confirmation is undone by a reversal, never by rewriting.",
       "concepts": [],
       "docsPath": "introduction"
+    }
+  },
+  "attention": {
+    "queue": {
+      "landedCostEvv": "Customs assessments"
+    },
+    "queueLabel": {
+      "landed_cost_evv": "Customs assessments"
+    },
+    "item": {
+      "landedCostEvvMissing": {
+        "title": "{number}: customs assessment missing"
+      }
     }
   }
 }

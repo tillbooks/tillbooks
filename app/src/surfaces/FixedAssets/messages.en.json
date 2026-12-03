@@ -49,7 +49,10 @@
         "method": "Method",
         "life": "Life (months)",
         "residual": "Residual",
-        "status": "Status"
+        "status": "Status",
+        "rate": "Rate",
+        "account": "Account",
+        "accumAccount": "Depreciation account"
       },
       "rowOpen": "Edit category {code} {name}",
       "rowActionsFor": "Actions for category {code}",
@@ -65,7 +68,10 @@
         "expenseAccount": "Depreciation expense account",
         "costCenter": "Default cost centre",
         "choose": "Choose an account",
-        "none": "None"
+        "none": "None",
+        "saldoRate": "Net tax rate (%)",
+        "estvClass": "ESTV class",
+        "taxMaxRate": "ESTV maximum rate (%)"
       },
       "form": {
         "title": "Category",
@@ -75,7 +81,10 @@
       "error": {
         "transport": "Could not load categories. Please retry."
       },
-      "search": "Search categories"
+      "search": "Search categories",
+      "group": {
+        "tax": "VAT and tax"
+      }
     },
     "register": {
       "title": "Asset register",
@@ -92,7 +101,10 @@
         "allCategories": "All categories",
         "status": "Filter by status",
         "allStatuses": "All statuses",
-        "clear": "Clear"
+        "clear": "Clear",
+        "location": "Location",
+        "year": "Year acquired",
+        "responsible": "Responsible"
       },
       "empty": {
         "title": "No assets yet",
@@ -108,7 +120,12 @@
         "status": "Status",
         "acquired": "Acquired",
         "cost": "Cost",
-        "nbv": "Net book value"
+        "nbv": "Net book value",
+        "location": "Location",
+        "responsible": "Responsible",
+        "costCenter": "Cost centre",
+        "serial": "Serial number",
+        "warranty": "Warranty until"
       },
       "rowOpen": "Open asset {number} {name}",
       "rowActionsFor": "Actions for asset {number}",
@@ -132,7 +149,10 @@
       },
       "error": {
         "transport": "Could not load the register. Please retry."
-      }
+      },
+      "view": "Adjust the view",
+      "columns": "Columns",
+      "importHint": "Take over assets"
     },
     "depreciation": {
       "title": "Depreciation",
@@ -250,11 +270,44 @@
         "acquisition_reversal": "Acquisition reversed",
         "additional_capitalisation_reversal": "Capitalisation reversed",
         "opening_reversal": "Opening balance reversed",
-        "disposal_reversal": "Disposal reversed"
-      }
+        "disposal_reversal": "Disposal reversed",
+        "extra_depreciation": "Extra depreciation",
+        "impairment": "Impairment",
+        "extra_depreciation_reversal": "Extra depreciation reversed",
+        "impairment_reversal": "Impairment reversed",
+        "split_out": "Split",
+        "split_in": "From a split",
+        "split_out_reversal": "Split reversed",
+        "split_in_reversal": "Split reversed"
+      },
+      "taxCode": "VAT",
+      "taxCodeInfo": "With an input tax code TILL books the input tax on the input tax account and reports it in the VAT return. The acquisition cost stays net.",
+      "inputTax": "Input tax (CHF)",
+      "vatAccount": "Input tax account",
+      "vatAccountDefault": "Input tax on investments (default)",
+      "refusal": {
+        "input_tax_not_claimable": "This book uses a net tax rate or is not VAT registered, so it claims no input tax. Record the purchase gross, without a VAT code.",
+        "taxCode": "Choose a VAT code.",
+        "inputTaxRappen": "The input tax must be more than zero.",
+        "vatAccountId": "This input tax account does not exist in these books. Choose another.",
+        "asset_leased_not_capitalised": "A leased asset is not capitalised: it stands in the register at cost 0 with its lease debt. For a finance lease, switch capitalising on in the fixed asset settings.",
+        "below_capitalisation_threshold": "Below the capitalisation threshold of {min}. Book the purchase as an expense.",
+        "capitaliseBelowThresholdReason": "Say why you capitalise this purchase below the threshold.",
+        "method_disabled": "This depreciation method is switched off in the settings. Choose another one."
+      },
+      "capitaliseAnyway": "Capitalise anyway in this case",
+      "capitaliseReason": "Reason"
     },
     "ledger": {
       "title": "Ledger",
+      "migrationHold": "The {step} data migration tied its balances out against this entry. Roll that step back under Data migration first, then you can reverse the entry.",
+      "migratedOpening": "This opening came in with the data migration. Roll that step back under Data migration.",
+      "goToMigration": "Go to data migration",
+      "migrationHoldClass": {
+        "inventory": "stock",
+        "fixed_assets": "asset",
+        "other": "stock or asset"
+      },
       "subtitle": "Every financial event on this asset, with the running cost, accumulated depreciation and net book value after each one, and a link to the journal it posted.",
       "openingBalance": "Opening balance",
       "openingTitle": "Record opening balance",
@@ -290,7 +343,8 @@
       "proceedsSettled": "The proceeds document of this disposal still stands. Reverse the payment, or cancel or fully credit the invoice, first, then the disposal.",
       "proceedsOverride": "Reverse anyway in this case",
       "proceedsOverrideReason": "Note on the exception (optional)",
-      "proceedsStandsWarn": "The proceeds document of this disposal still stands. The reversal goes ahead (workspace setting) and names it."
+      "proceedsStandsWarn": "The proceeds document of this disposal still stands. The reversal goes ahead (workspace setting) and names it.",
+      "openEntry": "Entry"
     },
     "reconciliation": {
       "title": "Asset reconciliation",
@@ -330,7 +384,9 @@
       },
       "error": {
         "transport": "The reconciliation could not be loaded. Please retry."
-      }
+      },
+      "driftEntries": "Entries with no asset movement",
+      "driftEntry": "Entry of {date}"
     },
     "reports": {
       "title": "Asset reports",
@@ -342,7 +398,13 @@
         "disposals": "Disposals",
         "acquisitions": "Acquisitions",
         "nbv": "NBV by dimension",
-        "endOfLife": "End of life"
+        "endOfLife": "End of life",
+        "schedule": "Asset schedule",
+        "taxSchedule": "Immediate write-offs",
+        "taxAllowable": "ESTV maximum",
+        "anhang": "Notes",
+        "insurance": "Insurance",
+        "import": "Import"
       },
       "status": {
         "draft": "Draft",
@@ -455,6 +517,97 @@
           "remaining": "Months left",
           "next": "Next depreciation"
         }
+      },
+      "export": {
+        "csv": "As CSV",
+        "pdf": "As PDF",
+        "failed": "The file could not be created.",
+        "label": "Download"
+      },
+      "year": "Year",
+      "asOf": "As of",
+      "totalLabel": "Total",
+      "schedule": {
+        "reconcileFailed": "Opening plus movements does not equal closing.",
+        "col": {
+          "category": "Class",
+          "openingCost": "Cost open",
+          "additions": "Additions",
+          "disposals": "Disposals",
+          "closingCost": "Cost close",
+          "openingAccum": "Accum. open",
+          "depreciation": "Depreciation",
+          "closingAccum": "Accum. close",
+          "closingNbv": "Book value close",
+          "count": "Assets",
+          "openingNbvOn": "Book value {date}",
+          "other": "Other",
+          "closingNbvOn": "Book value {date}"
+        },
+        "colHint": {
+          "openingCost": "Cost at the start",
+          "closingCost": "Cost at the end",
+          "openingAccum": "Accumulated depreciation at the start",
+          "closingAccum": "Accumulated depreciation at the end"
+        },
+        "titleYear": "Asset schedule {year}",
+        "reconciled": "{n} reconciled",
+        "differs": "{n} with a difference",
+        "toRun": "Run {year}"
+      },
+      "taxSchedule": {
+        "emptyTitle": "No immediate write-offs",
+        "emptyHint": "No asset was written off in full in its acquisition year.",
+        "col": {
+          "asset": "Asset",
+          "date": "Acquired",
+          "cost": "Cost",
+          "writtenOff": "Written off",
+          "remaining": "Remaining"
+        }
+      },
+      "taxAllowable": {
+        "emptyTitle": "Nothing to compare",
+        "emptyHint": "No asset has depreciation or a balance in this year.",
+        "noRate": "No ESTV rate",
+        "basis": {
+          "book_value": "Book value",
+          "cost": "Cost"
+        },
+        "col": {
+          "asset": "Asset",
+          "basis": "Basis",
+          "rate": "Rate",
+          "months": "Months",
+          "max": "Maximum",
+          "booked": "Booked",
+          "excess": "Hidden reserves"
+        }
+      },
+      "anhang": {
+        "pledged": "Pledged (CO 959c para. 2 no. 9)",
+        "retention": "Retention of title (CO 959c para. 2 no. 9)",
+        "leasing": "Leasing (CO 959c para. 2 no. 6)",
+        "endsSoon": "Ends within 12 months",
+        "emptyTitle": "No entries",
+        "emptyHint": "No asset for this item.",
+        "col": {
+          "asset": "Asset",
+          "value": "Amount",
+          "leaseEnd": "Lease end"
+        }
+      },
+      "insurance": {
+        "missing": "No value",
+        "unplaced": "No location",
+        "emptyTitle": "No assets",
+        "emptyHint": "No asset is on the books.",
+        "col": {
+          "asset": "Asset",
+          "location": "Location",
+          "insured": "Insured value",
+          "nbv": "Book value"
+        }
       }
     },
     "locations": {
@@ -520,7 +673,8 @@
         "from": "From",
         "to": "To",
         "reason": "Reason"
-      }
+      },
+      "keepResponsible": "Unchanged"
     },
     "disposal": {
       "action": "Dispose",
@@ -531,7 +685,7 @@
       "proceedsAccount": "Proceeds account",
       "gainLossAccount": "Gain / loss account",
       "chooseAccount": "Choose an account",
-      "reason": "Reason",
+      "reason": "Reason (optional)",
       "counterparty": "Counterparty (optional)",
       "preview": "This will post",
       "cost": "Acquisition cost",
@@ -559,7 +713,13 @@
         "sale_reduced": "A credit note, a Skonto or a write-off is booked on the invoice. The gain is stated before these reductions.",
         "sale_in_other_month": "The disposal and the invoice fall in different months.",
         "sale_in_other_financial_year": "The disposal and the invoice fall in different financial years.",
-        "abgrenzung_period_locked": "The Abgrenzung falls in a locked period: the disposal is refused until it is open again."
+        "abgrenzung_period_locked": "The Abgrenzung falls in a locked period: the disposal is refused until it is open again.",
+        "trade_in": "Trade-in: the asset goes to the supplier at its market value of {amount}. The VAT on this sale is due, through the invoice or the supplier's credit note.",
+        "related_party_below_value": "The proceeds of {amount} are below the value between independent parties of {value}. A sale to a shareholder or relative below value can count as a hidden profit distribution.",
+        "sale_without_vat_document": "This sale has no invoice. The VAT on the proceeds of {amount} is missing: issue the invoice and link it.",
+        "saldo_rate_of_activity": "Net tax rate: the sale takes the rate of the activity the asset served ({rate} %).",
+        "depreciated_past_disposal": "This asset is already depreciated past the disposal date. Reverse the later runs first, newest first.",
+        "other": "TILL has a note on this disposal. Check the entry before you post."
       },
       "proceedsDocReason": {
         "not_found": "This document was not found in this book.",
@@ -584,7 +744,11 @@
         "disposal_date_in_future": "A disposal is booked on the day the asset leaves, at the latest today.",
         "period_locked": "The period of this date is locked.",
         "disposal_date_before_reversal": "An earlier disposal of this asset was reversed. Date the new disposal on or after the day of the reverse."
-      }
+      },
+      "tradeIn": "Trade-in",
+      "tradeInInfo": "Trading the asset in when you buy a new one counts as a sale at market value. The counter account is the supplier's account. The VAT on this sale is due like on any other.",
+      "marketValue": "Market value (CHF)",
+      "tradeInAccount": "Supplier account"
     },
     "depreciationRun": {
       "title": "Depreciation runs",
@@ -597,6 +761,10 @@
       "emptyDraft": "No eligible assets for this period. Nothing to post.",
       "alreadyPosted": "This period is already posted, so there is nothing left to charge.",
       "post": "Post",
+      "stale": {
+        "mark": "Stale",
+        "reason": "Disposed since the calculation: {assets}. Calculate the run again."
+      },
       "postConfirmTitle": "Post depreciation run?",
       "postConfirmBody": "This posts the period's depreciation as one balanced journal for {count} asset(s), CHF {total}. It is corrected only by reversing the run, never by editing history.",
       "postConfirm": "Post run",
@@ -632,7 +800,8 @@
         "nbvAfter": "Net book value after",
         "final": "Final",
         "units": "Units",
-        "reason": "Reason"
+        "reason": "Reason",
+        "months": "Months"
       },
       "empty": {
         "title": "No depreciation runs yet",
@@ -666,6 +835,29 @@
           "filtered_out": "Outside this run: another category or cost centre",
           "missing_units_estimate": "No estimated total units on the asset, so there is nothing to allocate over"
         }
+      },
+      "frequency": "Period length",
+      "frequencyOf": {
+        "month": "Month",
+        "quarter": "Quarter",
+        "year": "Year"
+      },
+      "year": "Year",
+      "quarter": "Quarter",
+      "quarterLabel": "Q{q} {year}",
+      "category": "Category",
+      "allCategories": "All categories",
+      "costCenter": "Cost centre",
+      "allCostCenters": "All cost centres",
+      "granularity": "Posting",
+      "granularityOf": {
+        "detailed": "Per asset",
+        "summarised": "Per account"
+      },
+      "monthsFrom": "{n} from {from}",
+      "gaps": {
+        "title": "Months not charged",
+        "confirm": "{n} assets have a month not charged. Post it before or with this run."
       }
     },
     "maintenance": {
@@ -740,6 +932,280 @@
         "transport": "Could not load the maintenance entries. Please try again."
       },
       "search": "Search maintenance"
+    },
+    "import": {
+      "cutover": "Cutover date",
+      "offset": "Offset account for the book value",
+      "file": "Choose CSV",
+      "prompt": "Drop the asset register as a CSV here",
+      "check": "Check",
+      "commit": "Take over",
+      "done": "{count} assets taken over.",
+      "failed": "The takeover failed.",
+      "emptyTitle": "No file yet",
+      "emptyHint": "Choose the register of your previous program.",
+      "summary": "{create} new, {exists} existing, {error} with errors",
+      "status": {
+        "create": "New",
+        "exists": "Existing",
+        "error": "Error"
+      },
+      "col": {
+        "number": "Number",
+        "name": "Name",
+        "status": "Status",
+        "cost": "Cost",
+        "accum": "Accumulated",
+        "errors": "Errors"
+      }
+    },
+    "settings": {
+      "context": "Fixed asset settings"
+    },
+    "form": {
+      "gear": "Form groups",
+      "none": "None",
+      "group": {
+        "basics": "Basics",
+        "purchase": "Purchase",
+        "fx": "Foreign currency",
+        "tracking": "Tracking",
+        "insurance": "Insurance",
+        "vat": "VAT",
+        "leasing": "Leasing",
+        "anhang": "Notes to the accounts"
+      },
+      "field": {
+        "depreciationStart": "Depreciation start",
+        "decliningRate": "Declining rate (%)",
+        "residual": "Residual value (CHF)",
+        "costCenter": "Cost centre",
+        "costCenterFromCategory": "From the category",
+        "location": "Location",
+        "responsible": "Responsible",
+        "supplier": "Supplier",
+        "purchaseDocument": "Purchase invoice",
+        "purchaseCurrency": "Currency",
+        "purchaseAmount": "Amount in that currency",
+        "purchaseFxRate": "Rate",
+        "barcode": "Barcode",
+        "manufacturer": "Manufacturer",
+        "model": "Model",
+        "warrantyUntil": "Warranty until",
+        "insuranceValue": "Insurance value (CHF)",
+        "inputTax": "Input tax (CHF)",
+        "propertyKind": "Movable or immovable",
+        "propertyKindFromCategory": "From the category",
+        "privateShare": "Private share per month (%)",
+        "ownership": "Ownership",
+        "leaseRemaining": "Lease debt outstanding (CHF)",
+        "leaseEnd": "Lease end",
+        "pledged": "Pledged",
+        "retentionOfTitle": "Under retention of title",
+        "privateUse": "Used privately",
+        "privateShareInfo": "Each month this share of the net purchase price, at least the minimum from the settings, VAT included. It is booked under Private share on the depreciation runs."
+      },
+      "error": {
+        "rateMissing": "A declining asset needs a rate."
+      }
+    },
+    "propertyKind": {
+      "movable": "Movable",
+      "immovable": "Immovable"
+    },
+    "ownership": {
+      "owned": "Owned",
+      "leased": "Leased"
+    },
+    "bulk": {
+      "label": "Selection",
+      "count": "{n} selected",
+      "clear": "Clear the selection",
+      "select": "Select {number}",
+      "selectAll": "Select all",
+      "outcome": "Outcome",
+      "done": "Done",
+      "step": "{n} of {of}",
+      "confirmArchive": "Archive {n} assets one after another?"
+    },
+    "detail": {
+      "accumulated": "Accumulated depreciation",
+      "files": "Files",
+      "yes": "Yes"
+    },
+    "correction": {
+      "methodChange": "Change method",
+      "methodTitle": "Change method",
+      "methodSave": "Change method",
+      "period": "From period",
+      "periodTooEarly": "Depreciated up to {last}. From {earliest} at the earliest.",
+      "method": "Method",
+      "usefulLife": "Useful life (months)",
+      "decliningRate": "Declining rate (%)",
+      "reason": "Reason",
+      "methodReasonInfo": "Posted months stay as they are. The next run uses the new values. A change of valuation belongs in the notes, with its reason (OR 959c).",
+      "history": "Method changes",
+      "from": "from {period}",
+      "months": "{n} months",
+      "rate": "{pct} %",
+      "extra": "Extra depreciation",
+      "extraTitle": "Book an extra depreciation",
+      "kind": "Kind",
+      "kindExtra": "Extra depreciation",
+      "kindImpairment": "Impairment",
+      "kindInfo": "An extra depreciation builds hidden reserves (OR 960a para. 4). An impairment books a lasting loss of value (OR 960a para. 3). A replacement moves the hidden reserves of a disposed asset onto this one (DBG 64). You can reverse all three in the asset's transactions.",
+      "date": "Date",
+      "amount": "Amount (CHF)",
+      "post": "Post",
+      "refusal": {
+        "setting_off": "This correction is switched off in the fixed asset settings.",
+        "below_residual": "At most {max}: you never depreciate below the residual value.",
+        "period_already_processed": "This period is already depreciated. Choose a later one.",
+        "invalid_transition": "This asset is not in use. You can only correct an active or fully depreciated asset.",
+        "invalid_method": "TILL does not know this method.",
+        "method_disabled": "This method is switched off in the settings.",
+        "invalid_useful_life": "The useful life must be a positive number of months.",
+        "missing_declining_rate": "A declining-balance asset needs a rate.",
+        "invalid_account_type": "The expense account must be an expense account.",
+        "nothing_changes": "Method, useful life and rate are already set this way. There is nothing to change.",
+        "before_acquisition": "The date is before the asset was bought.",
+        "exceeds_replacement_reserve": "At most {left}: that is what is left of the hidden reserves from the sale of {asset}.",
+        "invalid_reference": "This is not a disposed asset of these books. Choose another one."
+      },
+      "kindReplacement": "Replacement",
+      "replacementOf": "Replaced asset",
+      "chooseDisposed": "Choose a disposed asset"
+    },
+    "billDrafts": {
+      "open": "Take over from bills",
+      "context": "Posted bill lines on asset accounts as drafts",
+      "title": "Bill lines on asset accounts",
+      "create": "Create as drafts",
+      "drafted": "Drafts created: {n}",
+      "skipped": "Skipped",
+      "col": {
+        "date": "Date",
+        "supplier": "Supplier",
+        "account": "Account",
+        "open": "Open"
+      },
+      "skip": {
+        "no_active_category": "No active category has {account} as its asset account. Create one or activate it.",
+        "other": "A line was not taken over. Record this asset by hand."
+      },
+      "empty": {
+        "title": "No open bill lines",
+        "hint": "Every posted bill line on an asset account already has its asset."
+      }
+    },
+    "split": {
+      "context": "Split asset {number} in two",
+      "title": "Split asset",
+      "date": "Date",
+      "cost": "Cost of the new part (CHF)",
+      "costInfo": "The new part takes this cost and its share of the depreciation and the residual value. You can reverse the split in the asset's transactions.",
+      "name": "Name of the new part",
+      "partName": "{name} (part)",
+      "reason": "Note (optional)",
+      "post": "Split",
+      "result": "The two parts",
+      "refusal": {
+        "costRappen": "More than zero and less than {max}.",
+        "date": "The date is not valid or is before the asset was bought.",
+        "setting_off": "Splitting is switched off in the fixed asset settings.",
+        "invalid_transition": "You can only split an active or fully depreciated asset.",
+        "period_locked": "This period is locked. Choose a date in an open period."
+      },
+      "reverseRefusal": {
+        "depreciation_posted": "Since the split a posted depreciation run charged one of the parts. Reverse those runs first, the newest first, then the split.",
+        "split_asset_has_events": "Something was booked on the new part since. Reverse those entries first, then the split."
+      }
+    },
+    "privateShare": {
+      "open": "Private share",
+      "title": "Private share of vehicles",
+      "info": "Each month and vehicle a share of the net purchase price, at least the minimum, VAT included: debit the private account, credit the vehicle costs, and in an effective-method book the VAT to 2200 (box 200). A month already booked is never booked twice.",
+      "lines": "Lines",
+      "col": {
+        "asset": "Asset",
+        "month": "Month",
+        "gross": "Amount",
+        "tax": "of which VAT",
+        "actions": "Actions",
+        "period": "Period",
+        "status": "Status"
+      },
+      "lineOf": "{asset}, {month}",
+      "exclude": "Leave out",
+      "include": "Take back in",
+      "excludeReason": "Reason for leaving out",
+      "total": "Total",
+      "post": "Post",
+      "empty": "No private share is open for this period.",
+      "nothing": "Nothing to post: these months are booked already.",
+      "posts": "Posted",
+      "posted": "Posted",
+      "reversed": "Reversed",
+      "reverse": "Reverse",
+      "postActionsFor": "Actions for the private share {period}",
+      "reverseTitle": "Reverse the private share {period}",
+      "reverseBody": "This posts a reversing entry; the original entry stays visible. You can book the months again afterwards.",
+      "reverseReason": "Reason",
+      "reverseConfirm": "Reverse",
+      "warning": {
+        "private_share_vat_by_hand": "These books use a net tax rate or are not VAT-registered: the private share is booked gross, without VAT. You declare the VAT on it yourself."
+      },
+      "refusal": {
+        "setting_off": "The private share is switched off in the fixed asset settings.",
+        "invalid_period": "Choose a month, a quarter or a year.",
+        "invalid_account": "An account of the private share is missing from this chart. Choose it in the fixed asset settings.",
+        "period_locked": "This period is locked.",
+        "already_reversed": "This posting is reversed already.",
+        "not_found": "This posting does not exist in these books.",
+        "excludeReason": "Say why you leave these lines out.",
+        "reverseReason": "Say why you reverse."
+      }
+    },
+    "row": {
+      "parts": "Parts of {number}",
+      "more": "More on {number}",
+      "beleg": "Receipt",
+      "transfer": "Transfer",
+      "part": {
+        "plan": "Plan",
+        "mov": "Movements",
+        "trf": "Transfers",
+        "mnt": "Maintenance",
+        "files": "Files",
+        "disp": "Disposal"
+      },
+      "plan": {
+        "year": "Year",
+        "curve": "Book value curve",
+        "empty": "No further depreciation",
+        "units": "No plan without a units forecast",
+        "months": "Months",
+        "open": "Opening",
+        "monthly": "Per month",
+        "close": "Closing",
+        "state": "State",
+        "forecast": "Forecast",
+        "last": "Last year"
+      },
+      "mov": {
+        "empty": "No movement yet"
+      },
+      "trf": {
+        "empty": "Never transferred"
+      },
+      "mnt": {
+        "empty": "No entry",
+        "log": "Log maintenance",
+        "count": "{n} entries"
+      },
+      "disp": {
+        "prepare": "Prepare the disposal"
+      }
     }
   },
   "errors": {
@@ -790,7 +1256,12 @@
     "log_cancelled": "This entry is cancelled. Correct it with a new entry.",
     "missing_log_date": "Please provide a date.",
     "log_date_too_far": "The date is too far in the future (more than 30 days).",
-    "invalid_maintenance_type": "Unknown maintenance type."
+    "invalid_maintenance_type": "Unknown maintenance type.",
+    "period_gap": "An earlier month of an asset is not charged yet. Post that run first.",
+    "invalid_declining_rate": "The declining rate must be a positive number.",
+    "missing_declining_rate": "A declining asset needs a rate.",
+    "depreciation_start_before_acquisition": "The depreciation start is before the acquisition date.",
+    "invalid_total_units": "The estimated units must be a positive whole number."
   },
   "help": {
     "FixedAssets": {

@@ -89,7 +89,79 @@ CREATE TABLE IF NOT EXISTS rate_card (
   updated_at    TEXT NOT NULL
 );
 
+-- D239 pj-te-history: the change trail of a time entry, APPEND-ONLY (no verb updates or deletes a row). One row
+-- per B01 write that touched the entry: who, when, which verb, the fields that changed (JSON {field:[from,to]})
+-- and the reason the call gave. It survives the entry's own deletion, which is the point of an audit trail.
+CREATE TABLE IF NOT EXISTS time_entry_event (
+  id            TEXT PRIMARY KEY,
+  workspace_id  TEXT NOT NULL REFERENCES workspace(id),
+  entry_id      TEXT NOT NULL,
+  at            TEXT NOT NULL,
+  actor         TEXT NOT NULL,
+  action        TEXT NOT NULL,
+  changes       TEXT,
+  reason        TEXT
+);
+
+CREATE INDEX IF NOT EXISTS time_entry_event_by_entry
+ON time_entry_event (workspace_id, entry_id, at);
+
+-- D239 pj-appr-lock-new: the periods time_lock closed (a month YYYY-MM or an ISO week YYYY-Www), for the whole
+-- book (project_id NULL) or one project. New time into a locked period refuses unless the call gives a reason.
+CREATE TABLE IF NOT EXISTS time_period_lock (
+  id            TEXT PRIMARY KEY,
+  workspace_id  TEXT NOT NULL REFERENCES workspace(id),
+  period        TEXT NOT NULL,
+  project_id    TEXT,
+  locked_at     TEXT NOT NULL,
+  locked_by     TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS time_period_lock_by_period
+ON time_period_lock (workspace_id, period);
+
+-- D239 pj-rate-basis: a project's own answer to "which rate wins" (time.rate_precedence's values). No row: the
+-- project follows the workspace setting. One row per project, replaced by time_project_rate_basis_set.
+CREATE TABLE IF NOT EXISTS time_project_rate_basis (
+  workspace_id  TEXT NOT NULL REFERENCES workspace(id),
+  project_id    TEXT NOT NULL REFERENCES project(id),
+  basis         TEXT NOT NULL,
+  updated_at    TEXT NOT NULL,
+  updated_by    TEXT NOT NULL,
+  PRIMARY KEY (workspace_id, project_id)
+);
+
 -- resolveRate (OP1) looks up by (scope, scope_ref) and validity date.
 CREATE INDEX IF NOT EXISTS rate_card_lookup
 ON rate_card (workspace_id, scope, scope_ref, valid_from);
 `;
+
+/**
+ * D239 (area 09, B01): the columns the picks add to `time_entry` and `rate_card`, spread into the store's
+ * `ADDITIVE_COLUMNS` so every book gains them on open, fresh ones included (none is in the base CREATE above).
+ * All nullable: a row from before reads exactly as it did (NULL = today's behaviour).
+ *
+ *  - `item_id` (pj-task-activity, e1): the activity, a D00 service item of this tenant. B02 reads it for the
+ *    line's revenue account and VAT code.
+ *  - `billable_minutes` (pj-te-billable-split): the minutes billed, at most `minutes`; NULL = the same as
+ *    `minutes`. The real minutes stay the ArG record. `billedMinutesOf` (policy.ts) is the one reader.
+ *  - `external_ref` (pj-te-external), `contact_person_id` (pj-task-contact-person): references, no money.
+ *  - `travel_minutes`, `travel_km`, `travel_cost_minor` (pj-te-travel): captured with the entry; billing them is B02's.
+ *  - `override_reason` (pj-use-closed, pj-appr-lock-new): the audited reason a refused capture went ahead.
+ *  - `return_reason` (pj-appr-reject, pj-appr-reopen): why the entry was sent back to open, shown on the row.
+ *  - `rate_unit` on the entry and `unit` on the card (pj-rate-day): 'day' for a day-rate card; the entry's
+ *    `rate_minor` is always the HOURLY equivalent snapshotted at capture, so every reader keeps one formula.
+ */
+export const TIME_ADDITIVE_COLUMNS: readonly { table: string; column: string; ddl: string }[] = [
+  { table: 'time_entry', column: 'item_id', ddl: 'item_id TEXT' },
+  { table: 'time_entry', column: 'billable_minutes', ddl: 'billable_minutes INTEGER' },
+  { table: 'time_entry', column: 'external_ref', ddl: 'external_ref TEXT' },
+  { table: 'time_entry', column: 'contact_person_id', ddl: 'contact_person_id TEXT' },
+  { table: 'time_entry', column: 'travel_minutes', ddl: 'travel_minutes INTEGER' },
+  { table: 'time_entry', column: 'travel_km', ddl: 'travel_km INTEGER' },
+  { table: 'time_entry', column: 'travel_cost_minor', ddl: 'travel_cost_minor INTEGER' },
+  { table: 'time_entry', column: 'override_reason', ddl: 'override_reason TEXT' },
+  { table: 'time_entry', column: 'return_reason', ddl: 'return_reason TEXT' },
+  { table: 'time_entry', column: 'rate_unit', ddl: 'rate_unit TEXT' },
+  { table: 'rate_card', column: 'unit', ddl: 'unit TEXT' },
+];

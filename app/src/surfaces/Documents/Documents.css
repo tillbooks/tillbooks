@@ -665,3 +665,25 @@
 .documents-detail-vat {
   display: contents;
 }
+
+/* Verkauf S1a (D232): "Stand bei Ausstellung" or "Stand heute" beside an issued invoice's title. Quiet, one ink. */
+.documents-frozen {
+  align-self: center;
+  color: var(--t-text-dim);
+}
+
+/* D00 S1: the description field with the item picker, and the warn icon of a line whose item has a VAT
+   code while the line has none (its words on hover or focus). */
+.documents-line-desc {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+}
+.documents-line-desc > .combobox {
+  flex: 1 1 auto;
+}
+.documents-line-warn {
+  display: inline-flex;
+  flex: 0 0 auto;
+  color: var(--t-warn);
+}

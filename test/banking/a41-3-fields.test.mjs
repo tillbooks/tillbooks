@@ -254,7 +254,7 @@ test('write guard: capture_commit corrections meet the same rule', () => {
   const res = getAction('capture_commit').run({ ...t.deps, actor: 'user_1' }, {
     workspaceId: t.workspaceId,
     captureId: r.captureId,
-    target: { kind: 'vendor_bill', vendorId: vendor, billDate: '2026-07-19', expenseAccountId: t.acc('6570') },
+    target: { taxCode: 'none', kind: 'vendor_bill', vendorId: vendor, billDate: '2026-07-19', expenseAccountId: t.acc('6570') },
     corrections: [{ key: 'vendor_name', value: `${TELCO}\u200d` }],
     idempotencyKey: 'gc-1',
   });

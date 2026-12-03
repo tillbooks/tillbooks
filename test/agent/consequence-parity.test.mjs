@@ -220,8 +220,12 @@ test('MCP tools/list: each description ends with exactly CONSEQUENCE: <en>, and 
       }
       withConsequence += 1;
       const suffix = ` CONSEQUENCE: ${c.en}`;
-      assert.ok(tool.description.endsWith(suffix), `${tool.name}: description ends with the catalogue's English sentence`);
-      assert.equal(tool.description.indexOf(' CONSEQUENCE: '), tool.description.length - suffix.length, `${tool.name}: one CONSEQUENCE suffix`);
+      // D213 (R16): a description over the budget is cut, and a pointer to the whole text follows the
+      // consequence, which stays whole.
+      const pointer = ` Full text: till://verb/${tool.name}`;
+      const body = tool.description.endsWith(pointer) ? tool.description.slice(0, -pointer.length) : tool.description;
+      assert.ok(body.endsWith(suffix), `${tool.name}: description ends with the catalogue's English sentence`);
+      assert.equal(body.indexOf(' CONSEQUENCE: '), body.length - suffix.length, `${tool.name}: one CONSEQUENCE suffix`);
       // D159/D160: the sentence in both languages rides with the verb's DECLARED class and its consequence tag.
       const declared = action?.reversibility;
       assert.deepEqual(
@@ -252,7 +256,8 @@ test('MCP annotations: reads stay read-only, and idempotentHint only where the s
         assert.equal(tool.annotations?.readOnlyHint, true, `${tool.name}: read-only`);
         continue;
       }
-      const required = action.inputSchema.required.includes('idempotencyKey');
+      // D213 (R12): the ADVERTISED schema (the agent must pass a key wherever the verb takes one).
+      const required = tool.inputSchema.required?.includes('idempotencyKey') === true;
       const keyless = !('idempotencyKey' in action.inputSchema.properties);
       assert.equal(tool.annotations?.idempotentHint === true, required || keyless, `${tool.name}: idempotentHint`);
     }

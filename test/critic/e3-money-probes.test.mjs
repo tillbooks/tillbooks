@@ -360,7 +360,7 @@ test('P-I1: a same-key replay of every new target writes no row, memo or audit e
 test('P-A3: a debit over two bills of one vendor with cash left over parks a supplier Guthaben on 2000 only with on_account; the bills are paid in full', () => {
   const t = world();
   const first = postedBill(t, { grossMinor: 30000, seed: 'pa3-1' });
-  const second = must(createVendorBill(t.ctx, { vendorId: first.vendorId, billDate: '2026-07-02', dueDate: '2026-07-22', amountMinor: 20000, expenseAccountId: t.acc('6500'), idempotencyKey: 'pa3-b2' }), 'bill 2');
+  const second = must(createVendorBill(t.ctx, { taxCode: 'none', vendorId: first.vendorId, billDate: '2026-07-02', dueDate: '2026-07-22', amountMinor: 20000, expenseAccountId: t.acc('6500'), idempotencyKey: 'pa3-b2' }), 'bill 2');
   must(postVendorBill(t.ctx, { vendorBillId: second.vendorBillId, idempotencyKey: 'pa3-p2' }), 'post 2');
   const line = importLines(t, { statementId: 'pa3', entries: [{ ref: 'D', amountMinor: 51000, cd: 'DBIT', name: 'Druckerei Tannenbach AG' }] }).lines['D'];
   const allocations = [{ documentId: first.vendorBillId, amountMinor: 30000 }, { documentId: second.vendorBillId, amountMinor: 20000 }];

@@ -31,6 +31,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 
 import { handleRest } from '../../dist/api/rest.js';
+import { shapeRefusal } from '../../dist/api/refusal-shape.js';
 import { callTool } from '../../dist/api/mcp.js';
 import { ACTIONS, getAction } from '../../dist/api/registry.js';
 import { createScheduler } from '../../dist/api/scheduler.js';
@@ -504,7 +505,8 @@ test('portal_quote_accept: a bad token gets exactly the refusal it got before, a
     const before = getAction('portal_quote_accept').run({ ...a.fx.deps, actor: 'studio' }, make(a));
     const agentRes = handleRest('portal_quote_accept', make(b), { ...b.fx.deps, actor: 'agent' }).body;
     assert.equal(before.ok, false, `${label}: ${JSON.stringify(before)}`);
-    assert.deepEqual(agentRes, before, `${label}: the agent's refusal is the one every caller gets`);
+    // D213 (R11): the door adds the one refusal shape over the verb's own Result, for every caller alike.
+    assert.deepEqual(agentRes, shapeRefusal(make(a), before), `${label}: the agent's refusal is the one every caller gets`);
     assert.equal(b.status(), 'sent', `${label}: nothing accepted`);
     assert.equal(b.fx.deps.store.db.prepare('SELECT COUNT(*) AS n FROM agent_action').get().n, 0, `${label}: nothing queued`);
     assert.equal(b.fx.deps.store.db.prepare("SELECT COUNT(*) AS n FROM agent_call WHERE verb = 'portal_quote_accept'").get().n, 0, `${label}: no trace, no tenant learned`);

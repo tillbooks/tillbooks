@@ -58,6 +58,7 @@ import { FilterBar } from '../../components/FilterBar';
 import { Status, type StatusKind } from '../../components/Status';
 import { formatCalendar } from '../../lib/format';
 import './CycleCounts.css';
+import { parseStockQty } from '../../lib/stockInput';
 
 /** A session's and a line's state as the one `Status` word (K-22), never a bordered badge. */
 const SESSION_KIND: Record<string, StatusKind> = { open: 'neutral', review: 'warn', committed: 'success', cancelled: 'inactive' };
@@ -169,7 +170,9 @@ const emptyCreate = (): CreateDraft => ({
   notes: '',
 });
 
-export function CycleCounts() {
+/** `embedded`: mounted as the Lager page's Inventur tab (area 8), the page head is the Lager head, so this one draws
+ * only its action row. */
+export function CycleCounts({ embedded = false }: { embedded?: boolean } = {}) {
   const t = useT();
   const client = useClient();
   const workspaceId = useWorkspaceId();
@@ -365,7 +368,8 @@ export function CycleCounts() {
       if (workspaceId === null || detail === null) return;
       setWriteError(null);
       const raw = countInputs[line.id];
-      const n = Number.parseInt(raw ?? '', 10);
+      // lg-mv-input: whole units; "1,5" is refused, never counted as 1.
+      const n = parseStockQty(raw ?? '') ?? Number.NaN;
       if (!Number.isInteger(n) || n < 0) {
         setWriteError({ error: 'invalid_input' } as Err);
         return;
@@ -574,27 +578,33 @@ export function CycleCounts() {
     { key: 'lines', header: t('cycleCounts.lineCount', { n: '' }).trim(), numeric: true, headerHidden: true, render: (sn) => t('cycleCounts.lineCount', { n: sn.totalLines }) },
   ];
 
+  const newCount = (
+    <button
+      type="button"
+      className="btn btn--primary"
+      disabled={!canWrite}
+      onClick={() => {
+        setWriteError(null);
+        setCreateDraft(emptyCreate());
+        setCreateDrawer(true);
+      }}
+    >
+      {t('cycleCounts.new')}
+    </button>
+  );
+
   return (
     <div className="cc">
-      <SurfaceHeader
-        title={t('cycleCounts.title')}
-        help={<SurfaceHelp surface="CycleCounts" />}
-        count={showSkeleton ? undefined : shownSessions.length}
-        actions={
-          <button
-            type="button"
-            className="btn btn--primary"
-            disabled={!canWrite}
-            onClick={() => {
-              setWriteError(null);
-              setCreateDraft(emptyCreate());
-              setCreateDrawer(true);
-            }}
-          >
-            {t('cycleCounts.new')}
-          </button>
-        }
-      />
+      {embedded ? (
+        <div className="cc__toolbar">{newCount}</div>
+      ) : (
+        <SurfaceHeader
+          title={t('cycleCounts.title')}
+          help={<SurfaceHelp surface="CycleCounts" />}
+          count={showSkeleton ? undefined : shownSessions.length}
+          actions={newCount}
+        />
+      )}
 
       {failed && (
         <ErrorBanner context="read" message={t('cycleCounts.error.transport')} onRetry={() => void loadList()} />

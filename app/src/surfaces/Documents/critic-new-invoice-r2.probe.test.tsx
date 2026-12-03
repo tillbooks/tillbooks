@@ -4,7 +4,7 @@
  * per-line Leistungsdatum of an ordinary invoice draft are added beside them.
  */
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, within, waitFor } from '@testing-library/react';
+import { act, render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 
@@ -164,7 +164,9 @@ describe('R2 PROBE B (R2-2): a member who may issue but may not read VAT issues,
     await userEvent.click(screen.getByLabelText('Einzelpreis 1'));
     await userEvent.paste('150');
     await waitFor(() => expect(previews).toBeGreaterThan(0));
-    await new Promise((r) => setTimeout(r, 30));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
 
     // No tax, no Total, no "wird berechnet" that would never resolve, and no error on the line.
     expect(screen.queryByLabelText('MWST-Übersicht')).not.toBeInTheDocument();
@@ -207,7 +209,9 @@ describe('R2-3: the VAT gates bind only what POSTS', () => {
     await waitFor(() => expect(screen.getByLabelText('MWST 1')).toHaveTextContent(/UST81$/));
     await userEvent.click(screen.getByLabelText('Einzelpreis 1'));
     await userEvent.paste('150');
-    await new Promise((r) => setTimeout(r, 30));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
     await userEvent.click(screen.getByRole('button', { name: 'Ausstellen' }));
     expect(screen.queryByText(/lässt sich die MWST nicht berechnen|wird noch berechnet/)).not.toBeInTheDocument();
     const dialog = await screen.findByRole('alertdialog', { name: 'Beleg ausstellen' });
@@ -235,7 +239,9 @@ describe('R2-3: the VAT gates bind only what POSTS', () => {
     await waitFor(() => expect(screen.getByLabelText('MWST 1')).toHaveTextContent(/UST81$/));
     await userEvent.click(screen.getByLabelText('Einzelpreis 1'));
     await userEvent.paste('150');
-    await new Promise((r) => setTimeout(r, 30));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
     await userEvent.click(screen.getByRole('button', { name: 'Ausstellen' }));
     const dialog = await screen.findByRole('alertdialog', { name: 'Beleg ausstellen' });
     await userEvent.click(within(dialog).getByRole('button', { name: 'Ausstellen' }));

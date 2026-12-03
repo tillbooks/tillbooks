@@ -4,6 +4,7 @@
  */
 import './LandedCosts.css';
 import { LandedCosts } from './LandedCosts';
+import { withEinkaufNav } from '../../components/EinkaufNav';
 
-export default LandedCosts;
+export default withEinkaufNav(LandedCosts);
 export { LandedCosts };

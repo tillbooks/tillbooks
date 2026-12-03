@@ -21,6 +21,7 @@
  */
 
 import type { WorkspaceContext } from '../context.js';
+import { poLineValueSql } from './poLineMath.js';
 import { registerCostSource } from '../projects/index.js';
 import type { ProjectRow } from '../projects/index.js';
 
@@ -47,7 +48,7 @@ registerCostSource({
     // the matched A17 bill the a17_bills source above already counts.
     const row = ctx.store.db
       .prepare(
-        `SELECT COALESCE(SUM(MAX(0, l.received_qty - l.billed_qty) * l.unit_price_base_rappen), 0) AS total
+        `SELECT COALESCE(SUM(${poLineValueSql('l', 'MAX(0, l.received_qty - l.billed_qty)', 'base')}), 0) AS total
            FROM po_line l
            JOIN purchase_order po ON po.id = l.po_id AND po.workspace_id = l.workspace_id
           WHERE l.workspace_id = ? AND l.project_id = ? AND po.status <> 'cancelled'`,

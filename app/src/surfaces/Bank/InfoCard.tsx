@@ -13,6 +13,7 @@
  */
 import { useEffect, useId, useRef, useState, type FocusEvent, type ReactNode } from 'react';
 
+import { ChevronRightGlyph } from '../../components/icons';
 import { InfoGlyph } from './glyphs';
 
 /** How long the card waits after the pointer left before it closes. */
@@ -23,9 +24,14 @@ export interface InfoCardProps {
   label: string;
   children: ReactNode;
   className?: string;
+  /**
+   * D216 B2: the trigger as a chip (the fact itself, a chevron after it) instead of the (i) beside the fact. The
+   * chip is the one button: its words are the label, the card opens from it as from the (i).
+   */
+  chip?: ReactNode;
 }
 
-export function InfoCard({ label, children, className }: InfoCardProps) {
+export function InfoCard({ label, children, className, chip }: InfoCardProps) {
   const cardId = useId();
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLSpanElement | null>(null);
@@ -91,13 +97,20 @@ export function InfoCard({ label, children, className }: InfoCardProps) {
       <button
         ref={trigger}
         type="button"
-        className="btn btn--ghost btn--icon btn--sm bank-info__trigger"
+        className={chip !== undefined ? 'bank-chip' : 'btn btn--ghost btn--icon btn--sm bank-info__trigger'}
         aria-label={label}
         aria-expanded={open}
         aria-controls={cardId}
         onClick={() => setOpen(true)}
       >
-        <InfoGlyph size={16} />
+        {chip !== undefined ? (
+          <>
+            {chip}
+            <ChevronRightGlyph size={12} className="bank-chip__chevron" />
+          </>
+        ) : (
+          <InfoGlyph size={16} />
+        )}
       </button>
       <div id={cardId} className="bank-info__card" role="group" aria-label={label} hidden={!open}>
         {children}

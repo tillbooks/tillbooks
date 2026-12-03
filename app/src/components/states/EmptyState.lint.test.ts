@@ -27,9 +27,13 @@ const SCOPES = ['surfaces', 'app'];
 
 /**
  * The measured count of surface empty states with no action and no filter (23.09.2026, 73 across
- * the surfaces and the app shell; 53 after round 2 Part D, 24.09.2026). It only goes down.
+ * the surfaces and the app shell; 53 after round 2 Part D, 24.09.2026; 58 at the integration of 25.11.2026, five new no-action states
+ * from the assets, expenses and payroll surfaces, to be given an action or a filter; 57 with the Kasse built to its pick, 25.11.2026,
+ * whose empty states each carry an action or the filter reset; 52 measured once the Lohn build to pick A gave the
+ * payroll states their way forward; the Anlagen build of the UI pass gave its four empty states their way forward
+ * and two left with their drawers). It only goes down.
  */
-const NO_ACTION_CEILING = 53;
+const NO_ACTION_CEILING = 24;
 
 function sources(dir: string): string[] {
   const out: string[] = [];

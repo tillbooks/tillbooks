@@ -38,10 +38,10 @@ function world(ctxSetup, seed) {
     'create_bank_account',
   ).bankAccountId;
   const vendor = must(createContact(ctx, { partyRole: 'vendor', name: `Lieferant ${seed}`, idempotencyKey: `v-${seed}-${seq++}` }), 'create_contact').contact.id;
-  const bill = must(createVendorBill(ctx, { vendorId: vendor, billDate: '2026-03-01', amountMinor: 100000, expenseAccountId: acc('6500'), idempotencyKey: `bill-${seed}` }), 'create_vendor_bill').vendorBillId;
+  const bill = must(createVendorBill(ctx, { taxCode: 'none', vendorId: vendor, billDate: '2026-03-01', amountMinor: 100000, expenseAccountId: acc('6500'), idempotencyKey: `bill-${seed}` }), 'create_vendor_bill').vendorBillId;
   must(postVendorBill(ctx, { vendorBillId: bill, idempotencyKey: `post-${seed}` }), 'post_vendor_bill');
   must(setCreditorBankProfile(ctx, { vendorId: vendor, iban: PLAIN_IBAN, idempotencyKey: `cbp-${seed}` }), 'set_creditor_bank_profile');
-  const batch = must(createPaymentBatch(ctx, { bankAccountId, itemIds: [bill], executionDate: '2026-03-20', idempotencyKey: `batch-${seed}` }), 'create_payment_batch');
+  const batch = must(createPaymentBatch(ctx, { bankAccountId, itemIds: [bill], executionDate: '2027-01-11', idempotencyKey: `batch-${seed}` }), 'create_payment_batch');
   return { ctx, bankAccountId, vendor, bill, batchId: batch.batchId };
 }
 

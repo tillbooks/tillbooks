@@ -81,15 +81,15 @@ export function contactActions(h: ContactActionHelpers): readonly ActionDef[] {
     ctxAction(
       'contacts_import',
       'write:correctable:internal',
-      'Import already-parsed contact rows with duplicate detection. Each row is validated like create_contact; rows matching an existing contact on email, UID, or name+postcode come back in duplicates[] (never auto-merged) so the operator resolves each. Returns {created, createdIds, skipped, duplicates}.',
+      'Import already-parsed contact rows with duplicate detection. A row takes every create_contact field (address with street, houseNo, zip, city, country; defaultCurrency; paymentTermsDays; lang; kind and the rest) and is validated like create_contact; rows matching an existing contact on email, UID, or name+postcode come back in duplicates[] (never auto-merged) so the operator resolves each. The file is all or nothing: a defaultCurrency outside the A06 list or paymentTermsDays outside 0 to 365 refuses it with invalid_import_row naming row and field, and no row is committed. Returns {created, createdIds, skipped, duplicates}.',
       ctxSchema({ rows: ROWS, idempotencyKey: STR }, ['rows', 'idempotencyKey']),
       (ctx, input) => importContacts(ctx, input as never),
     ),
     ctxAction(
       'contacts_anonymise',
       'write:final:erase',
-      'Anonymise a contact on a valid revDSG deletion request, bounded by OR 958f: blanks the personal fields and redacts the activity bodies while keeping the row ids so posted-document FKs stay intact. Erases the whole merge identity (the contact plus every duplicate merged into it), so pass the SURVIVOR: a merge tombstone is refused and names it. Refuses while any unsettled receivable or obligation is still live (draft, issued, sent, accepted, confirmed, partially_paid), because an unpaid claim is an overriding interest and OR 958f Abs. 3 needs the retained record to stay readable.',
-      ctxSchema({ contactId: STR, idempotencyKey: STR }, ['contactId', 'idempotencyKey']),
+      'Anonymise a contact on a valid revDSG deletion request, bounded by OR 958f: blanks the personal fields and redacts the activity bodies while keeping the row ids so posted-document FKs stay intact. Erases the whole merge identity (the contact plus every duplicate merged into it), so pass the SURVIVOR: a merge tombstone is refused and names it. Refuses while any unsettled receivable or obligation is still live (draft, issued, sent, accepted, confirmed, partially_paid), because an unpaid claim is an overriding interest and OR 958f Abs. 3 needs the retained record to stay readable. Also refuses open_guthaben while a posted payment over the identity holds an unapplied amount (either direction, any currency), and open_anzahlung while a bank line booked to the contact as an Anzahlung is still live; after a manual reclassification of that advance, pass overrideReason and the erasure runs with one audit event per bank line.',
+      ctxSchema({ contactId: STR, idempotencyKey: STR, overrideReason: STR }, ['contactId', 'idempotencyKey']),
       (ctx, input) => anonymiseContact(ctx, input as never),
     ),
   ];

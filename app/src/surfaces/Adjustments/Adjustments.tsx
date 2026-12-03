@@ -29,7 +29,7 @@
  * engine is the real gate. Write controls disable behind `manage_master_data`; a click that slips
  * through still surfaces the engine's own `permission_denied`.
  */
-import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
@@ -49,6 +49,7 @@ import { Select } from '../../components/Select';
 import { Status } from '../../components/Status';
 import { formatCalendar } from '../../lib/format';
 import './Adjustments.css';
+import { parseStockQty } from '../../lib/stockInput';
 
 /** The J05 rejection codes with a surface-scoped message. Others fall through to the global mapping. */
 const J05_ERROR_CODES = new Set([
@@ -124,6 +125,8 @@ function parseAdjustment(raw: unknown): Adjustment | null {
 interface NewDraft {
   itemId: string;
   locationId: string;
+  /** lg-adj-lot: the lot a lot-tracked item's correction names ('' for none). */
+  lotId: string;
   qtyDelta: string;
   reasonCodeId: string;
   note: string;
@@ -133,6 +136,7 @@ interface NewDraft {
 const emptyNew = (): NewDraft => ({
   itemId: '',
   locationId: '',
+  lotId: '',
   qtyDelta: '',
   reasonCodeId: '',
   note: '',
@@ -165,6 +169,30 @@ export function Adjustments() {
 
   const [newDrawer, setNewDrawer] = useState(false);
   const [newDraft, setNewDraft] = useState<NewDraft>(emptyNew);
+  // lg-adj-lot: the lots of the chosen item (J01 lot_list). Empty for an item without lots, which shows
+  // no lot field; a lot item's correction names its lot, as J02 demands (lot_required).
+  const [lots, setLots] = useState<{ id: string; number: string }[]>([]);
+  useEffect(() => {
+    if (workspaceId === null || newDraft.itemId === '') {
+      setLots([]);
+      return;
+    }
+    let live = true;
+    void client.call('lot_list', { workspaceId, itemId: newDraft.itemId }).then((res) => {
+      if (!live) return;
+      const rows = isErr(res.body) ? [] : ((res.body as { lots?: unknown }).lots ?? []);
+      setLots(
+        Array.isArray(rows)
+          ? rows
+              .filter((r): r is Record<string, unknown> => r !== null && typeof r === 'object')
+              .map((r) => ({ id: String(r.id ?? ''), number: String(r.number ?? '') }))
+          : [],
+      );
+    });
+    return () => {
+      live = false;
+    };
+  }, [client, workspaceId, newDraft.itemId]);
   const [reverseDraft, setReverseDraft] = useState<ReverseDraft | null>(null);
   // Above every early return (round-2 critic blocker): a hook after `if (denied) return` changes the hook
   // count between renders and blanks the page instead of showing the permission panel.
@@ -188,7 +216,9 @@ export function Adjustments() {
       client.call('inventory_adjust_list', { workspaceId, limit: 200 }),
       client.call('inventory_reason_list', { workspaceId, activeOnly: true }),
       client.call('list_items', { workspaceId }),
-      client.call('location_list', { workspaceId }),
+      // lg-loc-archived: the picker offers active locations only (the engine refuses an inbound booking
+      // into an archived one with location_archived).
+      client.call('location_list', { workspaceId, active: true }),
     ]);
     if (isErr(listRes.body)) {
       if (listRes.body.error === 'permission_denied' || listRes.status === 403) setDenied(true);
@@ -228,10 +258,29 @@ export function Adjustments() {
     );
   }, [rows, query]);
 
+  // lg-mv-double: one idempotency key per open drawer (minted when it opens, renewed after a booking)
+  // and one write in flight at a time, so a double click books once.
+  const newDrawerKey = useRef(newKey());
+  const reverseDrawerKey = useRef(newKey());
+  const inFlight = useRef(false);
+  const [saving, setSaving] = useState(false);
+  const guarded = async (write: () => Promise<void>) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setSaving(true);
+    try {
+      await write();
+    } finally {
+      inFlight.current = false;
+      setSaving(false);
+    }
+  };
+
   const submitNew = useCallback(async () => {
     if (workspaceId === null) return;
     setWriteError(null);
-    const qty = Number.parseInt(newDraft.qtyDelta, 10);
+    // lg-mv-input: whole units, signed; "1,5" is refused, never booked as 1.
+    const qty = parseStockQty(newDraft.qtyDelta, { signed: true }) ?? Number.NaN;
     if (!Number.isInteger(qty) || qty === 0) {
       setWriteError({ error: 'invalid_qty' } as Err);
       return;
@@ -241,17 +290,19 @@ export function Adjustments() {
       workspaceId,
       itemId: newDraft.itemId,
       locationId: newDraft.locationId,
+      lotId: newDraft.lotId === '' ? undefined : newDraft.lotId,
       qtyDelta: qty,
       reasonCodeId: newDraft.reasonCodeId,
       note: newDraft.note.trim() === '' ? undefined : newDraft.note.trim(),
       unitCostMinor: unitCost,
       effectiveDate: newDraft.effectiveDate,
-      idempotencyKey: newKey(),
+      idempotencyKey: newDrawerKey.current,
     });
     if (isErr(res.body)) {
       setWriteError(res.body);
       return;
     }
+    newDrawerKey.current = newKey();
     setNewDrawer(false);
     setNewDraft(emptyNew());
     await load();
@@ -265,12 +316,13 @@ export function Adjustments() {
       adjustmentId: reverseDraft.adjustmentId,
       reasonCodeId: reverseDraft.reasonCodeId,
       note: reverseDraft.note.trim() === '' ? undefined : reverseDraft.note.trim(),
-      idempotencyKey: newKey(),
+      idempotencyKey: reverseDrawerKey.current,
     });
     if (isErr(res.body)) {
       setWriteError(res.body);
       return;
     }
+    reverseDrawerKey.current = newKey();
     setReverseDraft(null);
     await load();
   }, [client, workspaceId, reverseDraft, load]);
@@ -323,6 +375,7 @@ export function Adjustments() {
             disabled: noReasons,
             onSelect: () => {
               setWriteError(null);
+              reverseDrawerKey.current = newKey();
               setReverseDraft({ adjustmentId: a.id, reasonCodeId: '', note: '' });
             },
           },
@@ -337,6 +390,7 @@ export function Adjustments() {
       onClick={() => {
         setWriteError(null);
         setNewDraft(emptyNew());
+        newDrawerKey.current = newKey();
         setNewDrawer(true);
       }}
     >
@@ -420,7 +474,7 @@ export function Adjustments() {
               <button type="button" className="btn btn--secondary" onClick={() => setNewDrawer(false)}>
                 {t('adjustments.close')}
               </button>
-              <button type="button" className="btn btn--primary" disabled={!canWrite} onClick={() => void submitNew()}>
+              <button type="button" className="btn btn--primary" disabled={!canWrite || saving} onClick={() => void guarded(submitNew)}>
                 {t('adjustments.post')}
               </button>
             </>
@@ -432,7 +486,7 @@ export function Adjustments() {
             <Select
               id="adj-item"
               value={newDraft.itemId}
-              onChange={(value) => setNewDraft({ ...newDraft, itemId: value })}
+              onChange={(value) => setNewDraft({ ...newDraft, itemId: value, lotId: '' })}
               options={[
                 { value: '', label: t('adjustments.form.choose') },
                 ...items.map((i) => ({ value: i.id, label: i.name })),
@@ -452,6 +506,17 @@ export function Adjustments() {
               ariaLabel={t('adjustments.form.location')}
             />
           </Field>
+          {lots.length > 0 && (
+            <Field label={t('adjustments.form.lot')}>
+              <Select
+                id="adj-lot"
+                value={newDraft.lotId}
+                onChange={(value) => setNewDraft({ ...newDraft, lotId: value })}
+                options={[{ value: '', label: t('adjustments.form.choose') }, ...lots.map((l) => ({ value: l.id, label: l.number }))]}
+                ariaLabel={t('adjustments.form.lot')}
+              />
+            </Field>
+          )}
           <Field label={t('adjustments.form.qty')} hint={t('adjustments.form.qtyHint')}>
             <input
               id="adj-qty"
@@ -517,7 +582,7 @@ export function Adjustments() {
             <button type="button" className="btn btn--secondary" onClick={() => setReverseDraft(null)}>
               {t('adjustments.close')}
             </button>
-            <button type="button" className="btn btn--primary" disabled={!canWrite} onClick={() => void submitReverse()}>
+            <button type="button" className="btn btn--primary" disabled={!canWrite || saving} onClick={() => void guarded(submitReverse)}>
               {t('adjustments.reverseForm.confirm')}
             </button>
           </>

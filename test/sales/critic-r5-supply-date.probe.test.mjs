@@ -11,12 +11,14 @@ import { tmpdir } from 'node:os';
 import { SqliteStore } from '../../dist/core/store/sqlite-store.js';
 import { sequenceIdGen } from '../../dist/core/ids.js';
 import { getAction } from '../../dist/api/registry.js';
+import { pinLegacyIssue } from '../fixtures/s1a-legacy-pin.mjs';
 
 function world(at = '2024-01-10T09:00:00.000Z', extra = {}) {
   let now = at;
   const clock = { now: () => now };
   const deps = { store: new SqliteStore({ clock }), clock, ids: sequenceIdGen(), actor: 'user_1', ...extra };
   const { workspaceId } = getAction('create_workspace').run(deps, { name: 'Probe GmbH', idempotencyKey: 'ws' });
+  pinLegacyIssue(deps.store.db, workspaceId); // Verkauf S1a (D232): an existing book (U3), this probe is about dates
   const run = (verb, input) => getAction(verb).run(deps, { workspaceId, ...input });
   assert.equal(run('vat_configure', { method: 'effektiv', timing: 'soll', registered: true, idempotencyKey: 'cfg' }).ok, true);
   const ct = run('create_contact', { partyRole: 'customer', name: 'Muster AG', idempotencyKey: 'ct' });

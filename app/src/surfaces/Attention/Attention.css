@@ -32,8 +32,9 @@
   /* N4 L2: no dead band under the header; the sections start one step below it. */
   gap: var(--t-space-2);
   /* D197 (the judge): the shared Vorschlag row carries subject, kind, date, certainty and the signed amount;
-     at 880px it cut every subject while the window stood empty beside it. */
-  max-width: 1280px;
+     at 880px it cut every subject while the window stood empty beside it. UI pilot (owner, 21.11.2026): the list
+     uses the whole window; the bank's text takes the free width (`lines.spare_space = text`). */
+  max-width: none;
 }
 
 /* N4 L2: the header's own bottom margin is the band the judge measured; the page gap above is enough. */
@@ -638,32 +639,6 @@ button.att-row-title {
   }
 }
 
-@media (max-width: 480px) {
-  /* The grouping control on the left under the title, the refresh at the right edge: one row, no band. */
-  .att .surface-header-actions {
-    justify-content: space-between;
-  }
-}
-
-/* --- a phone's header (N4 item 5): the title on the menu button's row, 16px under the switch ---------- */
-
-@media (max-width: 767px) {
-  /* The shell keeps a 64px band above every page to clear its fixed menu button. Pendenzen sets its title
-     on that button's row instead, indented past it, so the first section starts within the top ~140px. */
-  .frame > main:has(.att) {
-    --main-pad-top: var(--t-space-1);
-  }
-
-  .att .surface-header-titles {
-    padding-left: 36px;
-  }
-
-  .att .surface-header {
-    row-gap: var(--t-space-1);
-    padding-bottom: 0;
-  }
-}
-
 /* A SHUT tooltip bubble stays beside its trigger for `aria-describedby`, hidden but still laid out: centred
    on an (i) at the right edge it reached 74px past the list and widened `<main>` into a sideways scroll at
    375px (measured). Shut, it takes no box here; open, the bubble lives in the overlay layer (Attention.tsx). */
@@ -980,8 +955,9 @@ button.att-row-title {
 .att {
   /* The lead holds the box only (no kind glyph any more): every title starts on one edge. */
   --att-lead: 20px;
-  /* Pick Breite A: left aligned, never wider than 1120px. */
-  max-width: 1120px;
+  /* Pick Breite A (18.11.2026) was left aligned, never wider than 1120px. The UI pilot (owner, 21.11.2026, round 3)
+     supersedes it: the list uses the whole window, the free width goes to the bank's text. */
+  max-width: none;
 }
 
 /* A section is its heading on the page ground: no rule above the list, none between rows. */
@@ -1024,4 +1000,682 @@ div.att-section-head > h2.att-section-title {
 .att-section-tools {
   margin-left: auto;
   display: inline-flex;
+}
+
+/* D214 point 9 (`attention.todo_actions = row`, the default): a to-do row opens on a click; its way in is a glyph
+   shown on hover and focus (always on touch), and only a money act keeps its worded button. */
+.att-row[data-todo='row'] .att-row-line[data-opens] {
+  cursor: pointer;
+}
+
+.att-row[data-todo='row'] .att-row-glyph {
+  opacity: 0;
+  transition: opacity var(--t-motion-hover) var(--t-ease-out);
+}
+
+.att-row[data-todo='row']:hover .att-row-glyph,
+.att-row[data-todo='row']:focus-within .att-row-glyph {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .att-row[data-todo='row'] .att-row-glyph {
+    opacity: 1;
+  }
+}
+
+/* --- D216 P1/P2 (owner, 20.11.2026): ONE grid for the page -------------------------------------------------
+   The sections, the bank lines (the shared Buchungszeile) and the to-dos are subgrids of one `BzGrid`, so the page
+   has one left edge (box, status, date) and one right edge (the actions column). No chevrons on to-dos
+   (`attention.todo_chevron`), the warn glyph only on an overdue item, a hovered row one tint. */
+.att-sections.bz-grid {
+  display: grid;
+  flex-direction: unset;
+  /* The rows' spacing is their own; the column gap is the list's (a subgrid inherits it unless it sets one). */
+  row-gap: 0;
+  column-gap: var(--bz-gap);
+}
+
+.att-sections.bz-grid .att-section,
+.att-sections.bz-grid .att-list,
+.att-sections.bz-grid .att-item,
+.att-sections.bz-grid .att-row {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  row-gap: 0;
+  /* A subgrid's own gap replaces the list's for its children: `normal` keeps the list's (the old flex gaps of these
+     wrappers had squeezed the columns to 4px). */
+  column-gap: normal;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: none;
+}
+
+.att-sections.bz-grid .att-item:not(.att-item--vorschlag):hover {
+  background: none;
+}
+
+.att-sections.bz-grid .att-section + .att-section {
+  margin-top: 10px;
+}
+
+/* The section's head on the rows' tracks: the select-all in the box column, the name from the date's edge. */
+.att-sections.bz-grid div.att-section-head {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  align-items: center;
+  min-height: 40px;
+  padding: 0;
+  row-gap: 0;
+  column-gap: normal;
+}
+
+.att-sections.bz-grid div.att-section-head > .att-lead-box {
+  grid-column: box;
+  width: auto;
+  flex: none;
+}
+
+.att-sections.bz-grid div.att-section-head > h2.att-section-title {
+  grid-column: date / acts;
+  /* A heading never sizes a column: the bank lines do (D216 Z1). */
+  contain: inline-size;
+  margin: 0;
+  font-size: var(--t-font-body);
+  line-height: var(--t-lh-body);
+  font-weight: 600;
+}
+
+.att-sections.bz-grid div.att-section-head > .att-section-tools {
+  grid-column: acts;
+  justify-self: end;
+  margin: 0;
+}
+
+/* A to-do on the same tracks: the overdue glyph in the status column, the title from the date's edge to the account
+   column, its facts in the account column, its act and ⋯ ending on the actions' right edge. */
+.att-sections.bz-grid .att-row-line {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-template-areas: none;
+  grid-column: 1 / -1;
+  column-gap: normal;
+  position: relative;
+  isolation: isolate;
+  align-items: center;
+  min-height: 40px;
+  padding: 4px 0;
+  border-radius: var(--t-row-hover-radius);
+  background: none;
+}
+
+.att-sections.bz-grid .att-row-line::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0 calc(-1 * var(--t-row-hover-bleed));
+  border-radius: var(--t-row-hover-radius);
+  transition: background-color var(--t-motion-hover) var(--t-ease-out);
+}
+
+.att-sections.bz-grid .att-row-line:hover,
+.att-sections.bz-grid .att-row-line:has([aria-current='true']) {
+  background: none;
+}
+
+.att-sections.bz-grid .att-row-line:hover::before,
+.att-sections.bz-grid .att-row-line:has([aria-current='true'])::before {
+  background: color-mix(in srgb, var(--t-text) 5%, transparent);
+}
+
+.att-sections.bz-grid .att-lead {
+  grid-column: status;
+  grid-row: 1;
+  width: auto;
+  justify-content: center;
+  gap: 0;
+}
+
+.att-sections.bz-grid .att-lead > .att-lead-box {
+  display: none;
+}
+
+.att-overdue {
+  width: 14px;
+  height: 14px;
+  color: var(--t-warn);
+}
+
+.att-sections.bz-grid .att-row-text {
+  display: contents;
+}
+
+.att-sections.bz-grid .att-row-text > .tooltip-wrap,
+.att-sections.bz-grid .att-row-text > .att-row-title {
+  grid-column: date / books;
+  grid-row: 1;
+  min-width: 0;
+  /* A to-do's words never size a column: the bank lines' columns are the page's edges (D216 P1). */
+  contain: inline-size;
+}
+
+/* Judge round 4 (W3/P1): a to-do's title is never cut beside free space: a long one (the payout's) takes a second
+   line in its column on a desktop; a phone keeps two lines at most (the date sits in the first). */
+.att-sections.bz-grid .att-row-text .att-row-title {
+  display: block;
+  overflow-wrap: break-word;
+  white-space: normal;
+}
+
+.att-sections.bz-grid .att-row-text > .att-row-meta {
+  grid-column: books / cur;
+  grid-row: 1;
+  min-width: 0;
+  contain: inline-size;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.att-sections.bz-grid .att-row-end {
+  grid-column: cur / spare;
+  grid-row: 1;
+  justify-self: stretch;
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 4px;
+  contain: inline-size;
+}
+
+/* No bank line on the page: the to-dos keep their own calm columns (the title, its facts, the act at the edge). */
+.att-sections.bz-grid:not(:has(.bz-row)) .att-row-line {
+  grid-template-columns: 16px minmax(0, 3fr) minmax(0, 2fr) auto;
+  column-gap: 16px;
+}
+
+.att-sections.bz-grid:not(:has(.bz-row)) .att-lead {
+  grid-column: 1;
+}
+
+.att-sections.bz-grid:not(:has(.bz-row)) .att-row-text > .tooltip-wrap,
+.att-sections.bz-grid:not(:has(.bz-row)) .att-row-text > .att-row-title {
+  grid-column: 2;
+}
+
+.att-sections.bz-grid:not(:has(.bz-row)) .att-row-text > .att-row-meta {
+  grid-column: 3;
+}
+
+.att-sections.bz-grid:not(:has(.bz-row)) .att-row-end {
+  grid-column: 4;
+  contain: none;
+}
+
+.att-sections.bz-grid .att-row-end > .att-row-action,
+.att-sections.bz-grid .att-row-end > .att-row-more,
+.att-sections.bz-grid .att-row-end > .att-disclose-cell {
+  grid-area: auto;
+}
+
+/* Judge round 4 (P1): every to-do's act ends on the list's one right edge (the bank lines' actions end there too);
+   the to-do's ⋯ (shown on hover) sits left of its act instead of after it, so a hidden ⋯ never pulls a button in. */
+.att-sections.bz-grid .att-row-end > .att-row-more {
+  order: -1;
+}
+
+/* The act keeps its words' width (it shrank under a long label and its button ran 10px past the edge). */
+.att-sections.bz-grid .att-row-end > .att-row-action {
+  flex: 0 0 auto;
+}
+
+.att-sections.bz-grid .att-row-end > .att-row-more:empty,
+.att-sections.bz-grid .att-row-end > .att-disclose-cell:empty {
+  display: none;
+}
+
+.att-sections.bz-grid .att-row-detail,
+.att-sections.bz-grid .att-row-confirm,
+.att-sections.bz-grid .att-digest,
+.att-sections.bz-grid .vorschlag-line-details {
+  grid-column: date / spare;
+  padding-left: 0;
+  contain: inline-size;
+}
+
+/* "Weitere laden" spans every track, the flexible one included, so it never widens a column (on a phone it had
+   pushed the amount column wide and cut the names). */
+.att-sections.bz-grid > .att-more {
+  justify-self: start;
+  grid-column: 1 / -1;
+  margin: var(--t-space-1) 0 0;
+}
+
+/* Z9 and P1: an overdue to-do's words stay muted; only its glyph carries the warn ink. */
+.att-sections.bz-grid .att-row-meta,
+.att-sections.bz-grid .att-row-meta * {
+  color: var(--t-text-dim);
+}
+
+/* D216 W3: what a payout Pendenz's Buchen posts, read-only (account, the stated MWST in words, Soll, Haben). Judge
+   round 4: on the list's type and its edges: the plan spans from the date column to the amount column's end, so its
+   Haben ends on the list's amount edge and its Soll stands one money column to the left. */
+.att-sections.bz-grid .att-digest.att-payout-plan {
+  grid-column: date / acts;
+}
+
+.att-payout-plan {
+  display: grid;
+  gap: var(--t-space-1);
+  padding-block: 2px var(--t-space-1);
+}
+
+.att-payout-plan__entry {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: auto;
+  font-size: inherit;
+  line-height: inherit;
+  color: var(--t-text);
+}
+
+.att-payout-plan__date {
+  caption-side: top;
+  text-align: left;
+  padding-bottom: 2px;
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  color: var(--t-text-dim);
+}
+
+.att-payout-plan__entry th {
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  font-weight: 500;
+  text-align: left;
+  color: var(--t-text-dim);
+  padding: 0 0 2px var(--t-space-3);
+}
+
+.att-payout-plan__entry td {
+  padding: 2px 0 2px var(--t-space-3);
+  vertical-align: baseline;
+}
+
+.att-payout-plan__entry :is(th, td):first-child {
+  padding-left: 0;
+}
+
+.att-payout-plan__entry .att-payout-plan__vat {
+  color: var(--t-text-dim);
+  white-space: nowrap;
+}
+
+.att-payout-plan__entry .att-payout-plan__money {
+  width: 7rem;
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* P2: the short word of a long act is the phone's only. */
+.att-label-short {
+  display: none;
+}
+
+/* P1: a to-do's ⋯ shows on hover and focus only (always on touch). */
+.att-sections.bz-grid .att-row-more {
+  opacity: 0;
+  transition: opacity var(--t-motion-hover) var(--t-ease-out);
+}
+
+.att-sections.bz-grid .att-row-line:hover .att-row-more,
+.att-sections.bz-grid .att-row-line:focus-within .att-row-more {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .att-sections.bz-grid .att-row-more {
+    opacity: 1;
+  }
+}
+
+/* P1: the search, the segment and the filter glyph one height (32px), in that order. */
+.att-filters .filter-bar-input {
+  height: 32px;
+}
+
+.att-filters .filter-bar-slot {
+  order: 1;
+}
+
+.att-filters .facet-chip-add--icon,
+.att-filters .filter-bar > :has(.facet-chip-add--icon) {
+  order: 2;
+}
+
+/* P1: the filter as a segment (the chips on a soft track, the chosen one raised), like Bank's tabs. */
+.att-filters .filter-chips {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  height: 32px;
+  box-sizing: border-box;
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg-soft);
+}
+
+.att-filters .filter-chip {
+  height: 28px;
+  border: 1px solid transparent;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: var(--t-text-dim);
+}
+
+.att-filters .filter-chip[aria-pressed='true'] {
+  background: var(--t-bg-elev);
+  border-color: var(--t-border);
+  box-shadow: var(--t-shadow-control);
+  color: var(--t-text);
+}
+
+/* P2: the phone. A to-do is two lines (the title, its facts), its act at the right edge across both. */
+@container bz-list (max-width: 719px) {
+  .att-sections.bz-grid div.att-section-head > h2.att-section-title {
+    grid-column: party;
+  }
+
+  .att-sections.bz-grid div.att-section-head > .att-section-tools {
+    grid-column: date / end;
+    justify-self: end;
+  }
+
+  .att-sections.bz-grid .att-lead {
+    display: none;
+  }
+
+  .att-sections.bz-grid .att-row-line {
+    min-height: 52px;
+    padding: 6px 0;
+    row-gap: 2px;
+  }
+
+  .att-sections.bz-grid .att-row-text > .tooltip-wrap,
+  .att-sections.bz-grid .att-row-text > .att-row-title {
+    grid-column: party / cur;
+    grid-row: 1;
+  }
+
+  .att-sections.bz-grid .att-row-text > .att-row-meta {
+    grid-column: party / cur;
+    grid-row: 2;
+  }
+
+  /* P2: a to-do is its own two columns on a phone (the title and its facts, the act at the right edge), never
+     held in the bank lines' name track. */
+  .att-sections.bz-grid .att-row-line {
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 8px;
+  }
+
+  .att-sections.bz-grid .att-row-text > .tooltip-wrap,
+  .att-sections.bz-grid .att-row-text > .att-row-title {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .att-sections.bz-grid .att-row-text > .att-row-meta {
+    grid-column: 1;
+    grid-row: 2;
+  }
+
+  .att-sections.bz-grid .att-row-end {
+    grid-column: 2;
+    grid-row: 1 / 3;
+    contain: none;
+    justify-self: end;
+  }
+
+  /* A to-do without a worded act: its title and facts take the whole width, the ⋯ beside the title only. */
+  .att-sections.bz-grid .att-row-line:not(:has(.att-row-action > button)) .att-row-text > .att-row-meta {
+    grid-column: 1 / -1;
+  }
+
+  .att-sections.bz-grid .att-row-line:not(:has(.att-row-action > button)) .att-row-end {
+    grid-row: 1;
+  }
+
+  /* P2 (pass 5 probe): on a phone list the to-do's glyph and ⋯ always show, as on touch, as 32px hit boxes. Hidden
+     on hover they still held 44px each beside the title, which then cut with nothing to see beside it. */
+  .att-sections.bz-grid .att-row-end .att-row-glyph,
+  .att-sections.bz-grid .att-row-more {
+    opacity: 1;
+  }
+
+  .att-sections.bz-grid .att-row-end .att-row-glyph,
+  .att-sections.bz-grid .att-row-end .att-row-more .overflow-menu-trigger,
+  .att-sections.bz-grid .att-row-end .att-disclose-cell .icon-button {
+    width: 32px;
+    min-width: 32px;
+    height: 32px;
+    min-height: 32px;
+  }
+
+  /* D216 W3: a payout Pendenz's plan takes the row's whole width on a phone (never the narrow date column). */
+  .att-sections.bz-grid .att-digest.att-payout-plan {
+    grid-column: 1 / -1;
+  }
+
+  /* P2: an act with a long name says its short word on a phone (the grouped payments: "Zuordnen"). */
+  .att-sections.bz-grid .att-label-long {
+    display: none;
+  }
+
+  .att-sections.bz-grid .att-label-short {
+    display: inline;
+  }
+
+
+
+  .att-sections.bz-grid:not([data-bz-select='on']) div.att-section-head > .att-lead-box {
+    display: none;
+  }
+
+  .att-sections.bz-grid .att-item + .att-item .att-row-line::after,
+  .att-sections.bz-grid .att-item + .att-item .bz-row::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    border-top: 1px solid color-mix(in srgb, var(--t-border) 60%, transparent);
+  }
+
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .att-sections.bz-grid .att-row-line::before {
+    transition: none;
+  }
+}
+
+/* The page around the grid (outside its size container): a phone's header and filters. */
+@media (max-width: 767px) {
+  /* P2: the refresh in the title row (the shared phone header, SurfaceHeader.css); the segment across the width. */
+  .att-filters .filter-bar {
+    flex-wrap: wrap;
+  }
+
+  .att-filters .filter-bar-search {
+    flex: 1 1 0;
+    order: 0;
+  }
+
+  .att-filters .facet-chip-add--icon,
+  .att-filters .filter-bar > :has(.facet-chip-add--icon) {
+    order: 1;
+  }
+
+  .att-filters .filter-bar-slot {
+    order: 2;
+    flex-basis: 100%;
+  }
+
+  .att-filters .filter-chips {
+    width: 100%;
+  }
+
+  .att-filters .filter-chips {
+    display: flex;
+    width: 100%;
+  }
+
+  .att-filters .filter-chip {
+    flex: 1 1 0;
+    justify-content: center;
+  }
+}
+
+/* Judge round 4 (W3) on a phone: each plan line is the account with Soll and Haben in two fixed money columns at the
+   right (every amount on one edge), its MWST words on a second row under the account; no column heads squeezed. */
+@container bz-list (max-width: 719px) {
+  .att-sections.bz-grid .att-digest.att-payout-plan {
+    grid-column: 1 / -1;
+  }
+
+  /* Judge round 4, round 2 (W3): one head line over the two money columns, "Soll" and "Haben", so a phone says which
+     side an amount is on; the account and MWST heads are the rows' own words. */
+  .att-payout-plan__entry,
+  .att-payout-plan__entry thead,
+  .att-payout-plan__entry tbody {
+    display: block;
+  }
+
+  .att-payout-plan__entry thead tr {
+    border-bottom: 0;
+    padding-bottom: 0;
+  }
+
+  .att-payout-plan__entry thead th {
+    padding: 0;
+  }
+
+  .att-payout-plan__entry thead th.att-payout-plan__vat {
+    display: none;
+  }
+
+  .att-payout-plan__entry thead th.att-payout-plan__acc {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .att-payout-plan__entry thead th.att-payout-plan__money:nth-child(3) {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .att-payout-plan__entry thead th.att-payout-plan__money:nth-child(4) {
+    grid-column: 3;
+    grid-row: 1;
+  }
+
+  .att-payout-plan__entry caption {
+    display: block;
+  }
+
+  .att-payout-plan__entry tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 5.5rem 5.5rem;
+    column-gap: var(--t-space-1);
+    padding-block: 4px;
+    border-bottom: 1px solid var(--t-border);
+  }
+
+  .att-payout-plan__entry td {
+    padding: 0;
+  }
+
+  .att-payout-plan__entry td.att-payout-plan__acc {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .att-payout-plan__entry td.att-payout-plan__vat {
+    grid-column: 1;
+    grid-row: 2;
+  }
+
+  .att-payout-plan__entry td.att-payout-plan__vat:empty {
+    display: none;
+  }
+
+  .att-payout-plan__entry td[data-side='debit'] {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .att-payout-plan__entry td[data-side='credit'] {
+    grid-column: 3;
+    grid-row: 1;
+  }
+
+  .att-payout-plan__entry .att-payout-plan__money {
+    width: auto;
+  }
+
+  .att-payout-plan__entry td.att-payout-plan__vat {
+    white-space: normal;
+  }
+
+  /* The phone keeps the ⋯ at the right edge, after the act (P2). */
+  .att-sections.bz-grid .att-row-end > .att-row-more {
+    order: 0;
+  }
+
+  /* Judge round 4 (P2): a to-do row that opens on a tap shows no ↗ beside it on a phone (the preview has none). Round 2:
+     nor a ⋯ ("Auszug 2 fehlt" was the one row with it, and taller): the page the row opens holds its other acts, so
+     every such row is the same two lines. */
+  .att-sections.bz-grid .att-row-end .att-row-glyph-slot[data-opens-row],
+  .att-sections.bz-grid .att-row-line:has(.att-row-glyph-slot[data-opens-row]):not(:has(.att-row-action > button)) .att-row-more {
+    display: none;
+  }
+
+  .att-payout-plan__entry tr {
+    grid-template-columns: minmax(0, 1fr) 4.75rem 4.75rem;
+  }
+
+  .att-sections.bz-grid .att-row-text .att-row-title {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+  }
+}
+
+/* --- UI pilot, side-by-side round 1 (22.11.2026) ---------------------------------------------------------------- */
+
+/* Item 1: the currency at a fixed place, the column gap before the amount, never touching the figure. */
+.att-sections.bz-grid .bz-c--cur {
+  justify-self: start;
+  margin-right: 0;
+}
+
+/* Item 1: on a phone the pick keeps the code before every amount (`money.currency_code = every_row`). */
+@container bz-list (max-width: 719px) {
+  .att-sections.bz-grid[data-bz-cur='every_row'] .bz-c--cur-base {
+    display: inline;
+  }
+
+  .att-sections.bz-grid .bz-c--cur {
+    margin-right: 0;
+  }
+
+  /* Item 8: line 2 keeps room for the star beside the check and the more (three 32px targets, 4px apart). */
+  .att-sections.bz-grid {
+    --bz-phone-acts: 104px;
+  }
 }

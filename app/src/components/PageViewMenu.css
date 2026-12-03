@@ -1,0 +1,61 @@
+/* D220 point 3: the gear's menu in a page header (PageViewMenu.tsx), below the gear in the overlay layer. One
+   segmented control per view choice, its words beside it; the reset and the way to every setting at the foot. */
+.page-view {
+  display: inline-flex;
+}
+
+.overflow-menu-list--portal.page-view__panel {
+  display: grid;
+  grid-template-columns: max-content max-content;
+  align-items: center;
+  column-gap: var(--t-space-2);
+  row-gap: var(--t-space-1);
+  width: max-content;
+  max-width: calc(100vw - var(--t-space-2));
+  max-height: calc(100vh - 96px);
+  overflow: auto;
+  padding: var(--t-space-1);
+}
+
+.page-view__choice {
+  display: contents;
+}
+
+.page-view__label {
+  color: var(--t-text);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.page-view__choice .segmented {
+  justify-self: start;
+  max-width: 100%;
+}
+
+.page-view__foot {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--t-space-1);
+  padding-top: var(--t-space-1);
+  border-top: 1px solid var(--t-border);
+}
+
+.page-view__foot .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+}
+
+.page-view__all {
+  text-decoration: none;
+}
+
+@media (max-width: 767px) {
+  .overflow-menu-list--portal.page-view__panel {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

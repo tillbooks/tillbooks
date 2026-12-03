@@ -15,6 +15,7 @@ import { lastExecutionFor } from '../../dist/core/liquidity/index.js';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pinLegacyIssue } from '../fixtures/s1a-legacy-pin.mjs';
 
 const IBAN = 'CH93 0076 2011 6238 5295 7';
 
@@ -25,6 +26,7 @@ function depsAt(iso = '2026-07-16T08:00:00.000Z') {
 
 function book(deps = depsAt(), name = 'Beispiel Werkstatt GmbH', wsKey = 'ws') {
   const res = getAction('create_workspace').run(deps, { name, idempotencyKey: wsKey });
+  pinLegacyIssue(deps.store.db, res.workspaceId); // Verkauf S1a (D232): an existing book (U3), this suite is not about the preflight
   const workspaceId = res.workspaceId;
   const accId = (n) => deps.store.db.prepare('SELECT id FROM account WHERE workspace_id = ? AND number = ?').get(workspaceId, n).id;
   const call = (n, i = {}) => getAction(n).run(deps, { workspaceId, ...i });

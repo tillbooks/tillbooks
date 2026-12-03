@@ -1,0 +1,242 @@
+---
+title: "Let a rule book on its own"
+description: "Build a Buchungsregel from bank lines, earn its trust, and let it book new lines without asking."
+---
+
+A supplier's lines arrive every week. The agent proposes a Buchungsregel from one line and books the others
+by it, the person approves each booking, and once the rule has enough clean uses the person switches it to book
+on its own. From then on TILL books that supplier's new lines itself, up to a ceiling fixed at the moment of the
+grant.
+
+**Before you start:** the bank account is set up and a statement with four lines from the same supplier is
+imported.
+
+{/* GENERATED:calls START (generated from the server; do not edit) */}
+`till mcp` lists the essentials tools by default. A step marked "through `call_tool`" is not in that list: the agent sends it as `call_tool { name, args }`, exactly as shown. A step marked "full profile" is listed only with `TILL_MCP_PROFILE=full`, because `call_tool` does not dispatch it. A person's step is the call the Studio sends when the person clicks.
+
+### 1. `list_bank_inbox` (agent)
+
+Four lines from the same supplier wait in the bank inbox. Runs at once.
+
+```json
+{
+  "workspaceId": "<workspaceId>",
+  "status": "open"
+}
+```
+
+### 2. `set_bank_standard` (agent)
+
+Propose a Buchungsregel from one line: this supplier books to 6500. Drafts a Vorschlag in the `post` family: it does nothing until it is approved.
+
+```json
+{
+  "workspaceId": "<workspaceId>",
+  "bankTxnId": "<bankTxnId of the first line>",
+  "accountId": "<id of account 6500>",
+  "taxCode": null,
+  "idempotencyKey": "rule-papeterie"
+}
+```
+
+### 3. `approve_drafted_action` (person)
+
+The person approves the rule. From now on its lines carry the rule as their proposal. Runs at once.
+
+```json
+{
+  "workspaceId": "<workspaceId>",
+  "actionId": "<actionId from set_bank_standard>"
+}
+```
+
+### 4. `book_bank_line` (agent)
+
+Book the second line by the rule. Drafts a Vorschlag in the `post` family: it does nothing until it is approved.
+
+```json
+{
+  "workspaceId": "<workspaceId>",
+  "bankTxnId": "<bankTxnId of the second line>",
+  "target": {
+    "kind": "rule",
+    "standardId": "<standard.id from the approval>"
+  },
+  "idempotencyKey": "book-line-2"
+}
+```
+
+### 5. `approve_drafted_action` (person)
+
+The person approves the booking unchanged. That counts as a clean use of the rule. Runs at once.
+
+```json
+{
+  "workspaceId": "<workspaceId>",
+  "actionId": "<actionId from book_bank_line>"
+}
+```
+
+### 6. `book_bank_line` (agent)
+
+The same for the third line. Drafts a Vorschlag in the `post` family: it does nothing until it is approved.
+
+```json
+{
+  "workspaceId": "<workspaceId>",
+  "bankTxnId": "<bankTxnId of the third line>",
+  "target": {
+    "kind": "rule",
+    "standardId": "<standard.id from the approval>"
+  },
+  "idempotencyKey": "book-line-3"
+}
+```
+
+### 7. `approve_drafted_action` (person)
+
+Approved unchanged. Runs at once.
+
+```json
+{
+  "workspaceId": "<workspaceId>",
+  "actionId": "<actionId from book_bank_line>"
+}
+```
+
+### 8. `book_bank_line` (agent)
+
+And the fourth. Drafts a Vorschlag in the `post` family: it does nothing until it is approved.
+
+```json
+{
+  "workspaceId": "<workspaceId>",
+  "bankTxnId": "<bankTxnId of the fourth line>",
+  "target": {
+    "kind": "rule",
+    "standardId": "<standard.id from the approval>"
+  },
+  "idempotencyKey": "book-line-4"
+}
+```
+
+### 9. `approve_drafted_action` (person)
+
+Approved unchanged. Runs at once.
+
+```json
+{
+  "workspaceId": "<workspaceId>",
+  "actionId": "<actionId from book_bank_line>"
+}
+```
+
+### 10. `settings_set` (person)
+
+TILL asks the person first how many clean uses a rule needs before it is offered. Until someone answers, no rule is offered. Here the answer is 3. Runs at once.
+
+```json
+{
+  "workspaceId": "<workspaceId>",
+  "key": "rules.autobook_offer_after",
+  "value": 3,
+  "reason": "three clean bookings are enough for this supplier",
+  "idempotencyKey": "offer-after-3"
+}
+```
+
+### 11. `autobook_candidates` (agent, through `call_tool`)
+
+The rule has earned the offer: it is eligible, and the answer names the ceiling an automatic booking may not exceed. Runs at once.
+
+```json
+{
+  "name": "autobook_candidates",
+  "args": {
+    "workspaceId": "<workspaceId>"
+  }
+}
+```
+
+### 12. `grant_rule_autobook` (agent, full profile)
+
+Switching a rule to book on its own is a person's act. An agent can neither do it nor propose it. Refused: `human_only`.
+
+```json
+{
+  "workspaceId": "<workspaceId>",
+  "standardId": "<standard.id of the rule>",
+  "idempotencyKey": "autobook-papeterie"
+}
+```
+
+### 13. `grant_rule_autobook` (person)
+
+The person switches it on in the Studio (Buchungsregeln, "künftig automatisch"). Runs at once.
+
+```json
+{
+  "workspaceId": "<workspaceId>",
+  "standardId": "<standard.id of the rule>",
+  "idempotencyKey": "autobook-papeterie"
+}
+```
+
+### 14. `import_camt` (agent, through `call_tool`)
+
+A new statement arrives with one more line from the supplier. Drafts a Vorschlag in the `pay` family: it does nothing until it is approved.
+
+```json
+{
+  "name": "import_camt",
+  "args": {
+    "workspaceId": "<workspaceId>",
+    "bankAccountId": "<id of the bank account>",
+    "xml": "<the next camt.053 statement, as XML text>",
+    "idempotencyKey": "camt-2026-03-30"
+  }
+}
+```
+
+### 15. `approve_drafted_action` (person)
+
+The person approves the import. The new line is not booked yet. Runs at once.
+
+```json
+{
+  "workspaceId": "<workspaceId>",
+  "actionId": "<actionId from import_camt>"
+}
+```
+
+### 16. `autobook_digest` (agent, through `call_tool`)
+
+Nobody calls a verb for the booking: while till up runs, its scheduler books the rule's new lines on its next tick, as the person who granted it. The digest lists what it booked today, and what it left for a person and why. Runs at once.
+
+```json
+{
+  "name": "autobook_digest",
+  "args": {
+    "workspaceId": "<workspaceId>",
+    "date": "<today, YYYY-MM-DD>"
+  }
+}
+```
+{/* GENERATED:calls END */}
+
+## What only a person does here
+
+- Answer how many clean uses earn the offer. TILL asks this question first, and an agent cannot answer it.
+- Switch the rule to book on its own. `grant_rule_autobook` is a person's act: the agent can neither do it
+  nor propose it.
+- Run TILL. The bookings happen on the scheduler tick of `till up`. While `till up` is not running,
+  nothing is booked.
+
+## What stops it
+
+- A person reopens an automatically booked line, or books the rule's proposal with a change
+  (`rules.autobook_suspend_on_change`): the grant pauses.
+- An edit of the rule makes a new version, which ends the grant.
+- `revoke_rule_autobook` switches it off.
+- A line above the ceiling, in another currency, in a locked period, or one another proposal outranks, stays a
+  normal proposal. The digest says why.

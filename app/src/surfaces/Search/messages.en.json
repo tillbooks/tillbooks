@@ -56,8 +56,15 @@
       "task": "Tasks",
       "vendor_bill": "Vendor bills",
       "sales_order": "Sales orders",
-      "po": "Purchase orders"
-    }
+      "po": "Purchase orders",
+      "bank_line": "Bank lines",
+      "journal_entry": "Journal entries",
+      "account": "Accounts",
+      "bank_rule": "Booking rules",
+      "settlement_event": "Settlement events",
+      "vorschlag": "Proposals"
+    },
+    "settings": "Settings"
   },
   "help": {
     "Search": {

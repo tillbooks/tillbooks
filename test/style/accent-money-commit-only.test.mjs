@@ -65,19 +65,19 @@ export const PROVEN_POSTING_VERBS = [
   {
     verb: 'issue_invoice',
     why: 'the A10 onIssue delegate posts the balanced VAT entry when the invoice issues',
-    hops: [{ at: 'src/core/sales/invoice.ts:263', fn: 'buildInvoicePosting', calls: 'postEntry' }],
+    hops: [{ at: 'src/core/sales/invoice.ts:388', fn: 'buildInvoicePosting', calls: 'postEntry' }],
   },
   {
     verb: 'issue_credit_note',
     why: 'the A13 onIssue delegate posts the mirror entry when the credit note issues',
-    hops: [{ at: 'src/core/sales/creditNote.ts:954', fn: 'buildCreditNotePosting', calls: 'postEntry' }],
+    hops: [{ at: 'src/core/sales/creditNote.ts:1071', fn: 'buildCreditNotePosting', calls: 'postEntry' }],
   },
   {
     verb: 'mark_batch_paid',
     why: 'books one outgoing payment per item through A14 recordPayment',
     hops: [
-      { at: 'src/core/banking/pain001.ts:1160', fn: 'markBatchPaid', calls: 'recordPayment' },
-      { at: 'src/core/payments/payment.ts:2074', fn: 'recordPayment', calls: 'postEntry' },
+      { at: 'src/core/banking/pain001.ts:1850', fn: 'markBatchPaid', calls: 'recordPayment' },
+      { at: 'src/core/payments/payment.ts:2720', fn: 'recordPayment', calls: 'postEntry' },
     ],
   },
   {
@@ -87,16 +87,22 @@ export const PROVEN_POSTING_VERBS = [
     verb: 'book_bank_line',
     why: 'books a bank line to accounts: performBooking (N03: with its provenance bound) hands an accounts target to dispatchBooking, which routes it to bookToAccounts, which posts the entry',
     hops: [
-      { at: 'src/core/banking/bankBooking.ts:938', fn: 'bookBankLine', calls: 'performBooking' },
-      { at: 'src/core/banking/bankBooking.ts:1060', fn: 'performBooking', calls: 'dispatchBooking' },
-      { at: 'src/core/banking/bankBooking.ts:1096', fn: 'dispatchBooking', calls: 'bookToAccounts' },
-      { at: 'src/core/banking/bankBooking.ts:2469', fn: 'bookToAccounts', calls: 'postEntry' },
+      { at: 'src/core/banking/bankBooking.ts:1054', fn: 'bookBankLine', calls: 'performBooking' },
+      { at: 'src/core/banking/bankBooking.ts:1176', fn: 'performBooking', calls: 'dispatchBooking' },
+      { at: 'src/core/banking/bankBooking.ts:1243', fn: 'dispatchBooking', calls: 'bookToAccounts' },
+      { at: 'src/core/banking/bankBooking.ts:2670', fn: 'bookToAccounts', calls: 'postEntry' },
     ],
   },
   {
     verb: 'issue_dunning_run',
     why: 'books the Mahngebühr of each fee-bearing item at issue (and on the C8 recovery)',
-    hops: [{ at: 'src/core/dunning/run.ts:841', fn: 'issueUnit', calls: 'postEntryInternalChecked' }],
+    hops: [{ at: 'src/core/dunning/run.ts:915', fn: 'issueUnit', calls: 'postEntryInternalChecked' }],
+  },
+  {
+    // Q02 (D242): the dial keys it `pay` (it hands out a payment file), and it books the payment itself.
+    verb: 'payroll_net_pay',
+    why: 'books the net-pay run (Debit the clearing account, Credit advances and the bank) through A02 on confirm',
+    hops: [{ at: 'src/core/payroll/payout.ts:1027', fn: 'payrollNetPay', calls: 'postEntryInternalChecked' }],
   },
 ];
 
@@ -113,7 +119,7 @@ const KNOWN_NON_POSTING = ['create_credit_note', 'stock_run_valuation', 'stock_s
  *  - the replay is cited like a proof hop: the line in `approveOnce` that calls `invoke(`;
  *  - the claim names the approval AND at least one posting verb it replays, and every replayed verb it
  *    names is a posting verb (the dial `post` set or a proven one) that the ENGINE lets the batch reach
- *    (`BATCHABLE_VERBS` in `src/core/attention/vorschlaege.ts`, read with the parser, critic N4 M1);
+ *    (`BANK_BATCHABLE_VERBS` in `src/core/banking/bankLines.ts`, re-exported as `BATCHABLE_VERBS` by `src/core/attention/vorschlaege.ts`; read with the parser, critic N4 M1);
  *  - the surface itself calls the approval by name;
  *  - and it is ONE file, Pendenzen's batch (`Batch.tsx`), whose commit wears the tint only while a ticked
  *    row posts (the engine's per-row `posts`, critic N4 R2-M2). Any other surface that approves (the
@@ -126,8 +132,8 @@ const KNOWN_NON_POSTING = ['create_credit_note', 'stock_run_valuation', 'stock_s
 export const APPROVAL_COMMIT = {
   verb: 'approve_drafted_action',
   why: 'replays the drafted verb as the approver through the shared dispatch; the batch reaches only the bank-line decisions',
-  replay: { at: 'src/core/agent/draftedActions.ts:849', fn: 'approveOnce', calls: 'invoke' },
-  reach: { file: 'src/core/attention/vorschlaege.ts', name: 'BATCHABLE_VERBS' },
+  replay: { at: 'src/core/agent/draftedActions.ts:905', fn: 'approveOnce', calls: 'invoke' },
+  reach: { file: 'src/core/banking/bankLines.ts', name: 'BANK_BATCHABLE_VERBS' },
   surface: 'app/src/surfaces/Attention/Batch.tsx',
 };
 
@@ -480,9 +486,15 @@ test('the proof check bites: a moved line, a wrong function and a non-posting la
   const moved = checkProof({ verb: 'x', why: '', hops: [{ at: 'src/core/sales/invoice.ts:1', fn: 'buildInvoicePosting', calls: 'postEntry' }] }, read);
   assert.equal(moved.length, 1, moved.join('\n'));
   assert.match(moved[0] ?? '', /buildInvoicePosting calls it at src\/core\/sales\/invoice\.ts:\d+/);
-  const wrongFn = checkProof({ verb: 'x', why: '', hops: [{ at: 'src/core/sales/invoice.ts:263', fn: 'issueInvoice', calls: 'postEntry' }] }, read);
+  // The RIGHT line with the WRONG function. The line is the proof table's own citation (held true by the test
+  // above), so an engine edit that moves the call cannot turn this probe into a "moved line" miss and leave the
+  // function check unexercised.
+  const invoiceHop = PROVEN_POSTING_VERBS.find((p) => p.verb === 'issue_invoice')?.hops[0];
+  assert.ok(invoiceHop !== undefined && invoiceHop.fn === 'buildInvoicePosting', 'the issue_invoice proof is the probe this test needs');
+  const wrongFn = checkProof({ verb: 'x', why: '', hops: [{ at: invoiceHop.at, fn: 'issueInvoice', calls: 'postEntry' }] }, read);
+  assert.equal(wrongFn.length, 1, wrongFn.join('\n'));
   assert.match(wrongFn.join('\n'), /sits in buildInvoicePosting, not issueInvoice/);
-  const notPosting = checkProof({ verb: 'x', why: '', hops: [{ at: 'src/core/banking/pain001.ts:1160', fn: 'markBatchPaid', calls: 'recordPayment' }] }, read);
+  const notPosting = checkProof({ verb: 'x', why: '', hops: [{ at: 'src/core/banking/pain001.ts:1850', fn: 'markBatchPaid', calls: 'recordPayment' }] }, read);
   assert.match(notPosting.join('\n'), /the last hop calls recordPayment, not postEntry or reverseEntry/);
 });
 
@@ -609,14 +621,14 @@ test('the guard bites on the real pre-fix buttons: the F5 accents fail as they w
     'className="btn btn--accent"\n            data-money-commit="create_credit_note"\n            disabled={busy || overCap || nothingSelected}',
   );
   assert.match(credit.join('\n'), /'create_credit_note', which is not a posting verb/);
-  // The report-only valuation run as it was: an accent with nothing to attribute it to.
+  // The report-only valuation step (it only moves to the review, it posts nothing) as an accent with nothing to attribute it to.
   const valuation = mutate(
-    'app/src/surfaces/Inventory/Inventory.tsx',
-    `className="btn btn--secondary" onClick={() => void runValuation()}`,
-    `className="btn btn--accent" onClick={() => void runValuation()}`,
+    'app/src/surfaces/Inventory/ValuationSteps.tsx',
+    `className="btn btn--secondary" onClick={() => setStep('post')}`,
+    `className="btn btn--accent" onClick={() => setStep('post')}`,
   );
   assert.equal(valuation.length, 1, valuation.join('\n'));
-  assert.match(valuation[0] ?? '', /Inventory\.tsx:\d+: btn--accent without data-money-commit/);
+  assert.match(valuation[0] ?? '', /ValuationSteps\.tsx:\d+: btn--accent without data-money-commit/);
   // The issue confirm as it was: unconditional, so a quote's confirm wore the money tint.
   const issue = mutate(
     'app/src/surfaces/Documents/IssueDialog.tsx',

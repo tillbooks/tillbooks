@@ -19,6 +19,9 @@ import {
   landedCostReverse,
   landedCostList,
   landedCostGet,
+  landedCostVoucherCancel,
+  landedCostSetEvv,
+  landedCostSources,
 } from '../core/procurement/index.js';
 import type { ActionKind } from './actionKind.js';
 
@@ -43,7 +46,7 @@ function as<T>(input: ActionInput): T {
 const ARR = { type: 'array' } as const;
 const OBJ = { type: 'object' } as const;
 
-/** The I03 verbs, in append order (the three writes, then the three reads). */
+/** The I03 verbs, in append order (the three writes, then the three reads, then the D236 additions). */
 export function landedCostActions(h: LandedCostActionHelpers): readonly ActionDef[] {
   const { ctxAction, ctxSchema, STR, BOOL } = h;
   const STR_ARRAY = { type: 'array', items: STR } as const;
@@ -53,7 +56,7 @@ export function landedCostActions(h: LandedCostActionHelpers): readonly ActionDe
     ctxAction(
       'landed_cost_voucher_create',
       'write:final:internal',
-      'AGENT-FIRST. Open a DRAFT landed-cost voucher that collects freight, duty, insurance, handling or brokerage against one or more POSTED goods-receipt lines, so the extra cost can be capitalised onto the inventory that incurred it (OR 960 acquisition cost). costLines is a list of { componentType (freight | duty | insurance | handling | brokerage | other), amountMinor (> 0 Rappen), description?, vendorId?, taxCodeId? }. targetGrLineIds are the recognised goods_receipt_doc_line ids (each must be on a posted, non-reversed receipt and not already allocated under a live voucher, else already_allocated). inventoryAccountId and clearingAccountId are the two GL accounts a later confirm posts between (Dr inventory control, Cr landed-cost clearing / accrued costs). varianceAccountId (optional) receives the NON-capitalizable share when a receipt has been partly issued or the item is standard-cost (J03 carries only the on-hand share onto inventory); it is required at confirm only if such a remainder actually arises. variancePolicy is expense_excess (default: route the remainder to varianceAccountId) or strict (refuse a confirm that would leave a remainder). allocationMethod defaults to by_value. Nothing physical happens yet: no stock movement, no journal. Idempotent under idempotencyKey.',
+      'AGENT-FIRST. Open a DRAFT landed-cost voucher that collects freight, duty, insurance, handling or brokerage against one or more POSTED goods-receipt lines, so the extra cost can be capitalised onto the inventory that incurred it (OR 960 acquisition cost). costLines is a list of { componentType (freight | duty | insurance | handling | brokerage | other), amountMinor (> 0 Rappen), description?, vendorId?, taxCodeId? }. targetGrLineIds are the recognised goods_receipt_doc_line ids (each must be on a posted, non-reversed receipt and not already allocated under a live voucher, else already_allocated). inventoryAccountId and clearingAccountId are the two GL accounts a later confirm posts between (Dr inventory control, Cr landed-cost clearing / accrued costs). varianceAccountId (optional) receives the NON-capitalizable share when a receipt has been partly issued or the item is standard-cost (J03 carries only the on-hand share onto inventory); it is required at confirm only if such a remainder actually arises. variancePolicy is expense_excess (default: route the remainder to varianceAccountId) or strict (refuse a confirm that would leave a remainder). allocationMethod defaults to the workspace setting landed_costs.default_method.<componentType> when every cost line is of one type, else by_value; by_weight / by_volume need the measure on every target (the item\'s weight or size, or targetMeasures { [grLineId]: { weightMilli, volumeMilli } }), else missing_measure. D236 guards: componentType import_vat (or a taxCodeId of kind import) is the BAZG Einfuhrsteuer and joins the stock value only where it is not deductible: under the Saldo- or Pauschalsteuersatz or for a book not registered for MWST the whole amount, under the effective method only the non-deductible part of a Vorsteuerkürzung (state deductibleShareBp below 10000 on the line), else import_vat_not_capitalisable. A currency other than the book\'s needs fxRate (needs_fx_rate). varianceAccountId falls back to the setting landed_costs.variance_account. sourceBillIds must name POSTED supplier bills (the first one\'s supplier becomes the vendor of a line that names none). trueUpOfVoucherId (setting landed_costs.estimates = on) names the estimated, allocated voucher this one clears at its confirm. evvNumber / evvDocumentId file the Veranlagungsverfügung. Only an ALLOCATED voucher holds its receipt lines; a draft holds nothing. Nothing physical happens yet: no stock movement, no journal. Idempotent under idempotencyKey.',
       ctxSchema(
         {
           costLines: ARR,
@@ -70,6 +73,10 @@ export function landedCostActions(h: LandedCostActionHelpers): readonly ActionDe
           effectiveDate: STR,
           notes: STR,
           idempotencyKey: STR,
+          targetMeasures: OBJ,
+          trueUpOfVoucherId: STR,
+          evvNumber: STR,
+          evvDocumentId: STR,
         },
         ['costLines', 'targetGrLineIds', 'inventoryAccountId', 'clearingAccountId', 'idempotencyKey'],
       ),
@@ -112,6 +119,28 @@ export function landedCostActions(h: LandedCostActionHelpers): readonly ActionDe
       'One landed-cost voucher with its header, cost-component lines and allocation targets (each with the goods-receipt line, the original receipt movement, the allocated amount and unit impact, and the J02 movement / reversal movement it minted). A foreign or unknown id is not_found, never cross-tenant data.',
       ctxSchema({ voucherId: STR }, ['voucherId']),
       (ctx, input) => landedCostGet(ctx, as(input)),
+    ),
+    // --- D236 Einkauf (slice LC) ---
+    ctxAction(
+      'landed_cost_voucher_cancel',
+      'write:correctable:internal',
+      'Discard a DRAFT landed-cost voucher (draft -> cancelled). A draft has no stock movement and no journal, so nothing in the books changes; the voucher stays, marked with who, when and the optional reason. An allocated voucher is reversed with landed_cost_reverse, never cancelled (invalid_transition). Idempotent under idempotencyKey.',
+      ctxSchema({ voucherId: STR, reason: STR, idempotencyKey: STR }, ['voucherId', 'idempotencyKey']),
+      (ctx, input) => landedCostVoucherCancel(ctx, as(input)),
+    ),
+    ctxAction(
+      'landed_cost_set_evv',
+      'write:reversible:internal',
+      'File the BAZG Veranlagungsverfügung on a landed-cost voucher as the proof of its Einfuhrsteuer: evvNumber and, optionally, evvDocumentId (the E00 document holding the electronic original). A document field: it books nothing, in any status but cancelled. Under the setting purchasing.evv_check = warn, a voucher with an Einfuhrsteuer line and none filed shows as a Pendenz. Idempotent under idempotencyKey.',
+      ctxSchema({ voucherId: STR, evvNumber: STR, evvDocumentId: STR, idempotencyKey: STR }, ['voucherId', 'evvNumber', 'idempotencyKey']),
+      (ctx, input) => landedCostSetEvv(ctx, as(input)),
+    ),
+    ctxAction(
+      'landed_cost_sources',
+      'read',
+      'What a landed-cost voucher can be made from: receiptLines (every recognised line of a posted, non-reversed goods receipt, with its receipt number and date, supplier, item, quantity, unit cost and value, and heldBy, the number of the allocated voucher that already holds it, else null) and bills (the posted supplier bills, newest first, with supplier, reference, date, currency, net amount and rate), so a voucher can carry several cost lines and several receipts, and be made from a forwarder\'s bill. Writes nothing.',
+      ctxSchema({}),
+      (ctx) => landedCostSources(ctx),
     ),
   ];
 }

@@ -3,7 +3,8 @@
  * currency, dated to the clearing day it will actually hit the bank.
  *
  * THIS MODULE WRITES NOTHING. It reads A19 (bank accounts and their ledger balances), A16 (open
- * receivables), A14 (the payment history the delay model reads), A17 (open payables), A18 (live
+ * receivables), A11 (the account an issued invoice froze, and the one an invoice issued later would name:
+ * `receiptLedgers`), A14 (the payment history the delay model reads), A17 (open payables), A18 (live
  * payment runs), A12 (active schedules), A07 through `vat.ts` (the MWST periods, their returns and the
  * opening position: one chokepoint) and A40's own
  * planned flows, and composes them. Every query filters `workspace_id` (§H-TENANT).
@@ -30,10 +31,20 @@ import type { Result } from '../result.js';
 import { baseCurrencyOf } from '../fx/rates.js';
 import { listOpenItems } from '../debtors/index.js';
 import { settledOnVendorBill } from '../purchase/reads.js';
+// D236 Einkauf ek-ana-liquidity: open purchase orders as an outflow (setting purchasing.in_liquidity, off by default).
+import { purchaseCommitmentFlows } from '../purchase/purchaseCommitmentFlows.js';
 import { resolveContactRef } from '../sales/contact.js';
+import { resolveCreditorAccount } from '../sales/accountMapping.js';
+import type { ResolvedAccount } from '../sales/accountMapping.js';
+import { ibanCarryProblem } from '../sales/currencyAccount.js';
+import type { SnapshotBank } from '../sales/issuedArtifacts.js';
+import { getSetting } from '../settings/settings.js';
+import { normalizeIban } from '../setup/iban.js';
 import { liveBatchOfBill } from '../banking/pain001.js';
 import { computeLineTax } from '../vat/applyVat.js';
 import { MAX_OCCURRENCE_STEPS, occurrenceAt } from '../recurring/dates.js';
+import { nextPeriodKey, periodEndExclusive, periodKeyOf, periodStart } from '../retainers/periods.js';
+import type { RetainerPeriod } from '../retainers/enums.js';
 import {
   addDays,
   clearingDayOnOrAfter,
@@ -253,12 +264,13 @@ export function gatherFlows(ctx: WorkspaceContext, params: FlowParams): FlowMode
   }
 
   // WHICH ACCOUNT A FLOW MOVES (critic R2-M2). Solved on chosen accounts (a strict subset of this
-  // currency's accounts), a flow counts only where it lands: customer receipts on the account whose
-  // IBAN the QR-bill carries (`workspace.creditor_iban`), a live A18 run on its own debit account, a
-  // planned flow on the account it names. One that lands elsewhere is named (`other_account`). One whose
-  // account the books cannot know (MWST, a planned flow with no account, receipts when no account
-  // carries the creditor IBAN) is counted on the chosen accounts and tagged `account_unknown`, so the
-  // forecast says so rather than claiming the floor holds for this account alone.
+  // currency's accounts), a flow counts only where it lands: a customer receipt on the account its
+  // invoice is paid into (`receiptLedgers` below), a live A18 run on its own debit account, a planned
+  // flow on the account it names. One that lands elsewhere is named (`other_account`). One whose account
+  // the books cannot know (MWST, a planned flow with no account, a receipt no account of this book
+  // can receive and, under `liquidity.unpinned_receipt_account` = `unknown`, one they cannot pin down)
+  // is counted on the chosen accounts and tagged `account_unknown`, so the forecast says so rather than
+  // claiming the floor holds for this account alone.
   const partial = params.bankAccountIds !== null && chosen.length < accountRows.length;
   const chosenLedgers = new Set(chosen.map((a) => a.ledger_account_id));
   const ledgerOfAccount = (bankAccountId: string | null): string | null => {
@@ -268,23 +280,17 @@ export function gatherFlows(ctx: WorkspaceContext, params: FlowParams): FlowMode
       .get(ctx.workspaceId, bankAccountId) as { ledger_account_id: string } | undefined;
     return row?.ledger_account_id ?? null;
   };
-  const receivingLedger: string | null = (() => {
-    const ws = ctx.store.db.prepare('SELECT creditor_iban FROM workspace WHERE id = ?').get(ctx.workspaceId) as
-      | { creditor_iban: string | null }
-      | undefined;
-    const iban = ws?.creditor_iban ?? null;
-    if (iban === null || iban.trim() === '') return null;
-    const norm = (x: string): string => x.replace(/\s+/g, '').toUpperCase();
-    const all = ctx.store.db
-      .prepare('SELECT iban, ledger_account_id FROM bank_account WHERE workspace_id = ? ORDER BY id')
-      .all(ctx.workspaceId) as { iban: string; ledger_account_id: string }[];
-    return all.find((a) => norm(a.iban) === norm(iban))?.ledger_account_id ?? null;
-  })();
+  const receiptLedger = partial ? receiptLedgers(ctx, asOf) : null;
   /** 'here' counts plainly, 'unknown' counts tagged, 'elsewhere' is named and not counted. */
   const place = (ledgerId: string | null): 'here' | 'unknown' | 'elsewhere' =>
     !partial ? 'here' : ledgerId === null ? 'unknown' : chosenLedgers.has(ledgerId) ? 'here' : 'elsewhere';
   const tag = (where: 'here' | 'unknown' | 'elsewhere'): string => (where === 'unknown' ? '+account_unknown' : '');
-  const receipts = place(receivingLedger);
+  /** Where the receipt of an issued document lands (only asked on a partial forecast). */
+  const receiptOfDocument = (documentId: string, currency: string): 'here' | 'unknown' | 'elsewhere' =>
+    receiptLedger === null ? 'here' : place(receiptLedger.ofDocument(documentId, currency));
+  /** Where the receipt of an invoice not yet issued (issued in `currency` on `issueDate`) lands. */
+  const receiptToBeIssued = (currency: string, issueDate: string): 'here' | 'unknown' | 'elsewhere' =>
+    receiptLedger === null ? 'here' : place(receiptLedger.toBeIssued(currency, issueDate));
 
   // Postings on those same bank ledger accounts dated AFTER today (critic M2): salaries booked ahead,
   // a run marked paid with a future value date. The ledger already knows these move the bank on their
@@ -378,6 +384,7 @@ export function gatherFlows(ctx: WorkspaceContext, params: FlowParams): FlowMode
         continue;
       }
       if (arrival.date > horizonEnd) continue;
+      const receipts = receiptOfDocument(ref, params.currency);
       if (receipts === 'elsewhere') {
         excluded.push({ kind: 'receivable', reason: 'other_account', ref, currency: params.currency, amountMinor: openMinor });
         continue;
@@ -470,6 +477,8 @@ export function gatherFlows(ctx: WorkspaceContext, params: FlowParams): FlowMode
         continue;
       }
       if (arrival.date > horizonEnd) continue;
+      // The occurrence is issued on its run day: its receipt lands where an invoice issued then is paid.
+      const receipts = receiptToBeIssued(currency, occ < asOf ? asOf : occ);
       if (receipts === 'elsewhere') {
         excluded.push({ kind: 'recurring', reason: 'other_account', ref: `${s.id}@${occ}`, currency, amountMinor: gross });
         continue;
@@ -482,6 +491,98 @@ export function gatherFlows(ctx: WorkspaceContext, params: FlowParams): FlowMode
         label: s.name ?? s.contact_name,
         provenance: `${taxKnown ? 'gross' : 'net_tax_unknown'}+${arrival.provenance}${tag(receipts)}`,
       });
+    }
+  }
+
+  // --- Mandate (B04), D234 W4 (US-B04.27): each active Mandat's fee per period not yet billed. --------------------
+  // A minimal hook beside the Serien, with the same arrival, VAT and exclusion rules: the fee of a period with a
+  // drafted run or a fee draw is already an invoice (counted above as a receivable), so it is skipped; a period after
+  // the Mandat's end projects nothing; time over the included hours is never projected (not yet a fact). The billing
+  // day is the period's first day in advance, its exclusive end in arrears, today at the earliest. A seat without
+  // `billing.read` gets no Mandat flow (the rule of every read that mixes Serien and Mandate).
+  if (ctx.capabilities.assert('billing.read').ok) {
+    const retainers = ctx.store.db
+      .prepare(
+        `SELECT r.id, r.name, r.contact_id, r.period, r.fee_rappen, r.currency, r.starts_on, r.ends_on, r.tax_code, r.fee_timing,
+                r.due_days, c.name AS contact_name
+           FROM retainer r LEFT JOIN contact c ON c.workspace_id = r.workspace_id AND c.id = r.contact_id
+          WHERE r.workspace_id = ? AND r.status = 'active' ORDER BY r.id`,
+      )
+      .all(ctx.workspaceId) as {
+      id: string;
+      name: string | null;
+      contact_id: string;
+      period: RetainerPeriod;
+      fee_rappen: number;
+      currency: string;
+      starts_on: string;
+      ends_on: string | null;
+      tax_code: string | null;
+      fee_timing: string | null;
+      due_days: number | null;
+      contact_name: string | null;
+    }[];
+    for (const r of retainers) {
+      if (r.fee_rappen <= 0) continue;
+      if (r.currency !== params.currency) {
+        excluded.push({ kind: 'recurring', reason: 'other_currency', ref: `retainer:${r.id}`, currency: r.currency, amountMinor: null });
+        continue;
+      }
+      const billed = new Set(
+        (
+          ctx.store.db
+            .prepare(
+              `SELECT period_key FROM retainer_run WHERE workspace_id = ? AND retainer_id = ? AND outcome = 'drafted'
+               UNION SELECT period_key FROM retainer_draws_live WHERE workspace_id = ? AND retainer_id = ? AND kind = 'fee'`,
+            )
+            .all(ctx.workspaceId, r.id, ctx.workspaceId, r.id) as { period_key: string }[]
+        ).map((x) => x.period_key),
+      );
+      const advance = r.fee_timing === 'advance';
+      let key = periodKeyOf(r.period, r.starts_on);
+      for (let n = 0; n <= MAX_OCCURRENCE_STEPS; n += 1, key = nextPeriodKey(r.period, key)) {
+        const start = periodStart(r.period, key);
+        if (start > horizonEnd) break;
+        if (r.ends_on !== null && start > r.ends_on) break;
+        if (billed.has(key)) continue;
+        const billOn = advance ? start : periodEndExclusive(r.period, key);
+        const billDay = billOn < asOf ? asOf : billOn;
+        if (billDay > horizonEnd) break;
+        let gross = r.fee_rappen;
+        let outputTax = 0;
+        let taxKnown = true;
+        if (r.tax_code !== null && r.tax_code !== 'none') {
+          const tax = computeLineTax(ctx, { amountMinor: r.fee_rappen, amountIsGross: false, taxCode: r.tax_code, supplyDate: start });
+          if (tax.ok) {
+            gross = tax.grossMinor as number;
+            if (tax.kind === 'output') outputTax = tax.taxMinor as number;
+          } else {
+            taxKnown = false;
+          }
+        }
+        if (outputTax !== 0 && r.currency === baseCurrency) recurringTax.push({ date: billDay, taxMinor: outputTax });
+        const ref = `retainer:${r.id}@${key}`;
+        const due = addDays(billDay, r.due_days ?? DEFAULT_TERMS_DAYS);
+        const arrival = arrivalFor(r.contact_id, due);
+        if ('reason' in arrival) {
+          excluded.push({ kind: 'recurring', reason: arrival.reason, ref, currency: r.currency, amountMinor: gross });
+          continue;
+        }
+        if (arrival.date > horizonEnd) continue;
+        const receipts = receiptToBeIssued(r.currency, billDay);
+        if (receipts === 'elsewhere') {
+          excluded.push({ kind: 'recurring', reason: 'other_account', ref, currency: r.currency, amountMinor: gross });
+          continue;
+        }
+        fixedFlows.push({
+          date: arrival.date,
+          amountMinor: gross,
+          kind: 'recurring',
+          ref,
+          label: r.name ?? r.contact_name,
+          provenance: `${taxKnown ? 'gross' : 'net_tax_unknown'}+${arrival.provenance}${tag(receipts)}`,
+        });
+      }
     }
   }
 
@@ -637,7 +738,7 @@ export function gatherFlows(ctx: WorkspaceContext, params: FlowParams): FlowMode
       openBills.map((b) => ({ id: b.id, vendorId: b.vendorId, billDate: b.billDate })),
     );
     const batchItem = ctx.store.db.prepare(
-      `SELECT pbi.amount_minor AS amount, pb.execution_date AS exec, ba.ledger_account_id AS ledger
+      `SELECT pbi.amount_minor AS amount, COALESCE(pbi.execution_date, pb.execution_date) AS exec, ba.ledger_account_id AS ledger
          FROM payment_batch_item pbi JOIN payment_batch pb ON pb.id = pbi.batch_id AND pb.workspace_id = pbi.workspace_id
          LEFT JOIN bank_account ba ON ba.id = pb.bank_account_id AND ba.workspace_id = pb.workspace_id
         WHERE pbi.workspace_id = ? AND pb.id = ? AND pbi.vendor_bill_id = ?`,
@@ -697,6 +798,7 @@ export function gatherFlows(ctx: WorkspaceContext, params: FlowParams): FlowMode
   }
   payables.sort((x, y) => (x.billId < y.billId ? -1 : x.billId > y.billId ? 1 : 0));
 
+  fixedFlows.push(...purchaseCommitmentFlows(ctx, params.currency, asOf, horizonEnd)); // D236 ek-ana-liquidity
   fixedFlows.sort(compareFlows);
   excluded.sort((x, y) => (x.kind + (x.ref ?? '') + x.reason < y.kind + (y.ref ?? '') + y.reason ? -1 : 1));
   return {
@@ -712,6 +814,138 @@ export function gatherFlows(ctx: WorkspaceContext, params: FlowParams): FlowMode
     skontoRemainders,
     excluded,
     conservative,
+  };
+}
+
+// --- Which bank account a customer receipt lands on (A40 x D250 x D251) -------------------------------------
+
+interface ReceiptAccountRow {
+  id: string;
+  iban: string;
+  is_qr_iban: number;
+  archived: number;
+  ledger_account_id: string;
+}
+
+interface ReceiptLedgers {
+  /** The ledger account the receipt of this issued document lands on, or null when the books cannot say. */
+  ofDocument(documentId: string, currency: string): string | null;
+  /** The ledger account the receipt of an invoice issued in `currency` on `issueDate` lands on, or null. */
+  toBeIssued(currency: string, issueDate: string): string | null;
+}
+
+export const UNPINNED_RECEIPT_ACCOUNT_KEY = 'liquidity.unpinned_receipt_account';
+
+/** D251 item 4. `unknown` (default): counted on the chosen accounts and tagged. `current`: today's resolved account. */
+export type UnpinnedReceiptAccount = 'unknown' | 'current';
+
+/**
+ * Parse the setting's value as `getSetting` returns it. Fails toward the honest tag: anything but `current` is
+ * `unknown`, so a value that no longer fits never moves a receipt onto an account silently.
+ */
+export function unpinnedReceiptAccountOf(value: unknown): UnpinnedReceiptAccount {
+  return value === 'current' ? 'current' : 'unknown';
+}
+
+const norm = (iban: string): string => normalizeIban(iban);
+
+/**
+ * WHICH BANK ACCOUNT A CUSTOMER RECEIPT LANDS ON, for a forecast solved on chosen accounts.
+ *
+ * The rule is the one A40 already states (critic R2-M2: a flow counts only where it lands), applied to where the
+ * money really goes. Before, every receipt was credited to the account holding `workspace.creditor_iban`, which
+ * since D232 (the mapping `invoices.bank_account_by_currency`) and D250 (the currency account of
+ * `invoices.currency_account_fallback`) is no longer the only account an invoice can name.
+ *
+ * - An issued invoice with a payment part is paid into the account its snapshot froze (A11 US-A11.14): the frozen
+ *   `bankAccountId` when that row still carries the frozen IBAN, else the row carrying the frozen IBAN, else none
+ *   (an IBAN edited since: `account_unknown`). A later change of the mapping or the profile never moves it.
+ * - An invoice issued without a payment part (a snapshot whose `bank` is null) lands where `resolveCreditorAccount`
+ *   names today, and an invoice not yet issued (a Serie occurrence, a Mandat fee) where it will name on its issue
+ *   day.
+ *
+ * Where the books cannot pin the landing account down, D251 item 4 (`liquidity.unpinned_receipt_account`) decides:
+ * - an invoice with no snapshot at all (a legacy invoice issued before S1a, a G21 migrated open item): `unknown`
+ *   (default) counts and tags it, `current` places it where `resolveCreditorAccount` names today;
+ * - a landing account archived since: `unknown` counts and tags it, `current` places it on today's resolved
+ *   account (an archived account can never be chosen for a forecast, so naming it would drop the receipt from every
+ *   partial forecast; D251 round 2 critic).
+ *
+ * Under BOTH values, because no account of the book can receive such a bill: a resolve that refuses (the issue
+ * writer refuses too, e.g. a mapped account archived), and a resolved IBAN that cannot carry the bill
+ * (`ibanCarryProblem`: a QR-IBAN on a non-CHF bill from 14.11.2026, a currency no payment part carries). Each is
+ * `account_unknown`: counted on the chosen accounts and said.
+ *
+ * READ ONLY, and §H-TENANT: every row read here is filtered by `workspace_id`, so an account of another workspace
+ * carrying the same IBAN is never matched. The bank accounts, the frozen bank blocks and the three settings are
+ * read once per forecast (one workspace-scoped query each).
+ */
+function receiptLedgers(ctx: WorkspaceContext, asOf: string): ReceiptLedgers {
+  const rows = ctx.store.db
+    .prepare('SELECT id, iban, is_qr_iban, archived, ledger_account_id FROM bank_account WHERE workspace_id = ? ORDER BY id')
+    .all(ctx.workspaceId) as ReceiptAccountRow[];
+  const byId = new Map(rows.map((r) => [r.id, r] as const));
+  // One row per IBAN: `bank_account_iban_per_workspace` is UNIQUE on (workspace_id, iban), the IBAN is stored
+  // normalised, and `create_bank_account` / `update_bank_account` refuse `duplicate_iban`, an archived row included.
+  const byIban = new Map(rows.map((r) => [norm(r.iban), r] as const));
+  const unpinned = unpinnedReceiptAccountOf(getSetting(ctx, UNPINNED_RECEIPT_ACCOUNT_KEY));
+
+  /** A landing row's ledger, or null (unknown) when no active row of this book holds it. */
+  const ledgerOfRow = (row: ReceiptAccountRow | undefined): string | null =>
+    row === undefined || row.archived !== 0 ? null : row.ledger_account_id;
+
+  /** The ledger of a resolved account, or null when its IBAN cannot carry the bill or no row of this book holds it. */
+  const ledgerOfResolved = (r: ResolvedAccount, currency: string, onDate: string): string | null => {
+    const row = r.bankAccountId !== null ? byId.get(r.bankAccountId) : r.iban !== null ? byIban.get(norm(r.iban)) : undefined;
+    if (ibanCarryProblem(r.iban, currency, onDate, row?.is_qr_iban === 1) !== null) return null;
+    return ledgerOfRow(row);
+  };
+
+  const mapping = getSetting(ctx, 'invoices.bank_account_by_currency');
+  const fallback = getSetting(ctx, 'invoices.currency_account_fallback');
+  const memo = new Map<string, string | null>();
+  /** The ledger `resolveCreditorAccount` names for a bill in `currency` issued on `onDate`; null on a refusal. */
+  const resolved = (currency: string, onDate: string): string | null => {
+    const key = `${currency}|${onDate}`;
+    if (memo.has(key)) return memo.get(key) ?? null;
+    const r = resolveCreditorAccount(ctx, currency, onDate, mapping, fallback);
+    const out = 'ok' in r && r.ok === false ? null : ledgerOfResolved(r as ResolvedAccount, currency, onDate);
+    memo.set(key, out);
+    return out;
+  };
+
+  // The frozen bank block of every issued invoice of this workspace, in one query (critic minor 5). A document
+  // absent from the map has no snapshot (legacy, migrated); a JSON null block was issued without a payment part.
+  // `json_type` tells the two apart from a payload with no `bank` key at all (a shape this code does not know),
+  // which is left out of the map and so counts as unpinned, never as "issued without a payment part" (r2 minor 1).
+  const frozen = new Map<string, SnapshotBank | null>();
+  const snapshots = ctx.store.db
+    .prepare(
+      "SELECT document_id, json_type(payload_json, '$.bank') AS kind, json_extract(payload_json, '$.bank') AS bank FROM document_snapshot WHERE workspace_id = ?",
+    )
+    .all(ctx.workspaceId) as { document_id: string; kind: string | null; bank: string | null }[];
+  for (const s of snapshots) {
+    if (s.kind === 'null') frozen.set(s.document_id, null);
+    else if (s.kind === 'object' && s.bank !== null) frozen.set(s.document_id, JSON.parse(s.bank) as SnapshotBank);
+  }
+
+  return {
+    ofDocument(documentId, currency) {
+      const bank = frozen.get(documentId);
+      // No snapshot at all (a legacy or migrated invoice): the setting decides.
+      if (bank === undefined) return unpinned === 'current' ? resolved(currency, asOf) : null;
+      // Issued without a payment part: the account an invoice issued today would name, under both values.
+      if (bank === null) return resolved(currency, asOf);
+      const byFrozenId = bank.bankAccountId !== null ? byId.get(bank.bankAccountId) : undefined;
+      const row = byFrozenId !== undefined && norm(byFrozenId.iban) === norm(bank.iban) ? byFrozenId : byIban.get(norm(bank.iban));
+      // A frozen account archived since cannot be chosen for a forecast: `unknown` counts and tags it, `current`
+      // places it on today's resolved account (D251 item 4, "today's resolved account").
+      if (row !== undefined && row.archived !== 0) return unpinned === 'current' ? resolved(currency, asOf) : null;
+      return ledgerOfRow(row);
+    },
+    toBeIssued(currency, issueDate) {
+      return resolved(currency, issueDate);
+    },
   };
 }
 

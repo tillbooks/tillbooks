@@ -130,7 +130,9 @@ function renderBank(transport: Transport) {
 }
 
 async function openRuleForm(): Promise<HTMLElement> {
-  await userEvent.click(await screen.findByRole('button', { name: 'Buchungsregeln (1)' }));
+  // D216 B1: the rules live in the title's ⋯ menu.
+    await userEvent.click(await screen.findByRole('button', { name: 'Weitere Aktionen für die Bank' }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Buchungsregeln (1)' }));
   const sheet = await screen.findByRole('dialog', { name: 'Buchungsregeln' });
   const item = (await within(sheet).findByText('Papeterie')).closest('li') as HTMLElement;
   await userEvent.click(within(item).getByRole('button', { name: 'Bearbeiten' }));

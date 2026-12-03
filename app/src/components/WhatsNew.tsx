@@ -16,6 +16,10 @@ import { useI18n } from '../i18n';
 import { useClient } from '../lib/client-context';
 import { useWorkspaceId } from '../app/workspace';
 import { IconButton } from './IconButton';
+import { CheckGlyph } from './states/glyphs';
+import { usePref } from '../lib/prefs';
+import { createPortal } from 'react-dom';
+import { useNoticeSlot } from './noticeSlot';
 import { Modal } from './Modal';
 import { RELEASE_GLYPHS, RELEASE_KIND_GLYPHS, type ReleaseIconName, type ReleaseKind } from './icons/releases';
 import './WhatsNew.css';
@@ -133,6 +137,12 @@ export function ReleaseToast() {
   const navigate = useNavigate();
   const { notes, markSeen } = useReleases();
   const [open, setOpen] = useState(false);
+  // D216 X1: the notice covers nothing, ever (`appearance.toast_place`, `header` default | `bottom_center` |
+  // `bottom_right`). In the header it is a chip in the page header's slot; with no page header on screen it is a
+  // one-line strip in the page's flow, never over it.
+  const [placePref] = usePref<string>('appearance.toast_place');
+  const place = placePref === 'bottom_right' || placePref === 'bottom_center' ? placePref : 'header';
+  const slot = useNoticeSlot();
 
   const go = (route: string) => {
     setOpen(false);
@@ -143,13 +153,21 @@ export function ReleaseToast() {
   if (notes === null) return null;
   return (
     <>
-      {notes.toast && notes.unseen.length > 0 && !open ? (
-        <div className="whatsnew-toast" role="status" data-kind="updated">
-          <span className="whatsnew-toast-title">{t('releases.toast.updated', { version: notes.version })}</span>
-          <button type="button" className="btn btn--secondary btn--sm" onClick={() => setOpen(true)}>{t('releases.notes.title')}</button>
-          <IconButton icon="close" context={t('releases.toast.dismiss')} small onClick={markSeen} />
-        </div>
-      ) : null}
+      {notes.toast && notes.unseen.length > 0 && !open
+        ? (() => {
+            // D216 X1: one line that never breaks the version ("1.0.0-beta.6 installiert"), Neuigkeiten and Schliessen
+            // as icons with their words on hover.
+            const notice = (
+              <div className="whatsnew-toast" role="status" data-kind="updated" data-place={place} data-in-header={place === 'header' && slot !== null ? '' : undefined}>
+                <CheckGlyph className="whatsnew-toast-glyph" size={14} />
+                <span className="whatsnew-toast-title">{t('releases.toast.installed', { version: notes.version })}</span>
+                <IconButton icon="open" name={t('releases.notes.title')} context={t('releases.version', { version: notes.version })} small onClick={() => setOpen(true)} />
+                <IconButton icon="close" context={t('releases.toast.dismiss')} small onClick={markSeen} />
+              </div>
+            );
+            return place === 'header' && slot !== null ? createPortal(notice, slot) : notice;
+          })()
+        : null}
       {open ? (
         <Modal open onClose={() => { setOpen(false); markSeen(); }} title={t('releases.notes.title')} closeLabel={t('releases.close')}>
           <NotesList entries={notes.unseen} releasesUrl={notes.releasesUrl} onGo={go} />

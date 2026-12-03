@@ -66,7 +66,7 @@ export function accrualActions(h: AccrualActionHelpers): ActionDef[] {
     ctxAction(
       'accrual_create',
       'write:reversible:internal',
-      "Describe an Abgrenzung (OR Art. 958b) and save it as a DRAFT: `kind` is one of prepaid_expense (Aufwand vorausbezahlt, Dr 1300), accrued_income (Ertrag noch nicht fakturiert, Dr 1300), accrued_expense (Aufwand noch nicht fakturiert, Cr 2300) or deferred_income (Ertrag vorausbezahlt erhalten, Cr 2300); `contraAccount` is the P&L account (number or id, income for the income kinds, expense for the expense kinds); `amountMinor` is integer Rappen; `periodEnd` is the balance-sheet date. Returns the draft with the exact lines the post will write and the reversal lines dated the day after. Nothing is posted. A `sourceRef` beginning `asset_transaction:` is reserved for the Abgrenzung a fixed-asset disposal posts itself (D192) and refused `reserved_source_ref`.",
+      "Describe an Abgrenzung (OR Art. 958b) and save it as a DRAFT: `kind` is one of prepaid_expense (Aufwand vorausbezahlt, Dr 1300), accrued_income (Ertrag noch nicht fakturiert, Dr 1300), accrued_expense (Aufwand noch nicht fakturiert, Cr 2300) or deferred_income (Ertrag vorausbezahlt erhalten, Cr 2300); `contraAccount` is the P&L account (number or id, income for the income kinds, expense for the expense kinds); `amountMinor` is integer Rappen; `periodEnd` is the balance-sheet date; `balanceAccount` (optional, number or id) books another balance-sheet account instead of 1300 or 2300, an active asset account for the Dr 1300 kinds and an active liability account for the Cr 2300 kinds, else invalid_account. Returns the draft with the exact lines the post will write and the reversal lines dated the day after. Nothing is posted. A `sourceRef` beginning `asset_transaction:` is reserved for the Abgrenzung a fixed-asset disposal posts itself (D192) and refused `reserved_source_ref`.",
       ctxSchema(
         {
           kind: STR,
@@ -77,6 +77,7 @@ export function accrualActions(h: AccrualActionHelpers): ActionDef[] {
           sourceRef: STR,
           costCenterId: STR,
           currency: STR,
+          balanceAccount: STR,
           idempotencyKey: STR,
         },
         ['kind', 'periodEnd', 'amountMinor', 'contraAccount', 'description', 'idempotencyKey'],

@@ -124,3 +124,66 @@
   margin-top: var(--t-space-1);
 }
 
+
+/* US-C02.6 (S5a): the full quote form. A position wraps on a narrow drawer: the text takes the row,
+   quantity, price, VAT code and the Option toggle follow it. */
+.quotes-line-row--full {
+  flex-wrap: wrap;
+  padding-bottom: var(--t-space-1);
+  border-bottom: 1px solid var(--t-border);
+}
+
+.quotes-line-qty {
+  flex: 0 0 auto;
+  width: 8ch;
+  text-align: right;
+}
+
+.quotes-line-option,
+.quotes-pick-row {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  min-height: 44px;
+  cursor: pointer;
+  font-size: var(--t-font-body);
+  line-height: var(--t-lh-body);
+}
+
+.quotes-editor-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-2);
+}
+
+.quotes-editor-totals {
+  display: grid;
+  grid-template-columns: auto auto;
+  justify-content: end;
+  gap: var(--t-space-0-5) var(--t-space-2);
+  margin: 0;
+}
+
+.quotes-editor-totals dt {
+  color: var(--t-text-dim);
+}
+
+.quotes-editor-totals dd {
+  margin: 0;
+  text-align: right;
+}
+
+/* US-C02.11: the options the customer takes, and the positions a convert takes. */
+.quotes-pick {
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-md);
+  padding: var(--t-space-2);
+  margin: 0 0 var(--t-space-2);
+  display: flex;
+  flex-direction: column;
+}
+
+.quotes-pick-row {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+}

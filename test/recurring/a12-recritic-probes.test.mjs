@@ -427,7 +427,7 @@ test('R8: the end date bounds the CURRENT occurrence and ends the schedule witho
   const created2 = call(deps, 'create_recurring_schedule', {
     workspaceId,
     contactId,
-    lines: [{ unitPriceMinor: 1000 }],
+    lines: [{ unitPriceMinor: 1000, taxCode: 'UST81' }],
     interval: 'monthly',
     anchorDate: '2026-09-01',
     idempotencyKey: 'r8-b',

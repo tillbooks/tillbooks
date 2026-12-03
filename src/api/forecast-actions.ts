@@ -26,6 +26,7 @@ import {
   salesKpis,
   revenue,
   vsActual,
+  stageConversion,
   FORECAST_GROUP_BY,
   HORIZON_MIN,
   HORIZON_MAX,
@@ -65,16 +66,30 @@ export function forecastActions(h: ForecastActionHelpers): readonly ActionDef[] 
     ctxAction(
       'forecast_sales_kpis',
       'read',
-      `Verkaufskennzahlen (sales KPIs) over deals CLOSED in the from/to window: conversionRateBp = won over (won plus lost) in integer basis points, avgDealSizeMinor = round-once mean of won base values, avgCycleDays = whole-day mean from deal creation to the OP5 won-timestamp. Zero closed deals answers null KPIs with sample:0, never a fake 0 percent an agent could misread. Management figures over pipeline estimates, not accounting figures.`,
-      ctxSchema({ pipelineId: STR, from: STR, to: STR }, ['from', 'to']),
+      `Verkaufskennzahlen (sales KPIs) over deals CLOSED in the from/to window: conversionRateBp = won over (won plus lost) in integer basis points, avgDealSizeMinor = round-once mean of won base values, avgCycleDays = whole-day mean from deal creation to the OP5 won-timestamp. Zero closed deals answers null KPIs with sample:0, never a fake 0 percent an agent could misread. Management figures over pipeline estimates, not accounting figures. D235 W3 (US-C03.10): groupBy lost_reason adds lostReasons[] (reason, count, valueBaseMinor) over the lost deals, by the deals.lost_reasons list; free text counts as Anderer Grund, none as Ohne Grund.`,
+      ctxSchema({ pipelineId: STR, from: STR, to: STR, groupBy: STR }, ['from', 'to']),
       (ctx, input) => salesKpis(ctx, as(input)),
     ),
     ctxAction(
       'forecast_revenue',
       'read',
-      `Die Umsatzprognose (revenue forecast) per month over a ${HORIZON_MIN}-${HORIZON_MAX} month horizon, three labelled components with each expected Rappen in exactly ONE: weightedOpenMinor (open deals, probability-weighted, overdue or dateless closes in the first period), wonUninvoicedMinor (won deals with no A11 invoice reachable over the document source chain, at 100 percent), and openQuotesMinor (sent, unexpired C02 quotes with NO deal on either link side, at 100 percent of their base-currency total; a deal-linked quote is represented by its deal, so nothing double-counts). A foreign-currency quote has no stored CHF base and lands in excluded[] with needs_fx_rate instead of a silently wrong total. A projection (Prognose, keine Buchhaltungszahl): nothing here is posted revenue.`,
-      ctxSchema({ horizonMonths: INT }, ['horizonMonths']),
+      `Die Umsatzprognose (revenue forecast) per month over a ${HORIZON_MIN}-${HORIZON_MAX} month horizon, four labelled components with each expected Rappen in exactly ONE: weightedOpenMinor (open deals, probability-weighted, overdue or dateless closes in the first period), wonUninvoicedMinor (won deals with no A11 invoice reachable over the document source chain, at 100 percent), and openQuotesMinor (sent, unexpired C02 quotes with NO deal on either link side, at 100 percent of their base-currency total; a deal-linked quote is represented by its deal, so nothing double-counts), and ordersUninvoicedMinor (D235 W3, US-C03.8: confirmed, partly delivered or delivered D03 sales orders at the net base value of their quantity neither struck nor on an issued invoice, by Liefertermin month; a won deal whose quote became such an order counts once, as the order; a foreign order without a frozen base price lands in excluded[] with needs_fx_rate). A foreign-currency quote has no stored CHF base and lands in excluded[] with needs_fx_rate instead of a silently wrong total. A projection (Prognose, keine Buchhaltungszahl): nothing here is posted revenue.`,
+      ctxSchema(
+        {
+          horizonMonths: INT,
+          dateField: { type: 'string', description: 'D235 W5 (US-C03.9): which day places a deal, expected_close (default), closed_at, or the key of a date field on deal; a deal it leaves empty lands in the first period; any other answers invalid_input. A pipeline with weighted false counts its open deals at full value (C01 US-C01.15).' },
+        },
+        ['horizonMonths'],
+      ),
       (ctx, input) => revenue(ctx, as(input)),
+    ),
+    // D235 W3 (C03 US-C03.10, fc-conversion): where deals drop out of the funnel.
+    ctxAction(
+      'forecast_stage_conversion',
+      'read',
+      `Phasen-Konversion (stage conversion) for one pipeline (the first one when pipelineId is absent) over the from/to window: per open stage, how many deals left it (sample) and how many went forward (to a later open stage or the won stage, never the lost one) as forwardRateBp in integer basis points, from the deal field history C01 records; and pipelineToCloseBp, the share of deals created in the window that are won now. sample 0 answers a null rate, never 0 percent. A projection over estimates, not an accounting figure.`,
+      ctxSchema({ pipelineId: STR, from: STR, to: STR }, ['from', 'to']),
+      (ctx, input) => stageConversion(ctx, as(input)),
     ),
     ctxAction(
       'forecast_vs_actual',

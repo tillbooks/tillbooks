@@ -39,3 +39,119 @@ input.field.date-field__input {
   opacity: 0;
   pointer-events: none;
 }
+
+/* D216 W7 (`appearance.calendar = studio`): the Studio's own calendar, under the field, in the overlay tier (the
+   elevated ground, one hairline, the overlay shadow). Seven 32px day buttons a row, Monday first; the chosen day
+   is the neutral raise of a chosen segment, today a ring, a day of the next or last month quiet, a day outside the
+   range faint and not choosable. */
+.date-calendar {
+  position: fixed;
+  z-index: var(--t-z-menu);
+  width: 264px;
+  padding: var(--t-space-1);
+  background: var(--t-bg-elev);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-md);
+  box-shadow: var(--t-shadow-overlay);
+  color: var(--t-text);
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+
+.date-calendar__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--t-space-0-5);
+  margin-bottom: var(--t-space-0-5);
+}
+
+.date-calendar__month {
+  font-weight: 600;
+  font-size: var(--t-font-body);
+}
+
+.date-calendar__step {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--t-radius-sm);
+  background: transparent;
+  color: var(--t-text-dim);
+  font: inherit;
+  font-size: var(--t-font-lg);
+  cursor: pointer;
+}
+
+.date-calendar__step:hover {
+  background: var(--t-bg-soft);
+  color: var(--t-text);
+}
+
+.date-calendar__grid {
+  display: grid;
+  gap: 2px;
+}
+
+.date-calendar__row {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 2px;
+}
+
+.date-calendar__weekday {
+  display: grid;
+  place-items: center;
+  height: 24px;
+  font-size: var(--t-font-sm);
+  color: var(--t-text-dim);
+}
+
+.date-calendar__day {
+  width: 100%;
+  height: 32px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--t-radius-sm);
+  background: transparent;
+  color: var(--t-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.date-calendar__day:hover:not(:disabled) {
+  background: var(--t-bg-soft);
+}
+
+.date-calendar__day[data-other] {
+  color: var(--t-text-dim);
+}
+
+.date-calendar__day[data-today] {
+  border-color: var(--t-border-strong);
+}
+
+[aria-selected='true'] > .date-calendar__day {
+  background: var(--t-bg-soft);
+  border-color: var(--t-text-dim);
+  font-weight: 600;
+}
+
+.date-calendar__day:disabled {
+  color: var(--t-text-faint);
+  cursor: default;
+}
+
+.date-calendar__day:focus-visible,
+.date-calendar__step:focus-visible {
+  outline: none;
+  border-color: var(--t-focus-border);
+  box-shadow: var(--t-focus-ring);
+}
+
+.date-calendar__foot {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: var(--t-space-0-5);
+}

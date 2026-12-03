@@ -27,6 +27,8 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
+import { PrefsProvider } from '../../lib/prefs';
+import { seededPrefs, SHEET_VIEW } from './testPrefs';
 
 import { TillClientProvider } from '../../lib/client-context';
 import { TillClient, type RestResponse, type Transport } from '../../lib/client';
@@ -123,7 +125,7 @@ const PRODUCT = {
   defaultUnitPriceMinor: 450,
   currency: 'CHF',
   trackStock: true,
-  reorderPointQty: 24000,
+  reorderPointQty: 24,
   archived: false,
 };
 
@@ -162,8 +164,10 @@ function renderItems(canned: Canned = HAPPY, workspaceId: string | null = 'ws_te
       <I18nProvider>
         <WorkspaceProvider initialId={workspaceId}>
           <MemoryRouter>
+            <PrefsProvider store={seededPrefs(SHEET_VIEW)}>
             <Items />
-          </MemoryRouter>
+          </PrefsProvider>
+            </MemoryRouter>
         </WorkspaceProvider>
       </I18nProvider>
     </TillClientProvider>,
@@ -993,7 +997,7 @@ describe('D00 stock dials, and a disabled control that says why', () => {
     expect(createSpy.mock.calls[0][0]).toMatchObject({ kind: 'service', trackStock: false });
   });
 
-  it('reveals the Meldebestand only once stock is tracked, and sends it in thousandths', async () => {
+  it('reveals the Meldebestand only once stock is tracked, and sends it in whole units (lg-use-qty-unit)', async () => {
     const createSpy = vi.fn<CannedHandler>(() => ok({ itemId: 'new' }));
     const { container } = renderItems({ ...HAPPY, create_item: createSpy });
     await catalogReady(container);
@@ -1007,12 +1011,30 @@ describe('D00 stock dials, and a disabled control that says why', () => {
     await userEvent.click(within(dialog).getByRole('combobox', { name: 'Art' }));
     await userEvent.click(screen.getByRole('option', { name: 'Produkt' }));
     await userEvent.click(within(dialog).getByLabelText('Lagerführung'));
-    await userEvent.type(await within(dialog).findByLabelText('Meldebestand'), '10.5');
+    await userEvent.type(await within(dialog).findByLabelText('Meldebestand'), "1'000");
     await userEvent.click(within(dialog).getByRole('button', { name: 'Speichern' }));
 
     await waitFor(() => expect(createSpy).toHaveBeenCalledOnce());
-    // D01's `stock_movement.qty` convention: integer thousandths, so 10.5 pieces is 10500.
-    expect(createSpy.mock.calls[0][0]).toMatchObject({ trackStock: true, reorderPointQty: 10500 });
+    // The stock ledger counts whole units (J02 `inventory_move`, D01 `stock_low_stock`), so the
+    // reorder point is saved in whole units too: 1'000 pieces is 1000, never 1'000'000 (lg-use-qty-unit, e2).
+    expect(createSpy.mock.calls[0][0]).toMatchObject({ trackStock: true, reorderPointQty: 1000 });
+  });
+
+  it('refuses a fractional Meldebestand beside the field, since stock counts whole units (e15)', async () => {
+    const createSpy = vi.fn<CannedHandler>(() => ok({ itemId: 'new' }));
+    const { container } = renderItems({ ...HAPPY, create_item: createSpy });
+    await catalogReady(container);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Neuer Artikel' }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.type(within(dialog).getByLabelText('Bezeichnung'), 'Kiste');
+    await userEvent.type(within(dialog).getByLabelText('Verkaufspreis'), '12');
+    await userEvent.click(within(dialog).getByLabelText('Lagerführung'));
+    await userEvent.type(await within(dialog).findByLabelText('Meldebestand'), '10,5');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Speichern' }));
+
+    expect(await within(dialog).findByText('Dieser Meldebestand ist ungültig. Gib eine Menge ab 0 ein.')).toBeInTheDocument();
+    expect(createSpy).not.toHaveBeenCalled();
   });
 
   it('sends no Meldebestand at all when the field was never touched', async () => {
@@ -1040,7 +1062,7 @@ describe('D00 stock dials, and a disabled control that says why', () => {
     const dialog = await screen.findByRole('dialog');
 
     expect(within(dialog).getByLabelText('Lagerführung')).toBeChecked();
-    // 24000 thousandths is 24 pieces, not "24.000".
+    // A stored 24 is 24 pieces (whole units), not "0.024".
     expect(within(dialog).getByLabelText('Meldebestand')).toHaveValue('24');
   });
 
