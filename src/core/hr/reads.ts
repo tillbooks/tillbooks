@@ -30,6 +30,10 @@ export interface EmployeeRow {
   created_by: string | null;
   created_at: string;
   updated_at: string;
+  // D240 (US-E02.9, US-E02.12): additive.
+  approver_actor?: string | null;
+  default_cost_center_id?: string | null;
+  default_project_id?: string | null;
 }
 
 export interface AbsenceRow {
@@ -42,6 +46,11 @@ export interface AbsenceRow {
   status: string;
   notes: string | null;
   created_at: string;
+  // D240 (US-E02.12): additive.
+  half_day?: string | null;
+  open_end?: number;
+  hours_milli?: number | null;
+  cancelled_at?: string | null;
 }
 
 export interface ClaimRow {
@@ -61,6 +70,21 @@ export interface ClaimRow {
   submitted_at: string | null;
   approved_at: string | null;
   reimbursed_at: string | null;
+  // D240 (US-E02.7, US-E02.9): additive, null on a claim written before them.
+  payee_contact_id?: string | null;
+  approved_by?: string | null;
+  approval_reason?: string | null;
+  cancelled_at?: string | null;
+  rejected_at?: string | null;
+  return_reason?: string | null;
+  returned_at?: string | null;
+  period?: string | null;
+  number?: string | null;
+  payout_mode?: string | null;
+  advance_offset_minor?: number | null;
+  settlement_entry_id?: string | null;
+  payout_reason?: string | null;
+  claimant_actor?: string | null;
 }
 
 export interface LineRow {
@@ -80,6 +104,21 @@ export interface LineRow {
   cost_center_id: string | null;
   receipt_document_id: string | null;
   project_id: string | null;
+  // D240 (US-E02.8): additive.
+  merchant?: string | null;
+  merchant_vat_no?: string | null;
+  quantity_milli?: number | null;
+  unit_price_minor?: number | null;
+  own_note?: string | null;
+  billable?: number;
+  paid_by?: string;
+  guests?: string | null;
+  venue?: string | null;
+  purpose?: string | null;
+  lohnausweis_class?: string | null;
+  tax_manual?: number;
+  warnings_json?: string | null;
+  unit_price_reason?: string | null;
 }
 
 export function readEmployeeRow(ctx: WorkspaceContext, id: unknown): EmployeeRow | undefined {
@@ -136,6 +175,9 @@ export function employeeEcho(row: EmployeeRow, revealAhv: boolean): Record<strin
     startsOn: row.starts_on,
     endsOn: row.ends_on,
     archived: row.archived === 1,
+    approverActor: row.approver_actor ?? null,
+    defaultCostCenterId: row.default_cost_center_id ?? null,
+    defaultProjectId: row.default_project_id ?? null,
     ahvNr: revealAhv ? row.ahv_nr : maskAhv(row.ahv_nr),
     ahvRestricted: !revealAhv && row.ahv_nr !== null && row.ahv_nr.length > 0,
   };
@@ -154,7 +196,24 @@ export function claimEcho(ctx: WorkspaceContext, row: ClaimRow): Record<string, 
     employeeName: employee === undefined ? null : `${employee.first_name} ${employee.last_name}`.trim(),
     title: row.title,
     status: row.status,
-    currency: row.currency,
+    // sp-pay-currency (D240 e17): a claim's amounts are base amounts, so they are labelled with the book
+    // currency, whatever a claim written before the fix stored.
+    currency: baseCurrencyOfRow(ctx),
+    number: row.number ?? null,
+    period: row.period ?? null,
+    payeeContactId: row.payee_contact_id ?? null,
+    approvedBy: row.approved_by ?? null,
+    approvalReason: row.approval_reason ?? null,
+    returnReason: row.return_reason ?? null,
+    payoutMode: row.payout_mode ?? null,
+    advanceOffsetMinor: row.advance_offset_minor ?? null,
+    settlementEntryId: row.settlement_entry_id ?? null,
+    payoutReason: row.payout_reason ?? null,
+    createdBy: row.created_by,
+    createdAt: row.created_at,
+    cancelledAt: row.cancelled_at ?? null,
+    rejectedAt: row.rejected_at ?? null,
+    returnedAt: row.returned_at ?? null,
     totalBaseMinor: row.total_base_minor,
     postedEntryId: row.posted_entry_id,
     reversalEntryId: row.reversal_entry_id,
@@ -163,6 +222,8 @@ export function claimEcho(ctx: WorkspaceContext, row: ClaimRow): Record<string, 
     submittedAt: row.submitted_at,
     approvedAt: row.approved_at,
     reimbursedAt: row.reimbursed_at,
+    // sp-list-columns (D240): the count of positions beside the total.
+    lineCount: lines.length,
     lines: lines.map((l) => ({
       id: l.id,
       expenseDate: l.expense_date,
@@ -179,6 +240,35 @@ export function claimEcho(ctx: WorkspaceContext, row: ClaimRow): Record<string, 
       costCenterId: l.cost_center_id,
       receiptDocumentId: l.receipt_document_id,
       projectId: l.project_id,
+      merchant: l.merchant ?? null,
+      merchantVatNo: l.merchant_vat_no ?? null,
+      quantityMilli: l.quantity_milli ?? null,
+      unitPriceMinor: l.unit_price_minor ?? null,
+      ownNote: l.own_note ?? null,
+      billable: l.billable === 1,
+      paidBy: l.paid_by ?? 'employee',
+      guests: l.guests ?? null,
+      venue: l.venue ?? null,
+      purpose: l.purpose ?? null,
+      lohnausweisClass: l.lohnausweis_class ?? null,
+      taxManual: l.tax_manual === 1,
+      warnings: parseWarnings(l.warnings_json ?? null),
     })),
   };
+}
+
+/** The book currency, read once per echo (the fx module is not imported here to keep reads a leaf). */
+function baseCurrencyOfRow(ctx: WorkspaceContext): string {
+  const row = ctx.store.db.prepare('SELECT base_currency FROM workspace WHERE id = ?').get(ctx.workspaceId) as { base_currency: string } | undefined;
+  return row?.base_currency ?? 'CHF';
+}
+
+export function parseWarnings(json: string | null): string[] {
+  if (json === null || json === '') return [];
+  try {
+    const v = JSON.parse(json) as unknown;
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
 }

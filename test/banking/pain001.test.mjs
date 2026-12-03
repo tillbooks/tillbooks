@@ -59,7 +59,7 @@ test('A18: a 2-bill batch generates a valid pain.001 with the exact NbOfTxs/Ctrl
   for (const seed of ['a', 'b']) {
     const vendor = mkVendor(ctx, seed);
     const bill = must(
-      createVendorBill(ctx, {
+      createVendorBill(ctx, { taxCode: 'none',
         vendorId: vendor,
         billDate: '2026-03-01',
         vendorReference: `LG-${seed}-0001`,
@@ -79,7 +79,7 @@ test('A18: a 2-bill batch generates a valid pain.001 with the exact NbOfTxs/Ctrl
   assert.ok(payable.items.every((i) => i.hasCreditorProfile && i.batchable));
 
   const batch = must(
-    createPaymentBatch(ctx, { bankAccountId, itemIds: bills, executionDate: '2026-03-20', idempotencyKey: 'batch-1' }),
+    createPaymentBatch(ctx, { bankAccountId, itemIds: bills, executionDate: '2027-01-11', idempotencyKey: 'batch-1' }),
     'create_payment_batch',
   );
 
@@ -113,7 +113,7 @@ test('A18: a QR-IBAN vendor with a valid QRR on the bill emits the structured QR
   assert.ok(isValidQrrReference(qrr), 'fixture QRR must itself be valid, or this test proves nothing');
 
   const bill = must(
-    createVendorBill(ctx, {
+    createVendorBill(ctx, { taxCode: 'none',
       vendorId: vendor,
       billDate: '2026-03-01',
       vendorReference: qrr,
@@ -127,7 +127,7 @@ test('A18: a QR-IBAN vendor with a valid QRR on the bill emits the structured QR
   must(setCreditorBankProfile(ctx, { vendorId: vendor, iban: QR_IBAN, idempotencyKey: 'qr-cbp' }), 'set_creditor_bank_profile');
 
   const batch = must(
-    createPaymentBatch(ctx, { bankAccountId, itemIds: [bill.vendorBillId], executionDate: '2026-03-20', idempotencyKey: 'qr-batch' }),
+    createPaymentBatch(ctx, { bankAccountId, itemIds: [bill.vendorBillId], executionDate: '2027-01-11', idempotencyKey: 'qr-batch' }),
     'create_payment_batch',
   );
   const generated = must(generatePain001(ctx, { batchId: batch.batchId, idempotencyKey: 'qr-gen' }), 'generate_pain001');
@@ -142,7 +142,7 @@ test('A18: a QR-IBAN vendor with NO valid QRR on the bill is refused, never gues
   const bankAccountId = mkBank(ctx, acc);
   const vendor = mkVendor(ctx, 'badqr');
   const bill = must(
-    createVendorBill(ctx, {
+    createVendorBill(ctx, { taxCode: 'none',
       vendorId: vendor,
       billDate: '2026-03-01',
       vendorReference: 'Rechnung Nr. 42',
@@ -158,7 +158,7 @@ test('A18: a QR-IBAN vendor with NO valid QRR on the bill is refused, never gues
   const batch = createPaymentBatch(ctx, {
     bankAccountId,
     itemIds: [bill.vendorBillId],
-    executionDate: '2026-03-20',
+    executionDate: '2027-01-11',
     idempotencyKey: 'badqr-batch',
   });
   assert.equal(batch.ok, false);
@@ -170,7 +170,7 @@ test('A18: a mixed-currency selection is refused with mixed_currency, nothing wr
   const bankAccountId = mkBank(ctx, acc);
   const vendor = mkVendor(ctx, 'mix');
   const chf = must(
-    createVendorBill(ctx, {
+    createVendorBill(ctx, { taxCode: 'none',
       vendorId: vendor,
       billDate: '2026-03-01',
       amountMinor: 10000,
@@ -194,7 +194,7 @@ test('A18: a mixed-currency selection is refused with mixed_currency, nothing wr
     'record_exchange_rate',
   );
   const eur = must(
-    createVendorBill(ctx, {
+    createVendorBill(ctx, { taxCode: 'none',
       vendorId: vendor,
       billDate: '2026-03-01',
       amountMinor: 10000,
@@ -211,7 +211,7 @@ test('A18: a mixed-currency selection is refused with mixed_currency, nothing wr
   const batch = createPaymentBatch(ctx, {
     bankAccountId,
     itemIds: [chf.vendorBillId, eur.vendorBillId],
-    executionDate: '2026-03-20',
+    executionDate: '2027-01-11',
     idempotencyKey: 'mix-batch',
   });
   assert.equal(batch.ok, false);
@@ -224,7 +224,7 @@ test('A18: markBatchPaid posts debit 2000 / credit 1020 per item, settles the A1
   const bankAccountId = mkBank(ctx, acc);
   const vendor = mkVendor(ctx, 'pay');
   const bill = must(
-    createVendorBill(ctx, {
+    createVendorBill(ctx, { taxCode: 'none',
       vendorId: vendor,
       billDate: '2026-03-01',
       amountMinor: 75000,
@@ -237,7 +237,7 @@ test('A18: markBatchPaid posts debit 2000 / credit 1020 per item, settles the A1
   must(setCreditorBankProfile(ctx, { vendorId: vendor, iban: PLAIN_IBAN, idempotencyKey: 'pay-cbp' }), 'set_creditor_bank_profile');
 
   const batch = must(
-    createPaymentBatch(ctx, { bankAccountId, itemIds: [bill.vendorBillId], executionDate: '2026-03-20', idempotencyKey: 'pay-batch' }),
+    createPaymentBatch(ctx, { bankAccountId, itemIds: [bill.vendorBillId], executionDate: '2027-01-11', idempotencyKey: 'pay-batch' }),
     'create_payment_batch',
   );
   must(generatePain001(ctx, { batchId: batch.batchId, idempotencyKey: 'pay-gen' }), 'generate_pain001');
@@ -293,7 +293,7 @@ test('A18: mark_batch_paid refuses without confirmation:true, nothing posts', ()
   const bankAccountId = mkBank(ctx, acc);
   const vendor = mkVendor(ctx, 'noconf');
   const bill = must(
-    createVendorBill(ctx, {
+    createVendorBill(ctx, { taxCode: 'none',
       vendorId: vendor,
       billDate: '2026-03-01',
       amountMinor: 10000,
@@ -305,7 +305,7 @@ test('A18: mark_batch_paid refuses without confirmation:true, nothing posts', ()
   must(postVendorBill(ctx, { vendorBillId: bill.vendorBillId, idempotencyKey: 'noconf-post' }), 'post_vendor_bill');
   must(setCreditorBankProfile(ctx, { vendorId: vendor, iban: PLAIN_IBAN, idempotencyKey: 'noconf-cbp' }), 'set_creditor_bank_profile');
   const batch = must(
-    createPaymentBatch(ctx, { bankAccountId, itemIds: [bill.vendorBillId], executionDate: '2026-03-20', idempotencyKey: 'noconf-batch' }),
+    createPaymentBatch(ctx, { bankAccountId, itemIds: [bill.vendorBillId], executionDate: '2027-01-11', idempotencyKey: 'noconf-batch' }),
     'create_payment_batch',
   );
   must(generatePain001(ctx, { batchId: batch.batchId, idempotencyKey: 'noconf-gen' }), 'generate_pain001');

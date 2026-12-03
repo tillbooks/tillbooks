@@ -104,10 +104,8 @@ describe('AssetDepreciationRuns', () => {
     expect(asked.some((a) => a.action === 'asset_depreciation_run_create' && typeof a.input.idempotencyKey === 'string')).toBe(true);
     // a Post button is offered in the review
     expect(screen.getAllByText(de.assets.depreciationRun.post).length).toBeGreaterThan(0);
-    // what posting does is said at rest beside it, and the review's Post button is described by it
-    const note = screen.getByText(de.assets.depreciationRun.subtitle);
-    expect(note).toBeVisible();
-    expect(screen.getAllByRole('button', { name: de.assets.depreciationRun.post }).some((b) => b.getAttribute('aria-describedby') === note.id)).toBe(true);
+    // Pick A: no helper sentence beside Buchen; what posting does is said in the confirm that Buchen opens.
+    expect(screen.queryByText(de.assets.depreciationRun.subtitle)).toBeNull();
   });
 
   it('posts a draft through the Post action', async () => {
@@ -301,3 +299,148 @@ describe('AssetDepreciationRuns', () => {
     expect(await screen.findByText(de.assets.depreciationRun.error.transport)).toBeInTheDocument();
   });
 });
+
+describe('AssetDepreciationRuns, D241 quarter and year, filters, granularity, period gaps', () => {
+  const filters = (over: Partial<Canned> = {}): Canned =>
+    baseCanned({
+      asset_category_list: ok({ categories: [{ id: 'ac_1', code: 'FAHR', name: 'Fahrzeuge' }] }),
+      list_cost_centers: ok({ costCenters: [{ id: 'cc_1', code: 'VERK', name: 'Verkauf' }] }),
+      ...over,
+    });
+
+  async function pick(user: ReturnType<typeof userEvent.setup>, name: string, value: string) {
+    await user.click(screen.getByRole('combobox', { name }));
+    const option = screen.getAllByRole('option').find((o) => o.getAttribute('data-value') === value);
+    if (option === undefined) throw new Error(`no option ${value}`);
+    await user.click(option);
+  }
+
+  it('a quarter run names YYYY-Qn, the category, the cost centre and the granularity', async () => {
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    renderSurface(filters(), asked);
+    await screen.findByText('Februar 2026');
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('radio', { name: de.assets.depreciationRun.frequencyOf.quarter }));
+    const year = screen.getByLabelText(de.assets.depreciationRun.year);
+    await user.clear(year);
+    await user.type(year, '2026');
+    await pick(user, de.assets.depreciationRun.quarter, '2');
+    await pick(user, de.assets.depreciationRun.category, 'ac_1');
+    await pick(user, de.assets.depreciationRun.costCenter, 'cc_1');
+    await user.click(screen.getByRole('radio', { name: de.assets.depreciationRun.granularityOf.summarised }));
+    await user.click(screen.getByText(de.assets.depreciationRun.calculate));
+    await waitFor(() => expect(asked.some((a) => a.action === 'asset_depreciation_run_create')).toBe(true));
+    expect(asked.find((a) => a.action === 'asset_depreciation_run_create')?.input).toMatchObject({
+      period: '2026-Q2',
+      categoryId: 'ac_1',
+      costCenterId: 'cc_1',
+      postingGranularity: 'summarised',
+    });
+  });
+
+  it('the workspace setting assets.run_frequency=yearly starts the form on the year', async () => {
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    renderSurface(
+      filters({
+        settings_get: (input) => ok({ setting: { key: input.key, value: input.key === 'assets.run_frequency' ? 'yearly' : 'detailed' } }),
+      }),
+      asked,
+    );
+    await screen.findByText('Februar 2026');
+    await waitFor(() => expect(screen.getByRole('radio', { name: de.assets.depreciationRun.frequencyOf.year })).toHaveAttribute('aria-checked', 'true'));
+    const year = screen.getByLabelText(de.assets.depreciationRun.year);
+    const user = userEvent.setup();
+    await user.clear(year);
+    await user.type(year, '2025');
+    await user.click(screen.getByText(de.assets.depreciationRun.calculate));
+    await waitFor(() => expect(asked.find((a) => a.action === 'asset_depreciation_run_create')?.input.period).toBe('2025'));
+  });
+
+  it('a month never charged is named before the run is posted, and again in the confirm', async () => {
+    renderSurface(
+      filters({
+        asset_depreciation_run_create: ok({
+          run: { ...DRAFT_RUN, period: '2026' },
+          lines: [
+            { id: 'adline_1', assetId: 'as_1', assetNumber: 'FA-0001', amountRappen: 100_000, accumulatedBeforeRappen: 0, accumulatedAfterRappen: 100_000, nbvAfterRappen: 1_100_000, isFinal: false, fromPeriod: '2026-01', months: 12 },
+          ],
+          empty: false,
+          skipped: [],
+          warnings: [{ code: 'period_gap', assetId: 'as_7', assetNumber: 'FA-0007', months: ['2025-11', '2025-12'] }],
+        }),
+      }),
+    );
+    await screen.findByText('Februar 2026');
+    const user = userEvent.setup();
+    await user.click(screen.getByText(de.assets.depreciationRun.calculate));
+    const gaps = await screen.findByRole('alert', { name: de.assets.depreciationRun.gaps.title });
+    expect(within(gaps).getByText('FA-0007')).toBeInTheDocument();
+    expect(within(gaps).getByText(/November 2025, Dezember 2025/)).toBeInTheDocument();
+    // a year's line names its months
+    expect(screen.getByText('12 ab Januar 2026')).toBeInTheDocument();
+    await user.click(screen.getAllByRole('button', { name: de.assets.depreciationRun.post })[0]);
+    const confirm = await screen.findByRole('alertdialog');
+    expect(within(confirm).getByText(de.assets.depreciationRun.gaps.confirm.replace('{n}', '1'))).toBeInTheDocument();
+  });
+
+  it('a draft whose asset was disposed since it was calculated shows the stale mark and cannot be posted', async () => {
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    renderSurface(
+      baseCanned({
+        asset_depreciation_run_list: ok({ runs: [DRAFT_RUN, POSTED_RUN], total: 2 }),
+        asset_depreciation_run_get: ok({
+          run: DRAFT_RUN,
+          lines: [
+            { id: 'adline_1', assetId: 'as_1', assetNumber: 'FA-0001', amountRappen: 30_000, accumulatedBeforeRappen: 0, accumulatedAfterRappen: 30_000, nbvAfterRappen: 970_000, isFinal: false },
+            { id: 'adline_9', assetId: 'as_9', assetNumber: 'FA-0009', amountRappen: 70_000, accumulatedBeforeRappen: 70_000, accumulatedAfterRappen: 140_000, nbvAfterRappen: 4_060_000, isFinal: false },
+          ],
+          stale: true,
+          staleReason: 'asset_terminal',
+          staleAssetIds: ['as_9'],
+        }),
+      }),
+      asked,
+    );
+    const user = userEvent.setup();
+    await screen.findByText('März 2026');
+    // The row's open control is named "<label>: <open>" (DataTable), so match its start.
+    await user.click(screen.getByRole('button', { name: new RegExp(`^${de.assets.depreciationRun.rowOpen.replace('{period}', 'März 2026')}`) }));
+    expect(await screen.findByText(de.assets.depreciationRun.stale.mark)).toBeInTheDocument();
+    const reason = de.assets.depreciationRun.stale.reason.replace('{assets}', 'FA-0009');
+    const post = screen.getByRole('button', { name: de.assets.depreciationRun.post });
+    expect(post).toBeDisabled();
+    expect(post).toHaveAttribute('title', reason);
+    expect(post).toHaveAccessibleDescription(expect.stringContaining(reason));
+    await user.click(post);
+    expect(asked.some((a) => a.action === 'asset_depreciation_run_post')).toBe(false);
+  });
+
+  it('Verbuchen from a draft row menu reads the run first: a stale draft opens with its mark, never the confirm', async () => {
+    const STALE_GET = ok({
+      run: DRAFT_RUN,
+      lines: [{ id: 'adline_9', assetId: 'as_9', assetNumber: 'FA-0009', amountRappen: 70_000, accumulatedBeforeRappen: 70_000, accumulatedAfterRappen: 140_000, nbvAfterRappen: 4_060_000, isFinal: false }],
+      stale: true,
+      staleReason: 'asset_terminal',
+      staleAssetIds: ['as_9'],
+    });
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    renderSurface(baseCanned({ asset_depreciation_run_list: ok({ runs: [DRAFT_RUN], total: 1 }), asset_depreciation_run_get: STALE_GET }), asked);
+    const user = userEvent.setup();
+    await screen.findByText('März 2026');
+    await user.click(screen.getByRole('button', { name: 'Aktionen für den Lauf März 2026' }));
+    await user.click(screen.getByRole('menuitem', { name: de.assets.depreciationRun.post }));
+    expect(await screen.findByText(de.assets.depreciationRun.stale.mark)).toBeInTheDocument();
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(asked.some((a) => a.action === 'asset_depreciation_run_post')).toBe(false);
+  });
+
+  it('Verbuchen from a fresh draft row menu opens the confirm', async () => {
+    renderSurface(baseCanned({ asset_depreciation_run_list: ok({ runs: [DRAFT_RUN], total: 1 }), asset_depreciation_run_get: ok({ run: DRAFT_RUN, lines: [], stale: false, staleReason: null, staleAssetIds: [] }) }));
+    const user = userEvent.setup();
+    await screen.findByText('März 2026');
+    await user.click(screen.getByRole('button', { name: 'Aktionen für den Lauf März 2026' }));
+    await user.click(screen.getByRole('menuitem', { name: de.assets.depreciationRun.post }));
+    expect(await screen.findByRole('alertdialog')).toBeInTheDocument();
+  });
+});
+

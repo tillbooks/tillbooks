@@ -20,6 +20,7 @@
  * tokens (K-37). The amount-at-risk figure and its formatting are untouched.
  */
 import { useMemo, useCallback, useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
@@ -33,11 +34,15 @@ import { DetailDrawer } from '../../components/DetailDrawer';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { ThreeWayMatchPanel, MATCH_STATUS_KIND } from './ThreeWayMatchPanel';
 import { Status } from '../../components/Status';
+import { IconButton } from '../../components/IconButton';
 import './ThreeWayMatch.css';
 
 interface Exception {
   billId: string;
+  /** D236 ek-match-exceptions: the supplier's bill number and the order number, so both can be opened. */
+  billNumber?: string | null;
   poId: string | null;
+  poNumber?: string | null;
   supplierId: string;
   status: string;
   valueVarianceRappen: number;
@@ -47,17 +52,21 @@ interface Exception {
 
 const chf = (rappen: number) => (rappen / 100).toLocaleString('de-CH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-export function ThreeWayMatch() {
+/** `embedded`: a tab of the Einkauf page, which carries the title and the help (UI pass 25.11.2026). */
+export function ThreeWayMatch({ embedded = false }: { embedded?: boolean } = {}) {
   const t = useT();
   const client = useClient();
   const workspaceId = useWorkspaceId();
+  const navigate = useNavigate();
 
   const [exceptions, setExceptions] = useState<Exception[]>([]);
   const [names, setNames] = useState<Record<string, string>>({});
   const [search, setSearch] = useState('');
   const shown = useMemo(() => {
     const needle = search.trim().toLowerCase();
-    return needle === '' ? exceptions : exceptions.filter((r) => `${names[r.supplierId] ?? r.supplierId}`.toLowerCase().includes(needle));
+    return needle === ''
+      ? exceptions
+      : exceptions.filter((r) => `${names[r.supplierId] ?? r.supplierId} ${r.billNumber ?? ''} ${r.poNumber ?? ''}`.toLowerCase().includes(needle));
   }, [exceptions, search, names]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<Err | null>(null);
@@ -93,6 +102,47 @@ export function ThreeWayMatch() {
   const columns: DataTableColumn<Exception>[] = [
     { key: 'supplier', header: t('procurement.match.col.supplier'), render: supplierName },
     {
+      key: 'bill',
+      header: t('procurement.match.colBill'),
+      render: (r) => (
+        <span className="twm-ref">
+          {r.billNumber ?? ''}
+          <IconButton
+            icon="open"
+            name={t('procurement.match.openBill')}
+            context={r.billNumber ?? t('procurement.match.bill')}
+            small
+            onClick={(e) => {
+              e.stopPropagation();
+              navigate(`/bills?bill=${encodeURIComponent(r.billId)}`);
+            }}
+          />
+        </span>
+      ),
+    },
+    {
+      key: 'po',
+      header: t('procurement.match.colPo'),
+      render: (r) =>
+        r.poId === null ? (
+          ''
+        ) : (
+          <span className="twm-ref">
+            {r.poNumber ?? ''}
+            <IconButton
+              icon="open"
+              name={t('procurement.match.openPo')}
+              context={r.poNumber ?? t('procurement.match.po')}
+              small
+              onClick={(e) => {
+                e.stopPropagation();
+                navigate(`/purchasing?po=${encodeURIComponent(r.poId ?? '')}`);
+              }}
+            />
+          </span>
+        ),
+    },
+    {
       key: 'status',
       header: t('procurement.match.col.status'),
       render: (r) => <Status kind={MATCH_STATUS_KIND[r.status] ?? 'neutral'} label={t(`procurement.match.status.${r.status}`)} />,
@@ -111,7 +161,7 @@ export function ThreeWayMatch() {
 
   return (
     <div className="twm-surface">
-      <SurfaceHeader title={t('procurement.match.exceptions')} help={<SurfaceHelp surface="ThreeWayMatch" />} count={shown.length} />
+      {embedded ? null : <SurfaceHeader title={t('procurement.match.exceptions')} help={<SurfaceHelp surface="ThreeWayMatch" />} count={shown.length} />}
 
       <FilterBar
         searchValue={search}
@@ -132,7 +182,13 @@ export function ThreeWayMatch() {
         onRowClick={(r) => setSelected(r.billId)}
         rowLabel={supplierName}
         isRowCurrent={(r) => r.billId === selected}
-        emptyState={<EmptyState title={t('procurement.match.emptyTitle')} hint={t('procurement.match.emptyHint')} />}
+        emptyState={
+          search.trim() !== '' ? (
+            <EmptyState title={t('procurement.match.emptyTitle')} filtered={{ onClear: () => setSearch(''), clearLabel: t('procurement.match.clearSearch') }} />
+          ) : (
+            <EmptyState title={t('procurement.match.emptyTitle')} hint={t('procurement.match.emptyHint')} action={{ label: t('procurement.match.toBills'), to: '/bills' }} />
+          )
+        }
       />
 
       {selectedRow !== null && (

@@ -80,7 +80,7 @@ test('V2 (held): implicit releases never block; capture_committed and person_ove
   assert.equal(activeOf(t, line)?.source, 'engine_unique');
   const vendor = must(getAction('create_contact').run({ ...t.deps, actor: 'user_1' }, { workspaceId: t.workspaceId, partyRole: 'vendor', name: TELCO, idempotencyKey: 'v2-v' })).contact.id;
   // A person attaches the engine-paired receipt to a draft bill: the engine row gives way, person_overrode.
-  const bill = must(getAction('create_vendor_bill').run({ ...t.deps, actor: 'user_1' }, { workspaceId: t.workspaceId, vendorId: vendor, billDate: '2026-07-18', amountMinor: 90200, amountIsGross: true, expenseAccountId: t.acc('6570'), idempotencyKey: 'v2-b' })).vendorBillId;
+  const bill = must(getAction('create_vendor_bill').run({ ...t.deps, actor: 'user_1' }, { workspaceId: t.workspaceId, vendorId: vendor, billDate: '2026-07-18', amountMinor: 90200, amountIsGross: true, expenseAccountId: t.acc('6570'), taxCode: 'none', idempotencyKey: 'v2-b' })).vendorBillId;
   must(getAction('files_link').run({ ...t.deps, actor: 'user_1' }, { workspaceId: t.workspaceId, fileId: r.fileId, entityKind: 'vendor_bill', entityId: bill, idempotencyKey: 'v2-l' }));
   assert.deepEqual(reasons(t, line), [['engine_unique', 'released', 'person_overrode']]);
   assert.equal(personBlocked(t.ctx, line, r.fileId), false);

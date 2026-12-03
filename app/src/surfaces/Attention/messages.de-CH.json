@@ -37,13 +37,18 @@
       "open": "offen"
     },
     "queue": {
+      "assetWarrantyDue": "Anlagen: Garantie endet",
+      "assetRunPrepared": "Anlagen: Abschreibungslauf vorbereitet",
       "qrMatch": "Abgleich",
       "dunningRun": "Mahnwesen",
       "reviewFlag": "Markierungen",
       "agentActionBank": "Bank-Vorschläge des Agenten",
-      "autopilot": "Automatik"
+      "autopilot": "Automatik",
+      "salesLineDirection": "Verkauf: Einkaufs-Code"
     },
     "queueLabel": {
+      "asset_warranty_due": "Garantien",
+      "asset_run_prepared": "Abschreibungslauf",
       "qr_match": "Abgleich",
       "dunning_run": "Mahnwesen",
       "agent_action": "Vorschläge",
@@ -55,7 +60,8 @@
       "bank_fetch_failed": "Bankabruf",
       "bank_statement_gap": "Auszugslücken",
       "bank_lines_waiting": "Bankbuchungen",
-      "autopilot": "Automatik"
+      "autopilot": "Automatik",
+      "sales_line_wrong_vat_direction": "Einkaufs-Code im Verkauf"
     },
     "collapsedWith": "auch in {queue}",
     "overflow": {
@@ -67,6 +73,12 @@
       "open": "Öffnen"
     },
     "item": {
+      "assetWarrantyDue": {
+        "title": "Garantie von {asset} endet am {date}"
+      },
+      "assetRunPrepared": {
+        "title": "Abschreibungslauf {period} buchen ({count} Anlagen)"
+      },
       "bankLines": {
         "title": {
           "one": "1 Bankzeile zu buchen",
@@ -133,6 +145,10 @@
           "period_locked": "die Periode ist abgeschlossen",
           "invalid": "die Vorlage konnte nicht buchen"
         }
+      },
+      "salesLineDirection": {
+        "title": "{label}",
+        "subtitle": "Position {position}: {taxCode} ist ein MWST-Code für Einkäufe"
       }
     },
     "events": {
@@ -149,6 +165,7 @@
       "count": "{count} offen"
     },
     "act": {
+      "issueShort": "Ausstellen",
       "openReconciliation": "Im Abgleich öffnen",
       "openDunning": "Mahnlauf öffnen",
       "openEntry": "Buchung öffnen",
@@ -172,7 +189,8 @@
         "confirm_gap": "Bestätigt: in dieser Lücke fehlt nichts.",
         "seen": "Als gesehen markiert.",
         "undo": "Buchung rückgängig gemacht: eine Korrekturbuchung ist gebucht, die Zeile ist wieder offen.",
-        "autobook_off": "Die Automatik ist für diese Regel aus."
+        "autobook_off": "Die Automatik ist für diese Regel aus.",
+        "book": "Gebucht."
       },
       "error": {
         "generic": "Das hat nicht geklappt. Die Zeile bleibt stehen: versuche es noch einmal oder öffne die Seite, zu der sie gehört.",
@@ -202,7 +220,9 @@
       "reimportStatement": "Auszug neu importieren",
       "seen": "Gesehen",
       "undo": "Rückgängig",
-      "autobookOff": "Automatik aus"
+      "autobookOff": "Automatik aus",
+      "bookShort": "Buchen",
+      "openSalesLine": "Öffnen"
     },
     "kind": {
       "approve": "Genehmigen",
@@ -364,9 +384,13 @@
       "undone": "Regel entfernt. Die Buchung bleibt.",
       "undoFailed": "Regel nicht entfernt: {reason}",
       "confirm": "Regel: {counterparty} auf {accounts}, MWST wie hier",
+      "confirmPayout": "Regel: Auszahlungen von {processor} künftig mit allen Teilen buchen, deine Kontowechsel bleiben",
+      "payoutParts": "alle Teile wie die Abrechnung von {processor}",
       "confirmYes": "Freigeben und Regel speichern",
       "confirmNo": "Abbrechen",
       "error": {
+        "not_a_payout_booking": "Die Zeile ist nicht als Auszahlung mit allen Teilen gebucht.",
+        "payout_rule_ambiguous": "Zwei gleiche Teile stehen auf verschiedenen Konten: Die Regel weiss nicht, welches gilt.",
         "no_counterparty": "Die Bankzeile nennt keine Gegenpartei.",
         "not_booked_to_accounts": "Die Zeile ist nicht auf Konten gebucht.",
         "permission_denied": "Dir fehlt das Recht, Regeln zu speichern.",
@@ -412,7 +436,9 @@
       "attached": "Beleg angehängt.",
       "done": {
         "booked": "Gebucht.",
-        "noted": "Gebucht. Kommentar gespeichert."
+        "noted": "Gebucht. Kommentar gespeichert.",
+        "ignored": "Ignoriert. Die Zeile ist erledigt.",
+        "matched": "Abgeglichen. Es wurde nichts neu gebucht."
       },
       "approveAndReplace": "Freigeben, ersetzt Regel «{name}»",
       "replacesRule": "Ersetzt Regel «{name}»",
@@ -420,6 +446,23 @@
       "waysGroup": "Weitere Wege",
       "toTurnover": "Als Umsatz buchen",
       "inBank": "In Bank öffnen"
+    },
+    "payoutPlan": {
+      "changed": "Die Auszahlung hat sich geändert. Die Pendenz zeigt jetzt ihre neue Aufteilung: prüfe sie und buche noch einmal.",
+      "entry": "Buchung vom {date}",
+      "account": "Konto"
+    },
+    "recordCredit": {
+      "title": "Zahlungseingang erfassen",
+      "noRight": "Dafür brauchst du das Recht, Zahlungen zu buchen.",
+      "close": "Schliessen",
+      "save": "Erfassen",
+      "bankAccount": "Bankkonto",
+      "pick": "Bankkonto wählen",
+      "amount": "Betrag",
+      "valueDate": "Valuta",
+      "reference": "Referenz",
+      "payer": "Zahler"
     }
   },
   "help": {
@@ -428,6 +471,166 @@
       "body": "Pendenzen zeigt, was auf dich wartet: Bankbuchungen, weitere Vorschläge und was zu erledigen ist. Die Chips oben filtern nach Abschnitt.\n\nJede Zeile nennt Gegenpartei, Buchungstext, Konto, Datum und Betrag. Ein kleiner Stern vor dem Konto heisst: Eine Buchungsregel bucht sie. Ein Klick öffnet darunter eine Zeile, in der du Text, Konto und MWST änderst. Der Stern rechts speichert die Buchung als Regel, die Sprechblase gibt dem Agenten einen Kommentar dazu.\n\nTasten: Pfeil hoch und runter wechseln die Zeile, Enter öffnet sie, F gibt frei, R lehnt ab. Nach dem Freigeben bietet die Meldung kurz Rückgängig.",
       "concepts": [],
       "docsPath": "introduction"
+    }
+  },
+  "lines": {
+    "col": {
+      "date": "Datum",
+      "party": "Gegenpartei",
+      "text": "Buchungstext",
+      "books": "Buchen auf",
+      "amount": "Betrag"
+    },
+    "text": "Buchungstext",
+    "open": "Buchung dieser Zeile",
+    "chooseAccount": "Konto wählen",
+    "source": {
+      "rule": "Eine Regel bucht diese Zeile",
+      "agent": "Der Agent schlägt das vor",
+      "new": "Wird beim Buchen als Regel gespeichert",
+      "agentText": "Der Agent schlägt vor: «{text}»",
+      "payout": "Auszahlung mit allen Teilen, aus der Abrechnung des Zahlungsdienstes",
+      "item": "Offene Rechnung, die diese Zahlung begleicht",
+      "payoutName": "Auszahlung {processor}",
+      "itemName": "Rechnung {number}",
+      "agentName": "Vorschlag des Agenten"
+    },
+    "rule": {
+      "label": "Regel",
+      "group": "Regeln für {party}",
+      "groupPlain": "Regeln",
+      "none": "Keine Regel",
+      "new": "Neue Regel aus dieser Zeile",
+      "newShort": "Neue Regel",
+      "newHint": "Buchen speichert sie",
+      "newReplaces": "ersetzt «{name}» beim Buchen",
+      "newSplit": "Nur aus einer Zeile mit einem Konto",
+      "effectOne": "Auf {account}",
+      "effectMany": "Aufgeteilt auf {count} Konten",
+      "effectIgnore": "Nicht buchen",
+      "matchIn": "Geld rein",
+      "matchOut": "Geld raus",
+      "matchText": "Text enthält «{text}»",
+      "ruleTip": "Regel: {match}",
+      "newHintNow": "Speichert die Buchung dieser Zeile sofort als Regel",
+      "newHintForm": "Öffnet das Regelformular",
+      "newHintNowReplaces": "Speichert sie sofort, ersetzt «{name}»",
+      "changed": "Regel geändert",
+      "saveNow": "Regel speichern",
+      "newNeedsAccount": "Erst ein Konto wählen"
+    },
+    "legs": {
+      "label": "Soll und Haben",
+      "debit": "Soll",
+      "credit": "Haben",
+      "vat": "MWST",
+      "amount": "Betrag",
+      "add": "Aufteilen",
+      "addContext": "Position hinzufügen",
+      "remove": "Position entfernen",
+      "ignored": "Wird nicht gebucht",
+      "matched": "Abgeglichen mit der Buchung vom {date}",
+      "item": "Offener Posten {ref}",
+      "loading": "Soll und Haben werden berechnet",
+      "none": "Konto wählen, dann stehen hier Soll und Haben",
+      "preset": "Die Abrechnung bucht Umsatz, Gebühren und MWST",
+      "bank": "Bank",
+      "head": "Buchung"
+    },
+    "facts": {
+      "valuta": "Valuta",
+      "copyRef": "Referenz kopieren",
+      "copyRefLabel": "Referenz {ref} kopieren",
+      "openBeleg": "Beleg öffnen",
+      "fx": "{amount} zu {rate}",
+      "against": "gegen {account}",
+      "iban": "IBAN"
+    },
+    "act": {
+      "attach": "Beleg anhängen",
+      "attachMissing": "Beleg fehlt: anhängen",
+      "link": "Mit Buchung abgleichen",
+      "unlink": "Abgleich lösen",
+      "items": "Offene Rechnung zuordnen",
+      "ignore": "Ignorieren",
+      "agent": "Agent fragen",
+      "split": "Aufteilen",
+      "rule": "Als Regel speichern",
+      "more": "Mehr zu {party}",
+      "moreTip": "Mehr",
+      "book": "Buchen",
+      "approve": "Vorschlag freigeben",
+      "reject": "Vorschlag ablehnen",
+      "bookRule": "Buchen und als Regel speichern",
+      "ignoreRule": "Ignorieren",
+      "match": "Abgleichen"
+    },
+    "pick": {
+      "accounts": "Konten",
+      "items": "Offene Rechnungen",
+      "bills": "Offene Lieferantenrechnungen",
+      "entries": "Buchungen auf {account}, 30 Tage",
+      "noEntries": "Keine Buchung mit diesem Betrag in 30 Tagen",
+      "entry": "{date} {text}"
+    },
+    "staleWord": "geändert",
+    "stale": "Regel seit dem Vorschlag geändert. Buchen bucht, was du siehst.",
+    "steps": {
+      "kind": {
+        "payout": "Auszahlung",
+        "sales": "Verkäufe",
+        "fees": "Gebühren",
+        "transfers": "Weitergeleitet",
+        "reserve": "Reserve",
+        "other": "Weitere",
+        "booking": "Buchung"
+      },
+      "label": "Schritte der Buchung",
+      "step": "Buchung {n}",
+      "all": "Alle",
+      "allHead": "Alle Buchungen",
+      "allLegs": "{count} Zeilen",
+      "seen": "angesehen",
+      "parts": "{count} Teile",
+      "an": "an",
+      "vat": "MWST {amount} auf {account}",
+      "vatPlain": "MWST {amount}",
+      "mixedVat": "gemischt",
+      "bankIn": "Gutschrift auf der Bank",
+      "bankOut": "Belastung der Bank",
+      "payoutBooks": "Auszahlung, {count} Teile",
+      "partAccount": "Konto von Teil {n}",
+      "stepAccount": "Konto für alle Teile: {step}",
+      "vatFixed": "Die MWST ist durch die Abrechnung des Zahlungsdienstes festgelegt.",
+      "refusal": {
+        "input_vat_not_deductible": "Dieser Teil behält seinen Vorsteuer-Code, und auf einem Privat- oder Eigenkapitalkonto ist keine Vorsteuer abziehbar.",
+        "saldo_activity_changes": "Mit der Saldosteuersatzmethode bleibt ein Umsatz in seiner Tätigkeit: Wähle ein Konto derselben bewilligten Tätigkeit.",
+        "payout_tax_code_fixed": "Die MWST ist durch die Abrechnung des Zahlungsdienstes festgelegt.",
+        "invalid_account": "Auf dieses Konto kann der Teil nicht gebucht werden.",
+        "account_archived": "Dieses Konto ist archiviert.",
+        "payout_leg_not_overridable": "Dieser Teil gehört zur Auszahlung selbst und bleibt, wie er ist."
+      },
+      "member": {
+        "payout": "Auszahlung",
+        "sales": "Verkauf",
+        "fees": "Gebühr",
+        "transfers": "Weitergeleitet",
+        "reserve": "Reserve",
+        "other": "Ereignis",
+        "booking": "Buchung"
+      }
+    },
+    "statement": {
+      "account": "Auf Konto",
+      "totalIn": "Gutschrift Bank",
+      "totalOut": "Belastung Bank",
+      "via": "über {account}"
+    },
+    "view": {
+      "open": "Ansicht anpassen",
+      "reset": "Zurück auf Standard",
+      "all": "Alle Einstellungen",
+      "label": "Ansicht der Bankbuchungen"
     }
   }
 }

@@ -28,7 +28,8 @@ import { COMMIT_TARGET_CLASS } from '../../lib/motion';
 import { useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 
-import { useT, useI18n, formatMoney, signedPrefix } from '../../i18n';
+import { useT, useI18n, formatMoney } from '../../i18n';
+import { SignedAmount as OneSignedAmount } from '../../components/SignedAmount';
 import { OverflowMenu, type OverflowMenuItem } from '../../components/OverflowMenu';
 import { PickerButton } from '../../components/AccountCombobox';
 import { TaxCodeCombobox } from '../../components/TaxCodeCombobox';
@@ -115,20 +116,8 @@ export function AiTag() {
  * one, so `appearance.amount_sign = minus_only` drops the plus here as everywhere.
  */
 export function SignedAmount({ minor, currency, showCurrency }: { minor: number; currency: string; showCurrency: boolean }) {
-  const figure = formatMoney(Math.abs(minor), currency).slice(currency.length + 1);
-  const sign = signedPrefix(minor);
-  return (
-    <span className="bank-amount t-money">
-      {showCurrency && <span className="bank-amount__currency">{currency}</span>}
-      {sign !== '' && (
-        <span className="bank-amount__sign" data-sign={minor < 0 ? 'minus' : 'plus'} aria-hidden="true">
-          {sign}
-        </span>
-      )}
-      <span className="visually-hidden">{minor < 0 ? '-' : sign === '+' ? '+' : ''}</span>
-      {figure}
-    </span>
-  );
+  // D216 W4: the one signed amount (`components/SignedAmount`): `money.incoming_plus` colours this plus too.
+  return <OneSignedAmount minor={minor} currency={currency} showCurrency={showCurrency} cls="bank-amount" curCls="bank-amount__currency" minus="−" srSign />;
 }
 
 /**

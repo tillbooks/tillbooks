@@ -145,6 +145,7 @@ function prefs(seed: Record<string, string | number> = {}): PrefsStore {
   const store = new PrefsStore(null, null, { useCache: false });
   // D195: the D178 layout these suites were written for (the row editor is the default since v12).
   store.seed('bank.detail_position', 'automatic');
+  store.seed('bank.docked_list', 'table');
   for (const [k, v] of Object.entries(seed)) store.seed(k, v);
   return store;
 }
@@ -302,7 +303,7 @@ describe('the detail area (A39 §18.1, §18.2)', () => {
   });
 
   it('the dock control is the keyboard\'s way: "Unten" docks it at the bottom and writes the person\'s preference', async () => {
-    const store = prefs({ 'bank.detail_position': 'right' });
+    const store = prefs({ 'bank.detail_position': 'right', 'bank.docked_list': 'table' });
     const { transport } = recording(canned(() => lines(3)));
     renderBank(transport, store);
     const area = await open('bt_1');
@@ -315,7 +316,7 @@ describe('the detail area (A39 §18.1, §18.2)', () => {
   });
 
   it('the divider resizes by its keys within the bounds and writes the size once the keys rest', async () => {
-    const store = prefs({ 'bank.detail_position': 'right' });
+    const store = prefs({ 'bank.detail_position': 'right', 'bank.docked_list': 'table' });
     const { transport } = recording(canned(() => lines(3)));
     renderBank(transport, store);
     await open('bt_1');
@@ -339,7 +340,7 @@ describe('the detail area (A39 §18.1, §18.2)', () => {
   });
 
   it('a header drag into the lower half docks it at the bottom; anywhere else changes nothing', async () => {
-    const store = prefs({ 'bank.detail_position': 'right' });
+    const store = prefs({ 'bank.detail_position': 'right', 'bank.docked_list': 'table' });
     const { transport } = recording(canned(() => lines(3)));
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
       const box = this.classList.contains('bank-workspace') ? { left: 0, top: 100, width: 1000, height: 600 } : { left: 0, top: 0, width: 0, height: 0 };
@@ -364,7 +365,7 @@ describe('the detail area (A39 §18.1, §18.2)', () => {
   });
 
   it('a press on a control in the header starts no drag', async () => {
-    const store = prefs({ 'bank.detail_position': 'right' });
+    const store = prefs({ 'bank.detail_position': 'right', 'bank.docked_list': 'table' });
     const { transport } = recording(canned(() => lines(3)));
     renderBank(transport, store);
     const area = await open('bt_1');
@@ -438,7 +439,9 @@ describe('the facts card (A39 §18.4)', () => {
     expect(factText('text')).toBe('PROBE SHOP NEW YORK');
     expect(factText('info')).toBe('Kartenzahlung 12.10.2026');
     expect(factText('bankref')).toBe('Bankreferenz ZKB-2026-PROBE-1');
-    expect(factText('code')).toBe('Zahlung mit Karte am POS (PMNT / CCRD / POSD)');
+    // Judge round 4, round 2 (W5): the payment type in words; the ISO codes only on its hover.
+    expect(factText('code')).toBe('Zahlung mit Karte am POS');
+    expect(document.querySelector('[data-fact="code"] [title]')?.getAttribute('title')).toBe('PMNT / CCRD / POSD');
     expect(factText('fx')).toBe("USD 120.00 · Kurs 0.9212 · effektiv 0.936167 · Gebühr CHF 1.80");
   });
 
@@ -560,7 +563,7 @@ describe('a line flagged as a possible duplicate (D178 point 19, A20 §11.4)', (
 
   it('marks the row, keeps Buchen disabled with its reason, names the candidate, and "Duplikat" answers with it', async () => {
     const { transport, calls } = recording(canned(() => [FLAGGED], { resolve_possible_duplicate: ok({ bankTxnId: 'bt_dup', decision: 'duplicate', state: 'ignored' }) }));
-    renderBank(transport, prefs({ 'bank.detail_position': 'right' }));
+    renderBank(transport, prefs({ 'bank.detail_position': 'right', 'bank.docked_list': 'table' }));
     const row = await rowReady('bt_dup');
     expect(row).toHaveAttribute('data-duplicate', 'true');
     expect(within(row).getByRole('img', { name: 'Mögliches Duplikat: Entscheid offen' })).toBeInTheDocument();

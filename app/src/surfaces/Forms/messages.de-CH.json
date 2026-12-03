@@ -1,0 +1,47 @@
+{
+  "nav": {
+    "forms": "Formulare"
+  },
+  "forms": {
+    "title": "Formulare",
+    "kind": "Formular",
+    "loading": "Formular wird geladen…",
+    "denied": "Dir fehlt das Recht, die Formulare zu sehen.",
+    "groups": "Feldgruppen",
+    "more": "Mehr zu {group}",
+    "moveUp": "Nach oben",
+    "moveDown": "Nach unten",
+    "required": "Pflicht",
+    "noPrefill": "Keine Vorbelegung",
+    "prefillFor": "Vorbelegung für {field}",
+    "lockedContext": "Immer sichtbar: enthält ein Feld, das das Formular immer verlangt",
+    "requiredInsideContext": "Enthält ein Pflichtfeld",
+    "save": "Speichern",
+    "saved": "Formular gespeichert.",
+    "resetContext": "Formular auf Standard zurück",
+    "historyContext": "Wer das Formular wann geändert hat",
+    "historyTitle": "Änderungen: {form}",
+    "historyEmpty": "Noch keine Änderung.",
+    "historySet": "{date}: geändert von {who}",
+    "historyReset": "{date}: auf Standard zurück von {who}",
+    "close": "Schliessen",
+    "refusal": {
+      "form_group_locked": "Diese Gruppe enthält ein Feld, das das Formular immer verlangt.",
+      "required_field_hidden": "Eine ausgeblendete Gruppe enthält ein Pflichtfeld.",
+      "invalid_form_layout": "Dieses Formular lässt sich so nicht speichern.",
+      "unknown_form_member": "Das Formular kennt dieses Feld nicht mehr. Lade die Seite neu."
+    },
+    "editor": {
+      "required": "Pflichtfeld in diesem Formular",
+      "gear": "Formular anpassen"
+    }
+  },
+  "help": {
+    "Forms": {
+      "title": "Formulare",
+      "body": "Hier legst du für deinen Arbeitsbereich fest, wie ein Formular aussieht: welche Feldgruppen es zeigt und in welcher Reihenfolge, welche Felder Pflicht sind und womit ein neuer Eintrag vorbelegt ist. Agenten füllen Einträge nach demselben Formular. Was jemand nur für sich ausblenden will, stellt er im Formular selbst über das Zahnrad ein. Ein Formular ändert nie, was gebucht wird.",
+      "concepts": [],
+      "docsPath": "introduction"
+    }
+  }
+}

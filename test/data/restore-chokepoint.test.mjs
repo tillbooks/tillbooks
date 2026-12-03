@@ -32,6 +32,7 @@ import { getAuditLog } from '../../dist/core/ledger/index.js';
 import { envCreate, envCopy } from '../../dist/core/landscape/index.js';
 import { conformanceWorlds, seeblickWorld } from './restore-worlds.mjs';
 import { sourceIdsOfBackup, sourceIdsOfDatabase, scanRestoredWorkspace, scanWholeDatabase, populatedTables, formatLeaks } from './restore-gate-support.mjs';
+import { withMaskedCopiesOn } from '../landscape/masked-copies-support.mjs';
 
 /**
  * Columns where the ENGINE writes a human SENTENCE that names an internal id. The chokepoint never
@@ -173,7 +174,7 @@ test('GATE Seeblick ledger: both workspaces restore beside the original and into
 
 /** A landscape to copy between, whose source env is a byte copy of `worldPath`. */
 function landscape(dir, worldPath) {
-  const deps = {
+  const deps = withMaskedCopiesOn({
     supportDir: dir,
     environmentsRoot: join(dir, 'environments'),
     mainDbPath: join(dir, 'main', 'till.db'),
@@ -185,7 +186,7 @@ function landscape(dir, worldPath) {
     },
     ids: systemIdGen,
     clock: { now: () => '2026-09-30T00:00:00.000Z' },
-  };
+  });
   const src = envCreate(deps, { name: 'src', policy: 'synthetic', seed: 'world', tierRank: 250, confirmed: true });
   assert.equal(src.ok, true, JSON.stringify(src));
   return deps;
@@ -287,8 +288,11 @@ test('the gate BITES: a chokepoint that only maps whole values (the pre-redesign
   assert.equal(refused, null);
   const columns = new Set(leaks.map((l) => l.key));
   // The forms beyond a whole value: ids inside JSON, a materialised path, a composite key with the
-  // workspace id, a derived idempotency key.
-  for (const expected of ['po_version.header_snapshot', 'stock_location.path', 'audit_log.entity_id', 'journal_entry.idempotency_key']) {
+  // workspace id, a derived idempotency key. D236: the first world is VAT-registered by the time the
+  // purchasing scenarios run, and a PO line there needs a stated code (tax_code_required), so its orders
+  // (and `po_version.header_snapshot`) live in the second world, which the round trip above still restores;
+  // the JSON form is held here by the Vorschlag payload, which carries the record ids of its act.
+  for (const expected of ['agent_action.payload_json', 'stock_location.path', 'audit_log.entity_id', 'journal_entry.idempotency_key']) {
     assert.ok(columns.has(expected), `expected a leak in ${expected}, got ${[...columns].join(', ')}`);
   }
 });

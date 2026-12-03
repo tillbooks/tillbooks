@@ -33,6 +33,7 @@ import { postEntry } from '../ledger/postEntry.js';
 import type { LineInput } from '../ledger/postEntry.js';
 import { buildVatLines, mirrorVatLine } from '../vat/applyVat.js';
 import { getSetting } from '../settings/settings.js';
+import { resolveContactRef, mergeIdentityRows } from '../sales/contact.js';
 
 /** The account the tax paid ahead on a received Anzahlung waits on until the invoice carries it. */
 export const ANZAHLUNG_VAT_ACCOUNT = '1300';
@@ -112,7 +113,25 @@ function receiptVatOf(ctx: WorkspaceContext, paymentId: string): { entryId: stri
           AND e.source = 'camt' AND e.status = 'posted'`,
     )
     .get(ctx.workspaceId, paymentId) as { entryId: string; date: string } | undefined;
-  if (row === undefined) return null;
+  // US-A14.11: a prepayment recorded in the Werkbank carries its receipt VAT in the payment's OWN entry
+  // (no bank-line decision names one), so that entry is read the same way when no decision answers.
+  const own =
+    row !== undefined
+      ? undefined
+      : (ctx.store.db
+          .prepare(
+            `SELECT e.id AS entryId, e.date AS date FROM payment p
+               JOIN journal_entry e ON e.id = p.journal_entry_id AND e.workspace_id = p.workspace_id
+              WHERE p.workspace_id = ? AND p.id = ? AND p.status = 'posted' AND e.status = 'posted' AND e.source = 'payment'`,
+          )
+          .get(ctx.workspaceId, paymentId) as { entryId: string; date: string } | undefined);
+  const found = row ?? own;
+  if (found === undefined) return null;
+  return receiptVatIn(ctx, found);
+}
+
+/** The receipt VAT pair inside one entry (the 1300 line with a tax code), or null when it carries none. */
+function receiptVatIn(ctx: WorkspaceContext, row: { entryId: string; date: string }): { entryId: string; taxCode: string; supplyDate: string; accountId: string; grossMinor: number } | null {
   const base = ctx.store.db
     .prepare(
       `SELECT l.account_id AS accountId, l.tax_code AS taxCode, l.supply_date AS supplyDate FROM journal_line l JOIN account a ON a.id = l.account_id
@@ -147,17 +166,21 @@ function clearedCashOf(ctx: WorkspaceContext, paymentId: string): number {
 function vatLinesOf(ctx: WorkspaceContext, entryId: string, accountId: string): LineInput[] {
   const rows = ctx.store.db
     .prepare(
-      `SELECT l.account_id AS account, l.debit_minor AS debit, l.credit_minor AS credit, l.tax_code AS taxCode, l.supply_date AS supplyDate
+      `SELECT l.account_id AS account, l.debit_minor AS debit, l.credit_minor AS credit, l.tax_code AS taxCode, l.supply_date AS supplyDate,
+              l.tax_amount_minor AS taxAmount
          FROM journal_line l JOIN account a ON a.id = l.account_id
         WHERE l.entry_id = ? AND a.workspace_id = ? AND (l.account_id = ? OR a.number = '2200') ORDER BY l.rowid`,
     )
-    .all(entryId, ctx.workspaceId, accountId) as { account: string; debit: number; credit: number; taxCode: string | null; supplyDate: string | null }[];
+    .all(entryId, ctx.workspaceId, accountId) as { account: string; debit: number; credit: number; taxCode: string | null; supplyDate: string | null; taxAmount: number | null }[];
   return rows.map((r) => ({
     account: r.account,
     ...(r.debit > 0 ? { debit: r.debit } : {}),
     ...(r.credit > 0 ? { credit: r.credit } : {}),
     ...(r.taxCode !== null ? { taxCode: r.taxCode } : {}),
     ...(r.taxCode !== null && r.supplyDate !== null ? { supplyDate: r.supplyDate } : {}),
+    // Integration critic r2: the stamped tax rides along as A02's gross-entered HINT, so a gross-split pair
+    // (tax = round(gross x rate / (1 + rate)), one Rappen off the net-forward figure) posts again exactly.
+    ...(r.taxCode !== null && r.taxAmount !== null ? { taxAmount: Math.abs(r.taxAmount) } : {}),
   }));
 }
 
@@ -191,43 +214,57 @@ export function clearAnzahlungVat(
   if (after <= before) return { entryId: null };
   const share = (cash: number) => Math.round((receipt.grossMinor * cash) / payment.amountMinor);
   const grossMinor = share(after) - share(before);
-  let lines: LineInput[];
+  // Integration critic r2 (23.11.2026): NO NETTING. Every entry this clearing posts is one canonical pair, so
+  // each passes A02's trace gate on its own and every split reconciles by construction. An intermediate
+  // clearing posts the canonical pair for its gross share. The clearing that covers the LAST of the Guthaben
+  // posts the exact mirror of the receipt pair as one entry, and re-books each earlier clearing pair (in the
+  // receipt's direction) as an entry of its own: together they leave exactly what is left, and the clearings
+  // add up to the receipt's base and tax. (The old single netted entry re-derived one tax over the summed
+  // base and missed by a Rappen on uneven splits: `vat_trace_unreconciled`.)
+  const parts: { lines: LineInput[]; grossMinor: number; appliedMinor: number }[] = [];
   if (after === payment.amountMinor) {
-    const earlier = (
-      ctx.store.db
-        .prepare(`SELECT c.entry_id AS e FROM bank_anzahlung_vat_clearing c WHERE c.workspace_id = ? AND c.payment_id = ? AND ${LIVE_CLEARING('c')} ORDER BY c.rowid`)
-        .all(ctx.workspaceId, payment.id) as { e: string }[]
-    ).map((r) => r.e);
-    lines = [
-      ...vatLinesOf(ctx, receipt.entryId, receipt.accountId).map((l) => mirrorVatLine(l)),
-      ...earlier.flatMap((e) => vatLinesOf(ctx, e, receipt.accountId).map((l) => mirrorVatLine(l))),
-    ];
+    const earlier = ctx.store.db
+      .prepare(
+        `SELECT c.entry_id AS e, c.gross_minor AS g FROM bank_anzahlung_vat_clearing c
+          WHERE c.workspace_id = ? AND c.payment_id = ? AND ${LIVE_CLEARING('c')} ORDER BY c.rowid`,
+      )
+      .all(ctx.workspaceId, payment.id) as { e: string; g: number }[];
+    parts.push({ lines: vatLinesOf(ctx, receipt.entryId, receipt.accountId).map((l) => mirrorVatLine(l)), grossMinor: receipt.grossMinor, appliedMinor: after - before });
+    for (const e of earlier) {
+      // A re-book covers no new cash (`applied_minor` 0): it only undoes the earlier pair inside this clearing.
+      parts.push({ lines: vatLinesOf(ctx, e.e, receipt.accountId).map((l) => mirrorVatLine(l)), grossMinor: -e.g, appliedMinor: 0 });
+    }
   } else {
     if (grossMinor <= 0) return { entryId: null };
     const pair = vatPair(ctx, receipt.accountId, grossMinor, receipt.taxCode, receipt.supplyDate);
     if (!Array.isArray(pair)) return { error: pair };
-    lines = pair.map((l) => mirrorVatLine(l));
+    parts.push({ lines: pair.map((l) => mirrorVatLine(l)), grossMinor, appliedMinor: after - before });
   }
-  const posted = postEntry(ctx, {
-    date: opts.date ?? ctx.clock.now().slice(0, 10),
-    source: 'camt',
-    description:
-      opts.kind === 'refund'
-        ? 'Anzahlung zurückbezahlt: MWST auf Anzahlung korrigiert (Entgeltsminderung)'
-        : 'Anzahlung angerechnet: MWST auf Anzahlung zurückgebucht',
-    // MINTED: the clearing is identified by its record row, never by a key a caller could derive.
-    idempotencyKey: `anzahlung-vat-clear-${payment.id}-${ctx.ids.next('avc')}`,
-    lines,
-  });
-  if (!posted.ok) return { error: posted };
-  ctx.store.db
-    .prepare(
-      `INSERT INTO bank_anzahlung_vat_clearing
-         (entry_id, workspace_id, payment_id, receipt_entry_id, gross_minor, applied_minor, kind, link_id, created_by, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .run(posted.entryId, ctx.workspaceId, payment.id, receipt.entryId, grossMinor, after - before, opts.kind, opts.linkId ?? null, ctx.actor, ctx.clock.now());
-  return { entryId: posted.entryId };
+  const description =
+    opts.kind === 'refund'
+      ? 'Anzahlung zurückbezahlt: MWST auf Anzahlung korrigiert (Entgeltsminderung)'
+      : 'Anzahlung angerechnet: MWST auf Anzahlung zurückgebucht';
+  const insert = ctx.store.db.prepare(
+    `INSERT INTO bank_anzahlung_vat_clearing
+       (entry_id, workspace_id, payment_id, receipt_entry_id, gross_minor, applied_minor, kind, link_id, created_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  let firstEntryId: string | null = null;
+  for (const part of parts) {
+    if (part.lines.length === 0) continue;
+    const posted = postEntry(ctx, {
+      date: opts.date ?? ctx.clock.now().slice(0, 10),
+      source: 'camt',
+      description,
+      // MINTED: the clearing is identified by its record row, never by a key a caller could derive.
+      idempotencyKey: `anzahlung-vat-clear-${payment.id}-${ctx.ids.next('avc')}`,
+      lines: part.lines,
+    });
+    if (!posted.ok) return { error: posted };
+    insert.run(posted.entryId, ctx.workspaceId, payment.id, receipt.entryId, part.grossMinor, part.appliedMinor, opts.kind, opts.linkId ?? null, ctx.actor, ctx.clock.now());
+    firstEntryId ??= posted.entryId as string;
+  }
+  return { entryId: firstEntryId };
 }
 
 /** A14's hook: the receipt VAT share of `cashMinor` newly applied to invoices. Null, or a refusal. */
@@ -239,17 +276,41 @@ export function clearAnzahlungVatOnAllocation(ctx: WorkspaceContext, payment: { 
 /**
  * Owner, 21.10.2026: a customer's Guthaben that carry receipt VAT and cash not yet cleared (applied or
  * refunded), oldest first: what a refund to that customer hands back first. Pure read.
+ *
+ * Over the merge IDENTITY (US-C00.8, K1 critic finding 2): `bank_line_decision.contact_id` is frozen by
+ * `bank_line_decision_contact_frozen`, so a duplicate's Guthaben keeps naming the tombstone. The id is
+ * resolved to its survivor, and every row of that survivor's identity counts.
  */
 export function refundableVatGuthabenOf(ctx: WorkspaceContext, contactId: string): { paymentId: string; amountMinor: number; openMinor: number }[] {
-  const rows = ctx.store.db
+  const identity = mergeIdentityRows(ctx, resolveContactRef(ctx, contactId)?.id ?? contactId);
+  const marks = identity.map(() => '?').join(', ');
+  const viaLine = ctx.store.db
     .prepare(
-      `SELECT p.id AS paymentId, p.amount_minor AS amountMinor FROM bank_line_decision d
+      `SELECT p.id AS paymentId, p.amount_minor AS amountMinor, d.created_at AS at FROM bank_line_decision d
          JOIN payment p ON p.workspace_id = d.workspace_id AND p.id = d.payment_id
-        WHERE d.workspace_id = ? AND d.contact_id = ? AND d.target_kind = 'contact' AND d.superseded_at IS NULL
-          AND p.status = 'posted' AND p.direction = 'incoming'
+        WHERE d.workspace_id = ? AND d.contact_id IN (${marks}) AND d.target_kind = 'contact'
+          AND d.superseded_at IS NULL AND p.status = 'posted' AND p.direction = 'incoming'
         ORDER BY d.created_at, d.rowid`,
     )
-    .all(ctx.workspaceId, contactId) as { paymentId: string; amountMinor: number }[];
+    .all(ctx.workspaceId, ...identity) as { paymentId: string; amountMinor: number; at: string }[];
+  // US-A14.11 x E3 (integration critic major, 23.11.2026): a Werkbank Anzahlung carries its receipt VAT in the
+  // payment's OWN entry and has no bank-line decision, so it is read from the payment itself (over the same
+  // identity, `payment.counterparty_id` is frozen too). `receiptVatOf` below keeps only the ones whose own
+  // entry holds a receipt VAT pair; a payment a live decision already names is not counted twice.
+  const viaWerkbank = ctx.store.db
+    .prepare(
+      `SELECT p.id AS paymentId, p.amount_minor AS amountMinor, p.created_at AS at FROM payment p
+         JOIN journal_entry e ON e.id = p.journal_entry_id AND e.workspace_id = p.workspace_id
+        WHERE p.workspace_id = ? AND p.counterparty_id IN (${marks}) AND p.counterparty_kind = 'customer'
+          AND p.status = 'posted' AND p.direction = 'incoming' AND e.status = 'posted' AND e.source = 'payment'
+          AND NOT EXISTS (SELECT 1 FROM bank_line_decision d WHERE d.workspace_id = p.workspace_id AND d.payment_id = p.id AND d.superseded_at IS NULL)
+        ORDER BY p.created_at, p.rowid`,
+    )
+    .all(ctx.workspaceId, ...identity) as { paymentId: string; amountMinor: number; at: string }[];
+  const rows = [...viaLine, ...viaWerkbank]
+    .map((r, i) => ({ ...r, i }))
+    .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.i - b.i))
+    .map(({ paymentId, amountMinor }) => ({ paymentId, amountMinor }));
   return rows
     .filter((r) => receiptVatOf(ctx, r.paymentId) !== null)
     .map((r) => {
@@ -274,6 +335,23 @@ export function refundableVatGuthabenOf(ctx: WorkspaceContext, contactId: string
       return { ...r, openMinor: Math.min(unallocated, uncleared) };
     })
     .filter((r) => r.openMinor > 0);
+}
+
+/**
+ * US-A14.11: the live clearings of a payment whose receipt VAT sits in its OWN entry (a Werkbank Anzahlung),
+ * for `reverse_payment` to reverse with it. Empty for a bank line's Guthaben (its receipt VAT is the decision's
+ * entry, which `reopen_bank_line` reverses together with its clearings).
+ */
+export function liveAnzahlungVatClearingsOfOwnEntry(ctx: WorkspaceContext, paymentId: string, paymentEntryId: string): string[] {
+  return (
+    ctx.store.db
+      .prepare(
+        `SELECT c.entry_id AS e FROM bank_anzahlung_vat_clearing c
+          WHERE c.workspace_id = ? AND c.payment_id = ? AND c.receipt_entry_id = ? AND ${LIVE_CLEARING('c')}
+          ORDER BY c.rowid`,
+      )
+      .all(ctx.workspaceId, paymentId, paymentEntryId) as { e: string }[]
+  ).map((r) => r.e);
 }
 
 /** The clearing entries recorded against a payment, oldest first (for `reopen_bank_line` to reverse). */

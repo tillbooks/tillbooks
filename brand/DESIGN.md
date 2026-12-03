@@ -236,7 +236,9 @@ the body size.
 - Icons come in 16, 20 and 24px with one stroke width (1.75), all from `app/src/components/icons`;
   12 and 14 retire as surfaces migrate (see "Icon vocabulary").
 - Radii stay on the existing scale: `--t-radius-sm` 6, `--t-radius-md` 10, `--t-radius-lg` 14, and
-  `--t-radius-full` for pills.
+  `--t-radius-full` for pills. **A card rounds by its own token** (D214 round 2, 20.11.2026): `--t-radius-card`,
+  14px by default and the person's `appearance.card_radius` (large 14, medium 10, small 6); fields and buttons
+  keep `--t-radius-md`, so a card and a control never read as one shape.
 
 ## Layout and surfaces
 
@@ -278,11 +280,15 @@ the body size.
   column like the figures under it; 600 is kept for the leading cell of a row, in `--t-text`.
   Measured before this: nineteen first-row heights between 37.5 and 108.5px, because the row
   followed its tallest control, and Kompakt reached half the tables.
-- **One panel treatment**, deliberately dull: `--t-bg-elev` on the `--t-bg` page, `--t-radius-md`
-  corners. Depth comes from the background step and spacing. No shadow stacks, no blur, no
-  translucency, and no default border: the hairline is earned, not issued.
+- **One panel treatment**, deliberately dull: `--t-bg-elev` on the `--t-bg` page, `--t-radius-card`
+  corners (14px; `--t-radius-md` before D214). Depth comes from the background step, spacing and, since
+  D214 round 2 (owner, 20.11.2026), ONE soft edge: `--t-shadow-card`, a 1px to 2px shadow plus a hairline
+  ring, defined in both themes and dropped by `appearance.card_depth = flat`. No shadow stacks, no blur, no
+  translucency, and no default border: the hairline is earned, not issued (the ring is part of the edge, so a
+  card still has no border to colour; its transparent border stays the focus cue's edge).
 - Elevation is a **two-step scale**, not a continuum: the page is `--t-bg`, a panel on it is
-  `--t-bg-elev`, a header strip inside a panel is `--t-bg-soft`. If a design needs a third step,
+  `--t-bg-elev` with the card edge (`--t-shadow-card`, D214), a header strip inside a panel is `--t-bg-soft`.
+  The card edge is not a third step: it is the same step, drawn so a card reads as lifted off the page. If a design needs a third step,
   the layout is doing too much, not the palette too little.
 - **One overlay tier** (UI polish round 2, K-28, D137). An overlay (popover, menu, listbox,
   palette, dialog, drawer) is not a third elevation step: it is `--t-bg-elev`, one hairline
@@ -308,8 +314,11 @@ the body size.
   floor and to the 8-pt grid (see Tap targets); A4 first set it at 32px (a 34px pitch), and the owner
   found that too loose (D138, option B of the rail density picker). Hierarchy is carried by type
   (leaf 14px; the group label is a per-person setting since D178, default since D201 14px/500 with a
-  group icon and the group's rows flush below, alternatives 14px/600 in `--t-text` with no group icon
-  or the K-23 12px/500 label in `--t-text-dim`), never by a second row height. Every row carries its
+  group icon, alternatives 14px/600 in `--t-text` with no group icon or the K-23 12px/500 label in
+  `--t-text-dim`), and by place: since D222 an open group's pages are indented so their icons stand
+  under the group's word (`nav.group_cue = indent`; a fine line, a faint tint and D201's flush rows stay
+  values), never by a second row height. A count of what waits is a plain dim figure at the row's end,
+  the engine's per page (`attention_summary.routes[]`), never a box on the word (D222). Every row carries its
   icon, a nested page included (D201). A
   control inside a row (the 24px pin star, a count badge) never grows the row: the band is the row's
   natural height (a 20px line, 3px padding, a transparent 1px border) held by its `min-height`, and
@@ -321,7 +330,9 @@ the body size.
   with 14px UA margins, four rhythms in one column.
 - **The rail chrome has a budget** (UI polish round 2, K-01, D137; amended by D201, 15.11.2026). The
   head is one row, the wordmark and the visible expand and collapse toggle side by side, with the
-  search field under it; the tagline lives on the website, not in the rail. The footer is ONE row
+  search field under it; the tagline lives on the website, not in the rail. **Amended by D216 (20.11.2026): the
+  footer is TWO rows, the icon buttons on one row and the company name in full on its own line at the very bottom,
+  never cut (`nav.footer_layout`, `stacked` default; `row` keeps the one-row footer below).** The one-row footer
   (amended 16.11.2026): the company as plain text (a switcher only with 2 or more workspaces), then the
   build status as a single dot with its words on hover (never colour alone: the words ride its accessible
   name) and the icon buttons (feedback and the settings gear, each naming itself on hover and focus; D210
@@ -342,8 +353,9 @@ the body size.
   overview a second click folds the node. While an overview is open its header carries the one
   `aria-current="page"` and the active pill; a deep link to an overview opens its node. A group opens
   and closes with the Arrive and leave height (`grid-template-rows` 0fr to 1fr), its rows mounted and
-  `inert` while closed. Opening one top-level group collapses its sibling groups (an accordion);
-  nested parents keep their own independent expand state.
+  `inert` while closed. Groups stay open until the person closes them (D211, `nav.group_open`, default
+  `many`): opening Einkauf leaves Verkauf open. The alternative `one` is D135's accordion, where opening
+  one top-level group collapses its siblings; nested parents keep their own independent expand state.
 - **The tree is a WAI-ARIA treeview, not a styled list.** `role="tree"`, `role="treeitem"` with
   `aria-expanded` on collapsibles and `aria-current="page"` on the active leaf, `role="group"` child
   lists linked by `aria-owns`, ROVING TABINDEX (one Tab stop), and the full APG keyboard model:
@@ -366,7 +378,9 @@ the body size.
   Documentation and the agent keep naming pages by the canonical path.
 - **The Favoriten lane sits ABOVE the canonical tree** (D118 A3; since D178 the personal menu order
   is the rail's second personal surface). It renders only when non-empty, and it and the menu each
-  fold under their own header. A favourite row sits flush with the tree's leaves: no column is
+  fold under their own header. Since D222 the Favoriten title shows by default and the section folds
+  to one row of its icons, names on hover (`nav.favourites_view = fold`); the menu itself carries no
+  title (`nav.section_headers = favourites`). A favourite row sits flush with the tree's leaves: no column is
   reserved for the drag grip, which takes the icon's place on hover. By default (D178, each a
   per-person setting) a favourite shows its page's icon and a filled star at its right edge, and when
   a pinned page is open only the favourite row lights; the alternatives are a star in place of the
@@ -455,6 +469,12 @@ rather than contradicting it (D118 C1-C4):
   text), and danger (`.btn--danger`) only inside an overflow or a confirm. The tinted `.btn--accent`
   has exactly one role: the commit of a money write (Buchen, Zahlen, Ausstellen), always followed by
   the C4 confirmation; never a header action and never an export.
+- **Brass only where something posts or issues** (D257 item 7, owner, 30.11.2026). The one primary of a
+  surface header creates a record, opens a form or writes a file, so it is outlined (the page ground,
+  an ink edge, ink text), never the accent fill: Neuer Kontakt, Neuer Artikel, an export. One rule in
+  `SurfaceHeader.css`, held by `test/style/brass-posts-only.test.mjs`; the person preference
+  `appearance.header_primary = filled` brings the fill back. A ranked bar takes the money's direction
+  (`RankBars` `tone`), so turnover never reads as brass.
 - **"One of N" has three primitives, and only three** (K-11, D137). Sixteen class families with
   thirteen heights did the same job before this. `Tabs` switches the views of one record or one
   surface (`role="tablist"`, the accent-soft pill with accent ink on the selected tab; D154 makes the
@@ -727,9 +747,11 @@ The owner's picks for carrying Ruhig 3 to every page. They are patterns a surfac
 
 ### The collapsed menu
 
-- After a short rest (about 150 ms) on the icon strip, the whole menu slides open over the page with
-  its labels and its groups, and folds back when the pointer leaves; a quick pass does nothing. The
-  page under it never moves.
+- After a short rest (about 150 ms) on the icon strip, the strip slides open over the page and folds back
+  when the pointer leaves; a quick pass does nothing. The page under it never moves. **It opens in place**
+  (D214 M1, 20.11.2026): the same icons in the same rows, order and heights, the same divider after the
+  favourites, the same head; only a label column slides in beside them, and a group still discloses its pages
+  in its flyout. The pinned expanded menu is a different state and keeps its tree.
 - Before a ledger exists the strip is dimmed and says "Zuerst ein Hauptbuch einrichten" on hover.
 
 ### Lists
@@ -800,6 +822,13 @@ surface, old and new. The audit that measured the rest of the Studio against the
 - **The global search (Cmd K) finds settings as well as pages and records.** "Bank" offers the Bank page, its accounts
   and the bank settings; a setting hit opens its row in place.
 - **Every menu group with sub-items has an overview page**: tiles for its children, its own search on top.
+  **Figures first** (D211, owner pick B): a page whose key figure the engine gives (`area_figures`) is a large
+  tile, icon and name on top, the figure as a large tabular number and one short line under it: an icon and a
+  number, its words on hover and in the accessible name, a warn line in `--t-warn`, never the accent. Every
+  other page sits in a compact row of one-line tiles underneath; a failed or absent figure is no figure, never
+  a zero. Both grids fill the width at every size, with no half-empty row and no lone tile stretched over the
+  page, and a loading figure holds its room. Anpassen arranges the tiles like the Übersicht (move, hide, large
+  or small, per person and per area); `overview.area_figures = hidden` gives plain tiles.
 - **A page reached by drilling down shows a back chevron** to where the person came from (the `back` slot in
   `SurfaceHeader`, fed by the navigation state).
 - **A page links to the settings that govern it** with one settings icon in its header, opening that section.
@@ -847,8 +876,11 @@ surface, old and new. The audit that measured the rest of the Studio against the
 - The rail footer is ONE row (16.11.2026, amends D201): the company as plain dim text on the left, a switcher
   (button, chevron, menu opening upward) only when the person has 2 or more workspaces; then the build status as a
   single dot (its words, "Live · main", on hover and in its accessible name; a click opens the status menu), the
-  feedback and settings icon buttons (D210: the theme is a checkbox item of the status menu). No pill borders, no
-  centring. The collapsed strip stacks the dot, feedback and theme. This amends K-01 (D137).
+  feedback, light or dark, and settings icon buttons (D214 M2, amending D210 point 8: the theme glyph sits in the
+  footer of BOTH menu states, `nav.theme_toggle = footer`; the status menu keeps its "Dunkles Design" checkbox, and
+  `status_menu` keeps D210's footer without the glyph). The company name ends in an ellipsis rather than being cut.
+  **Superseded by D216: the name sits in full on its own line under the icon row, in every menu state.**
+  No pill borders, no centring. The collapsed strip stacks the dot, feedback and theme. This amends K-01 (D137).
 - Content uses the full width. Scrollbars are thin and overlay on hover; nothing scrolls sideways.
 
 ### Owner decisions are reviewable and saved
@@ -856,9 +888,188 @@ surface, old and new. The audit that measured the rest of the Studio against the
 - A UI decision for the owner is one review page with real options and live previews (D46 still scopes which decisions
   go there). The page saves the picks where Claude reads them back (the artifact database) and offers one "Auswahl
   kopieren"; every copied line names page, question and option, never a bare letter.
+- Every option on the page has its own comment field, and the page has one general comment; the comments save with
+  the picks and travel in the copied text (owner, 20.11.2026).
+- Options for a surface the owner refined before start from that approved prototype, found in past sessions and
+  artifacts, not only in git.
 
 The owner's picks behind these rules are D201 to D204 in `DECISIONS.md`.
 
+## The fitted Studio (D214, 20.11.2026)
+
+The owner's picks from the 2026-11 audit (`docs/planning/ux-audit-2026-11-uebersicht-bank-pendenzen-einstellungen.md`),
+written as rules a surface follows so every page can be brought to the same look. Each rule names its setting and
+default (D172: every other option the owner saw stays a value). **Built** marks what branch `claude/uebersicht-d214`
+built; **follows** marks what waits for D212 (phases A and B change the shared row, Bank, Pendenzen and the
+Einstellungen). A follows rule is still the law for new work; the current state is not yet the law everywhere.
+
+### Cards fit their content
+
+- **No item stretches to its row's height.** A card is as tall as what it shows (`overview.item_height`, `content`
+  default; `row` keeps D178 B5's equal rows). Built: the Übersicht.
+- **A block that sits among cards is a card too.** One treatment per page: the Vorschläge on the Übersicht take the
+  tile ground, the card radius and edge, and the full width of their track (`overview.suggestions_frame`, `card`
+  default; `none` keeps D208's frameless look). Built: the Übersicht.
+- **The frameless list is for a page that IS the list** (Pendenzen). There the rows sit on the page ground.
+- The Übersicht's layout is a setting (`overview.layout`, `grid` default; `zones` puts the suggestions left and the
+  bank right on the golden ratio with the key figures below; `figures_first` puts the figures on top). At phone
+  width every layout is one column. Built.
+
+### Card finish
+
+- A card lifts off the page by ONE soft edge, `--t-shadow-card` (`appearance.card_depth`, `soft` default, `flat`).
+- A card rounds by `--t-radius-card`, 14px (`appearance.card_radius`, `large` default, `medium` 10px, `small` 6px).
+- Fields and buttons keep their smaller radius, so cards and controls stay distinct.
+- Built: the tokens in both themes, the root attributes (`app/src/app/finish.tsx`), the shared `.panel`, the Übersicht
+  tiles, cards and bank band. Other surfaces pick it up as they adopt `.panel` or the tokens.
+
+### Lists of rows
+
+- **One column template shared by every row**, so dates and amounts line up from row to row.
+- **No reserved invisible columns**: an empty box column, a hint column no row uses, or an action column held open
+  at zero opacity is room the text needs.
+- **Columns are as wide as their longest entry** (D216, one shared grid per list, `lines.columns = content`); the
+  free space sits at the end of the row (`lines.spare_space = end`). Nothing is cut while any space is free and no
+  text wraps beside free space; only a full row cuts, the account first, then the booking text, the name last.
+  Never cut mid-glyph. On a phone a row is two lines, the account (what Buchen books) first on line 2.
+- **A hovered row is ONE continuous tint**, inset 8px past its text with a 6px radius (`appearance.row_hover`,
+  `inset` default, `full`), never a tint per cell.
+- **Row actions in their own column**, dimmed at rest, full ink on hover or focus (`attention.row_actions`, `column`
+  default; `over_date`, `column_hover`).
+- Built: the Übersicht's Vorschläge card, as scoped overrides in `SuggestionsCard.css`. Follows: Pendenzen and every
+  other list, through D212's shared row (the overrides then go).
+
+### Figures and their dates
+
+- **A date under a figure always carries its word**: "Stand 20.11." for today, "Stichtag 30.11." for a cut-off,
+  "Periode bis 31.12." for a VAT period (`overview.tile_date`, `shown` default; `hover` puts the long words in the
+  tooltip, `hidden`). Built: the Übersicht key figures.
+- **A figure with no source is hidden until it has one; a real zero stays** (`overview.unset_tiles`, `hide`
+  default; `setup` shows it with one link to where its source is set up). It stays choosable in the card sheet.
+  Built: the Übersicht.
+- One word per place: the bank inbox is "Bankzeilen" on every page. Built: the Übersicht and the menu; follows:
+  Pendenzen ("Im Bankeingang öffnen").
+
+### The menu
+
+- **The menu starts collapsed on every visit**: a group the person opens stays open while they work, only the
+  current page's group opens by itself, and nothing is remembered into the next visit (`nav.group_remember`,
+  `session` default; `stored` keeps D211's saved groups). Built.
+- **The collapsed menu opens in place**: the same icons in the same order and the same rows; only the labels slide
+  in. Built.
+- **One footer for both menu states, light and dark included** (`nav.theme_toggle`, `footer` default;
+  `status_menu`). D216: the icons on one row, the company name in full on its own line at the very bottom
+  (`nav.footer_layout = stacked`).
+
+### Settings
+
+- A page link is the word itself, never a word plus an arrow button.
+- Setting pages use the full width, in two columns from 1200px with the name and its control close together, one
+  column below (D216, `settings.layout`, `two_columns` default).
+- A choice whose meaning one icon carries unambiguously is an icon segment with its word on hover (Farbschema,
+  Dichte); the rest keep their words (Bewegung, Datumsformat, Vorzeichen) (`settings.choice_style`, `icons` default;
+  `words`).
+- A choice with a visible effect applies at once, on the page the person is looking at.
+- The reset and history glyphs sit beside the control, never over the label.
+- Follows: all of it, after D212 phase A (the Einstellungen areas and their search).
+
+### Fields and open rows
+
+- **Fields read as fields everywhere, Bank included**: an editable control has the `.field` ground (`--t-bg-elev`,
+  `--t-border-strong`), a fact has none.
+- **An open row never takes the brass tint**; it takes `--t-bg-soft`.
+- Follows: Bank, inside D212 phase B (`LineExpansion`). Pendenzen already follows it (D207).
+
+### Lists of to-dos
+
+- **The row opens; only a money act keeps a worded button** ("Mahnlauf ausstellen"), every other act is the row
+  click or a glyph on hover (`attention.todo_actions`, `row` default; `text`). Follows: Pendenzen, after D212.
+
+
+## The Buchungszeile (D215, 20.11.2026)
+
+One transaction line, the same on Bank, Pendenzen, the Übersicht's Vorschläge and every other place a booking shows;
+only the frame around it differs. The design pass behind it: `docs/planning/ux-transaction-line-2026-11-20.md`. Each
+rule names its setting and default (D172).
+
+### The line
+
+- **Closed:** date, counterparty, booking text in full ink, what it books (the rule's name or the agent's account,
+  one source glyph: a filled star for a rule, the agent mark for the agent), the signed amount, the actions column.
+  No MWST column: the code lives with its leg. The closed row already shows what Buchen will do.
+- **Open (`lines.layout`, `ledger` default; `fields`, `sheet`):** on the same row line the booking text becomes its
+  field and "what it books" becomes the rule dropdown. Under it the legs: Soll, Haben, MWST, Betrag, Soll and Haben in
+  their own columns with the account number and name. The legs a person can change are fields; the bank side and the
+  derived VAT legs stay plain. A plus in a ring adds a leg; that is Aufteilen. The facts (Valuta, the bank's text when
+  it differs, the original currency and rate, the reference as a quiet copy button, the Beleg) sit on the left.
+- **Every control sits on a row line**, never between two rows.
+- **Say each fact once.** An account appears once on the open line, the rule is named once, no "seit", no restated
+  route, no sentence that repeats what the legs show.
+
+### The rule
+
+- **The rule is a dropdown on every open line**: the applied rule checked, the other rules of this counterparty with
+  what they match as their second line ("Hausbank, Geld raus"), Keine Regel, Neue Regel aus dieser Zeile. Changing it
+  re-books the line by that rule. Nothing changes a rule silently.
+- **A rule's name says what it books**, generated from its legs: "Auf 6940 Bankspesen", "Aufgeteilt auf 5 Konten",
+  "Nicht buchen" (`bank.rule_name`, `effect` default; `label`, the person's own label).
+- **"Als Regel speichern" lives in the rule dropdown only** (`lines.rule_save`, `dropdown` default; `star`, D207's
+  one-click star beside the check).
+
+### Actions
+
+- **Every action of a bank line on every surface**: Buchen or Freigeben, Ablehnen, the rule, Konto, MWST, Aufteilen,
+  Abgleichen, offene Rechnung, Beleg, Ignorieren, Agent fragen. A surface never routes to another page for one.
+- **The commit and the menu at the row's end; the rare actions as icons in the same actions column**, under the
+  row's three buttons on the open line, their words on hover and focus (D216, `lines.rare_place`, `actions_column`
+  default; `menu`, `bottom_left`). On a phone the actions sit on line 2 under the amount (`lines.phone_actions`).
+- **A commit that cannot act stays in place, disabled, its reason on hover.** A booking leaves with Rückgängig in the
+  toast.
+
+### One ground, one ink, one type scale
+
+- Page `--t-bg`, the open line `--t-bg-soft`, fields and lists `--t-bg-elev`. Nothing else fills.
+- Text `--t-text`, support `--t-text-dim`; the booking text is in the ink of all other text. Colour only on the money
+  sign (`--t-danger` minus, `--t-success` plus), a warning, and brass on the money commit and focus.
+- Three sizes: 14, 13 and 12 px. No underlined text links: a glyph, or the value itself as a quiet button.
+- No text cut where there is room; a narrow row goes to two lines, never mid-word.
+
+### Lists and pages
+
+- **The Bank list scrolls with the page; its header stays** (`bank.list_scroll`, `page` default; `box`).
+- **A Pendenzen line opens to the full Buchungszeile** (`attention.open_line`, `full` default; `compact`).
+- **Date fields show TT.MM.JJJJ and stand exactly as tall as the filters beside them** (32px, 13px type).
+
+### The Übersicht, round 3
+
+- **Tiles on one line are equally tall, the space filled with content** (`overview.item_height`, `row_filled`
+  default; `content`, `row`). A card never stretches empty.
+- **A card's action sits beside its figure when there is room** ("13 offen" and the Bankzeilen button on one line),
+  below it only when there is not.
+- **The key figures fold away by one icon** (`overview.figures_toggle`, `icon` default; `heading`, `segments`); the
+  folded state is remembered per person.
+- **Loading is a skeleton in exactly the shape of what loads** (`overview.loading`, `skeleton` default; `keep_dim`,
+  `instant`). Nothing opens, collapses or jumps when the period changes.
+
+### The menu, hover-open
+
+- The hover-open menu shows the same two-row footer as the pinned menu: the icon row, the company name below it.
+- A favourite never repeats a row the menu already shows; a group opens in place, never as a flyout.
+
+
+### Round 4 (D216, 20.11.2026)
+
+The visual spec is the owner-confirmed preview `docs/planning/artifacts/ux-round4-preview.html`. Beyond the amended
+rules above:
+- **Every control in a header row is exactly as tall as the period segment** (32px at Komfortabel); measured on the
+  real build, never asserted.
+- **The open line's legs share one grid**: every Soll field as wide as the widest (at least 16rem), a slot for the
+  plus on every leg, one edge for Haben. Each fact once: with no rule the rule field reads "Keine Regel" and the
+  account lives only in its leg.
+- **The currency code sits on every amount at a fixed place** (`money.currency_code = every_row`).
+- **"Regel geändert" is one glyph before the date**, its words on hover; never a second line.
+- **One bold figure per card; dark cards keep their edge; text contrast at least 4.5:1** in both themes.
+- **The UI before the owner:** every rendered unit is judged by a non-author against the preview before he sees it.
 
 ## Motion
 

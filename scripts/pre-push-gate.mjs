@@ -10,6 +10,8 @@
  *   staging / main              FULL gate, blocking (skipped when this exact tree already passed)
  *   develop, engine touched     FULL gate, blocking (src/, bin/, root deps: the money path)
  *   develop, anything else      FAST lane (~1 to 3 min), then the FULL gate in the BACKGROUND
+ *   develop, docs only (D245)   FAST lane; the background run moves develop-green on without a full gate
+ *                               when nothing but docs changed since the last green commit
  *
  * The background gate runs in a fresh detached worktree at the pushed commit (not your working tree),
  * gates the newest develop tip that contains it, records the tree green, moves
@@ -50,6 +52,8 @@ import { depsIntact, provideDeps } from './lib/gate-deps.mjs';
 import {
   DEVELOP_REF,
   backgroundVerdict,
+  backgroundTestEnv,
+  canInheritGreen,
   classifyPath,
   fastPhases,
   gatedUpdates,
@@ -360,12 +364,14 @@ function runFast(paths, tip) {
   const plan = fastPhases(paths);
   if (!phase('check:style', 'npm', ['run', 'check:style'])) return false;
   if (plan.appTypecheck && !phase('Studio typecheck', 'npx', ['tsc', '-b'], { cwd: 'app' })) return false;
-  const vitest = ['vitest', 'run', '--maxWorkers=4'];
+  // TILL_STUDIO_WORKERS (default 4): fewer Studio workers on a loaded 8 GB box, where four flake after the node run.
+  const workers = `--maxWorkers=${process.env.TILL_STUDIO_WORKERS ?? '4'}`;
+  const vitest = ['vitest', 'run', workers];
   if (plan.appAll) {
     if (!phase('Studio tests (all: a non-source Studio file changed)', 'npx', vitest, { cwd: 'app' })) return false;
   } else {
     const related = plan.appTests.filter((file) => existsSync(join('app', file)));
-    const args = ['vitest', 'related', '--run', '--passWithNoTests', '--maxWorkers=4', ...related];
+    const args = ['vitest', 'related', '--run', '--passWithNoTests', workers, ...related];
     if (related.length > 0 && !phase(`Studio tests related to ${related.length} changed file(s)`, 'npx', args, { cwd: 'app' })) {
       return false;
     }
@@ -391,7 +397,9 @@ function runFast(paths, tip) {
 function runFull(kinds, tip) {
   return withLock('full gate (push)', () => {
     // `npm run gate` records `gate` itself through `postgate`.
-    if (!kinds.has('gate') && !phase('npm run gate', 'npm', ['run', 'gate'])) return false;
+    // The blocking gate gets the same patient test limits as the background one (D245): under parallel sessions a
+    // 120 s default timed out healthy suites and restarted 40-minute pushes (23.11.2026, Artikel U1, Verkauf S3a).
+    if (!kinds.has('gate') && !phase('npm run gate', 'npm', ['run', 'gate'], { env: backgroundTestEnv(process.env) })) return false;
     if (!kinds.has('web')) {
       if (!phase('web build', 'npm', ['run', 'build', '--prefix', 'web'])) return false;
       if (!phase('check:aeo', 'npm', ['run', 'check:aeo', '--prefix', 'web'])) return false;
@@ -445,6 +453,18 @@ function markRed(sha, reason) {
 }
 
 /**
+ * D245: develop-green moves to `sha` because only docs changed since `from`. No tree is recorded green
+ * (promotions keep their full gate) and no notification is sent: nothing new was tested.
+ * @param {string} sha @param {string} from @param {number} count
+ */
+function inheritGreen(sha, from, count) {
+  tryGit(['update-ref', GREEN_REF, sha]);
+  const reason = `docs only since ${from.slice(0, 9)} (${count} file(s)): green inherited, no full gate (D245)`;
+  writeStatus({ state: 'green', sha, subject: subjectOf(sha), log: process.env.TILL_GATE_LOG ?? '', reason });
+  console.log(`background gate: ${reason}. TILL_GATE_DOCS_INHERIT=0 turns this off.`);
+}
+
+/**
  * The run tested nothing (its dependencies could not be provided, or vanished while it ran). Not red,
  * and develop-green stays where it is.
  * @param {string} sha @param {string} reason
@@ -474,6 +494,15 @@ function background(sha) {
     // Coalesce: while this waited for the lock, later pushes may have landed. Gate the newest tip.
     tryGit(['fetch', '-q', 'origin', 'develop']);
     const target = tryGit(['rev-parse', 'origin/develop']) ?? sha;
+    // D245: only docs changed since the last green commit, each push of them passed the fast lane.
+    const green = tryGit(['rev-parse', '--verify', '-q', GREEN_REF]);
+    if (green && green !== target && tryGit(['merge-base', '--is-ancestor', green, target]) !== null) {
+      const since = changedPaths({ localSha: target, remoteSha: green });
+      if (canInheritGreen(since, process.env)) {
+        inheritGreen(target, green, since?.length ?? 0);
+        return 0;
+      }
+    }
     const tree = treeOf(target);
     if (satisfiedByCache('full', greenKinds(tree))) {
       markGreen(target);
@@ -500,7 +529,9 @@ function background(sha) {
         markUntested(target, `dependencies could not be provided: ${deps.error}`);
         return 2;
       }
-      const options = { cwd: dir };
+      // D245: nobody waits on the background run, so it takes the patient load settings unless the pusher
+      // set its own. With the 120 s default a loaded box turned slow suites into a false RED (23.11.2026).
+      const options = { cwd: dir, env: backgroundTestEnv(process.env) };
       const gateOk =
         phase('npm run gate', 'npm', ['run', 'gate'], options) &&
         phase('web build', 'npm', ['run', 'build', '--prefix', 'web'], options) &&
@@ -595,7 +626,7 @@ function gate(updates, runIt, fromHook) {
           (plan.node ? `, dist build + ${suites.length} node suites` : '') +
           (plan.web ? ', web build + check:aeo' : ''));
       }
-      if (toDevelop) console.log('pre-push: then: the full gate in the background');
+      if (toDevelop) console.log('pre-push: then: the full gate in the background (docs only since develop-green: none, D245)');
       return 0;
     }
     const started = Date.now();

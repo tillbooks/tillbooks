@@ -451,6 +451,16 @@ function effectiveIn(
     .get(ctx.workspaceId, itemId, at, ...listIds) as PriceRow | undefined;
 }
 
+/**
+ * P00 (critic F3): the effective row of ONE named list for an item on a day, by the engine's own rule
+ * (`effectiveIn`: latest `valid_from <= at`, a same-day correction winning by `created_at`, then `rowid`). Read
+ * only; `at` must already be an ISO day. Undefined when the list carries no row in force.
+ */
+export function priceListPriceAt(ctx: WorkspaceContext, priceListId: string, itemId: string, at: string): { priceMinor: number; currency: string } | undefined {
+  const hit = effectiveIn(ctx, [priceListId], itemId, at);
+  return hit === undefined ? undefined : { priceMinor: hit.price_minor, currency: hit.currency };
+}
+
 export interface ResolvePriceInput {
   itemId: string;
   contactId?: string | null;

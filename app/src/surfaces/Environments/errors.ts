@@ -63,6 +63,11 @@ export function envErrorMessage(err: Err): EnvErrorMessage {
     // The copy's final invariant or privacy gate refused the build; the target is unchanged.
     case 'copy_gate_failed':
       return { key: 'env.error.copy_gate_failed', params: {} };
+    // D258: a masked level while `environments.masked_copies` is off, and a raw copy asked by an agent seat.
+    case 'masked_copy_unavailable':
+      return { key: 'env.error.masked_copy_unavailable', params: {} };
+    case 'raw_copy_needs_person':
+      return { key: 'env.error.raw_copy_needs_person', params: {} };
     case 'landscape_integrity_failed':
       return { key: 'env.integrityError', params: {} };
     case 'invalid_input':

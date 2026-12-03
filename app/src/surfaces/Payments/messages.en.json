@@ -68,13 +68,22 @@
     },
     "writeOff": {
       "label": "Write off difference",
-      "noun": "Write-off"
+      "noun": "Write-off",
+      "vat": "VAT of the write-off",
+      "vatNone": "Book without a VAT correction",
+      "vatChoose": "Choose",
+      "vatReason": "Reason"
     },
     "onAccount": {
       "label": "Park as credit",
       "field": "Credit",
       "chip": "Credit {amount}",
-      "for": "Credit {amount} for {name}"
+      "for": "Credit {amount} for {name}",
+      "kindQuestion": "Credit or prepayment?",
+      "kind": {
+        "guthaben": "Credit (paid too much)",
+        "anzahlung": "Prepayment"
+      }
     },
     "remainder": {
       "open": "Still to allocate: {amount}",
@@ -142,6 +151,8 @@
       "period_locked": "Period {period} is locked. Nothing is posted in a locked period.",
       "document_already_settled": "{number} has been settled in the meantime.",
       "already_reversed": "This payment has already been reversed.",
+      "advance_offset_in_claim": "This advance is set off against an expense claim. Reverse that claim first, then this payment.",
+      "payment_refunded": "This payment was partly refunded to the contact. Reverse the refund first (take the refund line back under Bank), then this payment.",
       "needs_fx_rate": "The rate for {pair} on {date} is missing.",
       "permission_denied": "You do not have permission to post payments.",
       "reference_check_digit": "The check digit does not match. Check the reference again.",
@@ -150,7 +161,12 @@
       "intent_required": "The payment was sent without an explicit intent, so nothing was posted.",
       "unexpected": "The payment could not be posted.",
       "ownedByBankLine": "This payment belongs to a bank line. Take the line back under Bank: a payment booked there is reversed with it; one only matched there you reverse here afterwards.",
-      "nothing_to_allocate": "This payment has no credit left to allocate."
+      "nothing_to_allocate": "This payment has no credit left to allocate.",
+      "write_off_vat_needs_decision": "TILL cannot correct the VAT of this write-off on {number} by itself. Choose an account below or book it without a VAT correction, with a reason.",
+      "write_off_exceeds_principal": "After its credit notes only {principal} is open on {number}. You cannot write off more.",
+      "recovery_exceeds_write_off": "Less is written off on {number} than you are recording as received.",
+      "write_off_has_recovery": "Part of this write-off was paid later after all. Reverse that payment first, then this one.",
+      "recovery_under_credit_note": "A credit note was issued after this payment. Cancel the credit note first, then this payment."
     },
     "errorCta": {
       "needs_bank_account": "Go to setup",
@@ -205,7 +221,11 @@
     "showAll": "Show all open items ({n})",
     "showSuggestions": "Show suggestions only",
     "pick": "Assign {number}",
-    "clearedByDisposal": "The disposal of fixed asset {asset} on {date} cleared this invoice: a Skonto or write-off stays on its account, and the disposal's gain is stated before it."
+    "clearedByDisposal": "The disposal of fixed asset {asset} on {date} cleared this invoice: a Skonto or write-off stays on its account, and the disposal's gain is stated before it.",
+    "fee": {
+      "field": "Bank charges"
+    },
+    "distribute": "Distribute the rest"
   },
   "help": {
     "Payments": {

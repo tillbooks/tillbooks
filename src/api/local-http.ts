@@ -36,6 +36,7 @@ import { createStudioDoorHandler, STUDIO_DOOR_PREFIX, STUDIO_REOPEN_PATH, type S
 import { extractSubject, type ServedModeConfig } from './served-mode.js';
 import type { ApiDeps } from './registry.js';
 import { DROP_FACE_PREFIX, DROP_RESOLVE_PATH, handleDropCall } from './drop-face.js';
+import { PASTE_PATH_PREFIX, PASTE_PROBE_PATH, servePastePage } from './paste-face.js';
 
 /** The mount path for the MCP endpoint. Kept in one place so every host agrees. */
 export const MCP_PATH = '/mcp';
@@ -320,6 +321,19 @@ export function createLocalHttpRouter(deps: ApiDeps, opts: LocalHttpOptions = {}
     },
   };
 
+  /**
+   * D213 R2: the one-time paste page (`paste-face.ts`). Seated by its single-use URL token, not the Studio key
+   * (a browser opening a fresh link carries no key header), and mounted only where the drop face is: a host
+   * that serves the Studio in LOCAL mode. The guard below runs in front of it like every face; the face adds
+   * its own same-origin rule for the POST.
+   */
+  const pasteFace: LocalFace = {
+    name: 'paste-page',
+    probePath: PASTE_PROBE_PATH,
+    matches: (pathname) => pathname.startsWith(PASTE_PATH_PREFIX),
+    serve: (req, res) => servePastePage(deps, req, res, pathnameOf(req)),
+  };
+
   // D166: the door is a face like the others, so the guard below runs in front of it too.
   const door = opts.studioDoor === undefined ? undefined : createStudioDoorHandler(opts.studioDoor);
   const doorFace: LocalFace | undefined =
@@ -335,7 +349,7 @@ export function createLocalHttpRouter(deps: ApiDeps, opts: LocalHttpOptions = {}
   const faces: readonly LocalFace[] = [
     mcpFace,
     ...(opts.rest === true ? [restFace] : []),
-    ...(opts.rest === true && (servedMode === undefined || !servedMode.enabled) ? [dropFace] : []),
+    ...(opts.rest === true && (servedMode === undefined || !servedMode.enabled) ? [dropFace, pasteFace] : []),
     ...(doorFace !== undefined ? [doorFace] : []),
   ];
 

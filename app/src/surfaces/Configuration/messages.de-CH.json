@@ -1,0 +1,63 @@
+{
+  "nav": {
+    "configuration": "Konfiguration"
+  },
+  "configuration": {
+    "title": "Konfiguration",
+    "denied": "Dir fehlt das Recht, die Konfiguration zu sehen.",
+    "export": "Exportieren",
+    "exportContext": "Einstellungen, Formulare und eigene Felder als Datei",
+    "import": "Importieren",
+    "importContext": "Ein Konfigurationspaket aus einer Datei",
+    "standards": "Vorlagen",
+    "standardsContext": "Mit einer Vorlage für deine Art Geschäft beginnen",
+    "upgradeCheck": "Update prüfen",
+    "upgradeContext": "Was ein Update an deiner Konfiguration ändert",
+    "upgradeClean": "Das Update ändert nichts an deiner Konfiguration.",
+    "previewIt": "Vorschau",
+    "previewTitle": "Vorschau: {name}",
+    "changes": "Änderungen",
+    "refused": "Abgelehnt",
+    "nothing": "Nichts zu ändern.",
+    "notApplied": "Nicht übernommen ({count})",
+    "retired": "Gibt es nicht mehr",
+    "retiredTo": "Heisst jetzt {to}",
+    "moneyMark": "Ändert, was gebucht wird",
+    "personMark": "Nur Person",
+    "agentMark": "Agent",
+    "cancel": "Abbrechen",
+    "apply": "Übernehmen ({count})",
+    "applied": "{count} Änderungen übernommen.",
+    "layer": {
+      "settings": "Einstellung",
+      "forms": "Formular",
+      "fields": "Eigenes Feld"
+    },
+    "refusal": {
+      "invalid_package": "Diese Datei ist kein Konfigurationspaket.",
+      "package_too_new": "Das Paket stammt aus einer neueren TILL-Version.",
+      "package_refused": "Das Paket enthält Abgelehntes. Nichts wurde geändert.",
+      "preview_stale": "Inzwischen hat sich etwas geändert. Die Vorschau ist neu geladen.",
+      "unknown_setting": "Diese Einstellung kennt TILL nicht.",
+      "invalid_setting_value": "Dieser Wert ist nicht erlaubt.",
+      "permission_denied": "Dir fehlt das Recht dafür.",
+      "unknown_form": "Dieses Formular kennt TILL nicht.",
+      "unknown_form_member": "Dieses Feld kennt das Formular nicht.",
+      "form_group_locked": "Diese Gruppe lässt sich nicht ausblenden.",
+      "required_field_hidden": "Eine ausgeblendete Gruppe enthält ein Pflichtfeld.",
+      "invalid_form_layout": "Dieses Formular ist so nicht möglich.",
+      "field_archived": "Ein archiviertes Feld hat diesen Namen. Stelle es in Anpassung zuerst wieder her.",
+      "field_draft": "Ein Entwurf hat diesen Namen. Gib ihn in Anpassung zuerst frei.",
+      "type_immutable": "Dieses Feld hat schon Werte eines anderen Typs.",
+      "too_many_fields": "So viele eigene Felder sind nicht möglich."
+    }
+  },
+  "help": {
+    "Configuration": {
+      "title": "Konfiguration",
+      "body": "Die Konfiguration ist die Einrichtung deines Arbeitsbereichs als eine Datei: Einstellungen, Formulare und eigene Felder, nie deine Buchungen oder Daten. Exportiere sie, um sie für ein anderes Mandat zu verwenden, oder beginne mit einer Vorlage. Vor dem Übernehmen zeigt die Vorschau jede Änderung; es wird alles oder nichts übernommen. Was nur diesen Computer oder diese Buchhaltung betrifft, etwa die Belegnummern, reist nie mit. Ein Agent richtet ein Paket Punkt für Punkt ein, jede Änderung nach denselben Regeln wie von Hand.",
+      "concepts": [],
+      "docsPath": "introduction"
+    }
+  }
+}

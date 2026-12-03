@@ -1,0 +1,55 @@
+{
+  "kasseVerkauf": {
+    "title": "Counter sale",
+    "searchItem": "Search items",
+    "addLine": "Add line",
+    "removeLine": "Remove line {n}",
+    "col": {
+      "what": "Item or text",
+      "qty": "Qty",
+      "price": "Price",
+      "rate": "VAT",
+      "actions": "Actions",
+      "no": "No.",
+      "kind": "Kind",
+      "amount": "Amount"
+    },
+    "rate": {
+      "default": "Default"
+    },
+    "total": "Total",
+    "tender": "Paid with",
+    "tenders": {
+      "cash": "Cash",
+      "card": "Card",
+      "twint": "TWINT"
+    },
+    "given": "Given",
+    "change": "Change",
+    "sell": "Sell",
+    "receipt": "Receipt",
+    "today": "Sales today",
+    "kind": {
+      "sale": "Sale",
+      "refund": "Return",
+      "void": "Void"
+    },
+    "voided": "voided",
+    "reprint": "Print copy",
+    "refund": "Take back",
+    "void": "Void",
+    "voidReason": "Reason for the void",
+    "error": {
+      "generic": "That did not work ({code}).",
+      "tenders_short": "Money is still missing.",
+      "tenders_exceed_total": "Only cash gives change.",
+      "module_disabled": "The counter sale is switched off.",
+      "empty_sale": "The sale is empty.",
+      "needs_buyer_details": "Above the limit the receipt needs the buyer's name and address.",
+      "gwg_identification_required": "Above the GwG limit the buyer's details and the documents are needed.",
+      "void_not_same_day": "A sale of another day can only be returned.",
+      "refund_exceeds_sale": "No more can come back than was sold.",
+      "reason_required": "Please give a reason."
+    }
+  }
+}

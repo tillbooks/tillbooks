@@ -1,0 +1,328 @@
+---
+title: "Permissions"
+description: "How TILL decides whether an agent's call runs, becomes a proposal, or is refused."
+---
+
+An agent's call goes through the same door as a click in the Studio. TILL then asks, in this order:
+
+1. Who is calling: a person or an agent (the seat).
+2. What the caller's role allows.
+3. Which dial family the write belongs to, and whether that family is set to `ask` or `auto`.
+4. If the write became a proposal (a Vorschlag), who may release it.
+
+An agent can ask all of this before it calls, with `explain_permission`. The tables on this page are
+generated from the code, and a test holds them to it, so they show what this release does.
+
+## Seats
+
+- The person. A request that carries the Studio key. The Studio and `till up` hold it; a client cannot get
+  it by choosing a name.
+- The agent. Every other caller on this computer, whatever name it declares. `till mcp` (stdio) always
+  seats the agent.
+- Served. Behind an authenticating reverse proxy (`till serve`, see
+  [Served access](/self-hosting/served-access)), the seat is the member the proxy vouches for. A member
+  invited as an agent is governed exactly like the local agent.
+
+The agent, a served agent member and a running plugin call are the governed seats. Everything below about "the
+agent" applies to all three.
+
+## Roles
+
+A book on your computer starts with no members. Until the first invite, every caller on this computer holds
+every capability, because holding the file is the trust boundary. The one exception holds from the start: a
+governed seat never holds `manage_agent_dial`.
+
+{/* GENERATED:seated-actors START (generated from the server; do not edit) */}
+The first invite seats `studio` and `agent` as `owner`.
+{/* GENERATED:seated-actors END */}
+
+So the agent starts as an owner. On the Members screen you narrow it to the `agent` role or to `viewer`, or
+revoke it. Two rules hold whatever the role:
+
+- A governed seat never holds `manage_agent_dial`, except as the grant or the owner's word below allows for deciding Vorschläge.
+  That capability sets the dial, changes the agent settings and decides Vorschläge, so the agent can never widen
+  its own rights.
+- A governed seat's writes meet the dial.
+
+{/* GENERATED:roles START (generated from the server; do not edit) */}
+| Role | Bundle | Capabilities | `post` | `pay` | `issue` | `send` | `vat_file` | `manage_periods` | `manage_settings` | `manage_members` | `manage_agent_dial` |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `owner` | fixed | 85 of 85 | yes | yes | yes | yes | yes | yes | yes | yes | yes |
+| `viewer` | fixed | 8 of 85 | no | no | no | no | no | no | no | no | no |
+| `bookkeeper` | editable (`define_role`) | 49 of 85 | yes | yes | yes | yes | no | yes | no | no | no |
+| `treuhaender` | editable (`define_role`) | 42 of 85 | yes | no | no | no | yes | yes | no | no | no |
+| `agent` | editable (`define_role`) | 43 of 85 | yes | yes | yes | no | no | no | no | no | no |
+{/* GENERATED:roles END */}
+
+## The dial
+
+Writes that book, pay, issue, send, file, close, erase or share belong to a dial family. At `ask` the call
+becomes a Vorschlag and nothing happens until it is released. At `auto` it runs. A family counts as `auto` only
+when a person set it: a stored `auto` that no person signed is read as `ask`.
+
+A person sets a family with `set_agent_dial`, or with "Freigeben und künftig automatisch" on a Vorschlag. Some
+writes are placed in a family by their input (`book_bank_line` books, pays or files depending on its target);
+when a call matches several families, the strictest one decides. A Vorschlag of a strong default says
+`force_ask`, and an opened settings area still asks for the settings that touch one. A write in no family runs
+at once, within the
+seat's rights, unless it is a person's act: those are refused. A settings change takes its own route, set out
+under [Settings](#settings).
+
+{/* GENERATED:dial-families START (generated from the server; do not edit) */}
+| Family | Default | Strong default | Verbs | Grant approves | Owner's word approves | What it does |
+|---|---|---|---|---|---|---|
+| `post` | `ask` | no | 96 | yes, the grant families' verbs only | when switched on | Books this in your accounts. If it is wrong, you correct it with a new correcting entry; both stay visible. |
+| `issue` | `ask` | no | 24 | no | when switched on | Issues the document with its number and books it; from then on it can't be edited. You correct it with a credit note or a cancellation, and the original stays on record. |
+| `send` | `ask` | no | 17 | no | when switched on | Sends it to the recipient. Once it is out, it can't be called back; a correction goes out separately. |
+| `dun` | `ask` | no | 8 | no | when switched on | Raises each overdue invoice in the run one reminder level and books any fee. A reminder that went out stays out; a wrong fee is corrected with a correcting entry. |
+| `pay` | `ask` | no | 52 | yes, the grant families' verbs only | when switched on | Records the payment and marks what it settles as paid. If it is wrong, you reverse the payment, which reopens them; both stay visible. |
+| `vat-file` | `ask` | yes | 12 | never | not by default | Records that you filed this MWST period with the ESTV and seals its months for good. TILL sends nothing; later corrections go to the ESTV as a correction return. |
+| `customize` | `ask` | no | 26 | never | when switched on | Changes how this workspace is set up for everyone in it. You can change it back, but the earlier setting is not kept. |
+| `plugin-install` | `ask` | yes | 6 | never | not by default | Installs third-party code that runs with the rights you grant. You can disable or uninstall it; what it already did stays done. |
+| `close-period` | `ask` | no | 21 | yes, the grant families' verbs only | when switched on | Closes the period to further bookings. A soft close or a plain hard lock can be lifted with the right; a filed MWST period or a closed year stays sealed. |
+| `go-live` | `ask` | no | 11 | no | when switched on | Moves migrated data into your real books. Undoing a step books correcting entries that stay on record; the switch to live books itself is final. |
+| `erase` | `ask` | no | 32 | no | when switched on | Deletes this for good. TILL keeps no copy to bring it back; keep your own if you may need it. |
+| `share` | `ask` | no | 8 | never | not by default | Lets data leave this machine or gives someone outside access to it. You can stop it at any time; what was already shared stays with whoever received it. |
+| `stock` | `ask` | no | 17 | no | when switched on | Changes your stock: the movement is recorded with its date, and nothing is booked to the ledger. A wrong movement is corrected with an opposite one; both stay on record. |
+| `catalog` | `ask` | no | 11 | no | when switched on | Changes your item master: prices, VAT codes or accounts that new lines are filled from. Issued documents keep theirs; you can change it back. |
+{/* GENERATED:dial-families END */}
+
+## Vorschläge and who releases them
+
+A Vorschlag waits in the Studio under Agent > Vorschläge, and in Pendenzen. Three things release one.
+
+A person's click releases any Vorschlag. The Studio sends `approve_drafted_action` or `reject_drafted_action` as the
+person.
+
+With a grant, the owner can let the agent decide Vorschläge itself.
+
+{/* GENERATED:grant START (generated from the server; do not edit) */}
+| Decision verb | Needs at least |
+|---|---|
+| `reject_drafted_action` | `reject` |
+| `reject_drafted_actions` | `reject` |
+| `approve_drafted_action` | `decide` |
+| `approve_drafted_actions` | `decide` |
+
+The setting is `agent.decide_proposals`. Under `decide` the agent approves Vorschläge of the grant families that `agent.decide_proposals_families` names, never one that also falls in `customize`, `plugin-install`, `share`, `vat-file`, and never a person's act.
+
+| Grant family | On by default | Verbs |
+|---|---|---|
+| `bank` | yes | `book_bank_line`, `confirm_match`, `ignore_bank_line`, `set_bank_standard` |
+| `settlement` | no | `import_settlement`, `pull_settlement`, `set_settlement_event_ignored` |
+
+Within a family: `pull_settlement` only with `expectReviewSha256`; `import_settlement` only with `expectReviewSha256`; `import_settlement` never with `confirmEdgeDays` or `fileDays`; `import_settlement` only while `agent.grant_imports_agent_files` is `on`.
+
+Only a person's click approves `set_settlement_template`: neither the grant nor the owner's word does.
+{/* GENERATED:grant END */}
+
+The grant holds only while the person who set it still holds `manage_agent_dial`. Every decision the agent
+takes under it names the grant.
+
+With the owner's word, the owner tells the agent in the conversation that named Vorschläge are approved,
+and the agent approves them, passing the owner's words with each approval. TILL keeps the words on the
+Vorschlag.
+
+{/* GENERATED:owner-word START (generated from the server; do not edit) */}
+The setting is `agent.approve_on_owner_word`. It opens `approve_drafted_action`, `approve_drafted_actions` with `ownerWord { quote, saidAt }`. By default `agent.owner_word_excluded` keeps `vat-file`, `plugin-install`, `share` on a person's click; a person holding `manage_agent_dial` can change that list.
+{/* GENERATED:owner-word END */}
+
+TILL cannot read the chat, so it cannot check the words. What it checks is that a person switched this on and
+still has the right to. A prompt-injected agent could quote a "yes" nobody wrote; that is why the setting is
+off by default, why some families are excluded by default (a person holding `manage_agent_dial` can change
+that list), and why the quote is kept verbatim on the Vorschlag.
+
+The grant never covers TILL's own offers to you (a rule the miner suggests, "künftig automatisch" for a rule).
+A change to a protected setting waits for a person's click on every path.
+
+## The idempotency key
+
+Every write that creates or moves something needs a key from an agent, so a retry after a lost answer never
+books twice. The tool list advertises the key as required wherever an agent must pass it.
+
+{/* GENERATED:idempotency-key START (generated from the server; do not edit) */}
+| Writes | Count |
+|---|---|
+| every write | 654 |
+| the key is required for every caller | 411 |
+| the key is required for an agent seat while `agent.require_idempotency_key` is on | 184 |
+| take no key: they set an absolute state or key themselves | 59 |
+{/* GENERATED:idempotency-key END */}
+
+## Preview digests
+
+A preview answers `previewSha256`. Pass it back as `expectPreviewSha256` on the matching commit: if the book
+changed since the preview, the commit refuses `preview_stale` and writes nothing. The check runs again when a
+person approves the Vorschlag.
+
+{/* GENERATED:preview-digests START (generated from the server; do not edit) */}
+| Preview | Commit that takes `expectPreviewSha256` |
+|---|---|
+| `preview_payment` | `record_payment` |
+| `preview_bank_opening_balance` | `set_bank_opening_balance` |
+| `preview_opening_balances` | `set_opening_balances` |
+| `preview_opening_import` | `import_opening_balances` |
+| `bank_csv_preview` | `import_bank_statement` |
+| `migration_preview_step` | `migration_commit_step` |
+| `preview_open_items` | `import_open_items` |
+| `gl_archive_preview` | `gl_archive_import` |
+| `po_amendment_preview` | `po_amendment_apply` |
+| `asset_disposal_preview` | `asset_dispose` |
+| `asset_private_share_preview` | `asset_private_share_post` |
+| `goods_receipt_preview` | `goods_receipt_post` |
+| `landed_cost_allocate_preview` | `landed_cost_allocate_confirm` |
+| `vat_settlement_preview` | `vat_settlement_post` |
+| `preview_plugin_install` | `install_plugin` |
+| `dispatch_preview` | `send_invoice` |
+| `dispatch_preview` | `send_dunning_run` |
+
+With `agent.require_preview_digest` on, an agent must pass the digest on every commit above.
+
+| Read that answers no digest | Why |
+|---|---|
+| `vat_preview` | no commit twin: a calculator for one line; post_entry computes the tax itself |
+| `preview_cash_takings` | post_cash_takings recomputes net and tax per rate and the tender check from its own input in the same run; the preview is the form's live arithmetic, so the commit books exactly what its input says |
+| `tax_provision_preview` | no commit takes its input: provision_create carries the amount itself, so what is booked is what the caller passes |
+| `preview_document_template` | no commit twin: renders a saved template against a sample; no write takes its input |
+| `settlement_review` | the commit already has its own digest: reviewSha256 with expectReviewSha256 on import_settlement and pull_settlement |
+| `shop_push_preview` | the commit already has its own digest: shop_push repeats previewSha256 as expectPreviewSha256 and recomputes the same preview in its own run, refusing preview_stale |
+| `review_status` | a read-only report (review coverage of a period) |
+| `reports_preview` | a read-only report (the report builder live preview) |
+| `review_bank_txn` | a write, not a preview: it flags one bank line for a person |
+| `preview_feedback` | no digest can hold: the report it renders carries the moment it is written, and prepare_feedback writes a file outside the book and sends nothing (TILL cannot send) |
+| `files_pending_preview` | no commit twin: reads a Beleg of a pending Vorschlag; the approval pins the Vorschlag itself |
+| `billing_unbilled_preview` | its commit billing_generate_invoice stops at an invoice DRAFT (P8) the person reviews before issue_invoice, and the preview lists the whole unbilled pile, not the selected timeEntryIds |
+| `asset_depreciation_preview` | its commit asset_depreciation_run_create stores a DRAFT run, which is itself the reviewed artefact; asset_depreciation_run_post posts that stored run by id |
+| `compose_entry` | its commits (post_entry, book_bank_line) carry what they book: plain lines are booked exactly as passed and shown line by line on a Vorschlag; a template is pinned by its id (an edited Vorlage gets a new id, the old one is refused rule_not_found), and its lines are built again at posting from the book as it then is, which the Vorschlag shows before a person approves |
+| `project_import_preview` | its commit project_import_commit takes expectPreviewSha256 of this exact CSV and refuses preview_stale itself, and re-runs every line through project_create or create_item |
+| `time_import_preview` | its commit time_import_commit takes expectPreviewSha256 of this exact CSV and refuses preview_stale itself, and re-runs every line through the time_log path (rates, settings, locks) |
+| `items_import_preview` | its commit items_import_commit takes the stored preview by previewId and re-checks every matched item itself, refusing stale_preview per row |
+| `preview_recurring_invoice` | no commit takes its input: run_due_recurring runs every due Serie on the clock day through the same decisions and drafts what the stored schedule says at that moment (an unnumbered draft unless autoIssue), so a digest of one schedule's next run has no call to bind |
+| `inventory_valuation_preview` | its commit inventory_valuation_create stores a DRAFT run, which is itself the reviewed artefact; inventory_valuation_post posts it by id and refuses stale_draft on its own |
+{/* GENERATED:preview-digests END */}
+
+## Secrets
+
+A credential, such as a settlement feed token, is never accepted as an argument of an agent's call. An agent
+that passes one is refused `secret_as_argument`. A source is saved with a reference instead, and TILL reads the value
+only when it pulls the feed:
+
+{/* GENERATED:secret-references START (generated from the server; do not edit) */}
+| Reference | Allowed by | Default |
+|---|---|---|
+| `keychain:` | `secrets.allow_keychain` | `on` |
+| `op:` | `secrets.allow_op` | `on` |
+| `env:` | `secrets.allow_env` | `off` |
+| `dotenv:` | `secrets.allow_dotenv` | `off` |
+{/* GENERATED:secret-references END */}
+
+When an agent asks without a token, TILL answers `needs_secret` with a one-time link to a page on this computer
+and the reference the token will have. The person pastes the token there and TILL stores it in the macOS
+Keychain; whoever asked sees only the link and the reference. Saving the source stays a person's act, and only
+the owner may name a store other than TILL's own Keychain entry.
+
+One known gap stays open. A value that reads as a reference is kept in the agent trace as written, so
+the owner sees which store the agent named. An agent that builds a token into a reference on purpose
+(`env:<token>`) therefore writes that token into its own trace. No grammar can tell the two apart.
+
+## Ask first: explain_permission
+
+`explain_permission { verb, input }` predicts what a call would do for the caller's own seat, without running
+it. It drafts nothing and books nothing; like every call an agent makes, it may be recorded in the agent
+trace. A shortened answer:
+
+```json
+{
+  "verb": "vat_mark_filed",
+  "verdict": "draft",
+  "reason": "force_ask",
+  "capabilities": [{ "capability": "vat_file", "held": true }],
+  "dialCapability": "vat-file",
+  "level": "ask",
+  "forceAsk": true,
+  "release": ["click"],
+  "fixes": []
+}
+```
+
+`verdict` is `execute`, `draft` or `refuse`. For approving or rejecting a Vorschlag it is `decide_per_vorschlag`:
+this seat may decide, and each Vorschlag answers for itself (its state, its family, the record it was drafted on,
+its replay). A refusal that would hit every Vorschlag, such as no grant or the owner's word switched off, comes
+back up front. `release` lists how a Vorschlag would be released (`click`, `grant`, `owner_word`). A grant or
+owner's-word release replays the call as the agent, so the agent's role and the verb's own person checks apply at
+that point too. `fixes` names the settings or verbs that would change the answer, and who can use them, where TILL
+knows one. The answer stops before the verb's own checks, so the call can still be refused for a field or for the
+state of the books.
+
+## Settings
+
+Everything above is a setting with a default. When the agent calls `settings_set`, the setting decides the
+route: a question TILL asks the person first is refused; a protected setting becomes a Vorschlag only a person
+approves; a setting in an area the owner opened for the agent (`agent.settings_sections`) applies at once,
+except one of the Agent area or of a strong-default family, which stays a Vorschlag while
+`agent.settings_area_respects_strong_default` is on; anything else meets the dial of the setting's family.
+
+These are the agent's settings:
+
+{/* GENERATED:agent-settings START (generated from the server; do not edit) */}
+| Setting | What it decides | Values | Default | Who changes it |
+|---|---|---|---|---|
+| `agent.decide_proposals` | Agent decides proposals | `off`, `reject`, `decide` | `off` | a person holding `manage_agent_dial`; an agent's call is a Vorschlag only a person approves |
+| `agent.decide_proposals_families` | What the agent approves | text, at most 100 characters | `bank` | a person holding `manage_agent_dial`; an agent's call is a Vorschlag only a person approves |
+| `agent.grant_imports_agent_files` | Agent books settlement files it brings | `off`, `on` | `on` | a person holding `manage_agent_dial`; an agent's call is a Vorschlag only a person approves |
+| `agent.review_settlement_feed` | Agent reviews the settlement feed | `off`, `on` | `on` | a person holding `manage_agent_dial`; an agent's call is a Vorschlag only a person approves |
+| `agent.approve_on_owner_word` | Agent approves on your word | `off`, `on` | `off` | a person holding `manage_agent_dial`; an agent's call is a Vorschlag only a person approves |
+| `agent.may_set_person_prefs` | Agent arranges your screen | `off`, `on` | `on` | a person holding `manage_agent_dial`; an agent's call is a Vorschlag only a person approves |
+| `agent.http_tools` | Tools an agent sees over HTTP | `essentials`, `full` | `essentials` | a person holding `manage_agent_dial`; an agent's call is a Vorschlag only a person approves |
+| `agent.require_idempotency_key` | Agent names every repeatable write | `off`, `on` | `on` | a person holding `manage_agent_dial`; an agent's call is a Vorschlag only a person approves |
+| `agent.require_preview_digest` | Agent books only what it previewed | `off`, `on` | `off` | a person holding `manage_agent_dial`; an agent's call is a Vorschlag only a person approves |
+| `agent.owner_word_before_draft_minutes` | Approval in chat: words before the proposal | 0 to 1440 | `60` | a person holding `manage_agent_dial`; an agent's call is a Vorschlag only a person approves |
+| `agent.owner_word_excluded` | Always your click, even on your word | text, at most 200 characters | `vat-file,plugin-install,share` | a person holding `manage_agent_dial`; an agent's call is a Vorschlag only a person approves |
+| `agent.ignore_under_grant` | Agent ignores bank lines in one step | `one_call`, `two_calls` | `one_call` | a person holding `manage_agent_dial`; an agent's call is a Vorschlag only a person approves |
+| `agent.reject_reason` | Agent says why it rejects | `required`, `optional` | `optional` | a person holding `manage_agent_dial`; an agent's call is a Vorschlag only a person approves |
+| `agent.settings_sections` | Areas the agent may change | text, at most 160 characters | empty | a person holding `manage_agent_dial`; an agent's call is a Vorschlag only a person approves |
+| `agent.settings_proposals_open_max` | Open setting proposals by the agent | 1 to 10 | `3` | a person holding `manage_agent_dial`; an agent's call is a Vorschlag only a person approves |
+| `agent.settings_area_respects_strong_default` | Opened areas keep asking for sensitive settings | `true`, `false` | `true` | a person holding `manage_agent_dial`; an agent's call is a Vorschlag only a person approves |
+| `agent.batch_max_items` | Most items in one batch call | 1 to 1000 | `200` | holders of `manage_settings`; an agent's call drafts in `customize`, in an opened area too while `agent.settings_area_respects_strong_default` is on |
+| `agent.undo_hints` | Undo hint in a write answer | `on`, `off` | `on` | holders of `manage_settings`; an agent's call drafts in `customize`, in an opened area too while `agent.settings_area_respects_strong_default` is on |
+{/* GENERATED:agent-settings END */}
+
+Where TILL may read a credential from:
+
+{/* GENERATED:secrets-settings START (generated from the server; do not edit) */}
+| Setting | What it decides | Values | Default | Who changes it |
+|---|---|---|---|---|
+| `secrets.allow_keychain` | Credentials from the Keychain | `on`, `off` | `on` | a person holding `manage_agent_dial`; an agent's call is a Vorschlag only a person approves |
+| `secrets.allow_keychain_other` | Credentials from other Keychain entries | `on`, `off` | `off` | a person holding `manage_agent_dial`; an agent's call is a Vorschlag only a person approves |
+| `secrets.allow_op` | Credentials from 1Password | `on`, `off` | `on` | a person holding `manage_agent_dial`; an agent's call is a Vorschlag only a person approves |
+| `secrets.allow_env` | Credentials from the environment | `on`, `off` | `off` | a person holding `manage_agent_dial`; an agent's call is a Vorschlag only a person approves |
+| `secrets.allow_dotenv` | Credentials from a dotenv file | `on`, `off` | `off` | a person holding `manage_agent_dial`; an agent's call is a Vorschlag only a person approves |
+| `secrets.paste_page` | One-time paste page for a token | `on`, `off` | `on` | a person holding `manage_agent_dial`; an agent's call is a Vorschlag only a person approves |
+| `secrets.paste_page_minutes` | Paste link validity (minutes) | 2 to 60 | `10` | a person holding `manage_agent_dial`; an agent's call is a Vorschlag only a person approves |
+{/* GENERATED:secrets-settings END */}
+
+Two belong to the server process, not to a workspace, because the handshake names no workspace:
+
+{/* GENERATED:process-settings START (generated from the server; do not edit) */}
+| Variable | Values | Default |
+|---|---|---|
+| `TILL_MCP_PROFILE` | `full`, `essentials` | `essentials` for `till mcp` (stdio). The Studio's HTTP door ignores it: it lists `essentials`, or `full` when a person sets `agent.http_tools` |
+| `TILL_MCP_PROTOCOL` | `negotiate`, `2025-11-25` | `negotiate` |
+{/* GENERATED:process-settings END */}
+
+## Not possible yet
+
+- The owner cannot approve a change to the agent's own rights over MCP. The dial, a protected `agent.*`
+  setting and the grants change only when a person sets them. The agent may propose such a setting; the person
+  approves it with a click in the Studio. No channel exists yet for the owner to confirm such a change from the
+  conversation.
+- Saving a settlement feed source stays a person's act. An agent drafts it, and only a person's click
+  releases it.
+- Tools declare no `outputSchema`. Answers are JSON text; their shapes are not published as schemas yet.
+
+A protected setting is one the settings table above leaves to a person.
+{/* GENERATED:agent-unprotected START (generated from the server; do not edit) */}
+Not protected, and so changed like any other setting: `agent.batch_max_items` and `agent.undo_hints`.
+{/* GENERATED:agent-unprotected END */}
+
+The full list of tools, with every field this page talks about, is [tools.json](/mcp/tools-json).

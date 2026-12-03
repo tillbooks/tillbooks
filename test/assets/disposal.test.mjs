@@ -72,7 +72,7 @@ function setup() {
     const asset = createAsset(ctx, {
       categoryId: cat.category.id,
       name: 'CNC Fräsmaschine',
-      acquisitionDate: '2026-01-10',
+      acquisitionDate: '2026-02-10',
       acquisitionCostRappen: cost,
       idempotencyKey: `as-${Math.random()}`,
       ...over,
@@ -80,7 +80,7 @@ function setup() {
     assert.equal(asset.ok, true, JSON.stringify(asset));
     const acq = assetAcquire(ctx, {
       assetId: asset.asset.id,
-      date: '2026-01-10',
+      date: '2026-02-10',
       acquisitionCostRappen: cost,
       creditAccountId: acc('1020'),
       idempotencyKey: `acq-${Math.random()}`,

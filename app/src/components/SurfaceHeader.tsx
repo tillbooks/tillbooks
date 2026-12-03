@@ -28,6 +28,7 @@ import { useT } from '../i18n';
 import { HintsChip, type Hint } from './HintsChip';
 import { IconButton } from './IconButton';
 import { ChevronRightGlyph } from './icons';
+import { noticeSlotRef } from './noticeSlot';
 import './SurfaceHeader.css';
 
 /** Where a drilled page came from: the path to go back to and the name of that page. */
@@ -60,6 +61,8 @@ export interface SurfaceHeaderProps {
   subtitle?: string;
   /** An inline help affordance beside the title, e.g. the shared `<SurfaceHelp surface=... />`. */
   help?: ReactNode;
+  /** D216 B1: one status chip beside the title and its help (Bank's balance check), never a line of its own. */
+  titleAside?: ReactNode;
   /**
    * The action slot, pinned to the right. One primary action at most, secondary and overflow to its
    * left, per the design law. Capability-gated by the caller (hide, never show-then-reject).
@@ -115,6 +118,7 @@ export function SurfaceHeader({
   titleId,
   subtitle,
   help,
+  titleAside,
   actions,
   count,
   hints,
@@ -185,11 +189,68 @@ export function SurfaceHeader({
     };
   }, []);
 
+  // D216 U1 (judge round 4): the header row never wraps because the update chip joined it. On a desktop, when the
+  // row's own parts (the title, an in-row toolbar such as the Übersicht's period, the actions) leave no room for the
+  // chip, the chip yields: it shows its glyph and its two icons only (the words stay for a screen reader and on the
+  // icon's hover), so nothing moves when a custom period's date fields appear. It takes its words back once they fit
+  // again (the full width is remembered, so it never flips back and forth). A phone puts the chip on its own strip.
+  const [noticeCompact, setNoticeCompact] = useState(false);
+  const compactRef = useRef(false);
+  const fullChipWidth = useRef(0);
+  useLayoutEffect(() => {
+    const header = headerRef.current;
+    const slot = header?.querySelector<HTMLElement>(':scope > .surface-header-notice') ?? null;
+    if (header === null || slot === null || typeof window.matchMedia !== 'function') return;
+    const set = (next: boolean): void => {
+      if (compactRef.current === next) return;
+      compactRef.current = next;
+      setNoticeCompact(next);
+    };
+    const check = (): void => {
+      const chip = slot.firstElementChild as HTMLElement | null;
+      if (chip === null || window.matchMedia('(max-width: 767px)').matches) {
+        set(false);
+        return;
+      }
+      const titles = header.querySelector<HTMLElement>(':scope > .surface-header-titles');
+      if (titles === null) return;
+      const line = titles.getBoundingClientRect();
+      if (line.height === 0) return;
+      const actions = header.querySelector<HTMLElement>(':scope > .surface-header-actions');
+      const wrapped = [slot, actions].some((el) => el !== null && el.getBoundingClientRect().top >= line.bottom - 1);
+      if (!compactRef.current) {
+        if (wrapped) {
+          fullChipWidth.current = chip.getBoundingClientRect().width;
+          set(true);
+        }
+        return;
+      }
+      if (wrapped) return;
+      // Compact and on one row: take the words back only when the row has the room for them.
+      const before = [...header.children].filter((el) => el !== slot && el !== actions && el.getBoundingClientRect().top < line.bottom - 1 && el.getBoundingClientRect().right <= slot.getBoundingClientRect().left + 1);
+      const leftEdge = Math.max(...before.map((el) => el.getBoundingClientRect().right), line.right);
+      const free = slot.getBoundingClientRect().left - leftEdge - 16;
+      if (free >= fullChipWidth.current - chip.getBoundingClientRect().width) set(false);
+    };
+    check();
+    const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(check);
+    resize?.observe(header);
+    for (const el of header.children) resize?.observe(el);
+    const mutate = typeof MutationObserver === 'undefined' ? null : new MutationObserver(check);
+    mutate?.observe(slot, { childList: true });
+    mutate?.observe(header, { childList: true, subtree: true });
+    return () => {
+      resize?.disconnect();
+      mutate?.disconnect();
+    };
+  }, []);
+
   return (
     <header
       ref={headerRef}
       className={toolbar === undefined ? 'surface-header' : 'surface-header surface-header--toolbar'}
       data-stuck={stuck ? '' : undefined}
+      data-notice-compact={noticeCompact ? '' : undefined}
     >
       <div className="surface-header-titles">
         {back === undefined ? inRouter && <StateBackLink /> : back !== false && <BackLink from={back} />}
@@ -201,10 +262,14 @@ export function SurfaceHeader({
           </h1>
           {count !== undefined && <span className="surface-header-count t-num">{count}</span>}
           {help !== undefined && <span className="surface-header-help">{help}</span>}
+          {titleAside !== undefined && titleAside !== null && <span className="surface-header-aside">{titleAside}</span>}
           {hints !== undefined && hints.length > 0 && <HintsChip hints={hints} />}
         </div>
         {subtitle !== undefined && <p className="surface-header-subtitle">{subtitle}</p>}
       </div>
+      {/* D216 X1: the page's notice slot (the installed-update chip), left of the actions, so dismissing it never moves
+          them; empty, it takes no room. */}
+      <span className="surface-header-notice" ref={noticeSlotRef} />
       {(actions !== undefined || settingsHref !== undefined) && (
         <div className="surface-header-actions">
           {actions}

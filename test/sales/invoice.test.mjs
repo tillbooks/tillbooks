@@ -20,6 +20,7 @@ import {
   sendInvoice,
   getDocument,
 } from '../../dist/core/sales/index.js';
+import { pinLegacyIssue } from '../fixtures/s1a-legacy-pin.mjs';
 
 const AT = '2026-07-16T00:00:00.000Z';
 
@@ -35,6 +36,7 @@ function setup(overrides = {}) {
   const store = new SqliteStore({ clock });
   const deps = { store, clock, ids };
   const workspaceId = createWorkspace(deps, { name: 'Nomadik GmbH' }).workspaceId;
+  pinLegacyIssue(deps.store.db, workspaceId); // Verkauf S1a (D232): an existing book (U3), this suite is not about the preflight
   const ctx = makeContext(store, { workspaceId, actor: 'user_1', clock, ids, ...overrides });
   seedTaxCodes(ctx);
   store.db.prepare("UPDATE workspace SET vat_method = 'effektiv', vat_accounting = 'soll', mwst_no = 'CHE-102.673.386 MWST' WHERE id = ?").run(workspaceId);

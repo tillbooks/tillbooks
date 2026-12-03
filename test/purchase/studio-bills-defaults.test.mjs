@@ -70,7 +70,7 @@ test('defaultDueDate is the engine default for a blank Fälligkeit, day for day,
       for (const billDate of DATES) {
         n += 1;
         // Develop's payload for a person who left Fällig blank: no `dueDate` key at all.
-        const res = recordExpense(t.ctx, {
+        const res = recordExpense(t.ctx, { taxCode: 'none',
           vendorId: vendor,
           billDate,
           amountMinor: 10000 + n,
@@ -130,10 +130,10 @@ test('the shown defaults post EXACTLY what develop posted for a blank Fälligkei
   };
 
   // Develop: Fällig left blank, the code picked by hand.
-  const develop = recordExpense(t.ctx, { ...base, idempotencyKey: 'develop' });
+  const develop = recordExpense(t.ctx, { taxCode: 'none', ...base, idempotencyKey: 'develop' });
   assert.equal(develop.ok, true, JSON.stringify(develop));
   // This branch: the Fälligkeit the drawer showed is sent, and the code the account brought.
-  const shown = recordExpense(t.ctx, {
+  const shown = recordExpense(t.ctx, { taxCode: 'none',
     ...base,
     vendorReference: 'R-1',
     dueDate: defaultDueDate(billDate, 30),
@@ -155,10 +155,10 @@ test('the shown defaults post EXACTLY what develop posted for a blank Fälligkei
   assert.deepEqual(comparableLines(t.store, shownEntry), lines);
 });
 
-test('a code deleted in the drawer posts as no VAT: the payload carries no taxCode, as a blank always did', () => {
+test('a code deleted in the drawer posts as "keine MWST": the bill stores none on purpose, the legs carry no code (D237)', () => {
   const t = setup();
   const vendor = vendorWithTerms(t.ctx, 'Lieferant GmbH', 'v1', 0);
-  const res = recordExpense(t.ctx, {
+  const res = recordExpense(t.ctx, { taxCode: 'none',
     vendorId: vendor,
     billDate: '2026-07-01',
     dueDate: defaultDueDate('2026-07-01', 0),
@@ -169,7 +169,7 @@ test('a code deleted in the drawer posts as no VAT: the payload carries no taxCo
   });
   assert.equal(res.ok, true, JSON.stringify(res));
   const row = billRow(t.store, t.workspaceId, res.vendorBillId);
-  assert.equal(row.tax_code, null);
+  assert.equal(row.tax_code, 'none');
   assert.equal(row.tax_amount_minor, 0);
   assert.equal(row.due_date, '2026-07-01');
   const lines = comparableLines(t.store, row.entry_id);

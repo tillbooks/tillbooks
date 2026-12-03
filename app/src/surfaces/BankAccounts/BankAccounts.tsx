@@ -77,6 +77,8 @@ import { BankDrawer } from './BankDrawer';
 import { OpeningBalanceStep } from './OpeningBalanceStep';
 import { EbicsChannelPanel } from './EbicsChannelPanel';
 import { SettlementSourcesPanel } from './SettlementSourcesPanel';
+// D243 R01 ka-use-register-cash: the Kassen beside the Bankkonten, read-only.
+import { KassenOnBank } from '../Kasse/KassenOnBank';
 import { GapRepairDialog } from '../Bank/GapRepairDialog';
 import {
   dismissalCoversRegister,
@@ -554,6 +556,9 @@ export function BankAccounts() {
       )}
 
       {/* D198: the settlement feeds, a money channel like the EBICS connection above. */}
+      {/* D243 R01: the Kassen, money accounts without an IBAN, listed beside the Bankkonten (set up in the Kasse). */}
+      {!loading && !failed && workspaceId !== null && <KassenOnBank workspaceId={workspaceId} />}
+
       {!loading && !failed && workspaceId !== null && <SettlementSourcesPanel workspaceId={workspaceId} canPost={canPost} />}
 
       {repairFor !== null && repairGap !== null && (

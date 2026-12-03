@@ -154,6 +154,9 @@
     "inventory": {
       "setup": "Bewertungsmethode für das Lager festlegen"
     },
+    "assets": {
+      "setup": "Anlagekategorien und Abschreibungsmethoden ändern"
+    },
     "manage_chart": "Kontenplan verwalten",
     "manage_master_data": "Stammdaten verwalten",
     "contacts": {
@@ -170,6 +173,7 @@
     "time": {
       "read": "Zeiteinträge und Tarife lesen",
       "write": "Zeit erfassen und bearbeiten",
+      "edit_others": "Zeit anderer Personen ändern und stoppen",
       "approve": "Zeit freigeben und sperren"
     },
     "deals": {
@@ -204,7 +208,8 @@
     "hr": {
       "read": "Personal, Abwesenheiten und Spesen lesen",
       "manage": "Mitarbeitende und Abwesenheiten verwalten",
-      "sensitive": "AHV-Nummer lesen und schreiben"
+      "sensitive": "AHV-Nummer lesen und schreiben",
+      "payroll": "Einzelne Löhne, Auszahlungen und Lohnabrechnungen lesen und schreiben"
     },
     "mail": {
       "read": "Lokalen Mail-Index und Threads lesen",
@@ -252,6 +257,16 @@
     },
     "egress": {
       "read": "Den Offline-Nachweis und die Vertrauensanzeige lesen"
+    },
+    "projects": {
+      "manage": "Projekte verwalten",
+      "reopen": "Geschlossene Projekte wieder öffnen"
+    },
+    "cash": {
+      "read": "Kasse, Sollbestand und Kassenberichte ansehen",
+      "enter": "Bargeld in der Kasse erfassen und zwischen Kassen verschieben",
+      "count": "Die Kasse zählen",
+      "close": "Den Kassentag abschliessen und wieder öffnen"
     }
   },
   "help": {

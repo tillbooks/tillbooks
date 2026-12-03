@@ -8,16 +8,24 @@
  */
 import { PrefsStore, type PrefValue } from '../../lib/prefs';
 
-/** A detached store seeded with `seed` (no engine is asked; a write applies at once). */
+/**
+ * A detached store seeded with `seed` (no engine is asked; a write applies at once).
+ *
+ * D224: the suites written against the D215/D216 Bank line (the text and rule fields on the row line, the legs table)
+ * state that line as the person's preference (`bank.line_view = ledger`); a suite of the Pendenzen line on Bank seeds
+ * `pendenzen`, the default since 22.11.2026.
+ */
 export function prefsStore(seed: Record<string, PrefValue> = {}): PrefsStore {
   const store = new PrefsStore(null, null, { useCache: false });
+  store.seed('bank.line_view', 'ledger');
   for (const [key, value] of Object.entries(seed)) store.seed(key, value);
   return store;
 }
 
 /** The D177 layout: the detail area docked right, whatever the inbox's size. */
 export function dockedRight(): PrefsStore {
-  return prefsStore({ 'bank.detail_position': 'right' });
+  // `bank.docked_list = table`: the D177 suites assert the older table beside the area (round 4 round 2 kept it).
+  return prefsStore({ 'bank.detail_position': 'right', 'bank.docked_list': 'table' });
 }
 
 /**
@@ -26,5 +34,5 @@ export function dockedRight(): PrefsStore {
  * person's preference: `automatic`, the default it was written under.
  */
 export function legacyLayout(): PrefsStore {
-  return prefsStore({ 'bank.detail_position': 'automatic' });
+  return prefsStore({ 'bank.detail_position': 'automatic', 'bank.docked_list': 'table' });
 }

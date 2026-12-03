@@ -1,0 +1,274 @@
+/* D243 R01, the Kassenbuch (layout A, and the pieces layout C shares). Tokens only (brand/DESIGN.md). */
+.kassenbuch {
+  display: grid;
+  gap: var(--t-space-3);
+  min-width: 0;
+}
+
+/* The entry in one line: labels over the fields at one height, «Buchen» at the end (the mockup's `kform`). The
+   fields flow (no fixed px tracks, class j): Betrag, Grund and Datum keep their content width, Von wem and Wofür
+   share the rest, and the line wraps before anything sits under its neighbour. */
+.kasse-entry {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-2);
+  align-items: flex-end;
+  padding: var(--t-space-2) var(--t-space-3);
+  border-radius: var(--t-radius-card);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-card);
+}
+.kasse-entry > * {
+  min-width: 0;
+}
+.kasse-entry .form-row {
+  flex: 0 0 auto;
+}
+.kasse-entry .form-row.kasse-entry__wide {
+  flex: 1 1 7rem;
+  width: auto;
+}
+.kasse-entry .form-row > label,
+.kasse-entry__l {
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-md);
+  font-weight: 500;
+  color: var(--t-text-dim);
+}
+.kasse-entry__dir {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-0-5);
+}
+.kasse-entry__amount input {
+  width: 100%;
+  text-align: right;
+}
+.kasse-entry .form-row > input {
+  width: 100%;
+}
+.kasse-entry__go {
+  white-space: nowrap;
+}
+.kasse-entry .kasse-entry__go:disabled {
+  background: none;
+  color: var(--t-text-faint);
+  border: 1px dashed var(--t-border-strong);
+  box-shadow: none;
+}
+
+/* The phone opens the entry behind «+ Eintrag»; the opener exists only there. */
+.kasse-entry-open {
+  display: none;
+}
+
+/* The toolbar: Kasse, month, search, Filter, then the tab's acts (the main act last). The phone's «Weitere» menu and
+   its row break exist only at phone width. */
+.kasse-bar,
+.kasse-facets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-2);
+  align-items: center;
+}
+.kasse-bar__break,
+.kasse-bar__more {
+  display: none;
+}
+.kasse-bar__bal {
+  flex: none;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.kasse-bar__x {
+  display: inline-flex;
+  order: 1;
+}
+.kasse-bar > .kasse-bar__act {
+  order: 2;
+}
+.kasse-bar__search {
+  flex: 0 1 16rem;
+  min-width: 10rem;
+}
+.kasse-bar__search input {
+  width: 100%;
+}
+.kasse-facets__view {
+  display: inline-flex;
+  gap: var(--t-space-1);
+  align-items: center;
+}
+
+.kasse-notice {
+  margin: 0;
+  display: flex;
+  gap: var(--t-space-1);
+  align-items: center;
+}
+.kasse-notice--warn {
+  color: var(--t-warn);
+}
+.kasse-notice--error {
+  color: var(--t-danger);
+}
+
+/* The list's cells. */
+.kasse-dim {
+  color: var(--t-text-dim);
+}
+.kasse-text {
+  display: inline-flex;
+  gap: var(--t-space-1);
+  align-items: center;
+  min-width: 0;
+}
+.kasse-mark {
+  display: inline-flex;
+  flex: none;
+  color: var(--t-text-dim);
+}
+.kasse-beleg {
+  display: inline-flex;
+  gap: var(--t-space-1);
+  align-items: center;
+}
+.kasse-mark--warn,
+.kasse-mark--missing {
+  color: var(--t-warn);
+}
+
+/* Class j: Text is the table's fill column (DataTable `fill`); its glyph and words share the cell on one line. */
+.kasse-text {
+  display: flex;
+  max-width: 100%;
+}
+.kasse-text__t {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kasse-saldo {
+  font-weight: 500;
+}
+
+/* A row opened below itself. */
+.kasse-detail {
+  display: grid;
+  gap: var(--t-space-2);
+  min-width: 0;
+}
+/* The read-only values in one line, each as wide as its value (class j), wrapping only when the line is full. */
+.kasse-detail__fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-2) var(--t-space-4);
+  margin: 0;
+}
+.kasse-detail__fields > div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+}
+.kasse-detail__fields > .kasse-detail__ph {
+  display: none;
+}
+.kasse-detail__fields dt {
+  font-size: var(--t-font-xs);
+  color: var(--t-text-dim);
+}
+.kasse-detail__fields dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.kasse-detail__booking {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-1) var(--t-space-2);
+  align-items: center;
+  font-size: var(--t-font-sm);
+}
+.kasse-detail__acc {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.kasse-detail__an {
+  display: inline-flex;
+  color: var(--t-text-dim);
+}
+.kasse-detail__dim {
+  color: var(--t-text-dim);
+  margin: 0;
+}
+.kasse-detail__acts {
+  display: flex;
+  gap: var(--t-space-2);
+}
+
+@media (max-width: 600px) {
+  .kasse-detail__fields > .kasse-detail__ph {
+    display: grid;
+  }
+  .kasse-entry .form-row,
+  .kasse-entry .form-row.kasse-entry__wide,
+  .kasse-entry__go {
+    flex: 1 1 100%;
+    width: auto;
+  }
+  .kasse-entry .form-row.kasse-entry__dir,
+  .kasse-entry .form-row.kasse-entry__amount {
+    flex: 0 1 auto;
+  }
+  .kasse-entry .form-row.kasse-entry__amount {
+    flex: 1 1 8rem;
+  }
+  .kassenbuch:not([data-entry-open]) > .kasse-entry,
+  .kassenbuch:not([data-entry-open]) > .kasse-entry + .kasse-notice {
+    display: none;
+  }
+  .kasse-entry-open {
+    display: inline-flex;
+  }
+  /* At most two rows (class d): the Kasse and the main act, then the month and «Weitere». The search and the
+     filter live in that menu; the search opens as a third row only when picked or while it holds a query. */
+  .kasse-bar > .kasse-bar__reg,
+  .kasse-bar > .kasse-bar__per {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  .kasse-bar > .kasse-bar__act {
+    order: 0;
+    flex: none;
+  }
+  /* The zero-tall break is a line of its own, so the bar keeps no row gap (it would count twice): the row after
+     the break carries the one gap as its margin. */
+  .kasse-bar {
+    row-gap: 0;
+  }
+  .kasse-bar__break {
+    display: block;
+    flex-basis: 100%;
+    height: 0;
+  }
+  .kasse-bar__break ~ * {
+    margin-top: var(--t-space-2);
+  }
+  .kasse-bar__more {
+    display: inline-flex;
+    flex: none;
+    margin-inline-start: auto;
+  }
+  .kasse-bar > .kasse-bar__search,
+  .kasse-bar > .kasse-bar__filter,
+  .kasse-bar > .kasse-bar__x {
+    display: none;
+  }
+  .kasse-bar[data-search-open] > .kasse-bar__search {
+    display: block;
+    flex: 1 1 100%;
+    max-width: none;
+    order: 3;
+    margin-top: var(--t-space-2);
+  }
+}

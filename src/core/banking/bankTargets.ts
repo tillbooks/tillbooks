@@ -22,6 +22,7 @@ import { resolveContactRef } from '../sales/contact.js';
 import { settledOnVendorBill } from '../purchase/reads.js';
 import { readClaimRow } from '../hr/reads.js';
 import { claimPostingReversal } from '../hr/claims.js';
+import { plannedOffsetAfter } from '../hr/advances.js';
 import { baseCurrencyOf, resolveFxRate } from '../fx/rates.js';
 import { convertMinor } from '../fx/rateMath.js';
 import { getSetting } from '../settings/settings.js';
@@ -264,7 +265,7 @@ export interface AllocationDocView {
 }
 
 export type BankTargetRemainder = {
-  kind: 'none' | 'open' | 'written_off' | 'on_account';
+  kind: 'none' | 'open' | 'written_off' | 'on_account' | 'fee';
   amountMinor: number;
 };
 
@@ -464,7 +465,10 @@ export interface ClaimView {
   title: string;
   employeeId: string;
   status: string;
+  /** What the line pays for the claim: its total less the open expense advance it offsets (`spesen.advances`). */
   totalMinor: number;
+  /** The open expense advance `reimburseClaim` offsets first (0 without one). */
+  advanceOffsetMinor: number;
 }
 
 export interface ClaimsPlan {
@@ -490,6 +494,9 @@ export function planExpenseClaims(ctx: WorkspaceContext, row: BankTxnRow, claimI
   }
   const claims: ClaimView[] = [];
   const seen = new Set<string>();
+  // Critic 25.11 RC2 (class sweep): the claims are reimbursed in this order and each offsets the person's
+  // open expense advance first, so the line pays each claim's rest, planned through area 10's own figure.
+  const taken = new Map<string, number>();
   for (let i = 0; i < claimIds.length; i += 1) {
     const id = claimIds[i]!;
     if (seen.has(id)) return { error: err('invalid_input', { field: `target.claimIds[${i}]`, reason: 'duplicate_claim' }) };
@@ -509,7 +516,20 @@ export function planExpenseClaims(ctx: WorkspaceContext, row: BankTxnRow, claimI
         }),
       };
     }
-    claims.push({ claimId: claim.id, title: claim.title, employeeId: claim.employee_id, status: claim.status, totalMinor: claim.total_base_minor ?? 0 });
+    const claimTotal = claim.total_base_minor ?? 0;
+    const offset = claimTotal > 0 ? plannedOffsetAfter(ctx, claim.employee_id, claimTotal, taken.get(claim.employee_id) ?? 0) : 0;
+    if (claimTotal > 0 && offset >= claimTotal) {
+      return {
+        error: err('nothing_to_reimburse', {
+          field: `target.claimIds[${i}]`,
+          claimId: claim.id,
+          reason: 'covered_by_advance',
+          hint: 'an open expense advance covers this claim in full, so no money goes out for it: close it with expense_claim_reimburse',
+        }),
+      };
+    }
+    taken.set(claim.employee_id, (taken.get(claim.employee_id) ?? 0) + offset);
+    claims.push({ claimId: claim.id, title: claim.title, employeeId: claim.employee_id, status: claim.status, totalMinor: claimTotal - offset, advanceOffsetMinor: offset });
   }
   const totalMinor = claims.reduce((s, c) => s + c.totalMinor, 0);
   const deviationMinor = row.amount_minor - totalMinor;

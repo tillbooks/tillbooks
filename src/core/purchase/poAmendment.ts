@@ -25,8 +25,12 @@ import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { resolveFxRate } from '../fx/rates.js';
-import { convertMinor } from '../fx/rateMath.js';
+import { convertMinor, parseRate, RATE_ONE } from '../fx/rateMath.js';
+import { getSetting } from '../settings/settings.js';
 import { runTx, readPo, readPoLines, readItemRow, poNotFound } from './poShared.js';
+import { resolvePoLineTaxCode } from './poTaxCode.js';
+import type { PoLineTaxResolution } from './poTaxCode.js';
+import { lineTotalRappen, lineBases, lineMoneyOf, microToRappen, qtyMilliOf, wholeQtyOf, MICRO_PER_RAPPEN, MILLI } from './poLineMath.js';
 import type { PoRow, PoLineRow } from './poShared.js';
 import { isPoAmendmentOp } from './poVersionEnums.js';
 import type { PoAmendmentOp } from './poVersionEnums.js';
@@ -84,6 +88,10 @@ export interface PoAmendmentLineRow {
   after_description: string | null;
   tax_code: string | null;
   sort: number;
+  // D236: the exact after values and the code the line had before (absent on a pre-D236 row).
+  after_unit_price_micro?: number | null;
+  after_qty_milli?: number | null;
+  before_tax_code?: string | null;
 }
 
 function readAmendment(ctx: WorkspaceContext, id: unknown): PoAmendmentRow | undefined {
@@ -121,6 +129,11 @@ function amendmentView(a: PoAmendmentRow) {
     rejectedBy: a.rejected_by,
     cancelledBy: a.cancelled_by,
     createdAt: a.created_at,
+    submittedAt: a.submitted_at,
+    appliedAt: a.applied_at,
+    rejectedAt: a.rejected_at,
+    cancelledAt: a.cancelled_at,
+    fxRate: (a as PoAmendmentRow & { fx_rate?: string | null }).fx_rate ?? null,
   };
 }
 
@@ -140,6 +153,10 @@ interface PerLineImpact {
   afterValueRappen: number;
   receivedQty: number;
   violation: string | null;
+  afterQtyMilli: number | null;
+  afterUnitPriceMicro: number | null;
+  beforeTaxCode: string | null;
+  afterTaxCode: string | null;
 }
 
 interface Impact {
@@ -164,16 +181,17 @@ function computeImpact(ctx: WorkspaceContext, amendment: PoAmendmentRow): Impact
 
   for (const op of ops) {
     if (op.op === 'add') {
-      const afterQty = op.after_qty ?? 0;
-      const afterPrice = op.after_unit_price_rappen ?? 0;
-      const afterValue = afterQty * afterPrice;
+      const afterQtyMilli = op.after_qty_milli ?? (op.after_qty ?? 0) * MILLI;
+      const afterMicro = op.after_unit_price_micro ?? (op.after_unit_price_rappen ?? 0) * MICRO_PER_RAPPEN;
+      const afterValue = lineTotalRappen(afterQtyMilli, afterMicro);
       delta += afterValue;
       effective = true;
       perLine.push({
         poLineId: null, op: 'add', itemId: op.item_id,
-        beforeQty: null, afterQty, beforeUnitPriceRappen: null, afterUnitPriceRappen: afterPrice,
+        beforeQty: null, afterQty: afterQtyMilli / MILLI, beforeUnitPriceRappen: null, afterUnitPriceRappen: microToRappen(afterMicro),
         beforeDescription: null, afterDescription: op.after_description,
         beforeValueRappen: 0, afterValueRappen: afterValue, receivedQty: 0, violation: null,
+        afterQtyMilli, afterUnitPriceMicro: afterMicro, beforeTaxCode: null, afterTaxCode: op.tax_code,
       });
       continue;
     }
@@ -185,10 +203,12 @@ function computeImpact(ctx: WorkspaceContext, amendment: PoAmendmentRow): Impact
         beforeQty: null, afterQty: null, beforeUnitPriceRappen: null, afterUnitPriceRappen: null,
         beforeDescription: null, afterDescription: null,
         beforeValueRappen: 0, afterValueRappen: 0, receivedQty: 0, violation: 'line_not_found',
+        afterQtyMilli: null, afterUnitPriceMicro: null, beforeTaxCode: null, afterTaxCode: null,
       });
       continue;
     }
-    const beforeValue = line.qty * line.unit_price_rappen;
+    const m = lineMoneyOf(line);
+    const beforeValue = m.lineTotalRappen;
     if (op.op === 'remove') {
       let violation: string | null = null;
       if (line.received_qty > 0 || line.billed_qty > 0) {
@@ -199,30 +219,34 @@ function computeImpact(ctx: WorkspaceContext, amendment: PoAmendmentRow): Impact
       effective = true;
       perLine.push({
         poLineId: line.id, op: 'remove', itemId: line.item_id,
-        beforeQty: line.qty, afterQty: null, beforeUnitPriceRappen: line.unit_price_rappen, afterUnitPriceRappen: null,
+        beforeQty: m.qtyMilli / MILLI, afterQty: null, beforeUnitPriceRappen: line.unit_price_rappen, afterUnitPriceRappen: null,
         beforeDescription: line.description, afterDescription: null,
         beforeValueRappen: beforeValue, afterValueRappen: 0, receivedQty: line.received_qty, violation,
+        afterQtyMilli: null, afterUnitPriceMicro: null, beforeTaxCode: line.tax_code, afterTaxCode: null,
       });
       continue;
     }
     // op.op === 'change'
-    const afterQty = op.after_qty ?? line.qty;
-    const afterPrice = op.after_unit_price_rappen ?? line.unit_price_rappen;
+    const afterQtyMilli = op.after_qty_milli ?? (op.after_qty !== null ? op.after_qty * MILLI : m.qtyMilli);
+    const afterMicro = op.after_unit_price_micro ?? (op.after_unit_price_rappen !== null ? op.after_unit_price_rappen * MICRO_PER_RAPPEN : m.unitPriceMicro);
     const afterDesc = op.after_description ?? line.description;
-    const afterValue = afterQty * afterPrice;
+    // ek-use-amd-vat: a change keeps the line's code unless it states a new one (resolved through the chokepoint).
+    const afterTax = op.tax_code ?? line.tax_code;
+    const afterValue = lineTotalRappen(afterQtyMilli, afterMicro, m.priceUnit);
     let violation: string | null = null;
-    if (afterQty < line.received_qty) {
+    if (afterQtyMilli < line.received_qty * MILLI) {
       violation = 'qty_below_received';
       violations.push({ code: 'qty_below_received', poLineId: line.id });
     }
-    const changed = afterQty !== line.qty || afterPrice !== line.unit_price_rappen || afterDesc !== line.description;
+    const changed = afterQtyMilli !== m.qtyMilli || afterMicro !== m.unitPriceMicro || afterDesc !== line.description || afterTax !== line.tax_code;
     if (changed) effective = true;
     delta += afterValue - beforeValue;
     perLine.push({
       poLineId: line.id, op: 'change', itemId: line.item_id,
-      beforeQty: line.qty, afterQty, beforeUnitPriceRappen: line.unit_price_rappen, afterUnitPriceRappen: afterPrice,
+      beforeQty: m.qtyMilli / MILLI, afterQty: afterQtyMilli / MILLI, beforeUnitPriceRappen: line.unit_price_rappen, afterUnitPriceRappen: microToRappen(afterMicro),
       beforeDescription: line.description, afterDescription: afterDesc,
       beforeValueRappen: beforeValue, afterValueRappen: afterValue, receivedQty: line.received_qty, violation,
+      afterQtyMilli, afterUnitPriceMicro: afterMicro, beforeTaxCode: line.tax_code, afterTaxCode: afterTax,
     });
   }
 
@@ -240,6 +264,11 @@ function impactView(impact: Impact) {
 }
 
 // --- Writers -----------------------------------------------------------------------------------
+
+/** A typed reason, trimmed, or null (D236 ek-amd-reason: submit, apply and cancel keep what was typed). */
+function reasonOf(reason: unknown): string | null {
+  return typeof reason === 'string' && reason.trim().length > 0 ? reason.trim() : null;
+}
 
 export interface AmendmentStartInput {
   poId?: string;
@@ -282,7 +311,11 @@ export interface AmendmentChangeOp {
   poLineId?: string;
   itemId?: string;
   qty?: number;
+  /** D236 ek-line-decimal: the quantity in thousandths, instead of `qty`. */
+  qtyMilli?: number;
   unitPriceRappen?: number;
+  /** D236 e15: the unit price in micro units, instead of Rappen. */
+  unitPriceMicro?: number;
   description?: string | null;
   taxCode?: string | null;
 }
@@ -305,62 +338,100 @@ export function poAmendmentUpdateLines(ctx: WorkspaceContext, input: AmendmentUp
     const changes = Array.isArray(input.changes) ? input.changes : [];
     const live = new Map(readPoLines(ctx, amendment.po_id).map((l) => [l.id, l]));
 
+    const po = readPo(ctx, amendment.po_id);
+    if (po === undefined) return poNotFound(amendment.po_id);
+
     // Validate the whole batch BEFORE writing (a refusal writes zero rows).
-    interface Planned { op: PoAmendmentOp; line?: PoLineRow; itemId: string | null; qty: number | null; price: number | null; description: string | null; taxCode: string | null }
+    interface Planned { op: PoAmendmentOp; line?: PoLineRow; itemId: string | null; qtyMilli: number | null; micro: number | null; description: string | null; taxCode: string | null }
     const planned: Planned[] = [];
+    let position = 0;
     for (const c of changes) {
+      position += 1;
       if (!isPoAmendmentOp(c.op)) return err('invalid_input', { field: 'op', value: c.op });
       if (c.op === 'add') {
-        if (typeof c.qty !== 'number' || !Number.isInteger(c.qty) || c.qty <= 0) return err('invalid_qty', { qty: c.qty });
-        if (typeof c.unitPriceRappen !== 'number' || !Number.isInteger(c.unitPriceRappen) || c.unitPriceRappen < 0) return err('invalid_input', { field: 'unitPriceRappen' });
+        const qtyMilli = qtyMilliOf(c.qty, c.qtyMilli);
+        if (qtyMilli === null) return err('invalid_qty', { qty: c.qty ?? c.qtyMilli });
+        let micro: number;
+        if (typeof c.unitPriceMicro === 'number' && Number.isInteger(c.unitPriceMicro) && c.unitPriceMicro >= 0) micro = c.unitPriceMicro;
+        else if (typeof c.unitPriceRappen === 'number' && Number.isInteger(c.unitPriceRappen) && c.unitPriceRappen >= 0) micro = c.unitPriceRappen * MICRO_PER_RAPPEN;
+        else return err('invalid_input', { field: 'unitPriceRappen' });
         let itemId: string | null = null;
+        let item: { kind: string | null; default_tax_code: string | null; track_stock: number } | undefined;
         if (typeof c.itemId === 'string' && c.itemId.length > 0) {
           if (readItemRow(ctx, c.itemId) === undefined) return err('invalid_reference', { itemId: c.itemId });
           itemId = c.itemId;
+          item = ctx.store.db.prepare('SELECT kind, default_tax_code, track_stock FROM item WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, itemId) as typeof item;
         }
         if (itemId === null && (typeof c.description !== 'string' || c.description.length === 0)) {
           return err('invalid_input', { field: 'description', reason: 'add_needs_item_or_description' });
         }
-        planned.push({ op: 'add', itemId, qty: c.qty, price: c.unitPriceRappen, description: c.description ?? null, taxCode: c.taxCode ?? null });
+        if (qtyMilli % MILLI !== 0 && item !== undefined && item.track_stock === 1) {
+          return err('invalid_qty', { qty: qtyMilli / MILLI, reason: 'fractional_stock_line' });
+        }
+        // ek-use-amd-vat: an added line gets its code through THE chokepoint, like a line of the order itself.
+        const tax = resolvePoLineTaxCode(ctx, {
+          taxCode: c.taxCode,
+          itemId,
+          itemKind: item?.kind ?? null,
+          itemSalesCode: item?.default_tax_code ?? null,
+          supplierContactId: po.supplier_contact_id,
+          position,
+        });
+        if (!tax.ok) return tax;
+        planned.push({ op: 'add', itemId, qtyMilli, micro, description: c.description ?? null, taxCode: (tax as unknown as PoLineTaxResolution).taxCode });
         continue;
       }
       // change | remove: the target line must be a live line of THIS PO (§H-TENANT via the live map).
       const line = typeof c.poLineId === 'string' ? live.get(c.poLineId) : undefined;
       if (line === undefined) return err('not_found', { poLineId: c.poLineId });
       if (c.op === 'remove') {
-        planned.push({ op: 'remove', line, itemId: line.item_id, qty: null, price: null, description: null, taxCode: null });
+        planned.push({ op: 'remove', line, itemId: line.item_id, qtyMilli: null, micro: null, description: null, taxCode: null });
         continue;
       }
       // change: qty/price when supplied must be valid; a NULL means "keep the live value".
-      let qty: number | null = null;
-      if (c.qty !== undefined) {
-        if (!Number.isInteger(c.qty) || (c.qty as number) <= 0) return err('invalid_qty', { qty: c.qty });
-        qty = c.qty;
+      let qtyMilli: number | null = null;
+      if (c.qty !== undefined || c.qtyMilli !== undefined) {
+        qtyMilli = qtyMilliOf(c.qty, c.qtyMilli);
+        if (qtyMilli === null) return err('invalid_qty', { qty: c.qty ?? c.qtyMilli });
       }
-      let price: number | null = null;
-      if (c.unitPriceRappen !== undefined) {
+      let micro: number | null = null;
+      if (c.unitPriceMicro !== undefined) {
+        if (!Number.isInteger(c.unitPriceMicro) || (c.unitPriceMicro as number) < 0) return err('invalid_input', { field: 'unitPriceMicro' });
+        micro = c.unitPriceMicro;
+      } else if (c.unitPriceRappen !== undefined) {
         if (!Number.isInteger(c.unitPriceRappen) || (c.unitPriceRappen as number) < 0) return err('invalid_input', { field: 'unitPriceRappen' });
-        price = c.unitPriceRappen;
+        micro = (c.unitPriceRappen as number) * MICRO_PER_RAPPEN;
+      }
+      // ek-use-amd-vat: a stated code is checked through the chokepoint; an absent one keeps the line's code.
+      let taxCode: string | null = null;
+      if (typeof c.taxCode === 'string' && c.taxCode.trim().length > 0) {
+        const item = line.item_id !== null ? (ctx.store.db.prepare('SELECT kind, default_tax_code FROM item WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, line.item_id) as { kind: string | null; default_tax_code: string | null } | undefined) : undefined;
+        const tax = resolvePoLineTaxCode(ctx, { taxCode: c.taxCode, itemId: line.item_id, itemKind: item?.kind ?? null, itemSalesCode: item?.default_tax_code ?? null, supplierContactId: po.supplier_contact_id, position });
+        if (!tax.ok) return tax;
+        taxCode = (tax as unknown as PoLineTaxResolution).taxCode;
       }
       const description = c.description !== undefined ? c.description : null;
-      planned.push({ op: 'change', line, itemId: line.item_id, qty, price, description, taxCode: null });
+      planned.push({ op: 'change', line, itemId: line.item_id, qtyMilli, micro, description, taxCode });
     }
 
     ctx.store.db.prepare('DELETE FROM po_amendment_line WHERE workspace_id = ? AND amendment_id = ?').run(ctx.workspaceId, amendment.id);
     planned.forEach((p, i) => {
+      const before = p.line !== undefined ? lineMoneyOf(p.line) : undefined;
       ctx.store.db
         .prepare(
-          `INSERT INTO po_amendment_line (id, workspace_id, amendment_id, op, po_line_id, item_id, before_qty, after_qty, before_unit_price_rappen, after_unit_price_rappen, before_description, after_description, tax_code, sort)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO po_amendment_line (id, workspace_id, amendment_id, op, po_line_id, item_id, before_qty, after_qty, before_unit_price_rappen, after_unit_price_rappen, before_description, after_description, tax_code, sort, after_unit_price_micro, after_qty_milli, before_tax_code)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           ctx.ids.next('poamdl'), ctx.workspaceId, amendment.id, p.op,
           p.line?.id ?? null, p.itemId,
-          p.line?.qty ?? null, p.qty,
-          p.line?.unit_price_rappen ?? null, p.price,
+          p.line?.qty ?? null, p.qtyMilli === null ? null : wholeQtyOf(p.qtyMilli),
+          p.line?.unit_price_rappen ?? null, p.micro === null ? null : microToRappen(p.micro),
           p.line?.description ?? null, p.description,
           p.taxCode, i,
+          p.micro, p.qtyMilli, p.line?.tax_code ?? null,
         );
+      void before;
     });
     return ok({ amendment: amendmentView(amendment), changeCount: planned.length });
   };
@@ -374,7 +445,22 @@ export function poAmendmentPreview(ctx: WorkspaceContext, input: { amendmentId?:
   if (!capable.ok) return capable;
   const amendment = readAmendment(ctx, input.amendmentId);
   if (amendment === undefined) return err('not_found', { amendmentId: input.amendmentId });
-  return ok({ amendmentId: amendment.id, poId: amendment.po_id, impact: impactView(computeImpact(ctx, amendment)) });
+  // ek-amd-fx: the rate the amendment uses (or used): an applied one states its own; an open one the rate apply
+  // would take now (`purchasing.amendment_fx`: the order's rate by default, today's under `today`). Null: base currency.
+  const po = ctx.store.db.prepare('SELECT currency, fx_rate FROM purchase_order WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, amendment.po_id) as
+    | { currency: string; fx_rate: string | null }
+    | undefined;
+  const fxRule = getSetting<string>(ctx, 'purchasing.amendment_fx');
+  let fxRate: string | null = (amendment as PoAmendmentRow & { fx_rate?: string | null }).fx_rate ?? null;
+  if (amendment.status !== 'applied' && po !== undefined) {
+    if (fxRule === 'today' || po.fx_rate === null) {
+      const fx = resolveFxRate(ctx, { currency: po.currency, date: ctx.clock.now().slice(0, 10) });
+      fxRate = fx.ok && fx.resolved.rateScaled !== RATE_ONE ? fx.resolved.rate : null;
+    } else {
+      fxRate = po.fx_rate;
+    }
+  }
+  return ok({ amendmentId: amendment.id, poId: amendment.po_id, impact: impactView(computeImpact(ctx, amendment)), fxRate, fxRule, currency: po?.currency ?? null });
 }
 
 /** The first blocking violation code, or a `no_effective_change` refusal, or null when applicable. */
@@ -405,8 +491,8 @@ export function poAmendmentSubmit(ctx: WorkspaceContext, input: AmendmentActionI
     const blocked = guardApplicable(computeImpact(ctx, amendment));
     if (blocked !== null) return blocked;
     ctx.store.db
-      .prepare("UPDATE po_amendment SET status = 'pending_approval', submitted_by = ?, submitted_at = ? WHERE workspace_id = ? AND id = ?")
-      .run(ctx.actor ?? null, ctx.clock.now(), ctx.workspaceId, amendment.id);
+      .prepare("UPDATE po_amendment SET status = 'pending_approval', submitted_by = ?, submitted_at = ?, reason = COALESCE(?, reason) WHERE workspace_id = ? AND id = ?")
+      .run(ctx.actor ?? null, ctx.clock.now(), reasonOf(input.reason), ctx.workspaceId, amendment.id);
     return ok({ amendment: amendmentView(readAmendment(ctx, amendment.id) as PoAmendmentRow) });
   };
 
@@ -439,53 +525,100 @@ export function poAmendmentApply(ctx: WorkspaceContext, input: AmendmentActionIn
     const active = readActiveVersion(ctx, po.id);
     if (active === undefined) return err('po_version_no_active', { poId: po.id });
 
-    // The scaled rate for THIS PO's currency, resolved once at apply (spec invariant 6). CHF -> RATE_ONE.
-    const fx = resolveFxRate(ctx, { currency: po.currency, date: ctx.clock.now().slice(0, 10) });
-    if (!fx.ok) return fx;
-    const rateScaled = (fx as unknown as { resolved: { rateScaled: bigint } }).resolved.rateScaled;
+    // ek-amd-fx: the rate of the change. `order_rate` (default) converts changed and added lines at the order's OWN
+    // rate (unchanged lines keep their stored base); `today` takes today's rate for the whole order and writes it on
+    // the header. CHF -> RATE_ONE. The rate used is stated on the amendment.
+    const fxRule = getSetting<string>(ctx, 'purchasing.amendment_fx');
+    let rateScaled: bigint;
+    let rateText: string | null;
+    if (fxRule === 'today' || po.fx_rate === null) {
+      const fx = resolveFxRate(ctx, { currency: po.currency, date: ctx.clock.now().slice(0, 10) });
+      if (!fx.ok) return fx;
+      rateScaled = fx.resolved.rateScaled;
+      rateText = fx.resolved.rateScaled === RATE_ONE ? null : fx.resolved.rate;
+    } else {
+      const parsed = parseRate(po.fx_rate);
+      if (parsed === null) return err('invalid_fx_rate', { poId: po.id, rate: po.fx_rate });
+      rateScaled = parsed;
+      rateText = po.fx_rate;
+    }
+
+    // ek-amd-approval: a change whose committed-value delta (net, CHF base) reaches the threshold waits for an
+    // approval: it applies only from pending_approval, and only for a holder of `post` (the approver right).
+    const approvalAt = getSetting<number>(ctx, 'purchasing.amendment_approval_rappen');
+    if (approvalAt > 0 && convertMinor(Math.abs(impact.committedValueDeltaRappen), rateScaled) >= approvalAt) {
+      if (amendment.status !== 'pending_approval') return err('approval_required', { amendmentId: amendment.id, thresholdRappen: approvalAt });
+      const approver = ctx.capabilities.assert('post');
+      if (!approver.ok) return approver;
+    }
 
     // 1. Freeze the current active version.
     ctx.store.db.prepare("UPDATE po_version SET status = 'superseded' WHERE workspace_id = ? AND id = ?").run(ctx.workspaceId, active.id);
 
-    // 2. Apply the operations to the live po_line set, preserving received_qty / billed_qty on survivors.
+    // 2. Apply the operations to the live po_line set, preserving received_qty / billed_qty on survivors. The line
+    //    amount is rounded once (e15) and its CHF base converted on the line total.
     const liveById = new Map(readPoLines(ctx, po.id).map((l) => [l.id, l]));
     let nextSort = Math.max(0, ...[...liveById.values()].map((l) => l.sort)) + 1;
     for (const item of impact.perLine) {
       if (item.op === 'remove' && item.poLineId !== null) {
         ctx.store.db.prepare('DELETE FROM po_line WHERE workspace_id = ? AND id = ?').run(ctx.workspaceId, item.poLineId);
       } else if (item.op === 'change' && item.poLineId !== null) {
-        const afterQty = item.afterQty as number;
-        const afterPrice = item.afterUnitPriceRappen as number;
-        const afterBase = convertMinor(afterPrice, rateScaled);
+        const liveLine = liveById.get(item.poLineId) as PoLineRow;
+        const priceUnit = lineMoneyOf(liveLine).priceUnit;
+        const qtyMilli = item.afterQtyMilli as number;
+        const micro = item.afterUnitPriceMicro as number;
+        const total = lineTotalRappen(qtyMilli, micro, priceUnit);
+        const base = lineBases([total], rateScaled)[0] ?? 0;
         ctx.store.db
-          .prepare('UPDATE po_line SET qty = ?, unit_price_rappen = ?, unit_price_base_rappen = ?, description = ? WHERE workspace_id = ? AND id = ?')
-          .run(afterQty, afterPrice, afterBase, item.afterDescription, ctx.workspaceId, item.poLineId);
+          .prepare('UPDATE po_line SET qty = ?, qty_milli = ?, unit_price_rappen = ?, unit_price_micro = ?, unit_price_base_rappen = ?, line_total_rappen = ?, line_total_base_rappen = ?, description = ?, tax_code = ? WHERE workspace_id = ? AND id = ?')
+          .run(wholeQtyOf(qtyMilli), qtyMilli, microToRappen(Math.round(micro / priceUnit)), micro, Math.round((base * MILLI) / qtyMilli), total, base, item.afterDescription, item.afterTaxCode, ctx.workspaceId, item.poLineId);
       } else if (item.op === 'add') {
-        const afterQty = item.afterQty as number;
-        const afterPrice = item.afterUnitPriceRappen as number;
-        const afterBase = convertMinor(afterPrice, rateScaled);
+        const qtyMilli = item.afterQtyMilli as number;
+        const micro = item.afterUnitPriceMicro as number;
+        const total = lineTotalRappen(qtyMilli, micro);
+        const base = lineBases([total], rateScaled)[0] ?? 0;
         ctx.store.db
           .prepare(
-            `INSERT INTO po_line (id, workspace_id, po_id, item_id, description, qty, unit_price_rappen, unit_price_base_rappen, tax_code, received_qty, billed_qty, project_id, sort)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, NULL, ?)`,
+            `INSERT INTO po_line (id, workspace_id, po_id, item_id, description, qty, unit_price_rappen, unit_price_base_rappen, tax_code, received_qty, billed_qty, project_id, sort, unit_price_micro, line_total_rappen, line_total_base_rappen, price_unit, qty_milli)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, NULL, ?, ?, ?, ?, 1, ?)`,
           )
-          .run(ctx.ids.next('poline'), ctx.workspaceId, po.id, item.itemId, item.afterDescription, afterQty, afterPrice, afterBase, null, nextSort++);
+          .run(ctx.ids.next('poline'), ctx.workspaceId, po.id, item.itemId, item.afterDescription, wholeQtyOf(qtyMilli), microToRappen(micro), Math.round((base * MILLI) / qtyMilli), item.afterTaxCode, nextSort++, micro, total, base, qtyMilli);
       }
     }
 
+    // `today`: every line re-bases at today's rate (allocated over the line totals) and the header takes the rate.
+    let newLines = readPoLines(ctx, po.id);
+    if (fxRule === 'today' && po.fx_rate !== null) {
+      const totals = newLines.map((l) => lineMoneyOf(l).lineTotalRappen);
+      const bases = lineBases(totals, rateScaled);
+      newLines.forEach((l, i) => {
+        const base = bases[i] ?? 0;
+        const qm = lineMoneyOf(l).qtyMilli;
+        ctx.store.db
+          .prepare('UPDATE po_line SET line_total_base_rappen = ?, unit_price_base_rappen = ? WHERE workspace_id = ? AND id = ?')
+          .run(base, Math.round((base * MILLI) / qm), ctx.workspaceId, l.id);
+      });
+      ctx.store.db.prepare('UPDATE purchase_order SET fx_rate = ? WHERE workspace_id = ? AND id = ?').run(rateText, ctx.workspaceId, po.id);
+      newLines = readPoLines(ctx, po.id);
+    }
+
     // 3. Recompute the PO totals from the new live lines, bump the revision, mint the new P8 artifact.
-    const newLines = readPoLines(ctx, po.id);
     let totalRappen = 0;
     let totalBaseRappen = 0;
     for (const l of newLines) {
-      totalRappen += l.qty * l.unit_price_rappen;
-      totalBaseRappen += l.qty * l.unit_price_base_rappen;
+      const m = lineMoneyOf(l);
+      totalRappen += m.lineTotalRappen;
+      totalBaseRappen += m.lineTotalBaseRappen;
     }
+    // ek-amd-status: the same status sync a receipt runs. Every line down to what arrived marks the order received;
+    // a received order that gains open quantity is sent again.
+    const allIn = newLines.length > 0 && newLines.every((l) => l.received_qty >= l.qty);
+    const newStatus = po.status === 'sent' && allIn ? 'received' : po.status === 'received' && !allIn ? 'sent' : po.status;
     const newRevision = po.revision + 1;
     const artifactRef = `po-artifact/${po.id}/rev${newRevision}`;
     ctx.store.db
-      .prepare('UPDATE purchase_order SET total_rappen = ?, total_base_rappen = ?, revision = ?, sent_artifact_ref = ?, updated_at = ? WHERE workspace_id = ? AND id = ?')
-      .run(totalRappen, totalBaseRappen, newRevision, artifactRef, ctx.clock.now(), ctx.workspaceId, po.id);
+      .prepare('UPDATE purchase_order SET total_rappen = ?, total_base_rappen = ?, revision = ?, sent_artifact_ref = ?, status = ?, updated_at = ? WHERE workspace_id = ? AND id = ?')
+      .run(totalRappen, totalBaseRappen, newRevision, artifactRef, newStatus, ctx.clock.now(), ctx.workspaceId, po.id);
 
     // 4. Mint version N+1 (active) from the updated live state, linked to this amendment.
     const updatedPo = readPo(ctx, po.id) as PoRow;
@@ -494,8 +627,8 @@ export function poAmendmentApply(ctx: WorkspaceContext, input: AmendmentActionIn
 
     // 5. Close the amendment.
     ctx.store.db
-      .prepare("UPDATE po_amendment SET status = 'applied', to_version_id = ?, committed_value_delta_rappen = ?, applied_by = ?, applied_at = ? WHERE workspace_id = ? AND id = ?")
-      .run(newVersion.id, impact.committedValueDeltaRappen, ctx.actor ?? null, ctx.clock.now(), ctx.workspaceId, amendment.id);
+      .prepare("UPDATE po_amendment SET status = 'applied', to_version_id = ?, committed_value_delta_rappen = ?, applied_by = ?, applied_at = ?, fx_rate = ?, reason = COALESCE(?, reason) WHERE workspace_id = ? AND id = ?")
+      .run(newVersion.id, impact.committedValueDeltaRappen, ctx.actor ?? null, ctx.clock.now(), rateText, reasonOf(input.reason), ctx.workspaceId, amendment.id);
 
     return ok({
       amendment: amendmentView(readAmendment(ctx, amendment.id) as PoAmendmentRow),
@@ -505,6 +638,8 @@ export function poAmendmentApply(ctx: WorkspaceContext, input: AmendmentActionIn
       artifactRef,
       transmitted: false,
       committedValueDeltaRappen: impact.committedValueDeltaRappen,
+      fxRate: rateText,
+      status: newStatus,
     });
   };
 
@@ -544,10 +679,32 @@ export function poAmendmentReject(ctx: WorkspaceContext, input: AmendmentActionI
     }
     const reason = typeof input.reason === 'string' && input.reason.trim().length > 0 ? input.reason.trim() : null;
     ctx.store.db
-      .prepare("UPDATE po_amendment SET status = 'rejected', rejected_by = ?, rejected_at = ?, reason = ? WHERE workspace_id = ? AND id = ?")
+      // D236 ek-amd-reason: a reject without words keeps the reason the change was made for.
+      .prepare("UPDATE po_amendment SET status = 'rejected', rejected_by = ?, rejected_at = ?, reason = COALESCE(?, reason) WHERE workspace_id = ? AND id = ?")
       .run(ctx.actor ?? null, ctx.clock.now(), reason, ctx.workspaceId, amendment.id);
     return ok({ amendment: amendmentView(readAmendment(ctx, amendment.id) as PoAmendmentRow) });
   };
 
   return runTx(ctx, 'po_amendment_reject', input.idempotencyKey, run);
+}
+
+/**
+ * `po_amendment_list` (P5, D236 ek-amd-stuck, ek-agent-amendments): every amendment of a PO, newest first, with the
+ * ONE open one (draft or pending approval) named, so a started change can always be found and finished or cancelled.
+ */
+export function poAmendmentList(ctx: WorkspaceContext, input: { poId?: string; status?: string }): Result {
+  const capable = ctx.capabilities.assert(READ_CAP);
+  if (!capable.ok) return capable;
+  const po = readPo(ctx, input.poId);
+  if (po === undefined) return poNotFound(input.poId);
+  const rows = ctx.store.db
+    .prepare('SELECT * FROM po_amendment WHERE workspace_id = ? AND po_id = ? ORDER BY created_at DESC, id DESC')
+    .all(ctx.workspaceId, po.id) as PoAmendmentRow[];
+  const filtered = typeof input.status === 'string' && input.status.length > 0 ? rows.filter((r) => r.status === input.status) : rows;
+  const open = rows.find((r) => r.status === 'draft' || r.status === 'pending_approval');
+  return ok({
+    poId: po.id,
+    amendments: filtered.map((a) => ({ ...amendmentView(a), changeCount: readAmendmentLines(ctx, a.id).length })),
+    openAmendmentId: open?.id ?? null,
+  });
 }

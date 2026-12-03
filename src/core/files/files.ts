@@ -53,6 +53,9 @@ import {
   retentionFloor,
   statutoryRetentionUntil,
 } from './retention.js';
+// Verkauf S1a (D232): the erased-debtor gate on an archived issued PDF (a leaf module, no cycle).
+import { documentContactOf, erasedRecordRefusal, isContactErased } from '../sales/erasure.js';
+import { deriveStatutoryOnPost } from './postedFloor.js';
 
 /**
  * The largest file this store accepts, in bytes.
@@ -449,6 +452,55 @@ function storeUploadedBytes(ctx: WorkspaceContext, bytes: Buffer, input: UploadB
   return ctx.store.tx(run);
 }
 
+// --- Verkauf S1a (D232): the archived issued PDF ----------------------------------------------------------
+
+/**
+ * Store the PDF of an invoice at its issue, linked to the invoice in the SAME transaction (never through the
+ * Belege pool), with the statutory retention floor derived from the posted record. Called only by the issue
+ * writer (`writeIssuedArtifacts`), inside the issue transaction: a failure here rolls the whole issue back.
+ * Answers the new file's id and the sha256 the snapshot pins.
+ */
+export function storeIssuedPdf(
+  ctx: WorkspaceContext,
+  input: { documentId: string; bytes: Buffer; filename: string; title: string },
+): { fileId: string; sha256: string } {
+  const id = ctx.ids.next('file');
+  const at = ctx.clock.now();
+  const sha256 = sha256Of(input.bytes);
+  putBlob(ctx, sha256, input.bytes);
+  ctx.store.db
+    .prepare(
+      `INSERT INTO stored_file
+         (id, workspace_id, folder_id, title, filename, mime, bytes, sha256, storage_ref, tags,
+          entity_kind, entity_id, retention_until, retention_source, retention_statutory_until,
+          version, supersedes_id, pending_delete, created_at, updated_at, uploaded_by, intake_seat)
+       VALUES (?, ?, NULL, ?, ?, 'application/pdf', ?, ?, ?, '[]', 'document', ?, NULL, NULL, NULL, 1, NULL, 0, ?, ?, ?, ?)`,
+    )
+    .run(id, ctx.workspaceId, input.title, input.filename, input.bytes.byteLength, sha256, sha256, input.documentId, at, at, ctx.actor, intakeSeatOf(ctx));
+  // The ten-year floor of a posted accounting record (GeBüV Art. 3 and 9, OR 958f), the derivation every file
+  // linked to a posted document gets.
+  deriveStatutoryOnPost(ctx, 'document', input.documentId);
+  return { fileId: id, sha256 };
+}
+
+/**
+ * The issued invoices whose frozen PDF this file IS: pinned by its row (`stored_file_id`) or carrying the same
+ * bytes (`pdf_sha256` = the file's `storage_ref`, e.g. the eBill copy). Keyed on the FACT, never on the file's
+ * `entity_kind`, which a re-link could change (critic S1a code blocker 1).
+ */
+function issuedPdfDocuments(ctx: WorkspaceContext, file: { id: string; storage_ref: string }): string[] {
+  return (
+    ctx.store.db
+      .prepare('SELECT document_id FROM document_snapshot WHERE workspace_id = ? AND (stored_file_id = ? OR pdf_sha256 = ?)')
+      .all(ctx.workspaceId, file.id, file.storage_ref) as { document_id: string }[]
+  ).map((r) => r.document_id);
+}
+
+/** True when a `document_snapshot` pins this file row (its archived issued PDF). */
+function isPinnedIssuedPdf(ctx: WorkspaceContext, fileId: string): boolean {
+  return ctx.store.db.prepare('SELECT 1 FROM document_snapshot WHERE workspace_id = ? AND stored_file_id = ?').get(ctx.workspaceId, fileId) !== undefined;
+}
+
 // --- Metadata edit -----------------------------------------------------------------------------
 
 export interface UpdateFilePatch {
@@ -633,6 +685,7 @@ export function newFileVersion(
         ctx.actor,
         intakeSeatOf(ctx),
       );
+    carryPersonnelMark(ctx, existing.id, id);
     return ok({
       file: mapFile(readFile(ctx, id) as StoredFileRow, today(ctx)),
       supersededId: existing.id,
@@ -688,6 +741,11 @@ export function linkFile(
   // bytes); linking it elsewhere would move the old receipt out of that chain unjudged. Only the head of
   // a chain is ever (re-)linked.
   if (!isHead(ctx, existing.id)) return err('not_head_version', { fileId: existing.id, version: existing.version });
+  // Verkauf S1a (D232, critic code blocker 1): the archived PDF of an issued invoice stays linked to that invoice;
+  // re-linking it elsewhere would move the retained record out of its document.
+  if (isPinnedIssuedPdf(ctx, existing.id)) {
+    return err('file_in_use', { fileId: existing.id, reason: 'the archived PDF of an issued invoice stays linked to it' });
+  }
 
   const def = entityKindDef(input.entityKind);
   if (def === undefined) {
@@ -1328,10 +1386,10 @@ function escapeLike(value: string): string {
  * A READ with no write twin. It mutates nothing, which is asserted by the conformance gate's snapshot
  * rule rather than promised here.
  */
-export function getFileContent(ctx: WorkspaceContext, input: { fileId: string }): Result {
+export function getFileContent(ctx: WorkspaceContext, input: { fileId: string }, read: ContentReadContext = {}): Result {
   const file = readFile(ctx, input.fileId);
   if (file === undefined) return err('not_found', { fileId: input.fileId });
-  const refused = fileContentRefusal(ctx, file);
+  const refused = fileContentRefusal(ctx, file, read);
   if (refused !== null) return refused;
 
   const blob = ctx.store.db
@@ -1344,12 +1402,95 @@ export function getFileContent(ctx: WorkspaceContext, input: { fileId: string })
 }
 
 /**
+ * Who reads, when it is not an ordinary caller. ENGINE-INTERNAL: no wire input reaches it (`files_get_content`
+ * passes two arguments). `payrollMasterStep`: G09's own `payroll_master` step reader, which has already
+ * required `hr.read` (`payrollClassAccess`) and hands nothing raw on (the sample is masked column by column,
+ * the commit runs under the actor's own E02 / Q04 / Q02 rights), so the source's personnel gate is its own.
+ */
+export interface ContentReadContext {
+  readonly payrollMasterStep?: boolean;
+}
+
+/** Critic S2 (G09): the rights a `payroll_master` migration source reads back under. */
+const PAYROLL_MASTER_SOURCE_RIGHTS = ['hr.read', 'hr.manage', 'hr.sensitive', 'hr.payroll'] as const;
+
+/**
+ * The bound of the FALLBACK walk over a version chain (a guard, not a limit). Mutable for tests only:
+ * a test lowers it to prove that reaching it reads as tagged (fail closed).
+ */
+export const PAYROLL_SOURCE_WALK = { bound: 256 };
+
+/** Marked on the row (discovery, or copied by `files_new_version`) or tagged directly by discovery. */
+function personnelMarkOn(ctx: WorkspaceContext, fileId: string): boolean {
+  const marked = ctx.store.db
+    .prepare('SELECT 1 AS p FROM migration_personnel_source WHERE workspace_id = ? AND file_id = ?')
+    .get(ctx.workspaceId, fileId);
+  if (marked !== undefined) return true;
+  const tagged = ctx.store.db
+    .prepare(
+      `SELECT 1 AS p FROM migration_source_file s, json_each(COALESCE(s.data_classes, '[]')) c
+        WHERE s.workspace_id = ? AND s.file_id = ? AND c.value = 'payroll_master' LIMIT 1`,
+    )
+    .get(ctx.workspaceId, fileId);
+  return tagged !== undefined;
+}
+
+/**
+ * Whether this file carries a personnel master (critic S2): discovery tagged it `payroll_master`, or it is a
+ * VERSION of such a file. The fast path reads the row itself: discovery marks the file and
+ * `files_new_version` copies the mark onto each new version (`migration_personnel_source`). A chain that
+ * predates the mark is walked both ways along `supersedes_id` as a fallback, and the walk FAILS CLOSED:
+ * reaching its bound with the chain still going reads as tagged, so a long chain is refused, never opened.
+ * An untagged file stays ordinary: discovery has not classified it. Raw SQL: no import from G09.
+ */
+function isPayrollMasterSource(ctx: WorkspaceContext, fileId: string): boolean {
+  if (personnelMarkOn(ctx, fileId)) return true;
+  const parentOf = ctx.store.db.prepare('SELECT supersedes_id AS next FROM stored_file WHERE workspace_id = ? AND id = ?');
+  const childOf = ctx.store.db.prepare('SELECT id AS next FROM stored_file WHERE workspace_id = ? AND supersedes_id = ? ORDER BY id LIMIT 1');
+  for (const step of [parentOf, childOf]) {
+    let current = fileId;
+    for (let hops = 0; ; hops += 1) {
+      const row = step.get(ctx.workspaceId, current) as { next: string | null } | undefined;
+      const next = row?.next ?? null;
+      if (next === null) break;
+      if (hops >= PAYROLL_SOURCE_WALK.bound) return true;
+      if (personnelMarkOn(ctx, next)) return true;
+      current = next;
+    }
+  }
+  return false;
+}
+
+/** `files_new_version`: a new version of a personnel master carries the mark on its own row. */
+function carryPersonnelMark(ctx: WorkspaceContext, fromFileId: string, toFileId: string): void {
+  if (!isPayrollMasterSource(ctx, fromFileId)) return;
+  ctx.store.db
+    .prepare("INSERT OR IGNORE INTO migration_personnel_source (workspace_id, file_id, marked_by, created_at) VALUES (?, ?, 'version', ?)")
+    .run(ctx.workspaceId, toFileId, ctx.clock.now());
+}
+
+/**
+ * The personnel gate of a `payroll_master` source on its own, for the readers that bypass
+ * `fileContentRefusal` (the segment stream of a large migration source). Null when the read may proceed.
+ */
+export function payrollMasterSourceRefusal(ctx: WorkspaceContext, fileId: string, read: ContentReadContext = {}): Result | null {
+  if (read.payrollMasterStep === true || !isPayrollMasterSource(ctx, fileId)) return null;
+  for (const capability of PAYROLL_MASTER_SOURCE_RIGHTS) {
+    if (!ctx.capabilities.assert(capability).ok) return err('forbidden', { capability, entityKind: 'payroll_master_source', fileId });
+  }
+  return null;
+}
+
+/**
  * The gates on READING a filed file's bytes back, beyond the A24 capabilities of the verb, in ONE place:
  * `files_get_content`, the Vorschlag preview and the attach seam (which must not copy a file a caller
  * could not read into a record with laxer rules, N02 security review) all ask it. Null when the read may
  * proceed.
  */
-export function fileContentRefusal(ctx: WorkspaceContext, file: StoredFileRow): Result | null {
+/** Q02: the entity kinds whose files carry a person's pay (read back only with `hr.payroll`). */
+const PAYROLL_PAY_FILE_KINDS: ReadonlySet<string> = new Set(['payroll_net_pay_run', 'payroll_advance', 'payroll_slip']);
+
+export function fileContentRefusal(ctx: WorkspaceContext, file: StoredFileRow, read: ContentReadContext = {}): Result | null {
   // G18 US-G18.4: a migration-class blob (over the single-call bound) is stored in segments and is
   // NOT served base64 in one shot, because that would materialise the whole file. It is read through
   // the streaming byte-range reader (`readBlobByteSource`) instead. The refusal names the lane so a
@@ -1357,6 +1498,15 @@ export function fileContentRefusal(ctx: WorkspaceContext, file: StoredFileRow): 
   // always uses the chunk/stream lane above the bound.
   if (file.bytes > MAX_FILE_BYTES) {
     return err('file_too_large_use_stream', { fileId: file.id, bytes: file.bytes, max: MAX_FILE_BYTES });
+  }
+
+  // Verkauf S1a (D232, critic major 5): the archived PDF of an issued invoice whose debtor was erased is the
+  // retained record (OR 958f). Only a person holding `export` reads it back; every other caller, every agent seat
+  // and the portal are refused, the same rule the issued-artifacts chokepoint applies.
+  for (const documentId of issuedPdfDocuments(ctx, file)) {
+    if (!isContactErased(ctx, documentContactOf(ctx, documentId))) continue;
+    const refused = erasedRecordRefusal(ctx, documentId);
+    if (refused !== null) return { ...refused, fileId: file.id } as Result;
   }
 
   // A34 (§US-A34.1), the E00-side sensitivity seam. A stored `payroll_handoff` artifact carries the
@@ -1376,6 +1526,31 @@ export function fileContentRefusal(ctx: WorkspaceContext, file: StoredFileRow): 
       const sensitive = ctx.capabilities.assert('hr.sensitive');
       if (!sensitive.ok) return err('forbidden', { capability: 'hr.sensitive', entityKind: 'payroll_handoff', fileId: file.id });
     }
+  }
+  // Q01 (D242) lo-use-file-gate (Fix): the provider's wage file. In a small firm an aggregate line is one
+  // person's pay, so it reads back only under the personnel right `payroll.wage_file_gate` names (hr.manage
+  // by default, or hr.sensitive). Before, it was an ordinary file under `manage_files`.
+  if (file.entity_kind === 'payroll_wage_file') {
+    const gate = getSetting<string>(ctx, 'payroll.wage_file_gate') === 'hr.sensitive' ? 'hr.sensitive' : 'hr.manage';
+    const manage = ctx.capabilities.assert('hr.manage');
+    if (!manage.ok) return err('forbidden', { capability: 'hr.manage', entityKind: 'payroll_wage_file', fileId: file.id });
+    if (gate === 'hr.sensitive') {
+      const sensitive = ctx.capabilities.assert('hr.sensitive');
+      if (!sensitive.ok) return err('forbidden', { capability: 'hr.sensitive', entityKind: 'payroll_wage_file', fileId: file.id });
+    }
+  }
+  // Critic S2 (G09 payroll_master, 02.12.2026): a personnel file discovery tagged `payroll_master` carries
+  // the raw employee master (AHV numbers, salary IBANs, Lohnstammdaten), so it reads back like its siblings
+  // above, under every personnel right its columns need: hr.read and hr.manage (the class's own gate) plus
+  // hr.sensitive (the AHV number) and hr.payroll (the IBAN). Read from the discovery tag, never by scanning
+  // the bytes. G09's own step reader masks by column instead and passes `payrollMasterStep`.
+  const personnel = payrollMasterSourceRefusal(ctx, file.id, read);
+  if (personnel !== null) return personnel;
+  // Q02 (D242, decision l18): a net-pay run's payment file and list, an advance's payment file and a filed
+  // payslip or Lohnausweis carry one person's pay, so reading them back needs `hr.payroll`.
+  if (file.entity_kind !== null && PAYROLL_PAY_FILE_KINDS.has(file.entity_kind)) {
+    const payroll = ctx.capabilities.assert('hr.payroll');
+    if (!payroll.ok) return err('forbidden', { capability: 'hr.payroll', entityKind: file.entity_kind, fileId: file.id });
   }
   return null;
 }
@@ -1662,7 +1837,8 @@ export function repointFileLinks(
 ): number {
   // A41.3 re-cut v3 (paper R2-4): "contacts only" is a CODE fact, not a caller fact. A merge of any other kind could
   // move a booking's (or an assigned line's) files under this exemption, so it is refused here, before the write.
-  // No caller today. The SQL writer guard (test/banking/a41-3-holders.test.mjs) checks this assertion.
+  // The one caller is C00 `mergeContacts` (K1 round 2b). The SQL writer guard (test/banking/a41-3-holders.test.mjs)
+  // checks this assertion.
   // An unregistered kind holds no file, so it stays the old no-op (E00 F6); every REGISTERED kind but a contact throws.
   const def = entityKindDef(input.entityKind);
   if (def === undefined) return 0;

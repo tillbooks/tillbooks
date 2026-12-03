@@ -12,7 +12,7 @@
  * gates the commands and the derivation stays honest against it.
  */
 
-/** The sales-order lifecycle. Terminal states are `invoiced` and `cancelled`. */
+/** The sales-order lifecycle. `cancelled` is terminal; `invoiced` holds while its issued invoices stand. */
 export const SO_STATUSES = [
   'draft',
   'confirmed',
@@ -27,8 +27,9 @@ export function isSoStatus(x: unknown): x is SoStatus {
   return typeof x === 'string' && SO_STATUS_SET.has(x);
 }
 
-/** The delivery-note lifecycle. `issued` is terminal (immutable Beleg); `cancelled` is draft-only. */
-export const DN_STATUSES = ['draft', 'issued', 'cancelled'] as const;
+/** The delivery-note lifecycle. `issued` is immutable; `cancelled` is draft-only; `reversed` (D235 W1, US-D03.27,
+ * "storniert") is an issued note taken back, kept as a Beleg. */
+export const DN_STATUSES = ['draft', 'issued', 'cancelled', 'reversed'] as const;
 export type DnStatus = (typeof DN_STATUSES)[number];
 const DN_STATUS_SET: ReadonlySet<string> = new Set(DN_STATUSES);
 export function isDnStatus(x: unknown): x is DnStatus {
@@ -42,13 +43,18 @@ export function isDnStatus(x: unknown): x is DnStatus {
  * (the `has_deliveries` guard blocks even those when an issued note exists). Delivery and invoice do
  * NOT appear here: they derive the next status from quantities and write it directly, and the engine
  * asserts the FROM state is one this map already reaches.
+ *
+ * D235 W0: `partially_delivered` and `delivered` may be cancelled while nothing is invoiced and no note is
+ * issued (US-D03.10: a confirmed service order lands in `delivered` at confirm and must not be forced into an
+ * invoice; `cancelSalesOrder` checks both conditions). `invoiced` means an ISSUED invoice and falls back to the
+ * delivery status when that quantity is released (US-D03.9), so it is no longer terminal.
  */
 export const SO_TRANSITIONS: Readonly<Record<SoStatus, readonly SoStatus[]>> = {
   draft: ['confirmed', 'partially_delivered', 'delivered', 'cancelled'],
   confirmed: ['partially_delivered', 'delivered', 'cancelled'],
-  partially_delivered: ['delivered', 'invoiced'],
-  delivered: ['invoiced'],
-  invoiced: [],
+  partially_delivered: ['delivered', 'invoiced', 'cancelled'],
+  delivered: ['invoiced', 'cancelled'],
+  invoiced: ['partially_delivered', 'delivered'],
   cancelled: [],
 };
 
@@ -57,11 +63,12 @@ export function soCanTransition(from: SoStatus, to: SoStatus): boolean {
   return SO_TRANSITIONS[from].includes(to);
 }
 
-/** The one delivery-note transition table. `draft -> issued | cancelled`; `issued` is terminal. */
+/** The one delivery-note transition table. `draft -> issued | cancelled`; `issued -> reversed` (D235 W1). */
 export const DN_TRANSITIONS: Readonly<Record<DnStatus, readonly DnStatus[]>> = {
   draft: ['issued', 'cancelled'],
-  issued: [],
+  issued: ['reversed'],
   cancelled: [],
+  reversed: [],
 };
 
 export function dnCanTransition(from: DnStatus, to: DnStatus): boolean {

@@ -24,7 +24,8 @@ import { Modal } from '../../components/Modal';
 import { BelegPreview, type BelegPreviewFile } from '../../components/BelegPreview';
 import { PaperclipGlyph } from './glyphs';
 import type { BankInboxLine, DraftTarget, LineVorschlag, RowDraft } from './model';
-import { askMinor, bookTargetOf, isComputedAsIs } from './model';
+import { askMinor, bookTargetOf, isComputedAsIs, isPayoutTarget } from './model';
+import { PayoutEntriesTable, usePayoutEntries } from './PayoutEntries';
 import type { Lookups } from './lookups';
 import { accountLabel, detailOf } from './lookups';
 import { lineFactsOf } from './statementFacts';
@@ -148,11 +149,15 @@ function StripLegs({ workspaceId, line, lookups, target }: { workspaceId: string
   const t = useT();
   const [open, setOpen] = useState(false);
   const bankLedger = lookups.bankById.get(line.bankAccountId)?.ledgerAccountId ?? null;
-  const direct = target?.kind === 'accounts' && (target.viaAccountId ?? '') === '' ? target : null;
+  // D216 W3 (critic M1, LOW 4): a payout's entries, read-only, each under its date (the shared view).
+  const payout = isPayoutTarget(target) ? target : null;
+  const payoutEntries = usePayoutEntries(workspaceId, line, bankLedger, payout);
+  const direct = payout === null && target?.kind === 'accounts' && (target.viaAccountId ?? '') === '' ? target : null;
   const viaOrRule =
     target !== null && ((target.kind === 'accounts' && (target.viaAccountId ?? '') !== '') || (target.kind === 'rule' && target.asks.every((a) => isComputedAsIs(a) || askMinor(a) !== null))) ? target : null;
   const legs = useBankCompose(workspaceId, direct !== null && direct.legs.every((g) => g.accountId !== '') ? bankComposeRequest(line, direct.legs, bankLedger) : null, { currency: line.currency });
   const routed = useTargetCompose(workspaceId, line.bankTxnId, viaOrRule === null ? null : bookTargetOf(viaOrRule));
+  if (payout !== null) return <PayoutEntriesTable entries={payoutEntries} line={line} lookups={lookups} />;
   const state = direct !== null ? legs : routed;
   if (state.status !== 'answered' || !state.answer.composed) return null;
   const lines = previewLinesOf(state.answer);
@@ -206,7 +211,7 @@ function StripLegs({ workspaceId, line, lookups, target }: { workspaceId: string
 
 // --- the receipt --------------------------------------------------------------------------------------
 
-function useLinkedFiles(workspaceId: string, line: BankInboxLine): BelegPreviewFile[] | null {
+export function useLinkedFiles(workspaceId: string, line: BankInboxLine): BelegPreviewFile[] | null {
   const client = useClient();
   const [files, setFiles] = useState<{ key: string; files: BelegPreviewFile[] } | null>(null);
   const key = `${line.bankTxnId}:${line.receiptCount}:${line.belegAssignment?.files.length ?? 0}`;

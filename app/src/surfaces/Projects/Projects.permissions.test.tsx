@@ -1,5 +1,5 @@
 /**
- * The A24 padlock on the Projekte surface: with `manage_master_data` every write affordance is
+ * The A24 padlock on the Projekte surface: with `projects.manage` (D239) every write affordance is
  * present, and without it every one is ABSENT rather than merely disabled (the forward pattern:
  * never shown-then-rejected). Reads keep working either way; the read gate is the engine's.
  */
@@ -89,10 +89,17 @@ function renderWith(capabilities: Capabilities) {
   );
 }
 
+/** Pick A opens on the Aktiv tab; these suites read every status, so they switch to Alle first. */
+async function showAll() {
+  await userEvent.setup().click(await screen.findByRole('tab', { name: /^Alle/ }));
+}
+
 describe('Projects: the A24 padlock', () => {
-  it('with manage_master_data: create, status actions and the row overflow render', async () => {
+  // D239 pj-perm-projects: the project writes have their own right, `projects.manage`.
+  it('with projects.manage: create, status actions and the row overflow render', async () => {
     const user = userEvent.setup();
-    renderWith(caps([CAP.manageMasterData, CAP.readMasterData]));
+    renderWith(caps([CAP.projectsManage, CAP.readMasterData]));
+    await showAll();
     const list = await screen.findByRole('table', { name: 'Projektliste' });
     expect(screen.getByRole('button', { name: 'Neues Projekt' })).toBeInTheDocument();
     expect(within(list).getByRole('button', { name: /Aktionen für Website Relaunch/ })).toBeInTheDocument();
@@ -101,9 +108,10 @@ describe('Projects: the A24 padlock', () => {
     expect(await screen.findByRole('button', { name: 'Aktivieren' })).toBeInTheDocument();
   });
 
-  it('without it: every write affordance is absent and the panel says read-only', async () => {
+  it('without it: every write affordance is absent and the panel says read-only, even with manage_master_data', async () => {
     const user = userEvent.setup();
-    renderWith(caps([CAP.readMasterData]));
+    renderWith(caps([CAP.readMasterData, CAP.manageMasterData]));
+    await showAll();
     const list = await screen.findByRole('table', { name: 'Projektliste' });
     expect(screen.queryByRole('button', { name: 'Neues Projekt' })).not.toBeInTheDocument();
     expect(within(list).queryByRole('button', { name: /Aktionen für/ })).not.toBeInTheDocument();
@@ -120,9 +128,10 @@ describe('Projects: the A24 padlock', () => {
   it('without costing.read: the Projekterfolg layer is absent, the project page intact', async () => {
     const user = userEvent.setup();
     renderWith(caps([CAP.readMasterData]));
+    await showAll();
     const list = await screen.findByRole('table', { name: 'Projektliste' });
     await user.click(within(list).getByRole('row', { name: /^P-0001/ }));
-    await waitFor(() => expect(screen.getByText('Budget vs. Ist')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Budget' })).toBeInTheDocument());
     expect(screen.queryByText('Projekterfolg')).not.toBeInTheDocument();
     expect(screen.queryByText(/Marge:/)).not.toBeInTheDocument();
   });
@@ -130,6 +139,7 @@ describe('Projects: the A24 padlock', () => {
   it('with costing.read: the Projekterfolg panel renders inside the detail', async () => {
     const user = userEvent.setup();
     renderWith(caps([CAP.readMasterData, CAP.costingRead]));
+    await showAll();
     const list = await screen.findByRole('table', { name: 'Projektliste' });
     await user.click(within(list).getByRole('row', { name: /^P-0001/ }));
     // The canned transport answers 404 for the costing verbs here; the panel still mounts and

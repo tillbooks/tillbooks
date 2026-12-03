@@ -55,6 +55,8 @@ import { isGovernedSeat } from '../access/capability.js';
 import { BANK_LINE_IGNORE_REASONS, bankLedgerOfLine, controlAccountRoleOf, readActiveLink, readBankTxn, readBankTxnDetail } from './bankLines.js';
 import type { BankLineIgnoreReason, BankTxnRow } from './bankLines.js';
 import { counterpartyKeyOf, lineCounterpartyOf, textTokens } from './bankProposals.js';
+import { clearPayoutRule, livePayoutRules, readPayoutRuleRow, setPayoutRule } from '../settlement/payoutRule.js';
+import type { PayoutRuleView } from '../settlement/payoutRule.js';
 
 export const BANK_STANDARD_DIRECTIONS = ['in', 'out'] as const;
 export type BankStandardDirection = (typeof BANK_STANDARD_DIRECTIONS)[number];
@@ -63,8 +65,11 @@ export type BankStandardDirection = (typeof BANK_STANDARD_DIRECTIONS)[number];
 export const BANK_RULE_SCOPES = ['bank', 'manual'] as const;
 export type BankRuleScope = (typeof BANK_RULE_SCOPES)[number];
 
-/** D176: what a rule proposes: its legs, or "Nicht buchen" with a reason (bank scope only). */
-export const BANK_RULE_OUTCOMES = ['legs', 'ignore'] as const;
+/**
+ * D176: what a rule proposes: its legs, or "Nicht buchen" with a reason (bank scope only). D221: `payout`, a
+ * processor payout's rule (`settlement/payoutRule.ts`): its own table, no legs; listed and cleared here.
+ */
+export const BANK_RULE_OUTCOMES = ['legs', 'ignore', 'payout'] as const;
 export type BankRuleOutcome = (typeof BANK_RULE_OUTCOMES)[number];
 
 /** D176: the side a Vorlage's leg books on. */
@@ -210,6 +215,8 @@ export type BankStandard = {
   noteSetAt: string | null;
   /** Every comment change along the rule's versions, newest first; a cleared comment reads note null. */
   noteHistory: BankRuleNoteChange[];
+  /** D221: a payout rule's source and kept account changes (`outcome: 'payout'`); null for every other rule. */
+  payout: PayoutRuleView | null;
 };
 
 /** D208: one change of a rule's comment to the agent (`bank_standard_note`). */
@@ -507,6 +514,7 @@ function toStandard(ctx: WorkspaceContext, r: StandardRow, accounts: ReadonlyMap
     setBy: r.set_by,
     setAt: r.set_at,
     ...ruleNoteOf(ctx, r.id),
+    payout: null,
   };
 }
 
@@ -662,7 +670,13 @@ export function listBankStandards(ctx: WorkspaceContext, input: { scope?: unknow
     .all(...(scoped ? [ctx.workspaceId, scope] : [ctx.workspaceId])) as StandardRow[];
   const accounts = accountsById(ctx);
   const ledgers = bankLedgerIds(ctx);
-  return ok<ListBankStandardsOk>({ standards: rows.map((r) => toStandard(ctx, r, accounts, ledgers)) });
+  const standards = rows.map((r) => toStandard(ctx, r, accounts, ledgers));
+  // D221: the payout rules are bank rules too; merged newest first (a stable sort keeps each list's own order).
+  if (scope !== 'manual') {
+    const payout = livePayoutRules(ctx);
+    if (payout.length > 0) standards.push(...payout), standards.sort((a, b) => (a.setAt === b.setAt ? 0 : a.setAt < b.setAt ? 1 : -1));
+  }
+  return ok<ListBankStandardsOk>({ standards });
 }
 
 // --- set_bank_standard ---------------------------------------------------------------------------
@@ -720,6 +734,12 @@ export interface SetBankStandardInput {
   /** N03: the miner's evidence a mined Vorschlag shows (its backtest and bookings); the save ignores it. */
   minedFacts?: unknown;
   /**
+   * D221, `outcome: 'payout'` only: the account changes the payout rule keeps, [{ kind, fromAccountId, accountId }].
+   * Absent: read off the booking of `fromBankTxnId` (its `settlement_payout_leg_override` rows); a drafted save
+   * must name them.
+   */
+  payoutOverrides?: unknown;
+  /**
    * D208 point 8: the person's comment to the agent on this rule (at most `BANK_RULE_NOTE_MAX` characters, plain
    * text, never executed). Absent: the comment in force stays. A text sets it, null or an empty text clears it.
    * Never a new rule version: it is kept beside the rule (`bank_standard_note`), so a comment never ends an
@@ -746,6 +766,16 @@ export function setBankStandardRefusal(input: SetBankStandardInput, drafted: boo
     return err('invalid_input', { field: 'idempotencyKey', reason: `keys starting with ${RESERVED_MINER_KEY_PREFIX} are reserved for the rule miner` });
   }
   const from = input.fromBankTxnId;
+  // D221: a payout rule names its account changes instead of legs (`payout_overrides_required`, payoutRule.ts).
+  if (input.outcome === 'payout') {
+    if (drafted && (input.payoutOverrides === undefined || input.payoutOverrides === null)) {
+      return err('payout_overrides_required', {
+        field: 'payoutOverrides',
+        reason: 'a Vorschlag saves exactly what it names: pass payoutOverrides ([] for none), read off the booking',
+      });
+    }
+    return undefined;
+  }
   const ownLegs = (input.legs !== undefined && input.legs !== null) || (input.accountId !== undefined && input.accountId !== null) || input.outcome === 'ignore';
   if (drafted && from !== undefined && from !== null && !ownLegs) {
     return err('legs_required', {
@@ -1184,6 +1214,11 @@ export function setBankStandard(ctx: WorkspaceContext, given: SetBankStandardInp
   // Vorschlag of it is approved (`approvingActionIds`: the replay of an approval is running).
   const refusedInput = setBankStandardRefusal(given, approvingActionIds().length > 0);
   if (refusedInput !== undefined) return refusedInput;
+  // D221: a processor payout's rule lives in its own table (`settlement/payoutRule.ts`).
+  if (given.outcome === 'payout') return setPayoutRule(ctx, given as unknown as Record<string, unknown>, approvingActionIds().length > 0);
+  if (given.payoutOverrides !== undefined && given.payoutOverrides !== null) {
+    return err('invalid_input', { field: 'payoutOverrides', reason: 'only a payout rule (outcome payout) keeps account changes of a payout' });
+  }
   // N03 (D183): a rule saved from a booked line (`fromBankTxnId`) becomes a save from that line, with its legs.
   const prefilled = prefillFromBooking(ctx, given);
   if ('error' in prefilled) return prefilled.error;
@@ -1532,7 +1567,13 @@ export function clearBankStandard(ctx: WorkspaceContext, input: ClearBankStandar
   const row = ctx.store.db
     .prepare('SELECT id, superseded_at FROM bank_standard WHERE workspace_id = ? AND id = ?')
     .get(ctx.workspaceId, input.standardId) as { id: string; superseded_at: string | null } | undefined;
-  if (row === undefined) return err('not_found', { standardId: input.standardId });
+  if (row === undefined) {
+    // D221: a payout rule is cleared by the same verb (its own table, the same append-only stamp).
+    const payout = readPayoutRuleRow(ctx, input.standardId as string);
+    if (payout === undefined) return err('not_found', { standardId: input.standardId });
+    if (payout.superseded_at !== null) return ok<ClearBankStandardOk>({ standardId: payout.id, alreadyCleared: true });
+    return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'clear_bank_standard', () => ok<ClearBankStandardOk>(clearPayoutRule(ctx, payout.id)));
+  }
   if (row.superseded_at !== null) return ok<ClearBankStandardOk>({ standardId: row.id, alreadyCleared: true });
   return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'clear_bank_standard', () => {
     const changed = ctx.store.db

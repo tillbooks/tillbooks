@@ -14,9 +14,13 @@ import { TillClientProvider } from '../../lib/client-context';
 import { TillClient, type RestResponse, type Transport } from '../../lib/client';
 import { I18nProvider } from '../../i18n';
 import { WorkspaceProvider } from '../../app/workspace';
-import { PrefsProvider, PrefsStore } from '../../lib/prefs';
+import { PrefsProvider } from '../../lib/prefs';
 import { Uebersicht } from './index';
 import listAccountsFixture from '../Accounts/list-accounts.fixture.json';
+import { prefsStore as compactPrefs } from '../Bank/test-prefs';
+
+/** D215 point 8: this suite pins D208's compact line, now the setting value `attention.open_line = compact`. */
+const COMPACT_LINE = { 'attention.open_line': 'compact' } as const;
 
 beforeEach(() => {
   document.documentElement.setAttribute('data-motion', 'calm');
@@ -28,7 +32,7 @@ const ok = (data: Record<string, unknown> = {}): RestResponse => ({ status: 200,
 const refused = (error: string): RestResponse => ({ status: 409, body: { ok: false, error } });
 
 /** A bank booking the agent proposes; `account` is how its leg names the account (an id or a number). */
-const suggestion = (n: number, account = 'acc_51') => ({
+const suggestion = (n: number, account = 'acc_57') => ({
   actionId: `va_${n}`,
   actor: 'agent',
   dialCapability: 'post',
@@ -71,7 +75,7 @@ function renderSurface(c: Canned, path = '/overview'): { action: string; input: 
     <TillClientProvider client={new TillClient(transport)}>
       <I18nProvider>
         <WorkspaceProvider initialId="ws_test">
-          <PrefsProvider store={new PrefsStore(null, null, { useCache: false })}>
+          <PrefsProvider store={compactPrefs(COMPACT_LINE)}>
             <MemoryRouter initialEntries={[path]}>
               <Routes>
                 <Route path="*" element={<Uebersicht />} />
@@ -234,7 +238,7 @@ describe('D207: the suggestions card behaves like Pendenzen', () => {
 
 describe('critic D208 MEDIUM-1 on the card: the open line\'s star never replaces a rule the person was not shown', () => {
   it('a rule saved after the card loaded: nothing is booked until the person confirms it by name, then the save is pinned to it', async () => {
-    const OLD = { id: 'std_9', label: 'Lieferant alt', counterpartyLabel: 'Beispiel Lieferant 1', matchText: null, setAt: '2026-09-01T08:00:00.000Z', outcome: 'legs', note: null, legs: [{ accountId: 'acc_50', taxCode: null, amount: { kind: 'rest' } }] };
+    const OLD = { id: 'std_9', label: 'Lieferant alt', counterpartyLabel: 'Beispiel Lieferant 1', matchText: null, setAt: '2026-09-01T08:00:00.000Z', outcome: 'legs', note: null, legs: [{ accountId: 'acc_56', taxCode: null, amount: { kind: 'rest' } }] };
     const c: Canned = {
       ...canned([suggestion(1)]),
       // The card's list read shows an empty slot; the click-time read finds the rule.

@@ -58,8 +58,12 @@ import {
   prefillSource,
   proposalRuleId,
   draftTargetOf,
+  isPayoutTarget,
   severalRuleIds,
 } from './model';
+import { PayoutEntriesTable, usePayoutEntries } from './PayoutEntries';
+import { usePayoutLineSource } from './PayoutComposition';
+import { PayoutRuleSave } from './PayoutRuleSave';
 import { bankComposeRequest, previewBalances, previewLinesOf } from './bankCompose';
 import { useBankCompose, useTargetCompose } from './useBankCompose';
 import { LegsPreview, type PreviewRow } from './LegsPreview';
@@ -350,10 +354,14 @@ function BookingBody(props: DetailsPanelProps & { target: DraftTarget | null; re
       )}
       {target?.kind === 'rule' && target.asks.length > 0 && <Amounts {...props} target={target} restZero={restZero} />}
       {takesBookingText(target) && <BookingText {...props} />}
-      {target?.kind === 'accounts' && <VatField {...props} target={target} />}
-      {(fxMode === 'propose_split' || fxMode === 'prefill_split') && <FeeSplitOffer line={line} lookups={lookups} target={target} busy={busy} onTarget={setTarget} />}
-      {fxMode === 'transaction_currency' && <FxLegControl line={line} target={target} booking={preview.booking} busy={busy} onTarget={setTarget} />}
-      {target?.kind === 'accounts' && needsBookingPreview(target) ? (
+      {/* D216 W3 (critic M1): a payout's legs are the engine's plan; no field here may rewrite them (VAT, a fee
+          split, a foreign-currency leg would each keep the settlement marker on legs it no longer describes). */}
+      {target?.kind === 'accounts' && !isPayoutTarget(target) && <VatField {...props} target={target} />}
+      {!isPayoutTarget(target) && (fxMode === 'propose_split' || fxMode === 'prefill_split') && <FeeSplitOffer line={line} lookups={lookups} target={target} busy={busy} onTarget={setTarget} />}
+      {!isPayoutTarget(target) && fxMode === 'transaction_currency' && <FxLegControl line={line} target={target} booking={preview.booking} busy={busy} onTarget={setTarget} />}
+      {isPayoutTarget(target) ? (
+        <PayoutPreview workspaceId={workspaceId} line={line} lookups={lookups} target={target} />
+      ) : target?.kind === 'accounts' && needsBookingPreview(target) ? (
         <BookingLines preview={preview} line={line} lookups={lookups} />
       ) : (
         (target?.kind === 'accounts' || target?.kind === 'rule') && <Preview {...props} target={target} targetCompose={targetCompose} />
@@ -562,6 +570,13 @@ function BookingText({ line, text, busy, onText }: DetailsPanelProps) {
       />
     </label>
   );
+}
+
+/** D216 W3 (critic M1, LOW 4): a payout's entries, read-only, each under its date: what Buchen posts, nothing to edit. */
+function PayoutPreview({ workspaceId, line, lookups, target }: Pick<DetailsPanelProps, 'workspaceId' | 'line' | 'lookups'> & { target: Parameters<typeof usePayoutEntries>[3] }) {
+  const bankLedger = lookups.bankById.get(line.bankAccountId)?.ledgerAccountId ?? null;
+  const entries = usePayoutEntries(workspaceId, line, bankLedger, target);
+  return <PayoutEntriesTable entries={entries} line={line} lookups={lookups} />;
 }
 
 /**
@@ -849,6 +864,8 @@ function OpenItemControls({ line, lookups, target, onDraft }: DetailsPanelProps 
         ? [
             { mode: 'leave_open', label: t('bankInbox.item.leaveOpen') },
             { mode: 'write_off', label: t('bankInbox.item.writeOff') },
+            // US-A14.13: the shortfall is Bankspesen the payer's bank deducted (booked on bank.fee_account).
+            { mode: 'fee', label: t('bankInbox.item.bankFee') },
           ]
         : [{ mode: 'leave_open', label: t('bankInbox.item.leaveOpen') }];
   const chosen: RemainderMode = target.remainder ?? (rest < 0 ? 'on_account' : 'leave_open');
@@ -992,7 +1009,8 @@ function Actions(props: DetailsPanelProps & { target: DraftTarget | null; figure
     <div className="bank-panel__actions bank-panel__foot">
       <span className="bank-panel__tools">
         {/* B5 judge: Aufteilen and Ignorieren in words, the two bexio options the owner named. */}
-        {caps.post && !splitting && (
+        {/* D216 W3 (critic M1): no Aufteilen on a payout booked with all its parts (its parts are the payout's own). */}
+        {caps.post && !splitting && !isPayoutTarget(target) && (
           <button type="button" className="btn btn--ghost btn--sm bank-foot__word" disabled={busy} onClick={props.onSplit}>
             {t('bankInbox.foot.split')}
           </button>
@@ -1003,7 +1021,8 @@ function Actions(props: DetailsPanelProps & { target: DraftTarget | null; figure
           </button>
         )}
         {caps.post && <IconButton icon="link" small context={t('bankInbox.panel.linkContext', { party })} disabled={busy} onClick={() => props.onMode('link')} />}
-        {caps.post && accounts !== null && (
+        {/* D216 W3 (critic LOW): a payout booked with all its parts saves no rule (as on the ledger line). */}
+        {caps.post && accounts !== null && !isPayoutTarget(target) && (
           <IconButton
             icon="rule"
             small
@@ -1036,6 +1055,11 @@ function DecidedPanel(props: DetailsPanelProps) {
   const seatName = useSeatNames();
   const decision = line.decision;
   const { entry } = useEntry(workspaceId, decision?.entryId ?? null);
+  const mayOfferRule = line.state === 'booked' && (decision?.targetKind === 'accounts' || decision?.targetKind === 'legacy') && caps.post && props.onSaveAsRule !== undefined;
+  // D216 W3 (critic LOW): a processor payout's line saves no Buchungsregel from its booking (a rule would book the
+  // next payout without its parts); held back until the read says the line is no payout. Read before any early return.
+  // D221: a payout's line saves its source's payout rule instead (`PayoutRuleSave`).
+  const { state: payoutLine, source: payoutSource } = usePayoutLineSource(workspaceId, line.bankTxnId, mayOfferRule);
 
   if (mode === 'reopen') {
     return (
@@ -1079,7 +1103,7 @@ function DecidedPanel(props: DetailsPanelProps) {
       ? null
       : (decision.ruleId ?? (decision.ruleChanged === false ? (decision.proposedRuleId ?? null) : null));
   const byRule = byRuleId === null ? undefined : lookups.standardById.get(byRuleId);
-  const canSaveRule = line.state === 'booked' && (decision?.targetKind === 'accounts' || decision?.targetKind === 'legacy') && caps.post && props.onSaveAsRule !== undefined;
+  const canSaveRule = mayOfferRule && payoutLine === 'none';
   const saveRule =
     byRule !== undefined ? (
       <p className="bank-panel__line bank-panel__by-rule">
@@ -1093,6 +1117,8 @@ function DecidedPanel(props: DetailsPanelProps) {
           {t('bankInbox.rules.saveFromBooked.action')}
         </button>
       </p>
+    ) : mayOfferRule && payoutLine === 'payout' && payoutSource !== null ? (
+      <PayoutRuleSave workspaceId={workspaceId} bankTxnId={line.bankTxnId} source={payoutSource} disabled={busy} />
     ) : null;
 
   return (

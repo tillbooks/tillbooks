@@ -118,6 +118,55 @@ describe('FirstRun', () => {
     expect(typeof call?.input.idempotencyKey).toBe('string');
   });
 
+  it('D257: Anlegen asks for the Betriebsart, Dienstleistung pre-selected, and applies the chosen package', async () => {
+    const user = userEvent.setup();
+    const pkg = (id: string) => ({ format: 'till.config', formatVersion: 1, meta: { id }, layers: { settings: {} } });
+    const { calls } = setup({
+      create_workspace: ok({ workspaceId: 'ws_new' }),
+      config_standards: ok({ standards: [pkg('freelancer'), pkg('betriebsart_dienstleistung'), pkg('betriebsart_handel')] }),
+      config_diff: ok({ previewSha256: 'sha-preview', items: [], refusals: [] }),
+      config_apply: ok({ applied: 14 }),
+      delivery_status: ok({ mode: 'up', scheduler: { enabled: true, lastTickAt: null, nextTickAt: null } }),
+    });
+    await screen.findByText(/Läuft als:/);
+    const group = screen.getByRole('group', { name: 'Betriebsart' });
+    const radios = within(group).getAllByRole('radio');
+    expect(radios.map((r) => r.closest('label')?.textContent)).toEqual(['Dienstleistung', 'Handel', 'Gastronomie', 'Handwerk und Bau', 'Verein', 'Alle Bereiche']);
+    expect(within(group).getByRole('radio', { name: 'Dienstleistung' })).toBeChecked();
+    // Rule 7: no caption on the tile; the examples are its hover.
+    for (const radio of radios) expect(radio.closest('label')?.textContent).not.toMatch(/Laden|Restaurant|Agentur/);
+    await user.click(within(group).getByRole('radio', { name: 'Handel' }));
+    expect(within(group).getByRole('radio', { name: 'Handel' })).toBeChecked();
+    await user.type(screen.getByLabelText(/Firmenname/), 'Velo Laden GmbH');
+    await user.click(screen.getByRole('button', { name: 'Anlegen' }));
+    await waitFor(() => expect(calls.some((c) => c.action === 'config_apply')).toBe(true));
+    const order = calls.map((c) => c.action).filter((a) => ['create_workspace', 'config_standards', 'config_diff', 'config_apply'].includes(a));
+    expect(order).toEqual(['create_workspace', 'config_standards', 'config_diff', 'config_apply']);
+    const apply = calls.find((c) => c.action === 'config_apply')!;
+    expect(apply.input.workspaceId).toBe('ws_new');
+    expect((apply.input.package as { meta: { id: string } }).meta.id).toBe('betriebsart_handel');
+    expect(apply.input.expectPreviewSha256).toBe('sha-preview');
+    expect(typeof apply.input.idempotencyKey).toBe('string');
+    // The act settles: "Anlegen" is a button again once the package is applied.
+    await screen.findByRole('button', { name: 'Anlegen' });
+  });
+
+  it('D257: a package that cannot be applied still opens the new book (its default menu, one switch away)', async () => {
+    const user = userEvent.setup();
+    const { calls } = setup({
+      create_workspace: ok({ workspaceId: 'ws_new' }),
+      config_standards: reject('permission_denied', 403),
+      delivery_status: ok({ mode: 'up', scheduler: { enabled: true, lastTickAt: null, nextTickAt: null } }),
+    });
+    await screen.findByText(/Läuft als:/);
+    await user.type(screen.getByLabelText(/Firmenname/), 'Acme GmbH');
+    await user.click(screen.getByRole('button', { name: 'Anlegen' }));
+    await waitFor(() => expect(calls.some((c) => c.action === 'config_standards')).toBe(true));
+    expect(calls.some((c) => c.action === 'config_apply')).toBe(false);
+    expect(screen.queryByRole('alert')).toBeNull();
+    await screen.findByRole('button', { name: 'Anlegen' });
+  });
+
   it('restores a backup through restore_backup with confirmed:true', async () => {
     const user = userEvent.setup();
     const { calls } = setup({ verify_backup: VERIFIED, restore_backup: ok({ workspaceId: 'ws_r' }), delivery_status: ok({ mode: 'up', scheduler: { enabled: false, lastTickAt: null, nextTickAt: null } }) });
@@ -233,7 +282,7 @@ describe('FirstRun', () => {
       delivery_status: ok({ mode: 'up', scheduler: { enabled: false, lastTickAt: null, nextTickAt: null } }),
     });
     await screen.findByText(/Läuft als:/);
-    await user.click(screen.getByRole('button', { name: 'Demo ansehen' }));
+    await user.click(screen.getByRole('button', { name: 'Demo ausprobieren' }));
     await waitFor(() => expect(calls.some((c) => c.action === 'create_demo_workspace')).toBe(true));
     expect(typeof calls.find((c) => c.action === 'create_demo_workspace')?.input.idempotencyKey).toBe('string');
     expect(window.localStorage.getItem('till-workspace')).toBe('ws_demo');
@@ -249,7 +298,7 @@ describe('FirstRun', () => {
       delivery_status: ok({ mode: 'up', scheduler: { enabled: false, lastTickAt: null, nextTickAt: null } }),
     });
     await screen.findByText(/bereits ein Hauptbuch/);
-    expect(screen.queryByRole('button', { name: 'Demo ansehen' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Demo ausprobieren' })).not.toBeInTheDocument();
     await screen.findByText(/Läuft als:/);
   });
 

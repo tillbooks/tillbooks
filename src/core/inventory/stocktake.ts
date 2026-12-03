@@ -149,7 +149,7 @@ function warehouseExists(ctx: WorkspaceContext, id: string): boolean {
   );
 }
 
-// --- variance arithmetic (integer thousandths; no float) --------------------------------------------
+// --- variance arithmetic (integer whole units; no float) ------------------------------------------------
 
 /** variance_qty = counted - book (spec §4). */
 function varianceQty(book: number, counted: number): number {
@@ -696,6 +696,98 @@ export interface StocktakeCommitInput {
   idempotencyKey?: string;
 }
 
+/** One line of a count about to commit, in either engine's shape (J04 groups by lot and serial, D01 does not). */
+export interface CountCommitLine {
+  lineId: string;
+  itemId: string;
+  locationId: string;
+  lotId: string | null;
+  serialId: string | null;
+  bookQty: number;
+}
+
+/**
+ * THE ONE COUNT-COMMIT GUARD both count engines call before they book a difference (Lager lg-cnt-two and
+ * lg-cnt-moved, 24.11.2026). A count books `counted - book` against the book it froze at open, so the
+ * commit is only right while that book still holds:
+ *
+ *  1. `stocktake_counted_elsewhere` (lg-cnt-two): another count (J04 `stocktake_session` or D01
+ *     `stocktake`) booked a difference on the same item and location AFTER this count was opened. Both
+ *     counted the same shelf; booking this one too would apply the same physical count twice (book 10,
+ *     both counted 7, on hand 4). Checked first, as the more specific cause.
+ *  2. `count_book_changed` (lg-cnt-moved, n24, decision e20's default): the book as of the freeze is no
+ *     longer the frozen figure, because a movement dated on or before the freeze was booked after the
+ *     open. The lines are named with both figures. (e20's alternative, rebasing the difference on the new
+ *     book, is not built; it would be the setting `stock.count_book_changed`.)
+ *
+ * Pure reads, §H-TENANT on every query; the caller runs it before any write, so a refusal mints nothing.
+ * Returns the refusal, or `undefined` when the count may book.
+ */
+export function countCommitConflicts(
+  ctx: WorkspaceContext,
+  session: { id: string; createdAt: string; freezeAt: string; byLot: boolean },
+  lines: readonly CountCommitLine[],
+): Result | undefined {
+  const otherCounts = ctx.store.db.prepare(
+    `SELECT DISTINCT ref_kind AS refKind, ref_id AS refId FROM stock_movement
+      WHERE workspace_id = ? AND item_id = ? AND location_id = ?
+        AND ref_kind IN ('stocktake', 'stocktake_session') AND ref_id IS NOT ? AND created_at > ?
+      ORDER BY ref_id`,
+  );
+  const elsewhere: Record<string, unknown>[] = [];
+  const seen = new Set<string>();
+  for (const l of lines) {
+    const pair = `${l.itemId}|${l.locationId}`;
+    if (seen.has(pair)) continue;
+    seen.add(pair);
+    const others = otherCounts.all(ctx.workspaceId, l.itemId, l.locationId, session.id, session.createdAt) as {
+      refKind: string;
+      refId: string;
+    }[];
+    if (others.length > 0) {
+      elsewhere.push({
+        lineId: l.lineId,
+        itemId: l.itemId,
+        locationId: l.locationId,
+        countedIn: others.map((o) => ({ engine: o.refKind === 'stocktake' ? 'stock_stocktake' : 'inventory_stocktake', sessionId: o.refId })),
+      });
+    }
+  }
+  if (elsewhere.length > 0) return err('stocktake_counted_elsewhere', { sessionId: session.id, lines: elsewhere });
+
+  const freezeAt = session.freezeAt.slice(0, 10);
+  const bookNow = session.byLot
+    ? ctx.store.db.prepare(
+        `SELECT COALESCE(SUM(qty), 0) AS n FROM stock_movement
+          WHERE workspace_id = ? AND item_id = ? AND location_id = ? AND lot_id IS ? AND serial_id IS ? AND moved_at <= ?`,
+      )
+    : ctx.store.db.prepare(
+        `SELECT COALESCE(SUM(qty), 0) AS n FROM stock_movement
+          WHERE workspace_id = ? AND item_id = ? AND location_id = ? AND moved_at <= ?`,
+      );
+  const changed: Record<string, unknown>[] = [];
+  for (const l of lines) {
+    const row = (
+      session.byLot
+        ? bookNow.get(ctx.workspaceId, l.itemId, l.locationId, l.lotId, l.serialId, freezeAt)
+        : bookNow.get(ctx.workspaceId, l.itemId, l.locationId, freezeAt)
+    ) as { n: number };
+    if (row.n !== l.bookQty) {
+      changed.push({
+        lineId: l.lineId,
+        itemId: l.itemId,
+        locationId: l.locationId,
+        lotId: l.lotId,
+        serialId: l.serialId,
+        frozenBookQty: l.bookQty,
+        bookQtyNow: row.n,
+      });
+    }
+  }
+  if (changed.length > 0) return err('count_book_changed', { sessionId: session.id, freezeAt, lines: changed });
+  return undefined;
+}
+
 /**
  * Commit a reviewed session (spec §2 US-J04.6). For every line with a non-zero variance, mint ONE J02
  * `inventoryMove` (movement_type `adjustment`, signed qty = counted - book, dated at freeze_at,
@@ -739,6 +831,15 @@ export function inventoryStocktakeCommit(ctx: WorkspaceContext, input: Stocktake
   const movedAt = session.freeze_at.slice(0, 10);
   const periodOpen = ctx.periods.assertOpen(movedAt);
   if (!periodOpen.ok) return periodOpen;
+
+  // lg-cnt-two / lg-cnt-moved: the frozen book must still hold, and no other count may have booked
+  // this shelf since the open. Before any mint, so a refusal writes nothing.
+  const conflict = countCommitConflicts(
+    ctx,
+    { id: session.id, createdAt: session.created_at, freezeAt: session.freeze_at, byLot: true },
+    lines.map((l) => ({ lineId: l.id, itemId: l.item_id, locationId: l.location_id, lotId: l.lot_id, serialId: l.serial_id, bookQty: l.book_qty })),
+  );
+  if (conflict !== undefined) return conflict;
 
   try {
     return ctx.store.rememberIdempotent<Result>(ctx.workspaceId, input.idempotencyKey, 'inventory_stocktake_commit', () => {
@@ -912,6 +1013,19 @@ export function inventoryStocktakeList(ctx: WorkspaceContext, input: StocktakeLi
   // Off by default so the common list stays a single-table read; opt in with includeLegacy.
   const legacy = input.includeLegacy === true ? listLegacySessions(ctx, input) : [];
   return ok({ sessions, legacy });
+}
+
+/**
+ * D211: how many J04 sessions `inventoryStocktakeList({ status: statuses })` lists, as one COUNT over the
+ * same table, status clause and tenant fence (the area figure "open" is `open` + `review`). The legacy
+ * D01 stocktakes the list folds in only on request are not counted, exactly as the default list.
+ */
+export function countStocktakeSessions(ctx: WorkspaceContext, statuses: readonly string[]): number {
+  if (statuses.length === 0) return 0;
+  const row = ctx.store.db
+    .prepare(`SELECT COUNT(*) AS n FROM cycle_count_session WHERE workspace_id = ? AND status IN (${statuses.map(() => '?').join(', ')})`)
+    .get(ctx.workspaceId, ...statuses) as { n: number };
+  return row.n;
 }
 
 // --- legacy D01 read-through ------------------------------------------------------------------------

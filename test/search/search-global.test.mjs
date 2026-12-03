@@ -37,6 +37,9 @@ import { freshDeps, mintWorkspace } from '../api/support.mjs';
 
 const MARK = 'Musterfund';
 
+/** The named kinds (the LIKE roster); the record kinds of D212 phase C have their own suite. */
+const NAMED_KIND_IDS = SEARCHABLE_ENTITY_KINDS.map((d) => d.kind);
+
 function must(res, what) {
   assert.equal(res.ok, true, `${what} failed: ${JSON.stringify(res)}`);
   return res;
@@ -62,7 +65,7 @@ const SEEDS = {
     must(call('tasks_create', { title: `${MARK} Aufgabe`, assigneeUserId: 'studio', idempotencyKey: 'sg-task' }), 'tasks_create').taskId,
   vendor_bill: (call, ids) =>
     must(
-      call('create_vendor_bill', {
+      call('create_vendor_bill', { taxCode: 'none',
         vendorId: ids.vendorId,
         billDate: '2026-07-01',
         amountMinor: 10000,
@@ -93,7 +96,7 @@ function seededWorld(seed = 'sgw') {
 
   const ids = { contactId, vendorId, accId };
   const byKind = { contact: contactId };
-  for (const kind of SEARCHABLE_KIND_IDS) {
+  for (const kind of NAMED_KIND_IDS) {
     if (kind === 'contact') continue;
     byKind[kind] = SEEDS[kind](call, ids);
   }
@@ -101,8 +104,9 @@ function seededWorld(seed = 'sgw') {
 }
 
 test('G07: the seed map is total over the roster, so a new kind reddens this file until driven', () => {
+  // D212 phase C: the six record kinds are seeded and driven by `search-records.test.mjs`.
   assert.deepEqual(
-    [...SEARCHABLE_KIND_IDS].sort(),
+    [...NAMED_KIND_IDS].sort(),
     Object.keys(SEEDS).sort(),
     'SEARCHABLE_ENTITY_KINDS and the SEEDS map disagree: add a seed line for the new kind',
   );
@@ -113,7 +117,7 @@ test('G07: one query finds a record of EVERY searchable kind, each routed to its
   const res = must(call('search_global', { q: MARK, limit: 50 }), 'search_global');
 
   const found = new Map(res.results.map((r) => [r.entityKind, r]));
-  for (const kind of SEARCHABLE_KIND_IDS) {
+  for (const kind of NAMED_KIND_IDS) {
     const hit = found.get(kind);
     assert.ok(hit !== undefined, `no ${kind} hit for '${MARK}'; got ${JSON.stringify(res.results)}`);
     assert.equal(hit.entityId, byKind[kind], `${kind}: found a different record than the seeded one`);
@@ -130,7 +134,7 @@ test('G07: one query finds a record of EVERY searchable kind, each routed to its
 test('G07: rejections are P9 values naming what was wrong', () => {
   const { call } = seededWorld('sg-rej');
   assert.deepEqual(call('search_global', { q: 'x' }), { ok: false, error: 'query_too_short', minLength: 2 });
-  const unknown = call('search_global', { q: MARK, entityKinds: ['journal_entry'] });
+  const unknown = call('search_global', { q: MARK, entityKinds: ['mail_message'] });
   assert.equal(unknown.ok, false);
   assert.equal(unknown.error, 'unknown_entity_kind');
   assert.deepEqual(unknown.known, [...SEARCHABLE_KIND_IDS], 'the refusal names the real roster');

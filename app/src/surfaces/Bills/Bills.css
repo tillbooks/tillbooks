@@ -130,7 +130,9 @@
   white-space: nowrap;
 }
 
-.bills-overdue {
+.bills-overdue,
+.bills-inrun,
+.bills-held {
   font-size: var(--t-font-md);
   line-height: var(--t-lh-md);
   color: var(--t-text-dim);
@@ -291,9 +293,507 @@
   color: var(--t-text-dim);
 }
 
+/* kr-list-void: the question in place, above the form, one line; the footer carries the act. */
+.bill-void-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-1);
+  margin: 0 0 var(--t-space-2);
+}
+
+.bill-void-question {
+  margin: 0;
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+
+/* kr-head-preview-ccy: the base equivalent of a foreign bill, dim beside the bill's own figures. */
+.bill-split-base {
+  color: var(--t-text-dim);
+}
+
+/* kr-list-aging, UI pass 25.11.2026 (area 7, layout A): the five bands as small tiles in one row, each a dim word,
+   the engine's figure and the count of bills. No colour: the figure is what is owed. Two per row on a phone. */
+.bills-aging {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: var(--t-space-2);
+  margin: 0 0 var(--t-space-3);
+}
+
+.bills-aging-band {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding: var(--t-space-2) var(--t-space-3);
+  border-radius: var(--t-radius-card);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-card);
+}
+
+.bills-aging-band dt,
+.bills-aging-band .bills-aging-count {
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  color: var(--t-text-dim);
+}
+
+.bills-aging-band dd {
+  margin: 0;
+  min-width: 0;
+}
+
+.bills-aging-band dd.t-money {
+  font-size: var(--t-font-lg);
+  line-height: var(--t-lh-lg);
+  white-space: nowrap;
+}
+
+@media (max-width: 720px) {
+  .bills-aging {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* kr-list-views: the picker, the save icon and the delete icon on the filter row; the save form opens
+   in place as one field and one button. */
+.bills-views,
+.bills-view-form {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+.bills-view-form .field {
+  width: 14rem;
+  max-width: 100%;
+}
+
+/* kr-list-search: the cut is said in one dim line above the rows. */
+.bills-truncated {
+  margin: 0;
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+  color: var(--t-text-dim);
+}
+
 /* A money figure inside a sentence (the header total, the mismatch line) is `.t-money` for nowrap and
    tabular figures, but it keeps the size of the sentence around it rather than the table type size. */
 .bills-total .t-money,
 .bills-mismatch .t-money {
   font-size: inherit;
+}
+
+/* kr-head-history: the bill's chronicle, one dim line per event, under the drawer's own panels. */
+.bill-history {
+  margin-top: var(--t-space-6);
+}
+
+.bill-history-title {
+  margin: 0 0 var(--t-space-2);
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+  font-weight: 500;
+  color: var(--t-text-dim);
+}
+
+.bill-history-list {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--t-space-1) var(--t-space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+
+.bill-history-list li {
+  display: contents;
+}
+
+/* D237 round 2: the posted bill's status line carries its Mehr at the right end; a correction's form
+   and its answer take the full width under it. */
+.bill-frozen--wrap {
+  flex-wrap: wrap;
+}
+
+.bill-frozen-more {
+  margin-inline-start: auto;
+}
+
+.bill-frozen--wrap > .bill-fix,
+.bill-frozen--wrap > .bill-fix-done {
+  flex-basis: 100%;
+  color: var(--t-text);
+}
+
+.bill-corrected {
+  color: var(--t-text-dim);
+}
+
+.bill-fix-done {
+  margin: 0;
+}
+
+.bill-fix-acts {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--t-space-1);
+}
+
+/* kr-agent-coding: the supplier's last coding, said as a proposal the person takes; never filled silently. */
+.bill-proposal {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1);
+  margin: 0;
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+  color: var(--t-text-dim);
+}
+
+/* D237 round 2: the Gutschriften, Anzahlungen and Auswertungen views under the tab row. One bar of
+   controls over the list, then the list; a row opens in place. */
+.bills-subview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+}
+
+.bills-subview-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--t-space-2);
+}
+
+.bills-reports .bills-subview-bar {
+  justify-content: flex-start;
+}
+
+.bills-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-1);
+  padding: var(--t-space-1) 0;
+}
+
+.bills-detail-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-0-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+
+.bills-detail-list li {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-2);
+}
+
+.bills-detail-list li > .t-money {
+  margin-inline-start: auto;
+}
+
+.bills-detail-line {
+  margin: 0;
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+  color: var(--t-text-dim);
+}
+
+.bills-detail-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+.bills-amount-input {
+  width: calc(var(--t-space-8) * 2);
+}
+
+/* kr-io-import: the preview's skipped rows, a plain two-column table with the table's own hairline. */
+.bills-io-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+
+.bills-io-table th,
+.bills-io-table td {
+  padding: var(--t-row-pad-y) var(--t-cell-pad-x);
+  border-bottom: 1px solid var(--t-border);
+  text-align: start;
+}
+
+.bills-io-table th {
+  font-size: var(--t-font-sm);
+  font-weight: 500;
+  color: var(--t-text-dim);
+}
+
+.bills-io-table .t-num {
+  text-align: end;
+  width: calc(var(--t-space-8) + var(--t-space-4));
+}
+
+/* D237 (kr-head-supply-date, kr-head-note): the rarer head fields behind one toggle. */
+.bill-more-head {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.bill-more {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+}
+
+/* UI pass 25.11.2026 (area 7): the row's signs (overdue, held, in a run), glyphs with their words on hover. */
+.bill-signs {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  color: var(--t-text-dim);
+}
+
+.bill-sign {
+  display: inline-flex;
+}
+
+.bill-sign--warn {
+  color: var(--t-warn);
+}
+
+.bills-dim {
+  color: var(--t-text-dim);
+}
+
+/* One bill, opened: below its row (A) or beside the list (C). The head facts, the notes, the booking, the acts. */
+.bill-panel {
+  display: grid;
+  gap: var(--t-space-3);
+  min-width: 0;
+}
+
+.bill-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-1) var(--t-space-4);
+  margin: 0;
+}
+
+.bill-facts > div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.bill-facts dt {
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  color: var(--t-text-dim);
+}
+
+.bill-facts dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.bill-note {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--t-space-1);
+  margin: 0;
+  color: var(--t-warn);
+}
+
+.bill-note span {
+  color: var(--t-text);
+}
+
+.bill-panel-memo {
+  margin: 0;
+  color: var(--t-text-dim);
+}
+
+.bill-booking {
+  display: grid;
+  grid-template-columns: minmax(0, 28rem) max-content max-content;
+  gap: var(--t-space-0-5) var(--t-space-3);
+  align-items: center;
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+
+.bill-booking > div {
+  display: contents;
+}
+
+.bill-booking-head span {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+}
+
+.bill-booking-acc {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bill-booking-sum span {
+  font-weight: 600;
+  border-top: 1px solid var(--t-border);
+  padding-top: var(--t-space-0-5);
+}
+
+.bill-panel-acts,
+.bill-panel-hold {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+.bill-panel-icons {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+}
+
+.bill-panel-hold .field {
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+
+/* The credit notes and the Anzahlungen on one view. */
+.bills-subhead {
+  margin: var(--t-space-3) 0 var(--t-space-1);
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+  font-weight: 600;
+}
+
+/* Layout C (`payables.page_layout` = side): the list left, the chosen bill right, stacked on a narrow window. */
+.bills-side {
+  display: grid;
+  grid-template-columns: minmax(260px, 340px) minmax(0, 1fr);
+  gap: var(--t-space-4);
+  align-items: start;
+}
+
+.bills-side > * {
+  min-width: 0;
+}
+
+.bills-side-list ul {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bills-side-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  gap: 2px var(--t-space-2);
+  width: 100%;
+  padding: var(--t-space-1) var(--t-space-2);
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: var(--t-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.bills-side-row > * {
+  min-width: 0;
+}
+
+.bills-side-row:hover {
+  background: var(--t-bg-soft);
+}
+
+/* An open row takes the soft step, never the brass tint (DESIGN.md). */
+.bills-side-row--on,
+.bills-side-row--on:hover {
+  background: var(--t-bg-soft);
+}
+
+.bills-side-row:focus-visible {
+  outline: none;
+  box-shadow: var(--t-focus-ring);
+}
+
+.bills-side-vendor {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bills-side-sub {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1);
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+}
+
+.bills-side-pane {
+  display: grid;
+  grid-template-columns: minmax(220px, 300px) minmax(0, 1fr);
+  gap: var(--t-space-3);
+  padding: var(--t-space-3);
+  border-radius: var(--t-radius-card);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-card);
+}
+
+.bills-side-pane > * {
+  min-width: 0;
+}
+
+.bills-side-body {
+  display: grid;
+  gap: var(--t-space-2);
+  align-content: start;
+}
+
+.bills-side-head {
+  display: grid;
+  gap: 2px;
+}
+
+.bills-side-head b {
+  font-size: var(--t-font-lg);
+  line-height: var(--t-lh-lg);
+}
+
+.bills-side-idle .bills-aging {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+@media (max-width: 960px) {
+  .bills-side,
+  .bills-side-pane {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }

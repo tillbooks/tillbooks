@@ -1,0 +1,232 @@
+/* UI pass 25.11.2026, Einkauf A and C: one order read whole, and the three marks of a row. Design tokens only. */
+
+.po-marks {
+  display: inline-flex;
+  gap: 2px;
+  vertical-align: middle;
+}
+
+.po-mark {
+  display: inline-flex;
+  color: var(--t-text-faint);
+}
+
+.po-mark[data-state='done'] {
+  color: var(--t-success);
+}
+
+.po-mark[data-state='part'] {
+  color: var(--t-warn);
+}
+
+.po-panel {
+  display: grid;
+  gap: var(--t-space-1);
+  min-width: 0;
+  padding: var(--t-space-1) 0;
+}
+
+.po-panel > * {
+  min-width: 0;
+}
+
+.po-panel--loading {
+  min-height: 96px;
+}
+
+.po-figs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-1) var(--t-space-3);
+  font-size: var(--t-font-sm);
+}
+
+.po-fig {
+  display: grid;
+  gap: 2px;
+}
+
+.po-fig__k {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-xs);
+}
+
+.po-fig__v {
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+.po-panel__scroll {
+  overflow-x: auto;
+}
+
+.po-lines {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--t-font-table);
+}
+
+.po-lines th,
+.po-lines td {
+  padding: var(--t-space-0-5) var(--t-space-1);
+  border-bottom: 1px solid var(--t-border);
+  text-align: start;
+  vertical-align: top;
+}
+
+.po-lines thead th {
+  color: var(--t-text-dim);
+  font-weight: 500;
+  font-size: var(--t-font-xs);
+}
+
+.po-lines .num {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.po-lines tfoot th,
+.po-lines tfoot td {
+  border-bottom: 0;
+}
+
+.po-lines__item {
+  white-space: normal;
+}
+
+.po-lines__sub {
+  display: block;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-xs);
+}
+
+.po-lines__vat {
+  color: var(--t-text-dim);
+}
+
+.po-panel__grp {
+  margin: var(--t-space-1) 0 0;
+  font-size: var(--t-font-sm);
+  font-weight: 600;
+}
+
+.po-panel__mute {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+}
+
+.po-panel__warn,
+.po-panel__warnText {
+  color: var(--t-warn);
+}
+
+.po-panel__warn {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  margin: 0;
+  font-size: var(--t-font-sm);
+}
+
+.po-panel__list {
+  display: grid;
+  gap: var(--t-space-0-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--t-font-sm);
+}
+
+.po-panel__acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-0-5);
+  align-items: center;
+}
+
+/* Pick C: the orders on the left, the chosen order whole on the right; one column on a phone, the order first. */
+.po-split {
+  display: grid;
+  grid-template-columns: minmax(260px, 340px) minmax(0, 1fr);
+  gap: var(--t-space-3);
+  align-items: start;
+}
+
+.po-split > * {
+  min-width: 0;
+}
+
+.po-split__list {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.po-split__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  gap: 2px var(--t-space-1);
+  width: 100%;
+  padding: var(--t-space-1);
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: var(--t-text);
+  text-align: start;
+  cursor: pointer;
+}
+
+.po-split__row > * {
+  min-width: 0;
+}
+
+.po-split__row:hover {
+  background: var(--t-bg-soft);
+}
+
+.po-split__row[aria-current='true'] {
+  background: var(--t-bg-soft);
+}
+
+.po-split__name {
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.po-split__sub {
+  display: flex;
+  grid-column: 1 / -1;
+  gap: var(--t-space-1);
+  align-items: center;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-xs);
+}
+
+.po-split__pane {
+  display: grid;
+  gap: var(--t-space-1);
+  padding: var(--t-space-2);
+  border-radius: var(--t-radius-card);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-card);
+}
+
+.po-split__title {
+  margin: 0;
+  font-size: var(--t-font-lg);
+  font-weight: 600;
+}
+
+@media (max-width: 720px) {
+  .po-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .po-split__pane {
+    order: -1;
+  }
+}

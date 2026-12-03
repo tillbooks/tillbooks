@@ -21,7 +21,9 @@
         "grirClearing": "GR/IR clearing",
         "landedCostVariance": "Landed-cost variance",
         "poCycle": "PO cycle time",
-        "anomalies": "Anomalies"
+        "anomalies": "Anomalies",
+        "poHistory": "Order history",
+        "priceTrend": "Purchase price"
       },
       "col": {
         "po": "PO",
@@ -56,7 +58,8 @@
         "toMatch": "Order to match (days)",
         "severity": "Severity",
         "type": "Type",
-        "summary": "Summary"
+        "summary": "Summary",
+        "price": "Price"
       },
       "total": {
         "count": "Open lines",

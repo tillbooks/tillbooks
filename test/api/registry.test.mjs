@@ -191,6 +191,9 @@ const EXPECTED_NAMES = [
   'export_statement',
   // A04, opening balances (set / preview / import / read).
   'set_opening_balances',
+  // The opening-balance step (02.12.2026): the post's plan and the balance-list reader, both reads.
+  'preview_opening_balances',
+  'read_opening_import_file',
   'preview_opening_import',
   'import_opening_balances',
   'get_opening_balances',
@@ -268,6 +271,13 @@ const EXPECTED_NAMES = [
   // everything below it.
   'price_lists_unset_price',
   'price_lists_delete',
+  'item_sales_summary',
+  // D00 S4a (US-D00.18): sets on quotes and invoices.
+  'item_components_set',
+  'items_bulk_update',
+  'items_upsert',
+  'items_import_preview',
+  'items_import_commit',
   // C00, contacts / CRM (extends A09), spread after D00's items.
   'contacts_tag',
   'contacts_log_activity',
@@ -320,6 +330,14 @@ const EXPECTED_NAMES = [
   'deals_log_activity',
   'deals_list',
   'deals_to_quote',
+  // D235 W3 (US-C01.11, .12): archive, unarchive, copy and the field history.
+  'deals_archive',
+  'deals_unarchive',
+  'deals_duplicate',
+  'deals_history',
+  // D235 W5 (US-C01.11, .19): delete and merge, each off by its own setting.
+  'deals_delete',
+  'deals_merge',
   'pipelines_upsert',
   'pipeline_stages_upsert',
   // C02, quotes / proposals (quote-actions.ts). Eight writes (the Offerte lifecycle) and two reads,
@@ -339,6 +357,7 @@ const EXPECTED_NAMES = [
   'forecast_weighted_pipeline',
   'forecast_sales_kpis',
   'forecast_revenue',
+  'forecast_stage_conversion',
   'forecast_vs_actual',
   // A17, vendor bills and expenses (purchase-actions.ts, spread after C00's contacts). Five writes and
   // two reads, and the first purchase verbs this registry has ever carried. No pay verb: a bill is
@@ -350,6 +369,41 @@ const EXPECTED_NAMES = [
   'void_vendor_bill',
   'list_vendor_bills',
   'get_vendor_bill',
+  'update_vendor_bill_draft',
+  'update_vendor_bill_reference',
+  'set_vendor_bill_hold',
+  'write_off_migrated_vendor_bill',
+  'release_bill_retention',
+  'approve_vendor_bill',
+  'reject_vendor_bill',
+  'reclassify_vendor_bill',
+  'correct_vendor_bill_vat',
+  'get_vendor_bill_history',
+  'create_vendor_credit',
+  'post_vendor_credit',
+  'apply_vendor_credit',
+  'refund_vendor_credit',
+  'void_vendor_credit',
+  'list_vendor_credits',
+  'get_vendor_credit',
+  'create_supplier_prepayment',
+  'apply_supplier_prepayment',
+  'refund_supplier_prepayment',
+  'void_supplier_prepayment',
+  'list_supplier_prepayments',
+  'link_bill_line',
+  'import_vendor_bills',
+  'create_bill_series',
+  'pause_bill_series',
+  'run_due_bill_series',
+  'resolve_bill_series_missed',
+  'list_bill_series',
+  'vendor_aging',
+  'vendor_spend',
+  'vendor_statement',
+  'vendor_vorsteuer',
+  'export_vendor_bills',
+  'suggest_vendor_bill_coding',
   // A31, document capture: the Belegeingang queue that feeds A17/E02 drafts, spread right after A17.
   'capture_document',
   'capture_extract',
@@ -363,7 +417,34 @@ const EXPECTED_NAMES = [
   'wage_journal_post',
   // D171: the wage journal's undo, the third write, before the read.
   'wage_journal_reverse',
+  // Q01 (D242): the gated wage file, the payroll settlement and its read.
+  'wage_file_upload',
+  'payroll_settlement_post',
+  'list_payroll_settlements',
+  // Q03 (D242): the payroll accrual and its read.
+  'payroll_accrual_post',
+  'list_payroll_accruals',
   'list_payroll_handoffs',
+  // Q05 (D242), payroll reports and import.
+  'payroll_mapping_save',
+  'payroll_mapping_archive',
+  'list_payroll_mappings',
+  'payroll_year',
+  'payroll_ahv_declared_set',
+  'payroll_bexio_employees_import',
+  // Q04 Lohnstammdaten (D242): the profile write and read, the absence detail, the holiday balance.
+  'payroll_profile_set',
+  'payroll_profile_get',
+  'payroll_absence_detail_set',
+  'holiday_balance',
+  // Q02 (D242), Nettolöhne auszahlen: four writes and three reads behind `hr.payroll`, spread in as one line.
+  'payroll_payout_profile_set',
+  'payroll_payout_profile_get',
+  'payroll_net_pay',
+  'list_payroll_net_pay_runs',
+  'payroll_advance_post',
+  'payroll_slip_file',
+  'list_payroll_slips',
   // E00, file management, spread after A17's purchase verbs. Eleven writes and four reads. The prefix is
   // `files_` and not `documents_` because A10 owns that noun sixty lines up this same list, and a
   // `documents_search` beside `list_documents` is an agent picking the wrong tool. G18 US-G18.4 added
@@ -432,6 +513,12 @@ const EXPECTED_NAMES = [
   'run_due_recurring',
   'list_recurring_schedules',
   'get_recurring_schedule',
+  'skip_recurring_period',
+  'duplicate_recurring_schedule',
+  'delete_recurring_schedule',
+  'recurring_year_end_accruals',
+  'preview_recurring_invoice',
+  'recurring_summary',
   // A21, QR incoming matching (qr-match-actions.ts, spread after A12's recurring). Four writes and
   // two reads over A19's register, settling only through A14; set_qr_auto_apply is the P8 dial
   // and sits on the G01 denylist (D65 leg (e)).
@@ -471,6 +558,9 @@ const EXPECTED_NAMES = [
   'get_settlement_source',
   'pull_settlement',
   'settlement_payout_for_bank_line',
+  // D216 W3
+  'settlement_open_payouts',
+  'book_settlement_payout',
   // D198 re-cut R6
   'resolve_settlement_event',
   // A42, the Umsatz review
@@ -525,9 +615,16 @@ const EXPECTED_NAMES = [
   'create_payment_batch',
   'generate_pain001',
   'get_payment_batch',
+  'payment_batch_remittance',
   'list_payment_batches',
   'mark_batch_paid',
   'discard_payment_batch',
+  'confirm_creditor_iban',
+  'set_creditor_payment_options',
+  'get_creditor_bank_profile',
+  'remove_payment_batch_item',
+  'release_payment_batch',
+  'import_pain002',
   // A40, payment timing (spread in right after A18).
   'liquidity_forecast',
   'liquidity_skonto_set',
@@ -550,6 +647,18 @@ const EXPECTED_NAMES = [
   'prefs_get',
   'prefs_set',
   'prefs_reset',
+  // G23, form layouts and the configuration package (D230)
+  'forms_list',
+  'forms_get',
+  'forms_set',
+  'forms_reset',
+  'forms_history',
+  'config_export',
+  'config_diff',
+  'config_apply',
+  'config_standards',
+  'config_manifest',
+  'config_upgrade_check',
   // O00 (D199), What's new.
   'whats_new',
   'whats_new_mark_seen',
@@ -597,6 +706,8 @@ const EXPECTED_NAMES = [
   'list_agent_sessions',
   'get_agent_session',
   'agent_trust_summary',
+  // D213 (R10 of the MCP-first audit): may I, and what would let me.
+  'explain_permission',
   // G10, migration maps (migration-map-actions.ts, spread after A26). The two catalog reads
   // describe the SOFTWARE (adapters with their cleanRoomSource, locale packs) and take no
   // workspaceId; the other six gate on `manage_import`, reads included (spec §3).
@@ -643,6 +754,8 @@ const EXPECTED_NAMES = [
   'discard_orphan_testmandant',
   // G03 onboarding: the wizard resume pointer and the demo workspace, in append order.
   'get_onboarding_progress',
+  // G03 Einrichten hub: the setup checklist read, registered beside the wizard resume pointer.
+  'setup_status',
   'advance_onboarding_step',
   'create_demo_workspace',
   'discard_demo_workspace',
@@ -693,6 +806,16 @@ const EXPECTED_NAMES = [
   'project_list',
   'project_get',
   'project_budget_actual',
+  'project_reopen',
+  'project_duplicate',
+  'project_from_quote',
+  'project_phase_delete',
+  'project_phase_reorder',
+  'project_member_set',
+  'project_activity_set',
+  'project_import_preview',
+  'project_import_commit',
+  'project_export',
   // B01, time tracking: the entry lifecycle, the submit/approve/lock chain, the timesheet reads
   // and the versioned rate-card trio.
   'time_start',
@@ -703,16 +826,28 @@ const EXPECTED_NAMES = [
   'time_submit',
   'time_approve',
   'time_lock',
+  'time_reject',
+  'time_reopen',
   'time_list',
+  'time_history',
+  'time_import_preview',
+  'time_import_commit',
+  'time_export',
   'time_resolve_rate',
   'rate_card_upsert',
   'rate_card_end',
+  'time_project_rate_basis_set',
   'rate_card_list',
   // B02 time -> billing: two writes and two reads, spread after time, in append order.
   'billing_unbilled_preview',
   'billing_generate_invoice',
   'billing_release_time',
   'billing_wip_report',
+  // D239 (area 09): the credit-note give-back, the two fee drafts and the billing trail.
+  'billing_release_credited_time',
+  'billing_generate_fixed_fee',
+  'billing_generate_milestone',
+  'billing_entry_trail',
   // B04 retainers & mandates: five writes and two reads, spread after billing, in append order.
   'retainer_create',
   'retainer_update',
@@ -727,6 +862,13 @@ const EXPECTED_NAMES = [
   'costing_pl_list',
   'costing_budget_vs_actual',
   'costing_drilldown',
+  // D239 (area 09): the hours report, the budget alerts and cap check, capacity, and the two planning setters.
+  'costing_time_report',
+  'costing_budget_alerts',
+  'costing_budget_cap_check',
+  'costing_capacity_list',
+  'costing_budget_plan_set',
+  'costing_capacity_set',
   // F00, dashboards and KPIs: two reads and not one write, spread after costing. Ungated at the
   // boundary on purpose; per-tile RBAC lives inside the engine (see actionCapabilities.ts).
   'dashboard_overview',
@@ -734,6 +876,8 @@ const EXPECTED_NAMES = [
   // D178 point 13: the charts' series, gated read_books at the boundary (one domain, the ledger).
   'dashboard_series',
   'dashboard_revenue_estimate',
+  // D211: the area overview pages' key figures, one read; per-figure RBAC in the engine.
+  'area_figures',
   // G15, the attention hub: two reads, spread right after the F00 dashboards. Ungated at the boundary
   // on purpose; per-queue RBAC lives inside the engine (see actionCapabilities.ts / compose.ts).
   'attention_summary',
@@ -772,6 +916,20 @@ const EXPECTED_NAMES = [
   'sales_order_list',
   'sales_order_get',
   'sales_order_backorders',
+  'sales_order_year_end_accruals',
+  // D235 W1: the order correction and delivery reversal verbs, appended to the D03 block.
+  'sales_order_update',
+  'sales_order_close_remainder',
+  'delivery_note_reverse',
+  'sales_order_history',
+  'sales_order_duplicate',
+  // D235 W2: the Auftragsbestätigung, rendered and sent.
+  'sales_order_render',
+  'sales_order_send',
+  // D235 W4: hold and release an order.
+  'sales_order_hold',
+  'sales_order_release',
+  'delivery_note_notify',
   // D02, purchasing: PO -> goods receipt -> 3-way match against the A17 vendor bill, plus supplier prices.
   'po_upsert',
   'po_send',
@@ -785,6 +943,20 @@ const EXPECTED_NAMES = [
   'po_revise',
   'supplier_price_upsert',
   'supplier_price_list',
+  // D236 Einkauf, slice PO: the new purchase-order verbs (in purchaseOrderActions append order).
+  'po_render',
+  'po_confirm_record',
+  'po_reopen',
+  'po_delete',
+  'po_duplicate',
+  'po_submit',
+  'po_approve',
+  'po_overdue_scan',
+  'po_line_suggest',
+  // D236 Einkauf (slice D): mail the filed order.
+  'po_mail',
+  // D236 Einkauf (W3PO).
+  'po_draft_from_sales_order',
   // I01, Advanced Purchase Order (OP14, in poAmendmentActions append order).
   'po_version_list',
   'po_version_get',
@@ -796,6 +968,8 @@ const EXPECTED_NAMES = [
   'po_amendment_apply',
   'po_amendment_cancel',
   'po_amendment_reject',
+  // D236 Einkauf, slice PO.
+  'po_amendment_list',
   // E02, HR-lite (in hrActions append order).
   'hr_employee_upsert',
   'hr_employee_get',
@@ -808,10 +982,25 @@ const EXPECTED_NAMES = [
   'expense_claim_submit',
   'expense_claim_approve',
   'expense_claim_reject',
+  // D240 (area 10): line delete and split, duplicate, the category master, cancel and return.
+  'expense_line_delete',
+  'expense_line_split',
+  'expense_claim_duplicate',
+  'expense_category_list',
+  'expense_category_upsert',
+  'expense_claim_cancel',
+  'expense_claim_return',
   'expense_claim_reimburse',
   'expense_claim_reverse',
   'expense_claim_list',
   'expense_claim_get',
+  // D240: archive, balance, the end of an open absence, advances, the CSV export and the bulk approve.
+  'hr_employee_archive',
+  'hr_employee_balance',
+  'hr_absence_end',
+  'expense_advance_pay',
+  'expense_claim_export',
+  'expense_claim_approve_many',
   // E04, local mail store (in mailActions append order): three writes, four reads, and NO send
   // verb, which `test/mail/customization-guards.test.mjs` additionally holds by shape.
   'mail_connect',
@@ -905,6 +1094,20 @@ const EXPECTED_NAMES = [
   'asset_opening_balance',
   // D170, the register's undo verb, appended at the end of the assetActions spread.
   'asset_transaction_reverse',
+  // D241 (area 11 Anlagen): from-bill capitalisation, drafts, extra depreciation, method change.
+  'asset_capitalise_from_bill',
+  'asset_bill_candidates',
+  'asset_drafts_from_bills',
+  'asset_extra_depreciation',
+  'asset_method_change',
+  'asset_method_change_list',
+  // D241 an-ch-private-use: the private share of a business vehicle.
+  'asset_input_tax_zeitwert',
+  'asset_split',
+  'asset_private_share_preview',
+  'asset_private_share_post',
+  'asset_private_share_list',
+  'asset_private_share_reverse',
   // H08, Simple Maintenance Log (Wave 12, NON-POSTING): the five asset_maintenance_log_* verbs, spread
   // in right after the asset cluster (maintenanceActions), in this create/update/cancel/get/list order.
   'asset_maintenance_log_create',
@@ -921,6 +1124,19 @@ const EXPECTED_NAMES = [
   'asset_acquisition_summary',
   'asset_nbv_summary',
   'asset_end_of_life_list',
+  // D241, area 11 Anlagen: the Swiss report set and the export (assetReportsActions, appended), then the
+  // import (assetImportActions, its own spread right after).
+  'asset_schedule_report',
+  'asset_tax_schedule_report',
+  'asset_tax_allowable_report',
+  'asset_anhang_report',
+  'asset_insurance_list',
+  'asset_report_export',
+  'asset_import',
+  'asset_import_check',
+  // D241 an-run-auto and an-mnt-warranty (assetAutomationActions, its own spread right after the import).
+  'asset_depreciation_run_prepare',
+  'asset_warranty_due_list',
   // I00, requisitions (Wave 14, cluster I root): the eleven requisition_* verbs, spread in last.
   'requisition_upsert',
   'requisition_submit',
@@ -933,6 +1149,16 @@ const EXPECTED_NAMES = [
   'requisition_get',
   'requisition_list',
   'requisition_my_pending_approvals',
+  // D236 Einkauf (REQ): reorder and requests for quotation, appended to the I00 spread.
+  'reorder_list',
+  'po_draft_from_candidates',
+  'reorder_policy_set',
+  'reorder_policy_list',
+  'procurement_run_due',
+  'po_alternative_create',
+  'po_alternatives_compare',
+  'po_alternative_choose',
+  'po_rfq_list',
   // J00, warehouses & locations (Wave 13, inventory root): fifteen verbs, spread in after H00.
   'warehouse_create',
   'warehouse_update',
@@ -1036,6 +1262,16 @@ const EXPECTED_NAMES = [
   'landed_cost_allocate_preview',
   'landed_cost_list',
   'landed_cost_get',
+  // D236 Einkauf (slice LC)
+  'landed_cost_voucher_cancel',
+  'landed_cost_set_evv',
+  'landed_cost_sources',
+  // D236 Einkauf (slice C2): the Swiss purchase forms (in swissFormsActions append order).
+  'item_set_margin_scheme',
+  'evv_file',
+  'evv_get',
+  'bezug_threshold_status',
+  'migration_purchase_orders_plan',
   // I04, the three-way match (3 writes then 5 reads), appended in registry order.
   'match_three_way_create',
   'match_three_way_override',
@@ -1045,6 +1281,9 @@ const EXPECTED_NAMES = [
   'match_three_way_list',
   'match_three_way_exceptions',
   'match_status_for_bill',
+  // D236 Einkauf, match slice: the bill to order links and the bill drafted from an order.
+  'po_bill_links',
+  'po_bill_draft',
   // I05, supplier performance: five pure reads over the live I02 receipts and the D02 po_match trail.
   'supplier_scorecard_get',
   'supplier_performance_rank',
@@ -1062,6 +1301,30 @@ const EXPECTED_NAMES = [
   'procurement_po_cycle',
   'procurement_anomalies',
   'procurement_po_history',
+  // D236 Einkauf (supplier slice): the item price trend, then the supplier ranking and the price list and PO
+  // import and export.
+  'procurement_item_price_trend',
+  'supplier_price_rank_set',
+  'supplier_price_import',
+  'supplier_price_export',
+  'po_export',
+  'po_import',
+  // D236 Einkauf (A55 supplier returns): nine writes and four reads.
+  'supplier_return_create',
+  'supplier_return_update',
+  'supplier_return_send',
+  'supplier_return_cancel',
+  'supplier_return_reverse',
+  'supplier_return_link_credit',
+  'supplier_return_close',
+  'supplier_return_reopen',
+  'supplier_bonus_agreement_set',
+  'supplier_return_get',
+  'supplier_return_list',
+  // D236 Einkauf (slice E): the return paper.
+  'supplier_return_render',
+  'supplier_return_returnable',
+  'supplier_bonus_agreement_list',
   // J07, inventory agent tools & alerts: ten pure reads over the live J00-J06 inventory cluster.
   'inventory_stock_position',
   'inventory_low_stock',
@@ -1101,6 +1364,74 @@ const EXPECTED_NAMES = [
   'files_drop_link',
   'files_pending_preview',
   'belegeingang_status',
+  // P00, the shop module (D229, off by default)
+  'shop_status',
+  'shop_connect_shopify',
+  'shop_disconnect',
+  'shop_item_get',
+  'shop_item_set',
+  'shop_taxonomy_search',
+  'shop_collections_list',
+  'shop_collection_upsert',
+  'shop_collection_delete',
+  'shop_push_preview',
+  'shop_push',
+  // D243 cluster R (Kasse): the cash verbs, in their ACTIONS order (R foundation, R01 to R07).
+  'list_cash_registers',
+  'list_money_accounts',
+  'cash_book',
+  'cash_negative_days',
+  'list_cash_reasons',
+  'book_cash_entry',
+  'set_cash_reason',
+  'archive_cash_reason',
+  'cash_entry_from_beleg',
+  'cash_deposit_clearing',
+  'parse_cash_book_file',
+  'import_cash_book',
+  'cash_count_expected',
+  'record_cash_count',
+  'reverse_cash_count',
+  'confirm_cash_count',
+  'list_cash_counts',
+  'close_cash_day',
+  'reopen_cash_day',
+  'list_cash_days',
+  'cash_z_report',
+  'cash_count_protocol',
+  'cash_differences',
+  'cash_year_dossier',
+  'post_cash_takings',
+  'preview_cash_takings',
+  'list_cash_takings',
+  'cash_takings_day_report',
+  'cash_card_check',
+  'cash_takings_vat_recon',
+  'cash_takings_from_z_report',
+  'sell_voucher',
+  'list_voucher_sales',
+  'pos_sale_post',
+  'pos_refund_post',
+  'pos_sale_void',
+  'pos_sales_list',
+  'pos_sale_get',
+  'pos_day_voids',
+  'pos_day_receipts',
+  'pos_receipt_reprint',
+  'pos_receipt_email',
+  'pos_fiscal_sign',
+  'pos_payment_receipt',
+  'create_cash_register',
+  'update_cash_register',
+  'archive_cash_register',
+  'unarchive_cash_register',
+  'transfer_cash',
+  'list_cash_transfers',
+  'cash_procedure',
+  // A10 US-A10.18 (slice S5a, D232): duplicate a document as a new draft.
+  'duplicate_document',
+  // A10 US-A10.15 (owner, 02.12.2026): the Nummernkreise read.
+  'list_number_ranges',
 ];
 
 test('tool names are unique', () => {

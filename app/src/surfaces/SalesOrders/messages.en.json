@@ -13,19 +13,35 @@
     "action": {
       "new": "New order",
       "confirm": "Confirm",
-      "deliver": "Create and ship delivery note",
+      "deliver": "Deliver",
       "invoice": "Create invoice",
       "cancel": "Cancel order",
       "from_quote": "Convert to order",
       "addLine": "Add line",
-      "removeLine": "Remove line"
+      "removeLine": "Remove line",
+      "more": "More",
+      "edit": "Edit order",
+      "closeRest": "Close the remainder",
+      "duplicate": "Copy order",
+      "history": "History",
+      "export": "Export list",
+      "confirmation": "Order confirmation",
+      "sendConfirmation": "Send order confirmation",
+      "hold": "Put on hold",
+      "release": "Release",
+      "proforma": "Pro forma invoice"
     },
     "filter": {
       "backorders": "Backorders only",
-      "clear": "Show all orders"
+      "clear": "Show all orders",
+      "toInvoice": "To invoice",
+      "from": "Ordered from",
+      "to": "Ordered until",
+      "expectedBefore": "Delivery by"
     },
     "badge": {
-      "backorder": "Backorder"
+      "backorder": "Backorder",
+      "onHold": "On hold"
     },
     "field": {
       "number": "Number",
@@ -37,12 +53,37 @@
       "freeText": "Free text",
       "lineDesc": "Description",
       "qty": "Quantity",
+      "lineTax": "VAT code",
       "price": "Unit price",
       "ordered": "Ordered",
       "delivered": "Delivered",
       "invoiced": "Invoiced",
       "location": "Location",
-      "locationPick": "Pick a location"
+      "locationPick": "Pick a location",
+      "orderDate": "Order date",
+      "expectedOn": "Delivery date",
+      "currency": "Currency",
+      "notes": "Note",
+      "amount": "Amount",
+      "open": "Open",
+      "own": "Own fields",
+      "customerReference": "Customer's order number",
+      "paymentTerms": "Payment terms",
+      "days": "{n} days",
+      "deliveryAddress": "Delivery address",
+      "closedReason": "Remainder closed",
+      "intro": "Header text",
+      "outro": "Footer text",
+      "reason": "Reason",
+      "billable": "Billable",
+      "charge": "Shipping / packing",
+      "chargeText": "Shipping and packing",
+      "chargeTax": "as the goods",
+      "reasonPick": "Pick a reason",
+      "reasonNone": "None picked",
+      "payment": "Payment",
+      "currentTotal": "After credit notes",
+      "margin": "Margin at cost price"
     },
     "status": {
       "draft": "Draft",
@@ -57,7 +98,8 @@
     },
     "editor": {
       "save": "Save",
-      "discard": "Discard"
+      "discard": "Discard",
+      "more": "More"
     },
     "drawer": {
       "close": "Close"
@@ -65,7 +107,7 @@
     "error": {
       "transport": "Could not load the orders.",
       "no_lines": "An order needs at least one line to confirm.",
-      "over_delivery": "The quantity exceeds the outstanding amount.",
+      "over_delivery": "The quantity exceeds what is still open on the marked line.",
       "insufficient_stock": "Not enough stock on hand, check inventory.",
       "has_deliveries": "Orders with issued delivery notes cannot be cancelled.",
       "nothing_to_invoice": "Nothing delivered to invoice yet.",
@@ -74,32 +116,159 @@
       "invalid_reference": "That reference does not exist.",
       "unknown_item": "That item does not exist.",
       "invalid_qty": "Enter a whole, positive quantity.",
+      "needs_tax_code": "Every line needs a VAT code.",
       "permissionDenied": {
         "read": "You do not have permission to view sales orders.",
         "write": "You do not have permission to change sales orders."
-      }
+      },
+      "field_required": "A required field of the delivery note is empty.",
+      "below_fulfilled": "The quantity is below what was already delivered or invoiced.",
+      "exceeds_order": "The quantity exceeds what the marked line can still bill.",
+      "already_invoiced": "This delivery is on an issued invoice: issue a credit note.",
+      "invalid_input": "A value is invalid or missing.",
+      "needs_customer_email": "The customer has no email address.",
+      "needs_email_config": "Email sending is not set up yet.",
+      "needs_email_transport": "Email sending is set up but not connected.",
+      "email_send_failed": "The email was not sent.",
+      "needs_confirmation": "Sending needs your confirmation.",
+      "totals_unavailable": "The VAT cannot be computed: an account is missing from the chart.",
+      "order_on_hold": "The order is on hold: release it first.",
+      "incomplete_delivery": "This order ships only in full: stock or a quantity is missing."
     },
     "unknownContact": "Unknown contact",
     "unknownItem": "Unknown item",
     "rowOpen": "Open order {row}",
     "emptyHint": "Orders appear here once you create one or convert a quote.",
     "emptyBackordersHint": "Every order is fully delivered.",
-    "search": "Search orders"
+    "search": "Search orders",
+    "tabs": {
+      "label": "Sales order areas",
+      "orders": "Sales orders",
+      "notes": "Delivery notes",
+      "pipeline": "Pipeline",
+      "forecast": "Forecast"
+    },
+    "todo": {
+      "label": "To do",
+      "confirm": "To confirm",
+      "deliver": "To deliver",
+      "invoice": "To invoice"
+    },
+    "total": {
+      "net": "Total net",
+      "vat": "VAT",
+      "gross": "Total incl. VAT"
+    },
+    "savedView": "View",
+    "savedViewDefault": "All orders",
+    "savedViewPersonal": "My views",
+    "savedViewShared": "Shared views",
+    "invoices": {
+      "title": "Invoices",
+      "type": {
+        "invoice": "Draft invoice",
+        "credit_note": "Draft credit note"
+      },
+      "status": {
+        "draft": "Draft",
+        "issued": "Issued",
+        "cancelled": "Cancelled"
+      }
+    },
+    "payment": {
+      "open": "Open",
+      "partly_paid": "Partly paid",
+      "paid": "Paid"
+    },
+    "history": {
+      "title": "History",
+      "event": {
+        "created": "Created",
+        "confirmed": "Confirmed",
+        "delivered": "Delivered",
+        "delivery_reversed": "Delivery note reversed",
+        "invoice_draft": "Draft invoice",
+        "invoice_issued": "Invoice issued",
+        "invoice_sent": "Invoice sent",
+        "invoice_partially_paid": "Invoice partly paid",
+        "invoice_settled": "Invoice paid",
+        "invoice_cancelled": "Invoice cancelled",
+        "credit_note_draft": "Draft credit note",
+        "credit_note_issued": "Credit note issued",
+        "credit_note_cancelled": "Credit note cancelled",
+        "remainder_closed": "Remainder closed",
+        "cancelled": "Cancelled",
+        "other": "Changed"
+      }
+    },
+    "gear": {
+      "columns": "Columns"
+    },
+    "column": {
+      "orderDate": "Order date",
+      "expectedOn": "Delivery date",
+      "total": "Total",
+      "customerReference": "Customer's order number",
+      "paid": "Paid"
+    },
+    "bulk": {
+      "label": "Several orders",
+      "count": "{n} selected",
+      "confirm": "Confirm",
+      "invoice": "Create invoice",
+      "print": "Order confirmation",
+      "clear": "Clear selection",
+      "outcome": "Result",
+      "done": "Done",
+      "refused": "Refused",
+      "select": "Select order {row}",
+      "selectAll": "Select all orders"
+    },
+    "accrual": {
+      "title": "Year-end accrual",
+      "context": "Delivered, not yet invoiced",
+      "closingDate": "Closing date",
+      "accounts": "Accounts",
+      "none": "Nothing delivered and uninvoiced at this date.",
+      "draft": "Draft the accrual",
+      "drafted": "Drafted",
+      "stale": "Draft of {amount} is out of date: discard it and draft again",
+      "stalePosted": "Posted accrual of {amount} differs: reverse it and re-accrue by hand"
+    }
   },
   "dn": {
     "action": {
-      "render": "Print / download delivery note"
+      "render": "Print / download delivery note",
+      "reverse": "Reverse delivery note",
+      "issue": "Issue",
+      "notify": "Send delivery notice",
+      "openOrders": "Open orders",
+      "renderMany": "Print delivery notes"
     },
     "filed": "Filed",
     "status": {
       "issued": "Issued",
-      "draft": "Draft"
-    }
+      "draft": "Draft",
+      "reversed": "Reversed"
+    },
+    "field": {
+      "shippedOn": "Shipped on",
+      "order": "Order",
+      "parcel": "Parcel",
+      "carrier": "Carrier",
+      "trackingNumber": "Tracking number",
+      "trackingUrl": "Tracking link",
+      "packages": "Parcels",
+      "weightKg": "Weight kg"
+    },
+    "empty": "No delivery notes yet.",
+    "select": "Select delivery note {row}",
+    "selectAll": "Delivery notes"
   },
   "help": {
     "SalesOrders": {
       "title": "Sales orders",
-      "body": "The bridge from order through delivery to invoice. Confirming freezes the allocation and posts nothing. A delivery note is created and issued; only issuing moves stock. The invoice arises from it as a draft in the documents area, where it is reviewed and issued. Backorders have their own filter: ordered quantities not yet delivered.",
+      "body": "The bridge from order through delivery to invoice. Confirming freezes the allocation and posts nothing. A delivery note is created and issued; only issuing moves stock. The invoice arises from it as a draft in the documents area, where it is reviewed and issued. Backorders have their own filter: ordered quantities not yet delivered. The order confirmation shows prices and VAT as the invoice will book them; it is filed once per version, and a change files a new one. Where it is switched on, Put on hold stops an order with a reason: until it is released it is neither delivered nor invoiced.",
       "concepts": [],
       "docsPath": "introduction"
     }

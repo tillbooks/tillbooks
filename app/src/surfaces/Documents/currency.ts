@@ -59,7 +59,31 @@ export type QrConsequence =
   /** Outside CHF/EUR: the invoice is fine, the QR-bill is not possible at all (M13). */
   | { kind: 'unsupported_currency' }
   /** A QR-IBAN cannot carry a non-CHF bill from the v2.4 cutover. Names the date it starts. */
-  | { kind: 'qr_iban_chf_only'; effectiveFrom: string };
+  | { kind: 'qr_iban_chf_only'; effectiveFrom: string }
+  /**
+   * The account `invoices.bank_account_by_currency` names for this currency would be refused at issue (D232): an
+   * explicit choice never falls through to the profile IBAN or the D250 currency account, so the ISSUE fails.
+   */
+  | { kind: 'mapped_account_refused'; reason: MappedAccountProblem };
+
+/** Why the engine's `chosenAccountProblem` refuses a mapped account, as far as `get_bank_account` shows it. */
+export type MappedAccountProblem = 'archived' | 'currency' | 'iban';
+
+/**
+ * Mirror of the engine's `chosenAccountProblem` (`src/core/sales/accountMapping.ts`) for what the Studio can see:
+ * archived, held in another currency, or an IBAN that is invalid or outside CH/LI. Null when the account may be used.
+ * The QR-IBAN CHF-only case is not repeated: `qrConsequence` already judges it from the IBAN.
+ */
+export function mappedAccountProblem(
+  account: { iban: string; currency?: string; archived?: boolean },
+  currency: string,
+): MappedAccountProblem | null {
+  if (account.archived === true) return 'archived';
+  if (typeof account.currency === 'string' && account.currency !== currency) return 'currency';
+  const n = account.iban.replace(/\s+/g, '').toUpperCase();
+  if (!isValidIban(n) || !(n.startsWith('CH') || n.startsWith('LI'))) return 'iban';
+  return null;
+}
 
 export function qrConsequence(input: {
   currency: string;
@@ -67,7 +91,12 @@ export function qrConsequence(input: {
   iban: string | null;
   /** The invoice's own date: the bill is dated by its issue date, never by today. */
   issueDate: string;
+  /** A refusal of the mapped account for this currency (`mappedAccountProblem`): it overrides everything else. */
+  mappedProblem?: MappedAccountProblem | null;
 }): QrConsequence {
+  if (input.mappedProblem !== undefined && input.mappedProblem !== null) {
+    return { kind: 'mapped_account_refused', reason: input.mappedProblem };
+  }
   const iban = input.iban === null ? '' : input.iban.trim();
   if (iban === '' || !isValidIban(iban)) return { kind: 'no_iban' };
   if (!isQrCurrency(input.currency)) return { kind: 'unsupported_currency' };

@@ -1,0 +1,1375 @@
+/* D215, the Buchungszeile (direction B "Buchungssatz"): one transaction line on Bank, Pendenzen and the Übersicht.
+   The law is brand/DESIGN.md "The Buchungszeile" and its round 4 (D216). One ground per layer (the open line
+   --t-bg-soft, fields --t-bg-elev), one ink plus one support ink, one type scale (14 / 13 / 12), brass only on the
+   commit and focus.
+
+   D216 Z1: ONE grid per list (`.bz-grid`). Every row is a subgrid of it (`.bz`, `.bz-row`, `.bz-strip`, `.bz-head`
+   and any host wrapper marked `.bz-sub`), so every column is as wide as its longest entry over ALL rows, and the
+   dates, amounts and actions line up. The free space sits in ONE column: at the row's end (`lines.spare_space =
+   end`, the owner's pick) or before the amount. Nothing is cut while any space is free; a full row cuts the
+   account first, the booking text at 22rem, the name at 15rem, each with an ellipsis, never mid-glyph.
+
+   The size container is `.bz-list`, OUTSIDE the grid: containment (a container) ends a subgrid, so nothing in the
+   chain may be one. Below 720px the same grid becomes the phone's two lines (Z3); below 340px the date goes before
+   a name is cut. */
+
+.bz-list {
+  container: bz-list / inline-size;
+  /* The actions column: n buttons of 28px, 4px between (three: 92px). A BzGrid sets its own inline. */
+  --bz-acts: 92px;
+  --bz-gap: 16px;
+  min-width: 0;
+}
+
+.bz-grid {
+  display: grid;
+  column-gap: var(--bz-gap);
+  align-content: start;
+  color: var(--t-text);
+  font-size: var(--t-font-body);
+  line-height: var(--t-lh-body);
+  /* Z1 B (the default): every column as wide as its longest entry, the free space at the row's end. */
+  grid-template-columns:
+    [status] 16px [date] max-content [party] auto [text] auto [books] minmax(0, max-content)
+    [cur] max-content [amount] max-content [acts] var(--bz-acts) [spare] minmax(0, 1fr) [end];
+}
+
+.bz-grid--box {
+  grid-template-columns:
+    [box] 16px [status] 16px [date] max-content [party] auto [text] auto [books] minmax(0, max-content)
+    [cur] max-content [amount] max-content [acts] var(--bz-acts) [spare] minmax(0, 1fr) [end];
+}
+
+/* Z1 A (`lines.spare_space = before_amount`): the free space before the amount, so amounts and actions keep the
+   right edge. */
+.bz-grid[data-bz-spare='before_amount'] {
+  grid-template-columns:
+    [status] 16px [date] max-content [party] auto [text] auto [books] minmax(0, max-content)
+    [spare] minmax(0, 1fr) [cur] max-content [amount] max-content [acts] var(--bz-acts) [end];
+}
+
+.bz-grid--box[data-bz-spare='before_amount'] {
+  grid-template-columns:
+    [box] 16px [status] 16px [date] max-content [party] auto [text] auto [books] minmax(0, max-content)
+    [spare] minmax(0, 1fr) [cur] max-content [amount] max-content [acts] var(--bz-acts) [end];
+}
+
+/* UI pilot (owner, 21.11.2026, round 3; `lines.spare_space = text`, Pendenzen's own default): the free space goes to the
+   bank's text, so the list uses the whole width and the amounts and actions keep the right edge. The text yields
+   first when the row is full. */
+.bz-grid[data-bz-spare='text'] {
+  grid-template-columns:
+    [status] 16px [date] max-content [party] auto [text] minmax(0, 1fr) [books] fit-content(22.5rem)
+    [cur] max-content [amount] max-content [acts] var(--bz-acts) [spare end];
+}
+
+.bz-grid--box[data-bz-spare='text'] {
+  grid-template-columns:
+    [box] 16px [status] 16px [date] max-content [party] auto [text] minmax(0, 1fr) [books] fit-content(22.5rem)
+    [cur] max-content [amount] max-content [acts] var(--bz-acts) [spare end];
+}
+
+.bz-grid[data-bz-spare='text'] .bz-text {
+  max-width: none;
+}
+
+/* Side-by-side round 1 (item 7): on Pendenzen the row's text is the bank's message, in the support ink and the small
+   type (the pick); what it books is capped (22.5rem, its words on hover) so the message reads in full. */
+.bz--stable .bz-row .bz-text {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-md);
+}
+
+/* D215 (`lines.columns = ratio`): fixed shares of the width, whatever the content. */
+.bz-grid[data-bz-cols='ratio'] {
+  grid-template-columns:
+    [status] 16px [date] 52px [party] minmax(0, 1fr) [text] minmax(0, 1.3fr) [books] minmax(0, 1.25fr)
+    [cur] max-content [amount] 112px [acts] var(--bz-acts) [spare end];
+}
+
+.bz-grid--box[data-bz-cols='ratio'] {
+  grid-template-columns:
+    [box] 16px [status] 16px [date] 52px [party] minmax(0, 1fr) [text] minmax(0, 1.3fr) [books] minmax(0, 1.25fr)
+    [cur] max-content [amount] 112px [acts] var(--bz-acts) [spare end];
+}
+
+/* Every child of the grid spans it; a row, its parts and a host's wrappers are subgrids of it. */
+.bz-grid > *,
+.bz-sub > * {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+.bz-sub,
+.bz,
+.bz-head,
+.bz-row,
+.bz-strip {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  /* The list's column gap reaches every row: a subgrid that set its own would squeeze the columns. */
+  column-gap: normal;
+  min-width: 0;
+}
+
+/* The lead and the meta are no boxes on a desktop: their cells sit on the row's tracks. */
+.bz-lead,
+.bz-meta {
+  display: contents;
+}
+
+.bz-c {
+  min-width: 0;
+  grid-row: 1;
+}
+
+.bz-c--box {
+  grid-column: box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.bz-c--box .check-cell {
+  margin-inline: -8px;
+}
+
+.bz-grid:not(.bz-grid--box) .bz-c--box {
+  display: none;
+}
+
+.bz-c--status {
+  grid-column: status;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.bz-c--date {
+  grid-column: date;
+}
+
+.bz-c--party {
+  grid-column: party;
+}
+
+.bz-c--text {
+  grid-column: text;
+}
+
+.bz-c--books {
+  grid-column: books;
+}
+
+.bz-c--cur {
+  grid-column: cur;
+  /* Z8 B: the code at a fixed place, 4px before the figure (the column gap is taken back). */
+  justify-self: end;
+  margin-right: calc(4px - var(--bz-gap));
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  white-space: nowrap;
+}
+
+.bz-c--amount {
+  grid-column: amount;
+  text-align: right;
+}
+
+.bz-c--acts {
+  grid-column: acts;
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 4px;
+}
+
+/* --- the head ---------------------------------------------------------------------------------------- */
+
+.bz-head {
+  position: relative;
+  align-items: center;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  font-weight: 500;
+  padding: 0 0 var(--t-space-1);
+  margin-bottom: var(--t-space-0-5);
+}
+
+/* The heads' rule reaches as far as a row's hover tint, so it ends on the toolbar's edges (the judge: 8px short). */
+.bz-head::after {
+  content: '';
+  position: absolute;
+  left: calc(-1 * var(--t-row-hover-bleed));
+  right: calc(-1 * var(--t-row-hover-bleed));
+  bottom: 0;
+  border-bottom: 1px solid var(--t-border);
+  pointer-events: none;
+}
+
+/* Every head in one size and ink (the date's head is no figure). */
+.bz-head .bz-c--date {
+  font-size: inherit;
+  font-variant-numeric: normal;
+  color: inherit;
+}
+
+.bz-head .bz-c--amounthead {
+  grid-column: cur / acts;
+  white-space: nowrap;
+}
+
+/* `bank.list_scroll = page`: the list scrolls with the page, its header stays at the top of the scroll. */
+.bz-head--sticky {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--t-bg);
+  padding-top: var(--t-space-1);
+}
+
+/* --- one line ---------------------------------------------------------------------------------------- */
+
+/* The line's ground: clear at rest, ONE continuous tint on hover (inset 8px past its text, 6px radius,
+   `appearance.row_hover`), the soft ground when open. Never the accent tint. */
+.bz {
+  position: relative;
+  isolation: isolate;
+  border-radius: var(--t-row-hover-radius);
+}
+
+.bz::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0 calc(-1 * var(--t-row-hover-bleed));
+  border-radius: var(--t-row-hover-radius);
+  background: transparent;
+  transition: background-color var(--t-motion-hover) var(--t-ease-out);
+  pointer-events: none;
+}
+
+.bz:not(.bz--open):hover::before,
+.bz--current:not(.bz--open)::before {
+  background: color-mix(in srgb, var(--t-text) 5%, transparent);
+}
+
+.bz--open::before {
+  background: var(--t-bg-soft);
+}
+
+.bz--open {
+  margin: 2px 0 6px;
+}
+
+.bz-row {
+  position: relative;
+  align-items: center;
+  min-height: 40px;
+  padding: 4px 0;
+  cursor: pointer;
+}
+
+/* The row's keyboard handle: a real button, out of the grid and out of sight; its focus rings the whole row. */
+.bz-toggle {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.bz-row:has(.bz-toggle:focus-visible) {
+  outline: 2px solid var(--t-accent);
+  outline-offset: 2px;
+  border-radius: var(--t-row-hover-radius);
+}
+
+.bz-c--date {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-md);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* The name and the text keep their content up to their cap, then cut with an ellipsis; the account yields first. */
+.bz-c--party {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+  max-width: 15rem;
+}
+
+.bz-party {
+  flex: 0 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The booking text in full ink (owner: never dimmer than other text). */
+.bz-text {
+  color: var(--t-text);
+  max-width: 22rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bz-c--books {
+  overflow: hidden;
+}
+
+.bz-books {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.bz-books__words {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bz-books--empty {
+  color: var(--t-text-dim);
+}
+
+.bz-src {
+  display: inline-flex;
+  flex: 0 0 auto;
+  color: var(--t-text-dim);
+}
+
+.bz-src svg {
+  width: 14px;
+  height: 14px;
+}
+
+.bz-no {
+  color: var(--t-text-dim);
+  font-variant-numeric: tabular-nums;
+  margin-right: 4px;
+}
+
+.bz-dim {
+  color: var(--t-text-dim);
+}
+
+/* Z7 A: the changed-rule mark, its own glyph in the warn ink, before the date; B: the word after the account. */
+.bz-stale {
+  display: inline-flex;
+  color: var(--t-warn);
+}
+
+.bz-stale svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* UI pilot, side-by-side round 1 (item 8): the open line's check in the accent, the one commit of the row (DESIGN.md:
+   brass only on the commit and focus). */
+.bz--stable.bz--open .bz-c--acts .bz-commit:not([aria-disabled='true']) {
+  color: var(--t-accent);
+}
+
+/* UI pilot (item 5): the clock of a changed rule in the support ink, as the pick draws it. */
+.bz-stale--clock {
+  color: var(--t-text-dim);
+}
+
+.bz-stale-word {
+  flex: 0 0 auto;
+  color: var(--t-warn);
+  font-size: var(--t-font-sm);
+}
+
+/* The amount: the minus against the figure, the plus of money in (components/SignedAmount.css). */
+.bz-amount {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.bz-amount__cur {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  margin-right: 4px;
+}
+
+/* Z6: one actions column, one button look. 28px glyphs, dimmed at rest, full on the row's hover or focus; the
+   commit always in full ink; a disabled commit is the same glyph, faint, no frame, its reason on hover. */
+.bz-c--acts .btn--icon,
+.bz-c--acts .overflow-menu-trigger,
+.bz-zrare .btn--icon {
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  /* Never the 44px standalone height a phone gives a lone button: in a row it would reach over the amount above. */
+  min-height: 28px;
+  padding: 0;
+  border-color: transparent;
+}
+
+.bz-c--acts .btn--icon,
+.bz-c--acts .overflow-menu-trigger {
+  opacity: 0.45;
+  transition: opacity var(--t-motion-hover) var(--t-ease-out);
+}
+
+.bz:hover .bz-c--acts .btn--icon,
+.bz:hover .bz-c--acts .overflow-menu-trigger,
+.bz--open .bz-c--acts .btn--icon,
+.bz--open .bz-c--acts .overflow-menu-trigger,
+.bz--current .bz-c--acts .btn--icon,
+.bz:focus-within .bz-c--acts .btn--icon,
+.bz:focus-within .bz-c--acts .overflow-menu-trigger,
+.bz-c--acts .bz-commit {
+  opacity: 1;
+}
+
+.bz-c--acts .bz-commit {
+  color: var(--t-text);
+}
+
+.bz-c--acts .bz-commit[aria-disabled='true'],
+.bz:hover .bz-c--acts .bz-commit[aria-disabled='true'] {
+  opacity: 0.35;
+  border-color: transparent;
+  cursor: not-allowed;
+}
+
+@media (hover: none) {
+  .bz-c--acts .btn--icon,
+  .bz-c--acts .overflow-menu-trigger {
+    opacity: 1;
+  }
+}
+
+.bz-acts__slot {
+  display: inline-block;
+  width: 28px;
+}
+
+.bz-state {
+  grid-column: date / end;
+  contain: inline-size;
+  padding: 0 0 var(--t-space-0-5);
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+
+/* --- fields on the row line ---------------------------------------------------------------------------- */
+
+/* One ground (elev), one strong edge, 32px, 13px: an editable control reads as a field, a fact never does. */
+.bz .field,
+.bz .bz-field,
+.bz .select-trigger {
+  height: 32px;
+  min-width: 0;
+  width: 100%;
+  background: var(--t-bg-elev);
+  border: 1px solid var(--t-border-strong);
+  border-radius: var(--t-radius-md);
+  color: var(--t-text);
+  font-size: var(--t-font-md);
+}
+
+.bz .bz-field {
+  padding: 0 10px;
+}
+
+.bz .select {
+  width: 100%;
+  min-width: 0;
+}
+
+.bz .select-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bz-rule {
+  display: block;
+  min-width: 0;
+}
+
+/* OPENING A LINE NEVER MOVES A COLUMN (owner, D216): an open row's field takes its column's width and never
+   widens or narrows it. An invisible sizer is the closed cell itself (the same words, glyph and caps), so the track
+   keeps exactly the width the closed row gave it; the field box is contained and asks for nothing. Everything else
+   the open line adds (the facts, the legs, the rare actions, what sits below, a state line) is contained too. */
+.bz-c--field {
+  display: grid;
+  max-width: none;
+}
+
+.bz-c--field > * {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+
+.bz-sizer {
+  visibility: hidden;
+  height: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  pointer-events: none;
+  display: block;
+}
+
+.bz-c--text .bz-sizer {
+  max-width: 22rem;
+}
+
+.bz-fieldbox {
+  contain: inline-size;
+  align-self: center;
+}
+
+/* Z2 `lines.open_fields = text_wide` (the default): the text field spans the text and account columns (and, with the
+   free space before the amount, that space too), so the whole booking text fits; unseen copies of the closed cells
+   keep both columns as wide as they were. The rule dropdown is the first line of the legs, as wide as its content. */
+.bz-sizer-cell {
+  align-self: start;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.bz-c--textwide {
+  grid-column: text / cur;
+  grid-row: 1;
+}
+
+.bz-rulerow {
+  justify-self: start;
+  width: max-content;
+  min-width: min(14rem, 100%);
+  max-width: 100%;
+}
+
+.bz-rulerow .tooltip-wrap,
+.bz-rulerow .select {
+  display: block;
+  width: 100%;
+}
+
+/* --- the open line ------------------------------------------------------------------------------------- */
+
+/* Z2 B: the facts on the date and name tracks, the legs from the text track to the amount's edge, the rare actions
+   in the actions column at the last leg, anything the line cannot hold under the legs. */
+.bz-strip {
+  padding: var(--t-space-0-5) 0 12px;
+  row-gap: var(--t-space-1);
+  align-items: start;
+  cursor: default;
+  /* Two rows: the legs (and the rare actions level with the last leg) on the first, the facts across both, so a
+     taller facts column lengthens the second row and never pushes the rare actions below the last leg. */
+  grid-template-rows: auto 1fr;
+}
+
+.bz-zl {
+  grid-column: date / text;
+  grid-row: 1 / 3;
+  display: grid;
+  gap: 4px;
+  align-content: start;
+  min-width: 0;
+  contain: inline-size;
+  padding-top: 18px;
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+
+.bz-zr {
+  grid-column: text / acts;
+  grid-row: 1;
+  display: grid;
+  gap: var(--t-space-1);
+  align-content: start;
+  min-width: 0;
+  contain: inline-size;
+}
+
+.bz-zrare {
+  grid-column: acts;
+  grid-row: 1;
+  contain: inline-size;
+  align-self: end;
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+  padding-bottom: 2px;
+}
+
+.bz-zrare .bz-icons {
+  margin: 0;
+  flex-wrap: nowrap;
+}
+
+.bz-below {
+  grid-column: text / end;
+  grid-row: 3;
+  min-width: 0;
+  contain: inline-size;
+}
+
+.bz-facts {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.bz-fact {
+  color: var(--t-text-dim);
+  overflow-wrap: break-word;
+}
+
+.bz-fact b {
+  color: var(--t-text);
+  font-weight: 400;
+}
+
+/* Z4: the bank side in words, said once on a phone (the legs drop it there). */
+.bz-fact--phone {
+  display: none;
+}
+
+/* A quiet value: the reference copies on click, the Beleg opens; no underline, no link ink. */
+.bz-qv-wrap {
+  display: inline-flex;
+}
+
+.bz .bz-qv {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: auto;
+  min-height: 0;
+  padding: 0 2px;
+  margin-left: -2px;
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: var(--t-text);
+  font: inherit;
+  font-size: var(--t-font-md);
+  text-align: left;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.bz .bz-qv .bz-qv__glyph {
+  color: var(--t-text-dim);
+  flex: 0 0 auto;
+}
+
+.bz .bz-qv:hover {
+  background: color-mix(in srgb, var(--t-text) 6%, transparent);
+}
+
+.bz-icons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 4px 0 0 -6px;
+}
+
+.bz-icons .btn--icon {
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  padding: 0;
+  color: var(--t-text-dim);
+}
+
+.bz-icons .bz-ib--warn {
+  color: var(--t-warn);
+}
+
+.bz-icons .bz-ib--on {
+  color: var(--t-text);
+}
+
+/* --- UI pilot (`stable`): the row never changes when it opens ----------------------------------------------
+   No margin is added on open, the row keeps its cells, and the two fields (the booking text, the rule) are the open
+   area's first line, one line above the booking. The facts sit left under date and counterparty (`lines.details_place
+   = left`), right in a column of their own, or in one line on top. */
+.bz--stable.bz--open {
+  margin: 0;
+}
+
+.bz-strip--left .bz-zl,
+.bz-strip--right .bz-zl {
+  padding-top: 6px;
+}
+
+.bz-ofields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(14rem, 22rem);
+  gap: 8px;
+  min-width: 0;
+}
+
+.bz-ofields > span {
+  min-width: 0;
+}
+
+.bz-ofields .tooltip-wrap,
+.bz-ofields .select,
+.bz-ofields .bz-rule {
+  display: block;
+  width: 100%;
+  min-width: 0;
+}
+
+.bz-strip--right .bz-zr {
+  grid-column: date / books;
+}
+
+.bz-strip--right .bz-zl {
+  grid-column: books / end;
+  padding-left: 16px;
+  border-left: 1px solid var(--t-border);
+}
+
+.bz-strip--top {
+  grid-template-rows: auto auto;
+}
+
+.bz-strip--top .bz-zl {
+  grid-column: date / end;
+  grid-row: 1;
+  padding-top: 0;
+  padding-bottom: 8px;
+}
+
+.bz-strip--top .bz-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+}
+
+.bz-strip--top .bz-icons {
+  margin: 0;
+}
+
+.bz-strip--top .bz-zr {
+  grid-column: date / acts;
+  grid-row: 2;
+}
+
+.bz-strip--top .bz-below {
+  grid-row: 3;
+}
+
+.bz-fact--raw {
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+}
+
+/* --- the legs: one grid, the field side as wide as its widest field, at least 16rem ----------------------- */
+
+.bz-legs {
+  display: grid;
+  column-gap: 8px;
+  row-gap: 6px;
+  align-items: center;
+  align-content: start;
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+  grid-template-columns: [soll] max-content [haben] max-content [slot] 28px [sp] minmax(0, 1fr) [betr] max-content [end];
+}
+
+/* Judge round 4, round 2 (W3): where Soll and Haben stand side by side with no slot between, 16px apart, so "4400 Bezogene
+   Fremdleistungen" never butts against the Haben account (8px read as one name). */
+.bz-legs--plain,
+.bz-legs--wide-credit {
+  column-gap: var(--t-space-2);
+}
+
+.bz-legs--wide-debit {
+  grid-template-columns: [soll] minmax(min(16rem, 100%), max-content) [slot] 28px [haben] max-content [sp] minmax(0, 1fr) [betr] max-content [end];
+}
+
+.bz-legs--wide-credit {
+  grid-template-columns: [soll] max-content [haben] minmax(min(16rem, 100%), max-content) [slot] 28px [sp] minmax(0, 1fr) [betr] max-content [end];
+}
+
+.bz-lc .tooltip-wrap {
+  display: block;
+  width: 100%;
+  min-width: 0;
+}
+
+.bz-leg {
+  display: contents;
+}
+
+.bz-lc--debit {
+  grid-column: soll;
+}
+
+.bz-lc--credit {
+  grid-column: haben;
+}
+
+.bz-lc--slot {
+  grid-column: slot;
+  display: inline-flex;
+  justify-content: center;
+}
+
+.bz-lc--num {
+  grid-column: betr;
+  text-align: right;
+}
+
+.bz-lh {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  font-weight: 500;
+}
+
+.bz-lc {
+  min-width: 0;
+}
+
+/* The field side's cells stretch to the column, so every field there is as wide as the widest. */
+.bz-legs--wide-debit .bz-lc--debit,
+.bz-legs--wide-credit .bz-lc--credit {
+  justify-self: stretch;
+}
+
+.bz-lc--num {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.bz-lc--num input {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  width: 8rem;
+}
+
+.bz-plain {
+  display: block;
+  padding: 7px 0;
+  color: var(--t-text);
+  white-space: nowrap;
+}
+
+/* One ink rule for every leg: the number dim, the name and the figure in ink. */
+.bz-leg--derived .bz-plain {
+  color: var(--t-text);
+}
+
+.bz-k {
+  display: block;
+  min-width: 0;
+}
+
+.bz-legs__note {
+  grid-column: 1 / -1;
+  color: var(--t-text-dim);
+}
+
+/* D216 (`bank.proposal_precedence = show_both`): the agent's proposal beside the rule's, one quiet line at the head. */
+.bz-legs__alt {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--t-text-dim);
+}
+
+.bz-legs__alt > [role='cell'] {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+
+.bz-legadd {
+  display: inline-flex;
+}
+
+.bz-legadd .btn--icon,
+.bz-lc--slot .btn--icon {
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  padding: 0;
+  color: var(--t-text-dim);
+}
+
+/* --- the phone (Z3, Z4, Z5): two lines, one grid per list ------------------------------------------------ */
+
+@container bz-list (max-width: 999px) {
+  .bz-grid {
+    --bz-gap: 10px;
+  }
+}
+
+@container bz-list (max-width: 719px) {
+  .bz-grid {
+    /* ✓ and ⋯ as 32px hit boxes, 4px apart. */
+    --bz-phone-acts: 68px;
+  }
+
+  /* Line 1: the name (its status mark after it), the date, the amount. Line 2: what Buchen books, then the text;
+     the actions under the amount (Z3 B, `lines.phone_actions = under_amount`). The amount column is as wide as the
+     list's widest amount, so the dates line up. Every desktop track name lands on a phone track. */
+  .bz-grid,
+  .bz-grid--box,
+  .bz-grid[data-bz-spare],
+  .bz-grid[data-bz-cols] {
+    --bz-gap: 8px;
+    grid-template-columns: [box status party text books] minmax(0, 1fr) [date] max-content [cur] max-content [amount] max-content [acts spare end];
+    row-gap: 0;
+  }
+
+  /* Z3 A (`centred`): the actions to the right, across both lines. */
+  .bz-grid[data-bz-phone-acts='centred'] {
+    grid-template-columns: [box status party text books] minmax(0, 1fr) [date] max-content [cur] max-content [amount] max-content [acts] max-content [spare end];
+  }
+
+  /* Z5: the pick boxes only in the select mode (`lines.phone_select = mode`), or always. */
+  .bz-grid--box[data-bz-select='on'] {
+    grid-template-columns: [box] 24px [status party text books] minmax(0, 1fr) [date] max-content [cur] max-content [amount] max-content [acts spare end];
+  }
+
+  .bz-grid--box:not([data-bz-select='on']) .bz-c--box {
+    display: none;
+  }
+
+  /* In the select mode the rows carry no buttons: Buchen sits at the top (Z5). */
+  .bz-grid[data-bz-select='on'] .bz-c--acts {
+    display: none;
+  }
+
+  .bz-head {
+    display: none;
+  }
+
+  /* Z3: about 62px a row: line 1 its own 20px, line 2 a 32px track that holds ✓ and ⋯ as 32px hit boxes (the glyph
+     stays small); no target overlaps another control, and nothing a finger needs is clipped. */
+  .bz-row {
+    grid-template-rows: auto 32px;
+    row-gap: 2px;
+    padding: 4px 0;
+    min-height: 0;
+    align-items: center;
+  }
+
+  /* The line-2 buttons sit in an 18px line (their 28px boxes overflow it), so a row stays about 60px. Their touch
+     area stays on line 2: a tap on the amount above never opens Mehr. */
+  .bz-row > .bz-c--acts {
+    height: 32px;
+    gap: 4px;
+  }
+
+  .bz-row > .bz-c--acts .btn--icon,
+  .bz-row > .bz-c--acts .overflow-menu-trigger {
+    width: 32px;
+    min-width: 32px;
+    height: 32px;
+    min-height: 32px;
+  }
+
+  /* The hit box is the 32px button itself: the menu's 44px halo would reach over the amount above. */
+  .bz-row > .bz-c--acts .overflow-menu-trigger::after {
+    width: 32px;
+    height: 32px;
+  }
+
+  /* Judge round 4 (Z4): the open line keeps line 1 and line 2 exactly as closed (the name, the date and the amount
+     where they were; ✓ and ⋯ on line 2 under the amount); its fields follow. */
+  .bz--open .bz-row {
+    grid-template-rows: auto 32px;
+  }
+
+  .bz + .bz:not(.bz--open)::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    border-top: 1px solid color-mix(in srgb, var(--t-border) 60%, transparent);
+  }
+
+  .bz-c--box {
+    grid-column: box;
+    grid-row: 1 / 3;
+  }
+
+  .bz-lead {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    grid-column: party;
+    grid-row: 1;
+    min-width: 0;
+  }
+
+  .bz-lead .bz-c--status {
+    order: 2;
+    flex: 0 0 auto;
+  }
+
+  .bz-lead .bz-c--status:empty {
+    display: none;
+  }
+
+  .bz-lead .bz-c--party {
+    min-width: 0;
+    max-width: none;
+  }
+
+  .bz-c--date {
+    grid-column: date;
+    grid-row: 1;
+    padding-left: 4px;
+  }
+
+  .bz-c--cur {
+    grid-column: cur;
+    grid-row: 1;
+    margin-right: calc(4px - var(--bz-gap));
+  }
+
+  .bz-c--amount {
+    grid-column: amount;
+    grid-row: 1;
+  }
+
+  .bz-meta {
+    display: flex;
+    align-items: center;
+    /* Line 2 runs to the row's end and keeps the actions' width free at its right: the text uses every free pixel
+       and never runs under a glyph (spanning the flexible track, it never sizes a column). */
+    grid-column: party / end;
+    padding-right: calc(var(--bz-phone-acts) + 8px);
+    grid-row: 2;
+    min-width: 0;
+    font-size: var(--t-font-md);
+    line-height: var(--t-lh-md);
+    white-space: nowrap;
+    overflow: hidden;
+  }
+
+  /* Judge round 4, round 2 (Z3): on a CLOSED row the text follows the account only when at least a word of it fits;
+     otherwise it wraps onto a second flex line this one-line box never shows, so no "· …" hangs after a whole account.
+     Round 3: closed rows only; an open line's meta holds its fields, which must never be clipped or overlap. */
+  .bz:not(.bz--open) .bz-meta {
+    flex-wrap: wrap;
+    align-content: flex-start;
+    align-self: center;
+    max-height: var(--t-lh-md);
+  }
+
+  .bz-meta .bz-c {
+    grid-row: auto;
+  }
+
+  .bz:not(.bz--open) .bz-meta .bz-c--text {
+    min-width: 5em;
+  }
+
+  .bz-meta .bz-c--books {
+    order: 1;
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+
+  .bz-meta .bz-c--text {
+    order: 2;
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: none;
+    color: var(--t-text-dim);
+  }
+
+  .bz-meta .bz-c--text::before {
+    content: '\00a0\00b7\00a0';
+  }
+
+  /* The actions under the amount, right-aligned, over the date's, the code's and the amount's tracks: they never
+     widen the amount column (the hole between the date and the amount the 3-button set made). */
+  .bz-c--acts {
+    grid-column: date / end;
+    grid-row: 2;
+    justify-self: stretch;
+    justify-content: flex-end;
+    contain: inline-size;
+  }
+
+  .bz-grid[data-bz-phone-acts='centred'] .bz-c--acts {
+    grid-column: acts;
+    grid-row: 1 / 3;
+  }
+
+  /* Z4: the open phone line says every fact once. Line 1 as closed: the name, the date, the amount (judge round 4:
+     nothing on it moves when the line opens); line 2 ✓ and ⋯ under the amount, as closed. Then the text, the rule,
+     the legs (the field side and Betrag), the facts with the bank side in words. */
+  .bz--open .bz-row {
+    row-gap: 2px;
+    padding-bottom: 4px;
+  }
+
+  .bz--open .bz-meta {
+    margin-top: 6px;
+  }
+
+  .bz--open .bz-meta {
+    padding-right: 0;
+    display: grid;
+    gap: 8px;
+    grid-column: 1 / -1;
+    grid-row: 3;
+    white-space: normal;
+    overflow: visible;
+  }
+
+  .bz--open .bz-meta .bz-c--text::before {
+    content: none;
+  }
+
+  .bz--open .bz-meta > .bz-c {
+    grid-column: 1 / -1;
+    grid-row: auto;
+    max-width: none;
+  }
+
+  .bz--open .bz-meta > .bz-sizer-cell {
+    display: none;
+  }
+
+  .bz-rulerow {
+    width: auto;
+    justify-self: stretch;
+  }
+
+  /* On a phone the home currency is said by the list (the figure needs the room); a foreign one keeps its code. */
+  .bz-c--cur-base {
+    display: none;
+  }
+
+  .bz-legs--plain {
+    grid-template-columns: [soll] minmax(0, 1fr) [haben] minmax(0, 1fr) [slot] 28px [sp betr] max-content [end];
+  }
+
+  .bz--open .bz-meta .bz-c--text,
+  .bz--open .bz-meta .bz-c--books {
+    order: 0;
+    color: var(--t-text);
+  }
+
+  .bz-sizer {
+    display: none;
+  }
+
+  .bz-strip {
+    padding-top: 0;
+    grid-template-rows: none;
+  }
+
+  .bz-zl,
+  .bz-zr,
+  .bz-zrare,
+  .bz-below {
+    grid-column: 1 / -1;
+    grid-row: auto;
+    padding-top: 0;
+    contain: none;
+  }
+
+  .bz-zr {
+    order: 1;
+  }
+
+  .bz-below {
+    order: 2;
+  }
+
+  .bz-zrare {
+    order: 3;
+    justify-content: flex-start;
+    margin-left: -6px;
+  }
+
+  .bz-zl {
+    order: 4;
+  }
+
+  /* UI pilot: on a phone every details place stacks like the default (the booking first, then the facts). */
+  .bz-strip--left .bz-zl,
+  .bz-strip--right .bz-zl,
+  .bz-strip--right .bz-zr,
+  .bz-strip--top .bz-zl,
+  .bz-strip--top .bz-zr,
+  .bz-strip--top .bz-below {
+    grid-column: 1 / -1;
+    grid-row: auto;
+    padding: 0;
+    border: 0;
+  }
+
+  .bz-strip--top .bz-zl {
+    order: 0;
+  }
+
+  .bz-ofields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .bz-fact--phone {
+    display: inline;
+  }
+
+  .bz-legs--wide-debit,
+  .bz-legs--wide-credit {
+    grid-template-columns: [soll haben] minmax(0, 1fr) [slot] 28px [sp betr] max-content [end];
+  }
+
+  .bz-legs--wide-debit .bz-lc--other,
+  .bz-legs--wide-credit .bz-lc--other {
+    display: none;
+  }
+
+  .bz-plain {
+    white-space: normal;
+    overflow-wrap: break-word;
+  }
+
+  /* The rule field stays one line (judge round 4, Z2): its name ends in an ellipsis only at the row's edge; the
+     whole name is in its list. */
+  .bz--open .bz-rule .select-value {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* A phone's other fields never cut their value: they take a second line (an account). */
+  .bz--open .select-value:not(.bz-rule .select-value),
+  .bz--open .picker-trigger__name {
+    white-space: normal;
+    overflow-wrap: break-word;
+    text-overflow: clip;
+  }
+
+  .bz--open .select-trigger,
+  .bz--open .picker-trigger.bz-picker {
+    height: auto;
+    min-height: 32px;
+    padding-block: 6px;
+  }
+}
+
+/* A narrow card (the Übersicht on a phone): the date goes before any name is cut. */
+@container bz-list (max-width: 300px) {
+  .bz-c--date {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bz::before {
+    transition: none;
+  }
+}
+
+/* An account list trigger (the shared PickerButton) inside a line: a field like every other (Bank's legs). */
+.bz .picker-trigger.bz-picker {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  padding: 0 8px 0 10px;
+  background: var(--t-bg-elev);
+  border: 1px solid var(--t-border-strong);
+  border-radius: var(--t-radius-md);
+  color: var(--t-text);
+  font-size: var(--t-font-md);
+  text-align: left;
+}
+
+.bz .picker-trigger.bz-picker .picker-trigger__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bz .picker-trigger.bz-picker .picker-trigger__code {
+  color: var(--t-text-dim);
+}
+
+.bz .picker-trigger.bz-picker--empty .picker-trigger__placeholder {
+  color: var(--t-text-dim);
+}
+
+.bz .bz-select--warn .select-trigger {
+  border-color: var(--t-warn);
+}
+
+.bz-hint {
+  display: inline-flex;
+  color: var(--t-warn);
+}
+
+.bz-entry {
+  max-width: 420px;
+}
+
+/* A field fills its cell (the picker's look): the tooltip's wrapper and the shared Select take the cell's width,
+   so the text field and the rule dropdown end where their columns end, and a long account name ends in an ellipsis
+   inside its field instead of running into the next column. */
+.bz-c--field .tooltip-wrap,
+.bz-k .tooltip-wrap,
+.bz-c--field .select,
+.bz-k .select {
+  display: block;
+  width: 100%;
+  min-width: 0;
+}
+
+.bz-c--field .select-trigger,
+.bz-k .select-trigger {
+  width: 100%;
+  min-width: 0;
+}
+
+/* D216 W6: the comment to the agent before a rule from this line is saved: the field, its save, its close. */
+.bz-rulenote {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 36rem;
+}
+
+.bz-rulenote .bz-field {
+  flex: 1 1 auto;
+}

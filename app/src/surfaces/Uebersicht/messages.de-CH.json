@@ -29,6 +29,7 @@
     "tile": {
       "revenue": "Umsatz",
       "cash": "Flüssige Mittel",
+      "cash_bank_only": "Auf den Bankkonten",
       "ar_aging": "Debitoren offen",
       "ap_aging": "Kreditoren offen",
       "utilisation": "Auslastung",
@@ -74,20 +75,6 @@
     },
     "more_tiles": "Weitere Kacheln werden mit der Einrichtung zusätzlicher Module verfügbar.",
     "omitted_note": "Weitere Kacheln erfordern zusätzliche Rechte.",
-    "setup": {
-      "title": "Ersteinrichtung",
-      "lead": "Deine Bücher sind noch leer. Diese Schritte bringen dich zu deiner ersten Buchung.",
-      "dismiss": "Ausblenden",
-      "done": "erledigt",
-      "step": {
-        "profile": "Firmenprofil vervollständigen",
-        "vat": "MWST einrichten",
-        "accounts": "Kontenplan prüfen",
-        "contacts": "Ersten Kontakt anlegen oder importieren",
-        "items": "Ersten Artikel anlegen",
-        "invoice": "Erste Rechnung erstellen"
-      }
-    },
     "view": {
       "label": "Ansicht",
       "default": "Standardansicht",
@@ -125,7 +112,8 @@
       "bankPlace": {
         "tile": "Kachel",
         "card": "Karte oben",
-        "bar": "Schmale Leiste"
+        "bar": "Schmale Leiste",
+        "footer": "Letzte Zeile der Bankkarte"
       },
       "announce": {
         "start": "Anpassen: ziehe am Griff oder verschiebe mit Alt und einer Pfeiltaste. Jede Änderung ist sofort gespeichert.",
@@ -138,7 +126,8 @@
         "bank": {
           "tile": "Bank jetzt als Kachel.",
           "card": "Bank jetzt als Karte oben.",
-          "bar": "Bank jetzt als schmale Leiste."
+          "bar": "Bank jetzt als schmale Leiste.",
+          "footer": "Bank jetzt als letzte Zeile der Bankkarte."
         },
         "double": "{name} jetzt doppelt breit."
       },
@@ -162,8 +151,8 @@
       "demoBusy": "Demo wird erstellt"
     },
     "bankBand": {
-      "loading": "Der Bankeingang wird geladen",
-      "error": "Der Bankeingang konnte nicht geladen werden.",
+      "loading": "Die Bankzeilen werden geladen",
+      "error": "Die Bankzeilen konnten nicht geladen werden.",
       "retry": "Erneut versuchen",
       "caption": "Bank",
       "bankFallback": "Bank",
@@ -289,11 +278,13 @@
       "withVorschlag": "{count} mit Vorschlag"
     },
     "bank": {
-      "title": "Bankeingang",
+      "title": "Bankzeilen",
       "open": "{count} offen",
       "openOne": "1 offen",
       "toBank": "Zur Bank",
-      "book": "Bankzeilen buchen"
+      "book": "Bankzeilen buchen",
+      "openWord": "offen",
+      "bookShort": "Buchen"
     },
     "widget": {
       "denied": "Dir fehlt das Recht, diese Zahlen zu lesen.",
@@ -433,7 +424,19 @@
         "no_statement": "Kein Kontoauszug",
         "no_balance": "Ohne Schlusssaldo",
         "currency_differs": "Andere Währung"
-      }
+      },
+      "col": {
+        "account": "Konto",
+        "balance": "Saldo",
+        "asOf": "Stand"
+      },
+      "total": "Total {currency}",
+      "reasonShort": {
+        "no_statement": "kein Auszug",
+        "no_balance": "ohne Saldo",
+        "currency_differs": "andere Währung"
+      },
+      "tableLabel": "Konten auf der Bank"
     },
     "detail": {
       "bank": "Bank",
@@ -451,7 +454,9 @@
       "decided": "Entschieden",
       "missing": "Ohne Beleg",
       "previous": "{against} {amount}",
-      "bankBooked": "Bank, gebucht"
+      "bankBooked": "Bank, gebucht",
+      "overdue": "Überfällig",
+      "credit": "Guthaben"
     },
     "library": {
       "groups": {
@@ -477,7 +482,8 @@
       "allCount": "Alle {count} ansehen",
       "none": "Nichts offen",
       "error": "Die Vorschläge konnten nicht geladen werden.",
-      "denied": "Dir fehlt das Recht, die Vorschläge zu lesen."
+      "denied": "Dir fehlt das Recht, die Vorschläge zu lesen.",
+      "vatPeriod": "MWST {period}"
     },
     "sheet": {
       "title": "Karten",
@@ -491,6 +497,47 @@
         "work": "Arbeit",
         "cards": "Diagramme und Listen"
       }
+    },
+    "asOf": {
+      "todayShort": "Stand {date}",
+      "todayLong": "Stand heute, {date}",
+      "vatShort": "Periode bis {date}",
+      "vatLong": "MWST-Periode bis {date}",
+      "cutoffShort": "Stichtag {date}",
+      "cutoffLong": "Stichtag {date}",
+      "periodEndLong": "Stichtag {date}, Ende der gewählten Periode"
+    },
+    "setupSource": {
+      "utilisation": "Zeiterfassung einrichten",
+      "auto_rate": "Buchungsregeln einrichten",
+      "receipt_rate": "Belegeingang öffnen"
+    },
+    "fill": {
+      "balance": "Kontostand, letzte 12 Monate"
+    },
+    "fold": {
+      "hide": "Kennzahlen einklappen",
+      "show": "Kennzahlen einblenden",
+      "title": "Kennzahlen",
+      "hidden": "{count} ausgeblendet",
+      "label": "Kennzahlen oder Grafiken",
+      "figures": "Kennzahlen",
+      "charts": "Grafiken",
+      "announceFolded": "{count} Kennzahlen eingeklappt",
+      "announceOpen": "{count} Kennzahlen eingeblendet"
+    },
+    "gear": {
+      "open": "Ansicht anpassen",
+      "label": "Ansicht der Übersicht",
+      "byQuestion": "Nach Fragen ordnen",
+      "reset": "Zurück auf Standard",
+      "all": "Alle Einstellungen"
+    },
+    "sections": {
+      "todo": "Zu tun",
+      "money": "Geld",
+      "business": "Geschäft",
+      "label": "Übersicht nach Fragen"
     }
   },
   "help": {

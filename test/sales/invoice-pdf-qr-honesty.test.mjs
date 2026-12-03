@@ -27,6 +27,7 @@ import { sequenceIdGen } from '../../dist/core/ids.js';
 import { createWorkspace, setCreditorProfile } from '../../dist/core/setup/index.js';
 import { seedTaxCodes } from '../../dist/core/vat/index.js';
 import { createDocument, issueInvoice, sendInvoice, renderInvoicePdf, buildQrBill } from '../../dist/core/sales/index.js';
+import { pinLegacyIssue } from '../fixtures/s1a-legacy-pin.mjs';
 
 const AT = '2026-07-16T00:00:00.000Z';
 
@@ -43,6 +44,7 @@ function setup() {
   };
   const deps = { store, clock, ids };
   const workspaceId = createWorkspace(deps, { name: 'Nomadik GmbH' }).workspaceId;
+  pinLegacyIssue(deps.store.db, workspaceId); // Verkauf S1a (D232): an existing book (U3), this suite is not about the preflight
   const ctx = makeContext(store, { workspaceId, actor: 'user_1', clock, ids, emailRelay });
   seedTaxCodes(ctx);
   store.db
@@ -84,8 +86,10 @@ const pdfText = (result) => Buffer.from(result.pdf.base64, 'base64').toString('l
 
 test('the PDF names the REAL reason the payment part is missing, not a hardcoded IBAN excuse', () => {
   const { ctx, store, workspaceId } = setup();
-  const invoiceId = issuedInvoice(ctx);
+  // Verkauf S1a (D232): the payment part is built once, AT ISSUE, so the broken data is broken before the issue
+  // (this world issues as an existing book, `allow`): the invoice is issued without a payment part and keeps its cause.
   breakCustomerAddress(store, workspaceId);
+  const invoiceId = issuedInvoice(ctx);
 
   // The premise: the QR is genuinely refused, and NOT because of the IBAN.
   const qr = buildQrBill(ctx, invoiceId);
@@ -111,8 +115,10 @@ test('the PDF names the REAL reason the payment part is missing, not a hardcoded
 
 test('the PDF still names a genuinely missing IBAN, in the case the old text was written for', () => {
   const { ctx, store, workspaceId } = setup();
-  const invoiceId = issuedInvoice(ctx);
+  // Verkauf S1a (D232): the payment part is built once, AT ISSUE, so the broken data is broken before the issue
+  // (this world issues as an existing book, `allow`): the invoice is issued without a payment part and keeps its cause.
   store.db.prepare('UPDATE workspace SET creditor_iban = NULL WHERE id = ?').run(workspaceId);
+  const invoiceId = issuedInvoice(ctx);
 
   const qr = buildQrBill(ctx, invoiceId);
   assert.equal(qr.ok, false);
@@ -124,8 +130,10 @@ test('the PDF still names a genuinely missing IBAN, in the case the old text was
 
 test('sendInvoice REFUSES an invoice with no payment part, and names the real cause', () => {
   const { ctx, store, workspaceId, sent } = setup();
-  const invoiceId = issuedInvoice(ctx);
+  // Verkauf S1a (D232): the payment part is built once, AT ISSUE, so the broken data is broken before the issue
+  // (this world issues as an existing book, `allow`): the invoice is issued without a payment part and keeps its cause.
   breakCustomerAddress(store, workspaceId);
+  const invoiceId = issuedInvoice(ctx);
 
   const res = sendInvoice(ctx, { invoiceId, confirmed: true });
   assert.equal(res.ok, false, `an unpayable invoice must not be transmitted: ${JSON.stringify(res)}`);

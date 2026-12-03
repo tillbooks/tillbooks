@@ -1,0 +1,105 @@
+{
+  "kasse": {
+    "book": {
+      "form": "Book a cash entry",
+      "direction": "Direction",
+      "in": "Income",
+      "out": "Expense",
+      "all": "All",
+      "amount": "Amount",
+      "reason": "Reason",
+      "partyFrom": "From whom",
+      "partyTo": "To whom",
+      "purpose": "What for",
+      "date": "Date",
+      "submit": "Book",
+      "booked": "Booked.",
+      "register": "Cash register",
+      "filterDirection": "Income or expenses",
+      "search": "Search",
+      "views": "Views",
+      "saveView": "Save view",
+      "saveViewContext": "The cash book filters",
+      "viewName": "View name",
+      "negativeDays": "The cash register was negative on {n} days.",
+      "opening": "Opening balance",
+      "col": {
+        "date": "Date",
+        "beleg": "Voucher",
+        "text": "Text",
+        "reason": "Reason",
+        "party": "Party",
+        "in": "Income",
+        "out": "Expense",
+        "balance": "Balance",
+        "counter": "Counter account"
+      },
+      "detail": {
+        "beleg": "Voucher",
+        "eigenbeleg": "Own voucher",
+        "belege": "{n} vouchers",
+        "noBeleg": "No voucher",
+        "source": "Source",
+        "booking": "Booking",
+        "an": "to"
+      },
+      "source": {
+        "manual": "Booked in the cash book",
+        "payment": "Payment",
+        "reversal": "Reversal",
+        "import": "Import",
+        "other": "Other entry"
+      },
+      "warning": {
+        "cash_party_missing": "From whom or to whom is missing.",
+        "cash_purpose_missing": "What for is missing.",
+        "cash_negative": "This makes the cash register negative on a day."
+      },
+      "error": {
+        "generic": "Not booked ({code}).",
+        "needs_party": "Not booked: from whom or to whom is missing.",
+        "cash_would_go_negative": "Not booked: the cash register would go negative on a day.",
+        "vat_code_direction_mismatch": "Not booked: the VAT code does not fit the direction.",
+        "needs_eigenbeleg_text": "Not booked: without a voucher a text is needed.",
+        "needs_account": "Not booked: the reason's account is missing from the chart.",
+        "reason_archived": "Not booked: the reason is archived.",
+        "period_locked": "Not booked: the period is locked."
+      },
+      "period": "Month",
+      "more": "More",
+      "filter": "Filter",
+      "searchPlaceholder": "Text or party",
+      "filterContext": "Receipts or payments, views",
+      "belegAttached": "Receipt attached",
+      "belegMissing": "Receipt missing",
+      "reasonBySystem": "Booked by the cash book itself (daily takings, a count or a transfer), without a reason of its own",
+      "balance": "Cash balance",
+      "belowZero": "Register below zero: {amount}",
+      "reverse": "Reverse",
+      "reverseConfirm": "Post the reversal",
+      "reverseCancel": "Cancel",
+      "reversed": "Reversed.",
+      "fileName": "cash-book",
+      "empty": {
+        "title": "No entries this month yet.",
+        "hint": "Every cash receipt and payment shows here.",
+        "action": "Add an entry"
+      },
+      "partyPlaceholder": "Party",
+      "purposePlaceholder": "Text"
+    }
+  },
+  "attention": {
+    "queue": {
+      "cashBookStale": "Cash book idle"
+    },
+    "queueLabel": {
+      "cash_book_stale": "Cash book idle"
+    },
+    "item": {
+      "cashBookStale": {
+        "title": "{register}: no cash entry for {days} days (last {since})"
+      }
+    }
+  }
+}

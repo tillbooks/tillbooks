@@ -77,6 +77,7 @@ export const RECEIPT_DOORS: Readonly<Record<string, string>> = {
   'src/core/purchase/capture.ts#captureCommit': 'capture_commit to a vendor bill: its document is linked to the bill through linkFile (guarded), then attach_receipt points at it (the same record, not judged again)',
   'src/core/purchase/vendorBill.ts#insertDraft': 'create_vendor_bill / record_expense: a receiptRef naming a stored file is linked through linkReceiptPointer',
   'src/core/purchase/vendorBill.ts#attachReceipt': 'attach_receipt: a receiptRef naming a stored file is linked through linkReceiptPointer',
+  'src/core/cash/takings/takings.ts#postCashTakings': 'a Kassenabschluss: its Belege and the Z report are linked to the entry it posts through linkFile (guarded; the OR 958f retention follows the booking)',
   'src/core/hr/claims.ts#linkLineReceipt': 'the line\'s receipt is linked to its claim through linkFile (guarded; the confirmation is recorded there, once)',
   'src/core/hr/claims.ts#upsertLine': 'expense_line_upsert (and capture_commit to an expense line): a new receiptDocumentId is judged against the claim before the memo',
   'src/core/files/files.ts#newFileVersion': 'files_new_version on a live booking: replacing its receipt is a person\'s confirmed act (receiptReplaceGuard); the old bytes stay a holder, new bytes booked elsewhere are judged',
@@ -88,9 +89,12 @@ export const RECEIPT_DOORS: Readonly<Record<string, string>> = {
 /** What is deliberately NOT a door, each with its reason (same keys, same scan). */
 export const RECEIPT_GUARD_EXEMPT: Readonly<Record<string, string>> = {
   'src/core/files/files.ts#repointFileLinks': 'a contact merge re-points the links of the merged-away record to its survivor: no booking kind, no new booking',
+  'src/core/deals/dealsW5.ts#mergeDeals': 'a deal merge (deals_merge, C01 W5) re-points the files filed on the merged-away deal to its survivor, entity_kind = \'deal\' fixed in the statement: no booking kind, no new booking',
   'src/core/banking/bankLines.ts#supersedeActiveLink': 'a reopen supersedes the active decision: the line stops being live, nothing is booked',
   'src/core/store/migrations.ts#adoptPreA39BankDecisions': 'the A39 schema migration adopts decisions taken before the decision table existed: no new booking',
   'src/core/banking/belegHold.ts#applyHoldPlan': 'the hold plan (A41.3 re-cut v3) un-files a moved receipt group from its old line (entity_kind and entity_id set NULL), inside the door that already passed the guard for the new target: it removes a filing, so no booking gains a receipt',
+  'src/core/files/files.ts#storeIssuedPdf': 'Verkauf S1a (D232): the issue writer links the invoice\'s OWN freshly rendered PDF (unique bytes, it carries the number) to that invoice in the issue transaction: an issued record, never a receipt that could evidence another booking',
+  'src/core/payroll/wageFile.ts#ensureWageFileRecord': 'Q01 (D242): links the provider wage file to its own payroll_wage_file record (not a booking kind) so it reads back only under the personnel right; it never files a receipt on a booking, and a file linked elsewhere is refused',
   'src/core/banking/belegAssignment.ts#unfileFromLine': 'release_beleg (A41.3) takes a document a person assignment filed on an OPEN line back to Belege ohne Buchung (unlinked): it removes a filing from a record that books nothing, so no booking gains a receipt',
 };
 

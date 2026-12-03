@@ -58,11 +58,14 @@ const SOURCES = [
   'asset_acquisition',
   'asset_depreciation',
   'asset_disposal',
+  'asset_private_share',
   'inventory_valuation',
   // A38, Abgrenzungen und Rückstellungen.
   'accrual',
   'provision',
   'vat_settlement',
+  // D243 R04, the counter sale.
+  'pos',
 ];
 
 type ListState =

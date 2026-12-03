@@ -56,6 +56,18 @@ import {
   assetReconciliationReport,
   assetReconciliationCheck,
   assetTransactionReverse,
+  assetCapitaliseFromBill,
+  assetBillCandidates,
+  assetDraftsFromBills,
+  assetExtraDepreciation,
+  assetMethodChange,
+  assetMethodChangeList,
+  assetPrivateSharePreview,
+  assetSplit,
+  assetInputTaxZeitwert,
+  assetPrivateSharePost,
+  assetPrivateShareReverse,
+  assetPrivateShareList,
 } from '../core/assets/index.js';
 import type { ActionKind } from './actionKind.js';
 
@@ -87,9 +99,34 @@ export function assetActions(h: AssetActionHelpers): readonly ActionDef[] {
    * before the verb runs: the engine has always taken an array, and only the schema said otherwise. */
   const STR_OR_LIST = { anyOf: [{ type: 'string' }, { type: 'array', items: STR }] } as const;
 
+  // D241 (area 11 picks): the category's degressive rate (an-cat-rate), VAT property kind
+  // (an-cat-property-kind), Saldo rate (an-ch-saldo) and ESTV class with its Merkblatt rate.
+  const CATEGORY_D241 = { decliningRateBp: INT, vatPropertyKind: STR, saldoRateBp: INT, estvClass: STR, taxMaxRateBp: INT } as const;
+  // D241: the asset's own depreciation start and its descriptive fields (master.ts ASSET_EXTRA_FIELDS).
+  const ASSET_D241 = {
+    depreciationStartDate: STR,
+    purchaseCurrency: STR,
+    purchaseAmountMinor: INT,
+    purchaseFxRate: STR,
+    costCenterId: STR,
+    supplierContactId: STR,
+    purchaseDocumentType: STR,
+    purchaseDocumentId: STR,
+    insuranceValueRappen: INT,
+    inputTaxRappen: INT,
+    vatPropertyKind: STR,
+    privateShareBp: INT,
+    ownership: STR,
+    leaseRemainingRappen: INT,
+    leaseEndDate: STR,
+    pledged: BOOL,
+    retentionOfTitle: BOOL,
+  } as const;
+
   const CATEGORY_PATCH = {
     type: 'object',
     properties: {
+      ...CATEGORY_D241,
       name: STR,
       description: STR,
       depreciationMethod: STR,
@@ -109,6 +146,9 @@ export function assetActions(h: AssetActionHelpers): readonly ActionDef[] {
   const ASSET_PATCH = {
     type: 'object',
     properties: {
+      ...ASSET_D241,
+      decliningRateBp: INT,
+      totalEstimatedUnits: INT,
       name: STR,
       description: STR,
       acquisitionDate: STR,
@@ -149,6 +189,7 @@ export function assetActions(h: AssetActionHelpers): readonly ActionDef[] {
           glAccumDeprAccountId: STR,
           glDeprExpenseAccountId: STR,
           defaultCostCenterId: STR,
+          ...CATEGORY_D241,
           idempotencyKey: STR,
         },
         ['code', 'name', 'glAssetAccountId', 'glAccumDeprAccountId', 'glDeprExpenseAccountId', 'idempotencyKey'],
@@ -221,6 +262,7 @@ export function assetActions(h: AssetActionHelpers): readonly ActionDef[] {
           model: STR,
           warrantyUntil: STR,
           notes: STR,
+          ...ASSET_D241,
           idempotencyKey: STR,
         },
         ['categoryId', 'name', 'acquisitionDate', 'acquisitionCostRappen', 'idempotencyKey'],
@@ -327,13 +369,19 @@ export function assetActions(h: AssetActionHelpers): readonly ActionDef[] {
     ctxAction(
       'asset_acquire',
       'write:correctable:books',
-      'Record the PRIMARY acquisition of a draft fixed asset (H02): the first financial event, which capitalises the asset. In ONE atomic transaction it writes a sub-ledger asset_transaction (type=acquisition) AND posts the balanced GL journal via A02 (Dr the asset GL account inherited from the category, Cr the chosen creditAccountId, for acquisitionCostRappen), then moves the asset draft -> active and confirms its cost base. creditAccountId must be a real asset/liability/equity account (credit_account_wrong_type otherwise; invalid_credit_account when missing or foreign). An optional residualValueRappen (0..cost) overrides the residual; optional costCenterId stamps both legs; optional source (manual|vendor_bill|project|opening) + sourceDocumentId link the event (source_document_not_found if the id does not resolve). Refused with invalid_cost (cost <= 0), asset_not_acquirable (disposed/archived), already_acquired (a primary acquisition already exists), invalid_residual, or period_locked (date in a hard-locked A03 period). After success the H01 financial-field lock is active. Idempotent on idempotencyKey: a replay returns the original {asset, transaction, journalEntry} and posts no second entry.',
+      'Record the PRIMARY acquisition of a draft fixed asset (H02): the first financial event, which capitalises the asset. In ONE atomic transaction it writes a sub-ledger asset_transaction (type=acquisition) AND posts the balanced GL journal via A02 (Dr the asset GL account inherited from the category, Cr the chosen creditAccountId, for acquisitionCostRappen), then moves the asset draft -> active and confirms its cost base. creditAccountId must be a real asset/liability/equity account (credit_account_wrong_type otherwise; invalid_credit_account when missing or foreign). An optional residualValueRappen (0..cost) overrides the residual; optional costCenterId stamps both legs; optional source (manual|vendor_bill|project|opening) + sourceDocumentId link the event (source_document_not_found if the id does not resolve). Refused with invalid_cost (cost <= 0), asset_not_acquirable (disposed/archived), already_acquired (a primary acquisition already exists), invalid_residual, or period_locked (date in a hard-locked A03 period). After success the H01 financial-field lock is active. Idempotent on idempotencyKey: a replay returns the original {asset, transaction, journalEntry} and posts no second entry. D241: an-acq-vat takes taxCode and inputTaxRappen (an effektiv book only, else input_tax_not_claimable; the Vorsteuer goes to vatAccountId or assets.input_tax_account, 1171); an-ch-leasing refuses a leased asset (asset_leased_not_capitalised) unless assets.leased_capitalise allows it; an-ch-capitalise-min: below assets.capitalise_min_rappen the purchase is booked as an expense on the asset expense account with an expensed event row and the draft archived (expensedBelowLimit, warning expensed_below_limit; undone by asset_transaction_reverse) under assets.below_threshold_booking = expense (default), or refused below_capitalisation_threshold under refuse; capitaliseBelowThreshold with its capitaliseBelowThresholdReason capitalises anyway, audited.',
       ctxSchema(
         {
           assetId: STR,
           date: STR,
           acquisitionCostRappen: INT,
           creditAccountId: STR,
+          // D241 an-acq-vat, an-ch-capitalise-min.
+          taxCode: STR,
+          inputTaxRappen: INT,
+          vatAccountId: STR,
+          capitaliseBelowThreshold: BOOL,
+          capitaliseBelowThresholdReason: STR,
           residualValueRappen: INT,
           costCenterId: STR,
           source: STR,
@@ -341,7 +389,7 @@ export function assetActions(h: AssetActionHelpers): readonly ActionDef[] {
           description: STR,
           idempotencyKey: STR,
         },
-        ['assetId', 'date', 'acquisitionCostRappen', 'creditAccountId', 'idempotencyKey'],
+        ['assetId', 'date', 'acquisitionCostRappen', 'idempotencyKey'],
       ),
       (ctx, input) => assetAcquire(ctx, as(input)),
     ),
@@ -483,7 +531,7 @@ export function assetActions(h: AssetActionHelpers): readonly ActionDef[] {
     ctxAction(
       'asset_depreciation_run_get',
       'read',
-      'Read one depreciation run by id (H04): the run header (period, status, granularity, total, asset count, the journal_entry_id it posted and the reversing link if reversed) plus every line, in register order (asset id, assetNumber, amount, accumulated-before/after, nbv-after, is_final, costCenterId, the two GL account ids the line posts against, and unitsProduced: the production figure a units_of_production amount was computed from, null for every other method). §H-TENANT: a foreign runId is not_found.',
+      'Read one depreciation run by id (H04): the run header (period, status, granularity, total, asset count, the journal_entry_id it posted and the reversing link if reversed) plus every line, in register order (asset id, assetNumber, amount, accumulated-before/after, nbv-after, is_final, costCenterId, the two GL account ids the line posts against, and unitsProduced: the production figure a units_of_production amount was computed from, null for every other method). It also answers stale (true when any DRAFT line is stale by the very condition asset_depreciation_run_post refuses with stale_draft: asset_missing, asset_terminal (disposed or archived), accumulated_moved or valuation_moved; a posted or reversed run is never stale), staleReason (the reason of the first stale line in register order, which is the reason the post would refuse with, or null) and staleAssetIds (every asset whose line is stale). §H-TENANT: a foreign runId is not_found.',
       ctxSchema({ runId: STR }, ['runId']),
       (ctx, input) => assetDepreciationRunGet(ctx, as(input)),
     ),
@@ -512,6 +560,10 @@ export function assetActions(h: AssetActionHelpers): readonly ActionDef[] {
           proceedsRappen: INT,
           proceedsAccountId: STR,
           gainLossAccountId: STR,
+          // D241 an-disp-related, an-disp-trade-in.
+          relatedParty: BOOL,
+          marketValueRappen: INT,
+          tradeIn: BOOL,
           reason: STR,
           counterpartyName: STR,
           notes: STR,
@@ -522,7 +574,7 @@ export function assetActions(h: AssetActionHelpers): readonly ActionDef[] {
           crossYearSale: STR,
           crossYearSaleReason: STR,
         },
-        ['assetId', 'disposalDate', 'gainLossAccountId'],
+        ['assetId', 'disposalDate'],
       ),
       (ctx, input) => assetDisposalPreview(ctx, as(input)),
     ),
@@ -537,6 +589,10 @@ export function assetActions(h: AssetActionHelpers): readonly ActionDef[] {
           proceedsRappen: INT,
           proceedsAccountId: STR,
           gainLossAccountId: STR,
+          // D241 an-disp-related, an-disp-trade-in.
+          relatedParty: BOOL,
+          marketValueRappen: INT,
+          tradeIn: BOOL,
           reason: STR,
           counterpartyName: STR,
           notes: STR,
@@ -548,7 +604,7 @@ export function assetActions(h: AssetActionHelpers): readonly ActionDef[] {
           crossYearSaleReason: STR,
           idempotencyKey: STR,
         },
-        ['assetId', 'disposalDate', 'gainLossAccountId', 'idempotencyKey'],
+        ['assetId', 'disposalDate', 'idempotencyKey'],
       ),
       (ctx, input) => assetDispose(ctx, as(input)),
     ),
@@ -622,9 +678,94 @@ export function assetActions(h: AssetActionHelpers): readonly ActionDef[] {
     ctxAction(
       'asset_transaction_reverse',
       'write:correctable:books',
-      'Storniere one financial event on a fixed asset (D170): an acquisition, an additional capitalisation, an opening balance or a disposal, named by assetId and transactionId (from asset_ledger_get). In ONE transaction it posts the faithful A02 reversing entry of the event (OR 957a, dated today) and appends a compensating asset_transaction (type <event>_reversal, the negated deltas) naming that mirror, so the register and the GL stay reconciled; nothing is edited or deleted. A reversed acquisition or opening closes the asset (archived, book value 0): the corrected purchase is a fresh asset. A reversed capitalisation lowers cost and book value. A reversed disposal returns the asset to active (or fully_depreciated at its residual) and clears the disposal date and proceeds. Refused, writing nothing: asset_disposed (reverse the disposal first), capitalisation_stands (reverse the capitalisations before the baseline), depreciation_posted naming the runs (asset_depreciation_run_reverse first, newest first; for a capitalisation only runs of its period or later count), not_reversible (a depreciation row goes with its run; a correcting row is not reversed), already_reversed naming the compensating row, invalid_transition, period_locked when today is sealed, not_found (foreign or mismatched ids, §H-TENANT). An event whose entry a raw reverse_entry already took out (a book from before this verb) adopts that reversal and posts nothing (adopted:true). The raw reverse_entry refuses these entries (owned_by asset_transaction_reverse). Idempotent on idempotencyKey; one mirror per event whatever the key. D191: a disposal that names a proceeds document (invoice or incoming payment) is refused proceeds_settled while that document stands (an invoice: not cancelled and not credited in full, or a payment on it stands that was not paid back by a refund on its credit notes; a payment: not reversed), naming the document and the payments, with a hint in undo order (credit note plus refund for a real receipt, reverse_payment only for one booked in error). A single differing case passes overrideProceedsCheck:true (audited; D204: an optional overrideReason, written onto the correcting row and the mirror text when given), recorded as override_proceeds_check. An unlinked disposal is never checked. The workspace setting assets.proceeds_check decides the rule: refuse (default), warn (reverse and name the standing document in warnings, code proceeds_document_stands) or off (no check); asset_ledger_get reports it as proceedsCheck. D192: a disposal that posted an Abgrenzung (a sale across a year end) takes it back in the same transaction through A38\'s own reverse, both Storno legs dated with this reverse (the disposal stays booked in the earlier year, so a Storno on the Abgrenzung\'s periodEnd would misstate both years); the result names it as abgrenzungReversed.',
+      'Storniere one financial event on a fixed asset (D170): an acquisition, an additional capitalisation, an opening balance or a disposal, named by assetId and transactionId (from asset_ledger_get). In ONE transaction it posts the faithful A02 reversing entry of the event (OR 957a, dated today) and appends a compensating asset_transaction (type <event>_reversal, the negated deltas) naming that mirror, so the register and the GL stay reconciled; nothing is edited or deleted. A reversed acquisition or opening closes the asset (archived, book value 0): the corrected purchase is a fresh asset. A reversed capitalisation lowers cost and book value. A reversed disposal returns the asset to active (or fully_depreciated at its residual) and clears the disposal date and proceeds. Refused, writing nothing: asset_disposed (reverse the disposal first), capitalisation_stands (reverse the capitalisations before the baseline), depreciation_posted naming the runs (asset_depreciation_run_reverse first, newest first; for a capitalisation only runs of its period or later count), not_reversible (a depreciation row goes with its run; a correcting row is not reversed), already_reversed naming the compensating row, invalid_transition, period_locked when today is sealed, not_found (foreign or mismatched ids, §H-TENANT). An event whose entry a raw reverse_entry already took out (a book from before this verb) adopts that reversal and posts nothing (adopted:true). The raw reverse_entry refuses these entries (owned_by asset_transaction_reverse). An opening a Datenübernahme seated (it posted nothing and names the A04 opening entry) is refused migrated_opening: undo it with migration_rollback_step. Idempotent on idempotencyKey; one mirror per event whatever the key. D191: a disposal that names a proceeds document (invoice or incoming payment) is refused proceeds_settled while that document stands (an invoice: not cancelled and not credited in full, or a payment on it stands that was not paid back by a refund on its credit notes; a payment: not reversed), naming the document and the payments, with a hint in undo order (credit note plus refund for a real receipt, reverse_payment only for one booked in error). A single differing case passes overrideProceedsCheck:true (audited; D204: an optional overrideReason, written onto the correcting row and the mirror text when given), recorded as override_proceeds_check. An unlinked disposal is never checked. The workspace setting assets.proceeds_check decides the rule: refuse (default), warn (reverse and name the standing document in warnings, code proceeds_document_stands) or off (no check); asset_ledger_get reports it as proceedsCheck. D192: a disposal that posted an Abgrenzung (a sale across a year end) takes it back in the same transaction through A38\'s own reverse, both Storno legs dated with this reverse (the disposal stays booked in the earlier year, so a Storno on the Abgrenzung\'s periodEnd would misstate both years); the result names it as abgrenzungReversed.',
       ctxSchema({ assetId: STR, transactionId: STR, reason: STR, overrideProceedsCheck: BOOL, overrideReason: STR, idempotencyKey: STR }, ['assetId', 'transactionId', 'idempotencyKey']),
       (ctx, input) => assetTransactionReverse(ctx, as(input)),
+    ),
+    // --- D241, area 11 Anlagen (the owner's picks of 24.11.2026) --------------------------------------
+    ctxAction(
+      'asset_capitalise_from_bill',
+      'write:correctable:books',
+      'D241 an-acq-from-bill: turn a posted supplier bill line that booked onto an asset account (15xx) into an active asset in ONE step, WITHOUT a second posting. Creates the asset under categoryId (whose cost account must be the account the bill debited) with the bill date as purchase date, the open amount of the bill line as cost (or amountRappen for a part), the bill vendor as supplier, the bill as purchase document and its share of the Vorsteuer as inputTaxRappen, then acquires it by ADOPTING the bill entry: the asset_transaction names the bill journal entry, so the cost account stays debited once (an-use-bill-double). Refused: not_found (bill or category), bill_not_on_asset_account, bill_already_capitalised, amount_exceeds_bill_line, and every asset_create refusal. Undo through Kreditoren (void or credit the bill), never asset_transaction_reverse (adopted_from_bill). Idempotent on idempotencyKey.',
+      ctxSchema({ billId: STR, categoryId: STR, name: STR, amountRappen: INT, ...ASSET_D241, idempotencyKey: STR }, ['billId', 'categoryId', 'idempotencyKey']),
+      (ctx, input) => assetCapitaliseFromBill(ctx, as(input)),
+    ),
+    ctxAction(
+      'asset_bill_candidates',
+      'read',
+      'D241 an-acq-auto-draft: the posted supplier bill lines on an asset account (the cost account of some category) that no asset has taken up yet, each with its open amount. Pure read.',
+      ctxSchema({}),
+      (ctx) => assetBillCandidates(ctx),
+    ),
+    ctxAction(
+      'asset_drafts_from_bills',
+      'write:correctable:internal',
+      'D241 an-acq-auto-draft (setting assets.draft_from_bill, off by default; refused setting_off unless override:true): lay a DRAFT asset for every posted bill line on an asset account no asset has taken up yet, in the first active category with that cost account. Posts nothing; acquiring a draft from its bill adopts the bill entry. Returns drafts and skipped (no_active_category or the create refusal). Idempotent on idempotencyKey; a second sweep drafts nothing new.',
+      ctxSchema({ override: BOOL, idempotencyKey: STR }, ['idempotencyKey']),
+      (ctx, input) => assetDraftsFromBills(ctx, as(input)),
+    ),
+    ctxAction(
+      'asset_extra_depreciation',
+      'write:correctable:books',
+      'D241 an-ch-extra (setting assets.extra_depreciation, off by default; one case may pass override:true, audited): book an extra depreciation (kind extra, stille Reserven, OR 960a Abs. 4) or an impairment (kind impairment, Wertberichtigung, OR 960a Abs. 3), or an Ersatzbeschaffung (kind replacement with replacementOfAssetId, an-ch-ersatz: the hidden reserves a disposed asset of this workspace realised move onto this one, DBG 64; at most its disposal gain less earlier replacements, else exceeds_replacement_reserve; a foreign or undisposed id is invalid_reference) on an active or fully depreciated asset: one balanced entry Dr the asset expense account (or expenseAccountId, an expense account) / Cr its accumulated account, and one immutable asset_transaction (type extra_depreciation or impairment) naming it, both carrying the required reason. Never below the residual (below_residual). Refused setting_off, invalid_input (reason, kind, date, amountRappen), not_found, invalid_transition, period_locked. Undone with asset_transaction_reverse. Idempotent on idempotencyKey.',
+      ctxSchema({ assetId: STR, date: STR, amountRappen: INT, kind: STR, reason: STR, expenseAccountId: STR, replacementOfAssetId: STR, override: BOOL, idempotencyKey: STR }, ['assetId', 'date', 'amountRappen', 'reason', 'idempotencyKey']),
+      (ctx, input) => assetExtraDepreciation(ctx, as(input)),
+    ),
+    ctxAction(
+      'asset_method_change',
+      'write:reversible:internal',
+      'D241 an-meth-change (setting assets.method_change, off by default; override:true for one case): change the depreciation method, useful life or degressive rate of an active asset from effectivePeriod (YYYY-MM, after the last charged month) on, with the required reason. Writes one append-only asset_method_change row and the new values on the asset; posted months stay as posted, the next run reads the new values. Returns anhangNote:true (a change of valuation principle belongs in the Anhang, OR 959c). Refused setting_off, period_already_processed (naming the earliest period), invalid_method, method_disabled, invalid_useful_life, missing_declining_rate, invalid_input nothing_changes. Idempotent on idempotencyKey.',
+      ctxSchema({ assetId: STR, effectivePeriod: STR, depreciationMethod: STR, usefulLifeMonths: INT, decliningRateBp: INT, reason: STR, override: BOOL, idempotencyKey: STR }, ['assetId', 'effectivePeriod', 'reason', 'idempotencyKey']),
+      (ctx, input) => assetMethodChange(ctx, as(input)),
+    ),
+    ctxAction(
+      'asset_method_change_list',
+      'read',
+      'D241: the method and useful-life changes of one asset (assetId) or of the workspace, oldest first, each with its period and reason.',
+      ctxSchema({ assetId: STR }),
+      (ctx, input) => assetMethodChangeList(ctx, as(input)),
+    ),
+    ctxAction(
+      'asset_input_tax_zeitwert',
+      'read',
+      'D241 an-ch-vat-zeitwert (setting assets.input_tax_tracking, off by default: setting_off): per active or fully depreciated asset that claimed input tax (or one assetId), the input tax still in its Zeitwert at asOfDate (default today): MWSTG 31 and 32 take one fifth per year of use for a movable good and one twentieth for an immovable one (the asset\'s or its category\'s vatPropertyKind), the years counted by assets.zeitwert_years (tax_periods per MWSTV Art. 70 Abs. 2, default; full_years; started_years). A read beside the books; the correction itself waits for A52.',
+      ctxSchema({ asOfDate: STR, assetId: STR }),
+      (ctx, input) => assetInputTaxZeitwert(ctx, as(input)),
+    ),
+    ctxAction(
+      'asset_split',
+      'write:correctable:books',
+      'D241 an-stamm-split (setting assets.split, off by default; override:true for one case, audited): split an active or fully depreciated asset on date into two: a NEW asset takes costRappen (above 0, below the cost) with its pro-rata share of the accumulated depreciation and the residual (one rounding each), copying the original\'s accounts, method, life and start; one balanced, self-cancelling entry (source asset_acquisition) and two immutable rows (split_out on the original, split_in on the new one) name it. The register stays reconciled. Undo is asset_transaction_reverse on the split_out row: the part returns and the new asset is closed, refused while a posted run charged either part since the split (depreciation_posted) or the new asset carries other events (split_asset_has_events). Refused setting_off, not_found, invalid_transition, invalid_input (date, costRappen), period_locked. Idempotent on idempotencyKey.',
+      ctxSchema({ assetId: STR, date: STR, costRappen: INT, name: STR, reason: STR, override: BOOL, idempotencyKey: STR }, ['assetId', 'date', 'costRappen', 'idempotencyKey']),
+      (ctx, input) => assetSplit(ctx, as(input)),
+    ),
+    ctxAction(
+      'asset_private_share_preview',
+      'read',
+      'D241 an-ch-private-use (setting assets.private_use, off by default: setting_off): what asset_private_share_post would book for period (YYYY-MM, YYYY-Qn or YYYY): one line per flagged asset (privateShareBp above 0, active or fully depreciated, or disposed: up to the disposal month) and month from its start, the month share = max(net cost x privateShareBp, assets.private_share_min_rappen), VAT included; in an effektiv book the contained VAT under assets.private_share_tax_code; months a standing posting already booked are left out. excludeAssetIds leaves assets out (needs excludeReason). Pure read.',
+      ctxSchema({ period: STR, excludeAssetIds: { type: 'array', items: STR }, excludeReason: STR }, ['period']),
+      (ctx, input) => assetPrivateSharePreview(ctx, as(input)),
+    ),
+    ctxAction(
+      'asset_private_share_post',
+      'write:correctable:books',
+      'D241 an-ch-private-use (setting assets.private_use, off by default): book the private shares of period in ONE entry, source asset_private_share, dated the last day of the period: Dr assets.private_share_debit_account (2850) / Cr assets.private_share_credit_account (6200) per asset and month, net of the contained VAT, and Cr 2200 with the VAT in an effektiv book (Ziffer 200); a Saldo or unregistered book books it gross and warns private_share_vat_by_hand. One append-only posting row with a line per asset and month; a month already booked by a standing posting is never booked again (idempotent on rows); nothing to book returns post:null. excludeAssetIds needs excludeReason (audited). Refused setting_off, invalid_period, invalid_account, period_locked. Undone with asset_private_share_reverse. Idempotent on idempotencyKey.',
+      ctxSchema({ period: STR, excludeAssetIds: { type: 'array', items: STR }, excludeReason: STR, idempotencyKey: STR }, ['period', 'idempotencyKey']),
+      (ctx, input) => assetPrivateSharePost(ctx, as(input)),
+    ),
+    ctxAction(
+      'asset_private_share_list',
+      'read',
+      'D241 an-ch-private-use: the private-share postings of the workspace, newest first (or of one period), each with its entry, total, VAT and lines per asset and month; standing postings only unless includeReversed. Pure read; the postId it names is what asset_private_share_reverse takes.',
+      ctxSchema({ period: STR, includeReversed: BOOL }),
+      (ctx, input) => assetPrivateShareList(ctx, as(input)),
+    ),
+    ctxAction(
+      'asset_private_share_reverse',
+      'write:correctable:books',
+      'D241 an-ch-private-use: undo a private-share posting (postId) with the required reason: a reversing entry (dated date, else today) and an append-only reversal row; the original stays, and its months may be booked again. Refused not_found, already_reversed, invalid_input (reason), period_locked. Idempotent on idempotencyKey.',
+      ctxSchema({ postId: STR, date: STR, reason: STR, idempotencyKey: STR }, ['postId', 'reason', 'idempotencyKey']),
+      (ctx, input) => assetPrivateShareReverse(ctx, as(input)),
     ),
   ];
 }

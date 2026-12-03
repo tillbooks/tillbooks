@@ -459,8 +459,11 @@ export const ATTEST_ITEM_ID = 'eportal_filed';
 export const VAT_PERIOD_TEMPLATE_ID = 'vat_period';
 export const MONTH_CLOSE_TEMPLATE_ID = 'month_close';
 export const YEAR_CLOSE_TEMPLATE_ID = 'year_close';
+/** Q04 (D242): the two Lohn checklists, over a month and over a fiscal year. */
+export const LOHN_MONAT_TEMPLATE_ID = 'lohn_monat';
+export const LOHN_JAHR_TEMPLATE_ID = 'lohn_jahr';
 /** The shipped templates in picker order (mirrors `CHECKLIST_TEMPLATES` in canon/index.ts). */
-export const TEMPLATE_IDS = [VAT_PERIOD_TEMPLATE_ID, MONTH_CLOSE_TEMPLATE_ID, YEAR_CLOSE_TEMPLATE_ID] as const;
+export const TEMPLATE_IDS = [VAT_PERIOD_TEMPLATE_ID, MONTH_CLOSE_TEMPLATE_ID, YEAR_CLOSE_TEMPLATE_ID, LOHN_MONAT_TEMPLATE_ID, LOHN_JAHR_TEMPLATE_ID] as const;
 export type TemplateId = (typeof TEMPLATE_IDS)[number];
 /** The seal of the year (`close_year`): no undo, the consequence sentence on the row and the confirm. */
 export const SEAL_ITEM_ID = 'year_sealed';

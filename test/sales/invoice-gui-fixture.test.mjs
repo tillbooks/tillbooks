@@ -28,6 +28,7 @@ import { configureVat } from '../../dist/core/vat/index.js';
 import { createDocument } from '../../dist/core/sales/index.js';
 import { issueInvoice, sendInvoice } from '../../dist/core/sales/invoice.js';
 import { getAction } from '../../dist/api/registry.js';
+import { pinLegacyIssue } from '../fixtures/s1a-legacy-pin.mjs';
 
 const DIR = new URL('../../app/src/surfaces/Documents/', import.meta.url);
 const ISSUE_FIXTURE = new URL('issue-invoice.fixture.json', DIR);
@@ -72,6 +73,7 @@ function liveWorld({ transport = true } = {}) {
     },
   };
   const workspaceId = createWorkspace({ store, clock, ids }, { name: 'Muster Grafik' }).workspaceId;
+  pinLegacyIssue(store.db, workspaceId); // Verkauf S1a (D232): an existing book (U3), this suite is not about the preflight
   const ctx = makeContext(store, {
     workspaceId,
     actor: 'user_1',

@@ -24,7 +24,7 @@
     "lcmApplied": "Lower of cost or market applied",
     "variance": "Variance",
     "asOf": "Value as of",
-    "netRealisableValue": "Net realisable value (Rappen per unit)",
+    "netRealisableValue": "Net realisable value (CHF per unit)",
     "nrvHint": "OR 960c: the selling value less the costs still to be incurred. Where it sits below cost it must be used.",
     "effectiveFrom": "Effective from",
     "reasonHint": "Required once movements exist from that date on: the reason is what the method history shows later.",

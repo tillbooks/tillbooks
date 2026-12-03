@@ -9,8 +9,8 @@
  * Quantities are integer units. `qty` is stored SIGNED: `receipt`/`return` add, `issue` subtracts,
  * `adjust` keeps the caller's sign (a stocktake shrink is negative), `transfer` writes a paired
  * issue+receipt across two locations in one transaction. On-hand may only go negative when the caller
- * passes `allowNegative` (the workspace `allow_negative_stock` posture, spec §2 D01.1 boundary);
- * otherwise a move that would drive it negative is refused with `insufficient_stock` and the
+ * passes `allowNegative` AND the workspace's J02 `allow_negative_stock` posture allows it (spec §2 D01.1
+ * boundary; lg-use-two-engines: the flag narrows the posture, never widens it); otherwise a move that would drive it negative is refused with `insufficient_stock` and the
  * available quantity (P9).
  */
 
@@ -24,6 +24,7 @@ import { findItem, findLocation, onHandFor, itemOnHand } from './shared.js';
 // pair on first use). Imported from the J00 module, which imports NOTHING from `../stock/`, so there
 // is no cycle (spec §4 D01 compatibility).
 import { resolveOrCreateDefaultLocationId } from '../inventory/defaults.js';
+import { allowNegativeStock, guardItemMovement, guardLocationInbound, inboundUnitCost } from '../inventory/movement.js';
 
 export interface StockMoveInput {
   itemId?: string;
@@ -96,14 +97,17 @@ export function insertMovement(
     refKind: string | null;
     refId: string | null;
     idempotencyKey: string;
+    /** D01 §11: the issue a cancelling return names. Only `recordStockMove`'s engine option sets it. */
+    refMovementId?: string | null;
+    description?: string | null;
   },
 ): MovementRow {
   const id = ctx.ids.next('stockmv');
   ctx.store.db
     .prepare(
       `INSERT INTO stock_movement
-         (id, workspace_id, item_id, location_id, qty, reason, unit_cost_minor, moved_at, ref_kind, ref_id, idempotency_key, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, workspace_id, item_id, location_id, qty, reason, unit_cost_minor, moved_at, ref_kind, ref_id, idempotency_key, created_at, ref_movement_id, description)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       id,
@@ -118,6 +122,8 @@ export function insertMovement(
       m.refId,
       m.idempotencyKey,
       ctx.clock.now(),
+      m.refMovementId ?? null,
+      m.description ?? null,
     );
   return mapMovement({
     id,
@@ -163,17 +169,68 @@ function sameStockMove(
   );
 }
 
-export function recordStockMove(ctx: WorkspaceContext, input: StockMoveInput): Result {
+/**
+ * Engine-only options, never reachable from a verb (the `stock_move` handler passes one argument).
+ * `cancelsMovementId` (D01 §11, round 3 re-cut, 25.11.2026): only for `reason: 'return'`. The return CANCELS
+ * the named issue instead of being a new receipt: it writes the link into `ref_movement_id`, books
+ * `unit_cost_minor` NULL and takes no cost snapshot (never refused `missing_cost`), and J03 reads the two rows as
+ * a cancelling pair. Guarded before the insert: the issue exists in this workspace (§H-TENANT), is an outbound,
+ * non-transfer movement of the same item, location, lot and serial dated on or before this return, and its
+ * linked returns plus this one do not exceed its quantity (else `already_cancelled`).
+ */
+export interface StockMoveOptions {
+  cancelsMovementId?: string;
+  /** Engine-only: a text for the movement's `description` (round 4: the audited reason of a reversal override). */
+  description?: string;
+}
+
+/** D01 §11: why the named issue cannot be cancelled by this return, or undefined when it can. */
+function guardCancellation(
+  ctx: WorkspaceContext,
+  issueId: string,
+  ret: { itemId: string; locationId: string; qty: number; movedAt: string },
+): Result | undefined {
+  const issue = ctx.store.db
+    .prepare(
+      `SELECT id, item_id, location_id, qty, reason, movement_type, moved_at, lot_id, serial_id
+         FROM stock_movement WHERE workspace_id = ? AND id = ?`,
+    )
+    .get(ctx.workspaceId, issueId) as
+    | { id: string; item_id: string; location_id: string; qty: number; reason: string; movement_type: string | null; moved_at: string; lot_id: string | null; serial_id: string | null }
+    | undefined;
+  if (issue === undefined) return err('not_found', { cancelsMovementId: issueId });
+  const type = issue.movement_type ?? issue.reason;
+  const outbound = issue.qty < 0 && type !== 'transfer' && type !== 'transfer_out' && type !== 'transfer_in' && type !== 'landed_cost';
+  if (!outbound || issue.item_id !== ret.itemId || issue.location_id !== ret.locationId || issue.lot_id !== null || issue.serial_id !== null || issue.moved_at > ret.movedAt) {
+    return err('invalid_input', {
+      field: 'cancelsMovementId',
+      cancelsMovementId: issueId,
+      reason: 'a cancelling return names an earlier outbound movement of the same item and location',
+    });
+  }
+  const linked = ctx.store.db
+    .prepare(
+      `SELECT COALESCE(SUM(qty), 0) AS q FROM stock_movement
+        WHERE workspace_id = ? AND ref_movement_id = ? AND reason = 'return' AND qty > 0`,
+    )
+    .get(ctx.workspaceId, issueId) as { q: number };
+  if (linked.q + ret.qty > -issue.qty) {
+    return err('already_cancelled', { cancelsMovementId: issueId, issuedQty: -issue.qty, cancelledQty: linked.q, qty: ret.qty });
+  }
+  return undefined;
+}
+
+export function recordStockMove(ctx: WorkspaceContext, input: StockMoveInput, options: StockMoveOptions = {}): Result {
   // ONE IMMEDIATE TRANSACTION (critic R2-4). A movement writes `qty` and `unit_cost_minor`, a
   // transfer writes two movements, and the default location may be provisioned first. As bare
   // autocommit statements each could wait out a newer TILL's migration lock in the busy handler and
   // then land in the migrated book, where no check saw it, and a transfer could stop after its first
   // leg. Under `store.tx` the marker is read under the write lock first and everything commits
   // together.
-  return ctx.store.tx(() => recordStockMoveUnderLock(ctx, input));
+  return ctx.store.tx(() => recordStockMoveUnderLock(ctx, input, options));
 }
 
-function recordStockMoveUnderLock(ctx: WorkspaceContext, input: StockMoveInput): Result {
+function recordStockMoveUnderLock(ctx: WorkspaceContext, input: StockMoveInput, options: StockMoveOptions): Result {
   const capable = ctx.capabilities.assert('manage_master_data');
   if (!capable.ok) return capable;
 
@@ -202,7 +259,10 @@ function recordStockMoveUnderLock(ctx: WorkspaceContext, input: StockMoveInput):
   const unitCostMinor = input.unitCostMinor ?? null;
   const refKind = input.refKind ?? null;
   const refId = input.refId ?? null;
-  const allowNegative = input.allowNegative === true;
+  // lg-use-two-engines: the caller's flag can only NARROW the workspace posture (J02's
+  // `allow_negative_stock`, default off), never widen it. A caller asking for negative stock in a
+  // workspace that refuses it is refused `insufficient_stock`, as `inventory_move` would be.
+  const allowNegative = input.allowNegative === true && allowNegativeStock(ctx);
 
   // §H-IDEMPOTENT: a replay of the same key returns the original movement(s), never a second row.
   const replay = movementByKey(ctx, input.idempotencyKey);
@@ -229,6 +289,15 @@ function recordStockMoveUnderLock(ctx: WorkspaceContext, input: StockMoveInput):
     });
   }
 
+  // Lager lg-use-two-engines (24.11.2026): J02's own item guards, called rather than copied, so a D01
+  // movement is refused exactly where an `inventory_move` would be: a non-stockable item
+  // (item_not_stockable) and a lot or serial item, which D01 cannot name a lot or serial for
+  // (lot_required, serial_required). AFTER the replay (critic minor, 24.11.2026: a retry of a movement
+  // booked before the item's mode changed still answers its original row, as J02 does) and before any
+  // write.
+  const itemGuard = guardItemMovement(ctx, item.id, null, null);
+  if (itemGuard !== undefined) return itemGuard;
+
   // §H-PERIOD, before any mint: the movement is dated `movedAt`, and on-hand as-of a sealed date is a
   // statutory Bestandesnachweis (OR 958c), so a `stock_movement` may not be written into a locked or
   // sealed period. This sits AFTER the idempotency replay (a replay of an action taken while the period
@@ -244,6 +313,8 @@ function recordStockMoveUnderLock(ctx: WorkspaceContext, input: StockMoveInput):
     const dest = findLocation(ctx, input.toLocationId);
     if (dest === undefined) return err('not_found', { toLocationId: input.toLocationId });
     if (dest.id === location.id) return err('invalid_input', { field: 'toLocationId', reason: 'same location' });
+    const destArchived = guardLocationInbound(ctx, dest.id);
+    if (destArchived !== undefined) return destArchived;
     const magnitude = Math.abs(input.qty);
     const sourceOnHand = onHandFor(ctx, item.id, location.id);
     if (!allowNegative && sourceOnHand - magnitude < 0) {
@@ -260,6 +331,9 @@ function recordStockMoveUnderLock(ctx: WorkspaceContext, input: StockMoveInput):
       refId,
       idempotencyKey: input.idempotencyKey,
     });
+    // The incoming leg carries the caller's cost (normally none): its value is the out leg's layer
+    // cost, which J03 (the one calculator D01's report also asks) reads off the pair by moving the
+    // consumed layers, never the item's cost price at read time (critic M2, re-critic round 2).
     const into = insertMovement(ctx, {
       itemId: item.id,
       locationId: dest.id,
@@ -289,16 +363,38 @@ function recordStockMoveUnderLock(ctx: WorkspaceContext, input: StockMoveInput):
     }
   }
 
+  // lg-use-cost-snapshot: J02's one cost snapshot. An inbound move that names no cost stores the item's
+  // cost price now (D01 valuation used to read it at report time), or is refused under
+  // stock.missing_cost=refuse. Before the insert, so a refusal mints nothing.
+  if (signed > 0) {
+    const archived = guardLocationInbound(ctx, location.id);
+    if (archived !== undefined) return archived;
+  }
+  const cancels = options.cancelsMovementId;
+  if (cancels !== undefined) {
+    if (reason !== 'return') return err('invalid_input', { field: 'cancelsMovementId', reason: 'only a return cancels an issue' });
+    const refused = guardCancellation(ctx, cancels, { itemId: item.id, locationId: location.id, qty: signed, movedAt });
+    if (refused !== undefined) return refused;
+  }
+  let bookedUnitCost = cancels !== undefined ? null : unitCostMinor;
+  if (signed > 0 && cancels === undefined) {
+    const cost = inboundUnitCost(ctx, item.id, unitCostMinor);
+    if (!cost.ok) return cost.err;
+    bookedUnitCost = cost.unitCostMinor;
+  }
+
   const movement = insertMovement(ctx, {
     itemId: item.id,
     locationId: location.id,
     qty: signed,
     reason,
-    unitCostMinor,
+    unitCostMinor: bookedUnitCost,
     movedAt,
     refKind,
     refId,
     idempotencyKey: input.idempotencyKey,
+    refMovementId: cancels ?? null,
+    description: options.description ?? null,
   });
 
   const afterItemTotal = beforeItemTotal + signed;

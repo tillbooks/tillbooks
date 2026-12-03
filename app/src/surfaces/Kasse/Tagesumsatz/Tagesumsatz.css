@@ -1,0 +1,116 @@
+/* D243 R03, the Kasse tab Tagesumsatz, layout A. Design tokens only (brand/DESIGN.md). */
+
+.tagesumsatz {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-1);
+}
+
+.tagesumsatz__bar {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+.tagesumsatz__form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-1);
+  padding: var(--t-space-1);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg-elev);
+}
+
+.tagesumsatz__field {
+  display: inline-flex;
+  flex-direction: column;
+  gap: var(--t-space-0-5);
+}
+
+.tagesumsatz__rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-0-5);
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+
+.tagesumsatz__line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-0-5);
+}
+
+.tagesumsatz__computed,
+.tagesumsatz__report caption,
+.tagesumsatz__empty {
+  color: var(--t-text-dim);
+}
+
+.tagesumsatz__totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-1);
+  align-items: center;
+}
+
+.tagesumsatz__diff,
+.tagesumsatz__refusal {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  color: var(--t-text);
+}
+
+.tagesumsatz__tenders {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-1);
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.tagesumsatz .num {
+  font-variant-numeric: tabular-nums;
+}
+
+.tagesumsatz__row {
+  cursor: pointer;
+}
+
+.tagesumsatz__row[aria-expanded='true'] {
+  background: var(--t-accent-soft);
+}
+
+/* Layout A (UI pass 25.11.2026): the shared list of the takings. */
+.tagesumsatz__dim,
+.tagesumsatz__row--reversed > * {
+  color: var(--t-text-dim);
+}
+.tagesumsatz__total {
+  font-weight: 500;
+}
+/* The opened day: a block in the flow (class k), one line per VAT rate, no bullets, no repeat of the row. */
+.tagesumsatz__detail {
+  display: grid;
+  gap: var(--t-space-0-5);
+  min-width: 0;
+}
+.tagesumsatz__detail .tagesumsatz__line {
+  margin: 0;
+  gap: var(--t-space-0-5) var(--t-space-1);
+}
+.tagesumsatz__k {
+  min-width: 4rem;
+  color: var(--t-text-dim);
+}
+.tagesumsatz {
+  min-width: 0;
+}
+.tagesumsatz__bar {
+  flex-wrap: wrap;
+}

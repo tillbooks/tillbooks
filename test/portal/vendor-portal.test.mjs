@@ -450,3 +450,56 @@ test('F03: grant/revoke are NOT automatable; remittance-create IS', () => {
   assert.equal(isNotAutomatable('vendor_portal_revoke'), true, 'vendor_portal_revoke must be denylisted');
   assert.equal(isNotAutomatable('vendor_portal_remittance_create'), false, 'the accepted rule action must not be denylisted');
 });
+
+// --- K1 (security review, MEDIUM): a merge never widens what a supplier token sees ---------------
+
+test('K1: a token on a merge tombstone denies, and a survivor token sees exactly its own advices', () => {
+  const w = world();
+  const x = vendor(w, 'Doppel Lieferant AG');
+  const y = vendor(w, 'Bleibender Lieferant AG');
+  const pay = payBill(w, postedBill(w, x));
+  w.must('vendor_portal_remittance_create', { paymentId: pay, idempotencyKey: k('adv') });
+  const gX = grant(w, x);
+  const gY = grant(w, y);
+  assert.equal(w.must('vendor_portal_remittances', { grantToken: gX.tokenOnce }).total, 1);
+
+  w.must('contacts_merge', { sourceId: x, targetId: y, idempotencyKey: k('merge') });
+  assert.equal(w.raw('vendor_portal_remittances', { grantToken: gX.tokenOnce }).ok, false, 'the merge revoked the source grant');
+  // A grant a pre-K1 merge left live: the read-side fence denies it on its own.
+  w.deps.store.db.prepare('UPDATE portal_grant SET revoked_at = NULL WHERE workspace_id = ? AND contact_id = ?').run(w.workspaceId, x);
+  assert.equal(w.raw('vendor_portal_remittances', { grantToken: gX.tokenOnce }).ok, false, 'a tombstone grant denies');
+  assert.equal(w.raw('vendor_portal_pos', { grantToken: gX.tokenOnce }).ok, false);
+
+  // The token path never widens: the survivor's token does not see the tombstone's advice (split by
+  // design, critic finding 11). The operator preview reads over the merge identity.
+  assert.equal(w.must('vendor_portal_remittances', { grantToken: gY.tokenOnce }).total, 0);
+  assert.equal(w.must('vendor_portal_remittances', { contactId: y }).total, 1);
+});
+
+test('K1 r2: one payment over a merged duplicate\'s bill and the survivor\'s bill is ONE advice, naming the survivor', () => {
+  const w = world();
+  const x = vendor(w, 'Alter Lieferant AG');
+  const y = vendor(w, 'Neuer Lieferant AG');
+  const billX = postedBill(w, x);
+  const billY = postedBill(w, y);
+  w.must('contacts_merge', { sourceId: x, targetId: y, idempotencyKey: k('merge') });
+  const paid = w.must('record_payment', {
+    direction: 'outgoing',
+    date: '2026-03-20',
+    amountMinor: 216200,
+    currency: 'CHF',
+    bankAccountId: w.accId('1020'),
+    allocations: [
+      { vendorBillId: billX, amountMinor: 108100 },
+      { vendorBillId: billY, amountMinor: 108100 },
+    ],
+    intent: 'post_payment',
+    idempotencyKey: k('pay'),
+  });
+  // The reproduction: the frozen tombstone on billX made this `multiple_suppliers`.
+  w.must('vendor_portal_remittance_create', { paymentId: paid.paymentId, idempotencyKey: k('adv') });
+  const supplier = w.deps.store.db.prepare('SELECT supplier_contact_id AS s FROM remittance_advice WHERE workspace_id = ? AND payment_id = ?').get(w.workspaceId, paid.paymentId).s;
+  assert.equal(supplier, y, 'the advice names the survivor');
+  const gY = grant(w, y);
+  assert.equal(w.must('vendor_portal_remittances', { grantToken: gY.tokenOnce }).total, 1, 'the survivor\'s token reads it');
+});

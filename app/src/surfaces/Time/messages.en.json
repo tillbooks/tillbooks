@@ -24,7 +24,11 @@
       "start": "Start",
       "stop": "Stop",
       "running": "Timer running on {project}",
-      "badge": "running"
+      "badge": "running",
+      "long": "Running for over {hours} hours",
+      "realEnd": "Real end",
+      "keep": "Keep it all",
+      "stopAt": "Stop here"
     },
     "action": {
       "log": "Log time",
@@ -32,7 +36,14 @@
       "delete": "Delete",
       "submit": "Submit",
       "approve": "Approve",
-      "lock": "Lock period"
+      "lock": "Lock period",
+      "reject": "Send back",
+      "reopen": "Lift approval",
+      "detail": "Details",
+      "export": "Export as CSV",
+      "import": "Import CSV",
+      "approvePerson": "Approve person",
+      "menu": "Actions for {period}"
     },
     "editor": {
       "save": "Save",
@@ -45,16 +56,41 @@
       "date": "Date",
       "minutes": "Minutes",
       "billable": "Billable",
-      "notes": "Notes"
+      "notes": "Notes",
+      "duration": "Duration",
+      "activity": "Activity",
+      "activityNone": "No activity",
+      "phase": "Phase",
+      "phaseNone": "No phase",
+      "from": "From",
+      "to": "To",
+      "billableMinutes": "Billed",
+      "externalRef": "Ticket or appointment",
+      "contactPerson": "Contact person",
+      "contactNone": "No contact person",
+      "travelMinutes": "Travel time",
+      "travelKm": "Kilometres",
+      "travelCost": "Travel cost (CHF)",
+      "reason": "Reason",
+      "person": "Person",
+      "personAll": "Everyone",
+      "status": "Status",
+      "statusAll": "Any status",
+      "projectAll": "All projects",
+      "filterFrom": "From",
+      "filterTo": "To"
     },
     "col": {
+      "notes": "Note",
+      "value": "Value",
       "date": "Date",
       "project": "Project",
       "user": "Person",
       "duration": "Duration",
       "rate": "Rate",
       "status": "Status",
-      "actions": "Actions"
+      "actions": "Actions",
+      "billed": "Billed"
     },
     "actorTooltip": "Identifier: {id}",
     "status": {
@@ -66,9 +102,11 @@
     },
     "totals": {
       "minutes": "Total",
-      "billable": "Billable"
+      "billable": "Billable",
+      "head": "{minutes} h"
     },
     "period": {
+      "week": "Week",
       "label": "Period"
     },
     "view": {
@@ -85,22 +123,33 @@
         "scope": "Scope",
         "ref": "Applies to",
         "rate": "Rate / h",
-        "validity": "Validity"
+        "validity": "Validity",
+        "cost": "Cost / h"
       },
       "field": {
         "rate": "Rate per hour (CHF)",
         "validFrom": "Valid from",
-        "validTo": "Valid to"
+        "validTo": "Valid to",
+        "cost": "Cost rate (CHF)",
+        "currency": "Currency",
+        "unit": "Unit",
+        "dayRate": "Day rate (CHF)"
       },
       "scope": {
         "default": "Default",
         "employee": "Employee",
         "project": "Project",
-        "client": "Client"
+        "client": "Client",
+        "activity": "Activity"
       },
       "action": {
         "end": "End"
-      }
+      },
+      "unit": {
+        "hour": "Hour",
+        "day": "Day"
+      },
+      "pick": "Pick"
     },
     "error": {
       "transport": "Time entries could not be loaded.",
@@ -119,9 +168,130 @@
       "invalid_rate_card": "This rate card is not valid.",
       "rate_card_already_ended": "This rate card is already ended.",
       "invalid_transition": "This entry is not in a state that allows that.",
-      "project_not_found": "This project does not exist."
+      "project_not_found": "This project does not exist.",
+      "duration": "Enter the duration as 1.5 or 1:30 or 90.",
+      "period_locked": "This period is locked.",
+      "project_not_open": "The project is paused or closed.",
+      "timer_too_long": "The timer ran {minutes} minutes. When did you stop?",
+      "not_your_entry": "This is not your entry.",
+      "self_approval": "Someone else approves your own time.",
+      "day_limit_exceeded": "That is over the daily limit.",
+      "entries_overlap": "The entry overlaps another one.",
+      "activity_required": "Pick an activity.",
+      "note_required": "Write a note.",
+      "item_not_service": "Only services are activities.",
+      "item_not_found": "This activity does not exist.",
+      "contact_not_found": "This contact person does not exist.",
+      "reopen_disabled": "Lifting approvals is off in the settings.",
+      "nothing_to_approve": "There is nothing to approve here.",
+      "import_line_refused": "Line {line} was refused, nothing was imported.",
+      "preview_stale": "The file changed since the preview.",
+      "nothing_to_import": "This file holds nothing to import."
     },
-    "rowActions": "Actions for the entry of {date}, {project}"
+    "rowActions": "Actions for the entry of {date}, {project}",
+    "override": {
+      "confirm": "Record with reason"
+    },
+    "bulk": {
+      "approve": "Approve selection",
+      "billable": "Billable",
+      "notBillable": "Not billable",
+      "move": "Move to",
+      "select": "Select {date}, {project}",
+      "selectAll": "Select all",
+      "count": "{count} selected"
+    },
+    "viewMode": {
+      "list": "List",
+      "week": "Week",
+      "label": "View"
+    },
+    "week": {
+      "prev": "Previous week",
+      "next": "Next week",
+      "caption": "Week grid",
+      "total": "Total",
+      "cell": "{project}, {day}",
+      "add": "Add row"
+    },
+    "detail": {
+      "title": "Time entry",
+      "history": "History",
+      "why": "Why it is fixed",
+      "approvedOn": "Approved on {date} by {who}",
+      "lockedOn": "Locked on {date}",
+      "billedOn": "Billed on {document}",
+      "returned": "Sent back: {reason}",
+      "override": "Recorded with reason: {reason}",
+      "empty": "No changes yet.",
+      "close": "Close"
+    },
+    "history": {
+      "time_log": "Logged",
+      "time_start": "Started",
+      "time_stop": "Stopped",
+      "time_update": "Changed",
+      "time_submit": "Submitted",
+      "time_approve": "Approved",
+      "time_lock": "Locked",
+      "time_reject": "Sent back",
+      "time_reopen": "Reopened",
+      "time_delete": "Deleted",
+      "time_import_commit": "Imported"
+    },
+    "import": {
+      "title": "Import time",
+      "file": "CSV file",
+      "preview": "Preview",
+      "commit": "Import {count} entries",
+      "refused": "Line {line}: {error}",
+      "done": "{count} entries imported",
+      "close": "Close"
+    },
+    "tabs": {
+      "label": "Time, unbilled and retainers",
+      "time": "Time",
+      "bill": "Unbilled",
+      "ret": "Retainers"
+    },
+    "capacity": {
+      "label": "This week against the capacity"
+    },
+    "board": {
+      "entries": "{count} entries",
+      "more": "Show {count} more",
+      "label": "Hours by state",
+      "card": "{person}, wk {week}",
+      "returned": "Sent back",
+      "bill": "Bill",
+      "close": "Close",
+      "lane": {
+        "open": "Open",
+        "submitted": "Submitted",
+        "approved": "Approved",
+        "draft": "In a draft",
+        "billed": "Billed"
+      },
+      "act": {
+        "open": "Submit my time",
+        "submitted": "Approve",
+        "approved": "Bill",
+        "draft": "Open draft",
+        "billed": "Export"
+      }
+    },
+    "search": {
+      "label": "Search time",
+      "placeholder": "Note, project or ticket"
+    },
+    "filters": {
+      "toggle": "Filters",
+      "clear": "Clear filters",
+      "days": "Days"
+    },
+    "capture": {
+      "label": "Record time"
+    }
   },
   "billing": {
     "section": {
@@ -136,7 +306,8 @@
     "noContact": "No customer",
     "empty": {
       "unbilled": "No unbilled time.",
-      "hint": "Approved billable time appears here, ready to invoice."
+      "hint": "Approved billable time appears here, ready to invoice.",
+      "toTime": "Log time"
     },
     "col": {
       "select": "Select",
@@ -144,9 +315,16 @@
       "item": "Item",
       "duration": "Duration",
       "value": "Value",
-      "project": "Project"
+      "project": "Project",
+      "selectContact": "Select every open entry of {contact}",
+      "selectProject": "Select every open entry of {project}",
+      "number": "No.",
+      "contact": "Client",
+      "entries": "Entries",
+      "hours": "Hours"
     },
     "action": {
+      "generate_draft_short": "Create draft",
       "generate_draft": "Create draft invoice"
     },
     "success": {
@@ -165,7 +343,10 @@
       "already_billed": "Some entries are already billed. Selection refreshed.",
       "currency_mismatch": "The rate currency does not match the invoice currency.",
       "invoice_not_draft": "Only draft invoices can release time.",
-      "empty_selection": "Select at least one entry."
+      "empty_selection": "Select at least one entry.",
+      "vat_code_missing": "Hours need a VAT code: give the activity or the revenue account a default code.",
+      "time_backed_lines": "The draft holds hours. Give them back first.",
+      "credit_time_stays_billed": "Hours of a credit note stay billed (setting)."
     },
     "wip": {
       "title": "Work in progress",
@@ -173,7 +354,49 @@
       "empty": "No work in progress yet. Logged time that is not billed yet appears here.",
       "oldest": "Oldest entry",
       "days": "days"
-    }
+    },
+    "period": {
+      "label": "Period",
+      "from": "From",
+      "through": "Through",
+      "clear": "Show everything open"
+    },
+    "drafts": {
+      "title": "In drafts",
+      "entries": "{count} entries",
+      "open": "Open draft",
+      "release": "Give the hours back",
+      "empty": "No hours on drafts."
+    },
+    "credited": {
+      "title": "Credited",
+      "open": "Open credit note",
+      "release": "Make the hours billable again",
+      "empty": "No credited hours."
+    },
+    "groupBy": {
+      "label": "Lines per",
+      "project": "Project",
+      "phase": "Phase",
+      "activity": "Activity",
+      "person": "Person",
+      "day": "Day",
+      "entry": "Entry"
+    },
+    "held": {
+      "label": "Hours",
+      "open": "Open",
+      "draft": "In drafts",
+      "cred": "Credited"
+    },
+    "worked": "Worked {hours}",
+    "dbar": {
+      "label": "Invoice draft",
+      "selected": "{count} entries · {hours} h",
+      "pick": "Pick entries"
+    },
+    "summary": "{count} entries · {totals}",
+    "unknownProject": "Unknown project"
   },
   "retainer": {
     "tab": {
@@ -186,9 +409,13 @@
     "action": {
       "create": "New retainer",
       "generate": "Generate invoice",
+      "export": "Export the retainers as CSV",
       "runDue": "Run all due",
       "close": "End retainer",
-      "cancel": "Cancel"
+      "cancel": "Cancel",
+      "edit": "Edit",
+      "editDenied": "Edit (needs the right to manage retainers)",
+      "save": "Save"
     },
     "field": {
       "contact": "Client",
@@ -198,14 +425,43 @@
       "periodLabel": "Billing period",
       "period": {
         "monthly": "Monthly",
-        "quarterly": "Quarterly"
+        "quarterly": "Quarterly",
+        "half_yearly": "Half-yearly",
+        "yearly": "Yearly"
       },
       "fee": "Retainer fee",
-      "included": "Included hours",
-      "cap": "Cap",
+      "included": "Included hours (quarter hours)",
+      "cap": "Value limit of the included hours",
       "startsOn": "Starts on",
       "rollover": "Roll over unused hours",
-      "genPeriod": "Period to bill"
+      "genPeriod": "Period to bill",
+      "taxCode": "VAT code",
+      "name": "Name",
+      "currency": "Currency",
+      "feeText": "Fee text",
+      "feeTextHint": "{Periode} becomes the period, for example \"June 2026\".",
+      "feeTextPlaceholder": "Flat fee {Periode}",
+      "dueDays": "Payable within days",
+      "feeTiming": "Bill the fee",
+      "feeTimingValue": {
+        "arrears": "After the period",
+        "advance": "At the start of the period"
+      },
+      "more": "More terms",
+      "capMode": "Cap",
+      "capModeValue": {
+        "coverage": "Value limit of the included hours",
+        "ceiling": "Cost ceiling"
+      },
+      "overuse": "Extra hours",
+      "overuseValue": {
+        "bill": "Bill them",
+        "carry": "Take them from the next period"
+      },
+      "rolloverMax": "Carry at most (hours)",
+      "noticeDays": "Notice period (days)",
+      "fromMonth": "Fee and hours from period",
+      "fromMonthHint": "Empty: applies at once. A month: applies from the period that holds it; earlier periods keep their terms."
     },
     "col": {
       "contact": "Client",
@@ -214,7 +470,8 @@
       "burndown": "Burn-down",
       "status": "Status",
       "actions": "Actions",
-      "since": "since"
+      "since": "Since",
+      "overage": "Extra hours"
     },
     "status": {
       "draft": "Draft",
@@ -222,6 +479,7 @@
       "ended": "Ended"
     },
     "burndown": {
+      "of": "{used} of {total}",
       "carryover": "carried over",
       "overcap": "over cap"
     },
@@ -234,15 +492,45 @@
       "invalid_fee": "The fee must be greater than zero.",
       "invalid_hours": "Included hours cannot be negative.",
       "period_not_closed": "The period has not ended yet.",
+      "earlier_period_open": "Bill the earlier period first.",
       "period_pending": "Generate or skip the final period first.",
       "retainer_not_found": "Retainer not found.",
       "retainer_not_active": "This retainer is not active.",
       "invalid_period_key": "That period does not match this retainer.",
       "currency_mismatch": "Some time is in another currency than the retainer.",
       "retainer_has_draws": "This field is frozen once a period has been billed.",
-      "retainer_ended": "This retainer has ended."
+      "retainer_ended": "This retainer has ended.",
+      "invalid_input": "Check the input; a VAT code is needed while you are registered for VAT.",
+      "not_found": "That item was not found.",
+      "wrong_vat_direction": "That VAT code is for purchases, not sales.",
+      "needs_confirmation": "The end falls inside the notice period. Confirm it with a reason.",
+      "invalid_state": "This retainer already has a change waiting."
     },
-    "rowActions": "Actions for the retainer of {contact}"
+    "rowActions": "Actions for the retainer of {contact}",
+    "pending": {
+      "notice": "Not billed yet: {periods}. The change would re-price that period.",
+      "billFirst": "Bill it first",
+      "reason": "Reason, if the change applies to it too",
+      "applyAnyway": "Apply to it too"
+    },
+    "run": {
+      "failed": "{period} not drafted"
+    },
+    "end": {
+      "day": "Last day",
+      "dayHint": "Empty: it ends today. A later day keeps the retainer running until then.",
+      "confirm": "End it with this reason"
+    },
+    "savedView": "View",
+    "savedViewDefault": "All retainers",
+    "savedViewPersonal": "My views",
+    "savedViewShared": "Shared views",
+    "changes": {
+      "title": "History",
+      "at": "When",
+      "actor": "Who",
+      "what": "What"
+    }
   },
   "help": {
     "Time": {
@@ -250,6 +538,22 @@
       "body": "Time capture with a running timer and a timesheet: you start a timer or enter hours later, assign them to project and phase, and submit the sheet for approval. Approved time can be locked so billed hours stop moving. Rates live in the card below; without a rate there is no silent zero, only a note asking for one.",
       "concepts": [],
       "docsPath": "introduction"
+    }
+  },
+  "attention": {
+    "queue": {
+      "retainerAttention": "Retainers"
+    },
+    "queueLabel": {
+      "retainer_attention": "Retainers"
+    },
+    "item": {
+      "retainerRunFailed": {
+        "title": "{mandat}: period {period} not drafted"
+      },
+      "retainerThreshold": {
+        "title": "{mandat}: {percent} % of period {period} used"
+      }
     }
   }
 }

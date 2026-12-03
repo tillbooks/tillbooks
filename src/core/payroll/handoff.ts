@@ -35,6 +35,13 @@ import { postEntryInternalChecked } from '../ledger/innerPosting.js';
 import { applySavedView } from '../customization/views.js';
 import { wageJournalReversalOf, wageJournalChain } from './reverse.js';
 import { getSetting } from '../settings/settings.js';
+import { ensureWageFileRecord } from './wageFile.js';
+import { resolveColumnMap, mergeColumnMap } from './mappings.js';
+import { buildExportExtras } from './handoffExtras.js';
+import { ahvCheckOf } from './ahv.js';
+import type { ExportExtras } from './handoffExtras.js';
+import { PROFILE_FIELDS } from './profileFields.js';
+import { formulaSafe } from '../tabular/formulaSafe.js';
 
 /** `journal_entry.source` for the wage journal: the existing §D0 `import` value (no enum change). */
 export const WAGE_JOURNAL_SOURCE = 'import';
@@ -115,11 +122,25 @@ interface PostingRow {
 
 export interface PayrollHandoffExportInput {
   format?: string;
+  /** Q04 lo-abs-export: the month (`YYYY-MM`) whose absences the export lists; default the current one. */
+  month?: string;
   idempotencyKey: string;
 }
 
-/** One employee's record for the artifact. AHV is present ONLY when the export includes it. */
-function employeeArtifactRecord(row: EmployeeRow, ahvIncluded: boolean): Record<string, unknown> {
+/**
+ * One employee's record for the artifact. AHV is present ONLY when the export includes it. Q04 adds the
+ * payroll profile, the AHV check and the open Spesen (`extras.recordExtra`), and on a mutation the
+ * changed fields with old and new value (`changes`).
+ */
+function employeeArtifactRecord(row: EmployeeRow, ahvIncluded: boolean, extras: ExportExtras, mutation = false): Record<string, unknown> {
+  return {
+    ...employeeBaseRecord(row, ahvIncluded),
+    ...extras.recordExtra(row),
+    ...(mutation ? { changes: extras.changesOf(row) } : {}),
+  };
+}
+
+function employeeBaseRecord(row: EmployeeRow, ahvIncluded: boolean): Record<string, unknown> {
   return {
     id: row.id,
     firstName: row.first_name,
@@ -136,8 +157,8 @@ function employeeArtifactRecord(row: EmployeeRow, ahvIncluded: boolean): Record<
 
 /** A CSV field, quoted when it carries a comma, quote or newline (RFC 4180). */
 function csvField(value: unknown): string {
-  const s = value === null || value === undefined ? '' : String(value);
-  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  const s = formulaSafe(value === null || value === undefined ? '' : String(value));
+  return /[",\n\r]/.test(s) || s !== String(value ?? '') ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
 /**
@@ -158,6 +179,7 @@ function buildArtifact(
   },
   employees: EmployeeRow[],
   mutations: EmployeeRow[],
+  extras: ExportExtras,
 ): string {
   const ahvNote = meta.ahvIncluded
     ? 'AHV numbers included.'
@@ -179,9 +201,11 @@ function buildArtifact(
           ahvNote,
           localOnly: localNote,
           ...(firstNote ? { note: firstNote } : {}),
+          ...extras.header,
         },
-        employees: employees.map((e) => employeeArtifactRecord(e, meta.ahvIncluded)),
-        mutations: mutations.map((e) => employeeArtifactRecord(e, meta.ahvIncluded)),
+        employees: employees.map((e) => employeeArtifactRecord(e, meta.ahvIncluded, extras)),
+        mutations: mutations.map((e) => employeeArtifactRecord(e, meta.ahvIncluded, extras, true)),
+        ...(extras.exportAbsences ? { absences: extras.absences } : {}),
       },
       null,
       2,
@@ -198,8 +222,13 @@ function buildArtifact(
   lines.push(`# ${ahvNote}`);
   if (firstNote) lines.push(`# ${firstNote}`);
   lines.push(`# ${localNote}`);
+  // Q04: the header facts as comment lines, then the extra columns. A scalar profile field is its own
+  // column; a structured one (children, source tax, split, cross-border) is JSON in its cell.
+  for (const [k, v] of Object.entries(extras.header)) lines.push(`# ${k}: ${v === null ? 'null' : String(v)}`);
   const columns = ['section', 'id', 'firstName', 'lastName', 'employmentPct', 'startsOn', 'endsOn', 'archived'];
   if (meta.ahvIncluded) columns.push('ahvNr');
+  const extraColumns = csvExtraColumns(extras, meta.ahvIncluded);
+  columns.push(...extraColumns);
   lines.push(columns.join(','));
   const rowFor = (section: string, e: EmployeeRow): string => {
     const cells = [
@@ -213,11 +242,49 @@ function buildArtifact(
       e.archived === 1,
     ];
     if (meta.ahvIncluded) cells.push(e.ahv_nr ?? '');
-    return cells.map(csvField).join(',');
+    const rec = employeeArtifactRecord(e, meta.ahvIncluded, extras, section === 'mutation');
+    const all: unknown[] = [...cells, ...csvExtraCells(extraColumns, rec)];
+    return all.map(csvField).join(',');
   };
   for (const e of employees) lines.push(rowFor('master', e));
   for (const e of mutations) lines.push(rowFor('mutation', e));
+  // Q04 lo-abs-export: one `absence` row per absence of the month, its fields as JSON in `detail`.
+  if (extras.exportAbsences) {
+    const width = columns.length;
+    for (const a of extras.absences) {
+      const cells: unknown[] = ['absence', a.employeeId];
+      while (cells.length < width - 1) cells.push('');
+      cells.push(JSON.stringify(a));
+      lines.push(cells.map(csvField).join(','));
+    }
+  }
   return `${lines.join('\n')}\n`;
+}
+
+/** Q04: the CSV columns after A34's own, in a fixed order (the last one carries an absence row's JSON). */
+function csvExtraColumns(extras: ExportExtras, sensitive: boolean): string[] {
+  const cols = ['ahvCheck'];
+  if (extras.exportFields === 'all') {
+    for (const f of PROFILE_FIELDS) if (sensitive || !f.sensitive) cols.push(f.key);
+    cols.push('changes');
+  }
+  if (extras.exportSpesen) cols.push('spesen_13_1_1_minor', 'spesen_13_1_2_minor');
+  cols.push('detail');
+  return cols;
+}
+
+function csvExtraCells(columns: readonly string[], rec: Record<string, unknown>): unknown[] {
+  const payroll = (rec.payroll ?? {}) as Record<string, unknown>;
+  const spesen = (rec.spesenOpenMinor ?? {}) as Record<string, number>;
+  return columns.map((c) => {
+    if (c === 'ahvCheck') return rec.ahvCheck;
+    if (c === 'changes') return rec.changes === undefined ? '' : JSON.stringify(rec.changes);
+    if (c === 'spesen_13_1_1_minor') return spesen['13.1.1'] ?? 0;
+    if (c === 'spesen_13_1_2_minor') return spesen['13.1.2'] ?? 0;
+    if (c === 'detail') return '';
+    const v = payroll[c];
+    return v === undefined || v === null ? '' : typeof v === 'object' ? JSON.stringify(v) : v;
+  });
 }
 
 /**
@@ -236,6 +303,9 @@ export function payrollHandoffExport(ctx: WorkspaceContext, input: PayrollHandof
   if (typeof input.idempotencyKey !== 'string' || input.idempotencyKey.length === 0) {
     return err('invalid_input', { field: 'idempotencyKey' });
   }
+  if (input.month !== undefined && (typeof input.month !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(input.month))) {
+    return err('invalid_input', { field: 'month', shape: 'YYYY-MM' });
+  }
 
   // Replay a completed export FIRST, so a retry returns the original record and artifact and never
   // creates a second one (§H-IDEMPOTENT).
@@ -251,13 +321,39 @@ export function payrollHandoffExport(ctx: WorkspaceContext, input: PayrollHandof
 
   const ahvIncluded = holds(ctx, 'hr.sensitive');
 
+  // D253: a hand-off that carries AHV numbers is the provider's input for the wage report; a person without a
+  // number (a masked copy under copies.ahv_numbers=blank, or a real book where it was never entered) would reach
+  // the provider as an empty field. It refuses by name under `payroll.export_missing_ahv=refuse` (the default),
+  // naming each person. A hand-off WITHOUT AHV numbers (no hr.sensitive) carries none, so it needs none.
+  if (ahvIncluded) {
+    const missing = employees.filter((e) => ahvCheckOf(e.ahv_nr) === 'missing');
+    if (missing.length > 0 && getSetting<string>(ctx, 'payroll.export_missing_ahv') === 'refuse') {
+      // Code critic r1 (D253): the full roster includes people who left; the answer says which, so a person can enter
+      // the number or switch the setting knowing whom it concerns.
+      const today = ctx.clock.now().slice(0, 10);
+      return err('needs_ahv_number', {
+        employeeIds: missing.map((e) => e.id),
+        leftEmployeeIds: missing.filter((e) => e.archived === 1 || (typeof e.ends_on === 'string' && e.ends_on < today)).map((e) => e.id),
+        setting: 'payroll.export_missing_ahv',
+        nextStep: 'Enter the AHV number of each person named (hr_employee_upsert), or set payroll.export_missing_ahv to allow, then export again.',
+      });
+    }
+  }
+
   const previous = ctx.store.db
     .prepare('SELECT * FROM payroll_handoff_exports WHERE workspace_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1')
     .get(ctx.workspaceId) as ExportRow | undefined;
   const previousAsOf = previous?.as_of ?? null;
   // Mutations are employees changed since the previous export's `as_of`. The first export has no
   // predecessor: the full master with an empty mutations section (US-A34.1 boundary).
-  const mutations = previousAsOf === null ? [] : employees.filter((e) => e.updated_at > previousAsOf);
+  // Q04: a person whose payroll profile got a version since then is a mutation too.
+  const extras = buildExportExtras(ctx, {
+    employees,
+    previous: previous ?? null,
+    sensitiveIncluded: ahvIncluded,
+    month: input.month ?? ctx.clock.now().slice(0, 7),
+  });
+  const mutations = previousAsOf === null ? [] : employees.filter((e) => e.updated_at > previousAsOf || extras.profileChanged.has(e.id));
 
   const asOf = ctx.clock.now();
   const artifact = buildArtifact(
@@ -272,6 +368,7 @@ export function payrollHandoffExport(ctx: WorkspaceContext, input: PayrollHandof
     },
     employees,
     mutations,
+    extras,
   );
   const sha256 = createHash('sha256').update(artifact, 'utf8').digest('hex');
 
@@ -354,6 +451,10 @@ export interface WageJournalLineInput {
   creditMinor?: number;
   costCenter?: string;
   description?: string;
+  /** Q01 lo-use-date-column: the provider's row date (YYYY-MM-DD); refused unless it lies in the wage month. */
+  date?: string;
+  /** Q01 lo-use-project: a project code (B00), only under `payroll.line_project=on`. */
+  project?: string;
 }
 
 export interface WageJournalPostInput {
@@ -364,6 +465,8 @@ export interface WageJournalPostInput {
   /** A saved-mapping label, recorded for provenance only (never resolved to a second posting path). */
   mappingId?: string;
   entryDate?: string;
+  /** Q01 lo-use-wage-month: the wage month (YYYY-MM) beside the posting date, under `payroll.wage_month_from=own_field`. */
+  wageMonth?: string;
   description?: string;
   ref?: string;
   confirm?: boolean;
@@ -444,6 +547,8 @@ interface PreparedWageLine {
   costCenterId: string | null;
   costCenter: string | null;
   description: string | null;
+  projectId: string | null;
+  project: string | null;
 }
 
 /** A raw (pre-resolution) wage line, from `lines[]` or a parsed file row. */
@@ -454,6 +559,8 @@ interface RawWageLine {
   creditMinor: number;
   costCenter?: string;
   description?: string;
+  date?: string;
+  project?: string;
 }
 
 const CANONICAL_WAGE_COLUMNS = [
@@ -462,6 +569,9 @@ const CANONICAL_WAGE_COLUMNS = [
   'credit_rappen',
   'cost_center',
   'description',
+  // Q01 lo-use-date-column (A34 §106 specified it; the parser never read it) and lo-use-project.
+  'date',
+  'project',
 ] as const;
 
 /** A minimal RFC-4180-ish CSV row splitter (handles quoted fields and doubled quotes). */
@@ -513,6 +623,9 @@ function parseWageFile(content: string, columnMap: Record<string, string> | unde
     .split(/\r?\n/)
     .filter((l) => l.trim() !== '' && !l.trimStart().startsWith('#'));
   if (rows.length === 0) return { ok: false, error: err('no_rows', {}) };
+  // Q01 lo-imp-empty (Fix): a header-only file has no rows. It answered `unbalanced` ("at least two lines")
+  // before, which sent the person looking for a balance error in a file that holds nothing (A34 §145).
+  if (rows.length === 1) return { ok: false, error: err('no_rows', { reason: 'the wage file holds a header and no rows' }) };
   const header = splitCsvLine(rows[0] as string).map((h) => h.trim());
   // Resolve which file column supplies each canonical field.
   const colIndex: Record<string, number> = {};
@@ -547,20 +660,31 @@ function parseWageFile(content: string, columnMap: Record<string, string> | unde
     }
     const costCenter = (at('cost_center') ?? '').trim();
     const description = (at('description') ?? '').trim();
+    const date = (at('date') ?? '').trim();
+    const project = (at('project') ?? '').trim();
     lines.push({
       accountNumber,
       debitMinor: debit,
       creditMinor: credit,
       ...(costCenter !== '' ? { costCenter } : {}),
       ...(description !== '' ? { description } : {}),
+      ...(date !== '' ? { date } : {}),
+      ...(project !== '' ? { project } : {}),
     });
   }
   return { ok: true, lines };
 }
 
 /** Resolve raw lines to accounts and validate each side. §H-TENANT: accounts are workspace-scoped. */
-function prepareWageLines(ctx: WorkspaceContext, raw: RawWageLine[]): { ok: true; lines: PreparedWageLine[] } | { ok: false; error: Result } {
+function prepareWageLines(
+  ctx: WorkspaceContext,
+  raw: RawWageLine[],
+  wageMonth: string,
+): { ok: true; lines: PreparedWageLine[] } | { ok: false; error: Result } {
+  // Q01 lo-imp-empty: nothing to book is `no_rows`, never a balance error.
+  if (raw.length === 0) return { ok: false, error: err('no_rows', { reason: 'the wage journal holds no lines' }) };
   if (raw.length < 2) return { ok: false, error: err('unbalanced', { reason: 'at least two lines are required' }) };
+  const projectMode = getSetting<'off' | 'on'>(ctx, 'payroll.line_project');
   const prepared: PreparedWageLine[] = [];
   for (const [i, line] of raw.entries()) {
     const debit = line.debitMinor ?? 0;
@@ -599,6 +723,28 @@ function prepareWageLines(ctx: WorkspaceContext, raw: RawWageLine[]): { ok: true
       if (cc === undefined) return { ok: false, error: err('unknown_cost_center', { index: i, costCenter: line.costCenter }) };
       costCenterId = cc.id;
     }
+    // Q01 lo-use-date-column (Fix): a row's own date must lie in the wage month. Before, the column was
+    // never read and a row of another month posted silently under the entry date.
+    if (line.date !== undefined) {
+      if (typeof line.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(line.date)) {
+        return { ok: false, error: err('invalid_line', { index: i, field: 'date', reason: 'a row date is YYYY-MM-DD' }) };
+      }
+      if (line.date.slice(0, 7) !== wageMonth) {
+        return { ok: false, error: err('date_mismatch', { index: i, date: line.date, wageMonth, hint: 'every row of a wage journal lies in its wage month; split the file per month' }) };
+      }
+    }
+    // Q01 lo-use-project: a project only when the workspace turned it on, never ignored silently.
+    let projectId: string | null = null;
+    if (typeof line.project === 'string' && line.project.length > 0) {
+      if (projectMode !== 'on') {
+        return { ok: false, error: err('feature_off', { index: i, field: 'project', setting: 'payroll.line_project', hint: 'turn payroll.line_project on, or remove the project column' }) };
+      }
+      const pr = ctx.store.db
+        .prepare('SELECT id FROM project WHERE workspace_id = ? AND code = ?')
+        .get(ctx.workspaceId, line.project) as { id: string } | undefined;
+      if (pr === undefined) return { ok: false, error: err('unknown_project', { index: i, project: line.project }) };
+      projectId = pr.id;
+    }
     prepared.push({
       accountId: accountId as string,
       accountNumber: accountNumber as string,
@@ -607,6 +753,8 @@ function prepareWageLines(ctx: WorkspaceContext, raw: RawWageLine[]): { ok: true
       costCenterId,
       costCenter: line.costCenter ?? null,
       description: line.description ?? null,
+      projectId,
+      project: projectId === null ? null : (line.project as string),
     });
   }
   return { ok: true, lines: prepared };
@@ -623,17 +771,29 @@ function balanceOf(lines: PreparedWageLine[]): { debitMinor: number; creditMinor
   return { debitMinor: Number(debit), creditMinor: Number(credit), balanced: debit === credit, diffRappen: Number(debit - credit) };
 }
 
-function previewPayload(entryDate: string, lines: PreparedWageLine[]): Record<string, unknown> {
+function previewPayload(
+  entryDate: string,
+  wageMonth: string,
+  lines: PreparedWageLine[],
+  lineText: WageLineTextMode,
+  entryDescription: string,
+): Record<string, unknown> {
   const bal = balanceOf(lines);
   return {
     entryDate,
+    wageMonth,
+    // Q01 lo-use-line-text (Fix): the exact text the entry will carry, so the preview promises nothing the
+    // posting drops. Under `payroll.line_text=drop` the line texts are not shown, because none are kept.
+    entryDescription,
+    lineText,
     lines: lines.map((l) => ({
       accountId: l.accountId,
       accountNumber: l.accountNumber,
       debitMinor: l.debitMinor,
       creditMinor: l.creditMinor,
       costCenter: l.costCenter,
-      description: l.description,
+      description: lineText === 'drop' ? null : l.description,
+      ...(l.project !== null ? { project: l.project } : {}),
     })),
     totalDebitMinor: bal.debitMinor,
     totalCreditMinor: bal.creditMinor,
@@ -649,14 +809,18 @@ function previewPayload(entryDate: string, lines: PreparedWageLine[]): Record<st
  */
 export function standingWageJournalsForMonth(
   ctx: WorkspaceContext,
-  entryDate: string,
+  entryDateOrMonth: string,
 ): { wageJournalPostId: string; postedEntryId: string; entryDate: string }[] {
+  // Q01 lo-use-wage-month: the month a posting books is its stored wage month when one was named
+  // (`wage_journal_post_detail.wage_month`), else the month of its entry date (the A34 rule).
   const rows = ctx.store.db
     .prepare(
-      `SELECT id, posted_entry_id, entry_date FROM wage_journal_posts
-        WHERE workspace_id = ? AND substr(entry_date, 1, 7) = ? AND run_kind = 'regular' ORDER BY created_at, rowid`,
+      `SELECT p.id, p.posted_entry_id, p.entry_date FROM wage_journal_posts p
+         LEFT JOIN wage_journal_post_detail d ON d.wage_journal_post_id = p.id AND d.workspace_id = p.workspace_id
+        WHERE p.workspace_id = ? AND COALESCE(d.wage_month, substr(p.entry_date, 1, 7)) = ? AND p.run_kind = 'regular'
+        ORDER BY p.created_at, p.rowid`,
     )
-    .all(ctx.workspaceId, entryDate.slice(0, 7)) as { id: string; posted_entry_id: string; entry_date: string }[];
+    .all(ctx.workspaceId, entryDateOrMonth.slice(0, 7)) as { id: string; posted_entry_id: string; entry_date: string }[];
   return rows
     .filter((r) => wageJournalChain(ctx, r.posted_entry_id).links % 2 === 0)
     .map((r) => ({ wageJournalPostId: r.id, postedEntryId: r.posted_entry_id, entryDate: r.entry_date }));
@@ -707,6 +871,22 @@ function monthWarning(
   };
 }
 
+/** Q01 lo-use-line-text: the `payroll.line_text` setting values. */
+export type WageLineTextMode = 'entry_description' | 'drop';
+
+/** The distinct, non-empty line texts in file order (the part of the entry description they make up). */
+function distinctLineTexts(lines: PreparedWageLine[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const l of lines) {
+    const t = (l.description ?? '').trim();
+    if (t === '' || seen.has(t)) continue;
+    seen.add(t);
+    out.push(t);
+  }
+  return out;
+}
+
 /**
  * Preview then post the month's wage journal. Exactly ONE of `lines[]` (agent path) or `fileRef`
  * (parsed provider file) supplies the rows; both meet at one balanced-payload builder.
@@ -739,6 +919,20 @@ export function wageJournalPost(ctx: WorkspaceContext, input: WageJournalPostInp
   if (hasLines === hasFile) {
     return err('invalid_input', { field: 'lines/fileRef', reason: 'give exactly one of lines[] or fileRef' });
   }
+  // Q01 lo-use-wage-month: the wage month this journal books. Under `entry_date` (default, the A34 rule) it
+  // is the month of the posting date and a named one is refused rather than ignored; under `own_field` it is
+  // the named month (default: the posting month), so a November wage paid on 2 December books November.
+  const wageMonthMode = getSetting<'entry_date' | 'own_field'>(ctx, 'payroll.wage_month_from');
+  if (input.wageMonth !== undefined) {
+    if (typeof input.wageMonth !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(input.wageMonth)) {
+      return err('invalid_input', { field: 'wageMonth', reason: 'the wage month is YYYY-MM' });
+    }
+    if (wageMonthMode !== 'own_field') {
+      return err('feature_off', { field: 'wageMonth', setting: 'payroll.wage_month_from', hint: 'set payroll.wage_month_from to own_field to name a wage month beside the posting date' });
+    }
+  }
+  const wageMonth = wageMonthMode === 'own_field' && typeof input.wageMonth === 'string' ? input.wageMonth : input.entryDate.slice(0, 7);
+  const lineText = getSetting<WageLineTextMode>(ctx, 'payroll.line_text');
 
   // Build the raw lines. The file path reads the stored provider file (E00) and parses it; the agent
   // path takes pre-structured rows directly. Both are validated BEFORE any write.
@@ -750,7 +944,15 @@ export function wageJournalPost(ctx: WorkspaceContext, input: WageJournalPostInp
     const b64 = (content as { contentBase64?: string }).contentBase64;
     if (typeof b64 !== 'string') return err('file_unreadable', { fileRef: input.fileRef });
     sourceSha256 = (content as { sha256?: string }).sha256 ?? null;
-    const parsed = parseWageFile(Buffer.from(b64, 'base64').toString('utf8'), input.columnMap);
+    // Q05 lo-imp-saved-mapping: a mappingId naming a saved mapping supplies its columns (an explicit columnMap
+    // wins key by key); an archived one is refused. Any other mappingId stays the A34 provenance label.
+    let effectiveMap = input.columnMap;
+    if (typeof input.mappingId === 'string' && input.mappingId !== '') {
+      const saved = resolveColumnMap(ctx, input.mappingId);
+      if (saved.ok) effectiveMap = mergeColumnMap(saved.columnMap, input.columnMap);
+      else if (saved.error === 'mapping_archived') return saved;
+    }
+    const parsed = parseWageFile(Buffer.from(b64, 'base64').toString('utf8'), effectiveMap);
     if (!parsed.ok) return parsed.error;
     raw = parsed.lines;
   } else {
@@ -762,10 +964,12 @@ export function wageJournalPost(ctx: WorkspaceContext, input: WageJournalPostInp
       creditMinor: l.creditMinor ?? 0,
       ...(l.costCenter !== undefined ? { costCenter: l.costCenter } : {}),
       ...(l.description !== undefined ? { description: l.description } : {}),
+      ...(l.date !== undefined ? { date: l.date } : {}),
+      ...(l.project !== undefined ? { project: l.project } : {}),
     }));
   }
 
-  const prepared = prepareWageLines(ctx, raw);
+  const prepared = prepareWageLines(ctx, raw, wageMonth);
   if (!prepared.ok) return prepared.error;
 
   // The balance is validated at the control (preview time), BEFORE A02 sees it, so an unbalanced file
@@ -783,16 +987,28 @@ export function wageJournalPost(ctx: WorkspaceContext, input: WageJournalPostInp
   const guardModeNow = (): WageMonthGuardMode =>
     supplementary || runKind !== 'regular' ? 'off' : getSetting<WageMonthGuardMode>(ctx, 'payroll.month_guard');
 
+  // The entry description, built ONCE so the preview shows exactly what posts (Q01 lo-use-line-text).
+  const baseDescription = input.description ?? 'Lohnbuchung';
+  const notes = [
+    ...(supplementary ? [supplementaryReason === '' ? 'Nachtragsbuchung' : `Nachtragsbuchung: ${supplementaryReason}`] : []),
+    ...(runKind !== 'regular' && runKindReason !== '' ? [`${RUN_KIND_LABEL_DE[runKind]}: ${runKindReason}`] : []),
+    ...(wageMonth !== input.entryDate.slice(0, 7) ? [`Lohnmonat ${wageMonth}`] : []),
+  ];
+  const lineTexts = lineText === 'drop' ? [] : distinctLineTexts(prepared.lines);
+  const entryDescription =
+    (notes.length > 0 ? `${baseDescription} (${notes.join('; ')})` : baseDescription) +
+    (lineTexts.length > 0 ? ` | ${lineTexts.join('; ')}` : '');
+
   // P8: the dial-off preview writes nothing and does not consume the key. It is never refused by the
   // guard; under `refuse` or `warn` it names the standing posting(s) so the person sees it before confirming.
   if (input.confirm !== true) {
     const guardMode = guardModeNow();
-    const standingNow = guardMode === 'off' ? [] : standingWageJournalsForMonth(ctx, input.entryDate);
+    const standingNow = guardMode === 'off' ? [] : standingWageJournalsForMonth(ctx, wageMonth);
     return ok({
-      preview: previewPayload(input.entryDate, prepared.lines),
+      preview: previewPayload(input.entryDate, wageMonth, prepared.lines, lineText, entryDescription),
       monthGuard: guardMode,
       runKind,
-      ...(standingNow.length > 0 ? { warnings: [monthWarning(input.entryDate, standingNow)] } : {}),
+      ...(standingNow.length > 0 ? { warnings: [monthWarning(wageMonth, standingNow)] } : {}),
     });
   }
 
@@ -814,14 +1030,9 @@ export function wageJournalPost(ctx: WorkspaceContext, input: WageJournalPostInp
     // The setting `payroll.month_guard` decides: `refuse` (default) aborts, `warn` posts and carries
     // a warning naming the standing posting(s), `off` (or a supplementary call) does not check.
     const guardMode = guardModeNow();
-    const standing = guardMode === 'off' ? [] : standingWageJournalsForMonth(ctx, entryDate);
-    if (standing.length > 0 && guardMode === 'refuse') throw new HandoffAbort(monthAlreadyPosted(entryDate, standing));
-    const baseDescription = input.description ?? 'Lohnbuchung';
-    const notes = [
-      ...(supplementary ? [supplementaryReason === '' ? 'Nachtragsbuchung' : `Nachtragsbuchung: ${supplementaryReason}`] : []),
-      ...(runKind !== 'regular' && runKindReason !== '' ? [`${RUN_KIND_LABEL_DE[runKind]}: ${runKindReason}`] : []),
-    ];
-    const description = notes.length > 0 ? `${baseDescription} (${notes.join('; ')})` : baseDescription;
+    const standing = guardMode === 'off' ? [] : standingWageJournalsForMonth(ctx, wageMonth);
+    if (standing.length > 0 && guardMode === 'refuse') throw new HandoffAbort(monthAlreadyPosted(wageMonth, standing));
+    const description = entryDescription;
     // THE ONE posting (P3): A02 is the only path to the ledger. A02 asserts `post`, checks the
     // period lock and the balance, and is itself idempotent. A `{ok:false}` MUST be raised, not
     // returned, or the surrounding tx would commit the partial write.
@@ -858,6 +1069,31 @@ export function wageJournalPost(ctx: WorkspaceContext, input: WageJournalPostInp
         at,
         runKind,
       );
+    // Q01 lo-use-source-beleg + lo-use-file-gate: the provider file becomes the posting's Beleg, linked to its
+    // gated wage-file record (a file uploaded through the plain `files_upload` is linked here, so from now on
+    // it too reads only under the personnel right). The wage month and the posted description ride along.
+    let sourceFileId: string | null = null;
+    if (hasFile) {
+      const linked = ensureWageFileRecord(ctx, input.fileRef as string, `${input.idempotencyKey}:wf`);
+      if (!linked.ok) throw new HandoffAbort(linked.error);
+      sourceFileId = input.fileRef as string;
+    }
+    ctx.store.db
+      .prepare(
+        `INSERT INTO wage_journal_post_detail (wage_journal_post_id, workspace_id, wage_month, source_file_id, entry_description, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(wjpId, ctx.workspaceId, wageMonth === entryDate.slice(0, 7) ? null : wageMonth, sourceFileId, description, at);
+    // Q01 lo-use-project: the reporting tag of each project line (never a journal leg, like vendor_bill.project_id).
+    prepared.lines.forEach((l, index) => {
+      if (l.projectId === null) return;
+      ctx.store.db
+        .prepare(
+          `INSERT INTO wage_journal_line_project (id, workspace_id, wage_journal_post_id, line_index, project_id, account_id, debit_minor, credit_minor, entry_date)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(ctx.ids.next('wjlp'), ctx.workspaceId, wjpId, index, l.projectId, l.accountId, l.debitMinor, l.creditMinor, entryDate);
+    });
     ctx.audit.record({ entityKind: 'payroll_handoff', entityId: wjpId, action: 'post', actor: ctx.actor, at });
     // D173: the supplementary override is its own audit row (a reason, when given, stands in the entry description).
     if (supplementary) {
@@ -877,7 +1113,9 @@ export function wageJournalPost(ctx: WorkspaceContext, input: WageJournalPostInp
       runKind,
       ...(runKind !== 'regular' && runKindReason !== '' ? { runKindReason } : {}),
       ...(supplementary ? { supplementary: true, supplementaryReason: supplementaryReason === '' ? null : supplementaryReason } : {}),
-      ...(standing.length > 0 ? { warnings: [monthWarning(entryDate, standing)] } : {}),
+      wageMonth,
+      ...(sourceFileId !== null ? { sourceFileId } : {}),
+      ...(standing.length > 0 ? { warnings: [monthWarning(wageMonth, standing)] } : {}),
     });
   };
 
@@ -918,6 +1156,11 @@ export function listPayrollHandoffs(ctx: WorkspaceContext, input: ListPayrollHan
     .prepare('SELECT * FROM wage_journal_posts WHERE workspace_id = ? ORDER BY created_at DESC, rowid DESC')
     .all(ctx.workspaceId) as PostingRow[];
 
+  const detail = new Map(
+    (ctx.store.db
+      .prepare('SELECT wage_journal_post_id, wage_month, source_file_id FROM wage_journal_post_detail WHERE workspace_id = ?')
+      .all(ctx.workspaceId) as { wage_journal_post_id: string; wage_month: string | null; source_file_id: string | null }[]).map((d) => [d.wage_journal_post_id, d]),
+  );
   const exportKeep = range(exports);
   const postingKeep = range(postings);
 
@@ -955,8 +1198,17 @@ export function listPayrollHandoffs(ctx: WorkspaceContext, input: ListPayrollHan
       lineCount: p.line_count,
       // D173 (Q12): legacy rows read 'regular' through the generation-14 column default.
       runKind: p.run_kind,
+      // Q01: the wage month the posting books and its Beleg (the provider file), when recorded.
+      wageMonth: detail.get(p.id)?.wage_month ?? p.entry_date.slice(0, 7),
+      sourceFileId: detail.get(p.id)?.source_file_id ?? null,
     });
   });
   rows.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
-  return ok({ handoffs: rows, total: rows.length });
+  // Q01 (D242): the gated wage-file records (each provider file TILL holds), newest first, never their bytes.
+  const wageFiles = (ctx.store.db
+    .prepare('SELECT id, file_id, sha256, actor, created_at FROM payroll_wage_files WHERE workspace_id = ? ORDER BY created_at DESC, rowid DESC')
+    .all(ctx.workspaceId) as { id: string; file_id: string; sha256: string; actor: string; created_at: string }[])
+    .filter((w) => range([w])[0])
+    .map((w) => ({ id: w.id, fileId: w.file_id, sha256: w.sha256, actor: w.actor, createdAt: w.created_at }));
+  return ok({ handoffs: rows, total: rows.length, wageFiles });
 }

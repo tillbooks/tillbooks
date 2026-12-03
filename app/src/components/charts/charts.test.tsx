@@ -96,11 +96,16 @@ describe('charts', () => {
 
   it('RankBars lists each row with its amount and a bar scaled to the largest', () => {
     const { container } = wrap(
-      <RankBars rows={[{ key: 'a', label: 'Miete', valueMinor: 200 }, { key: 'b', label: 'Material', valueMinor: 100 }]} currency="CHF" label="Grösste Aufwände" />,
+      <RankBars rows={[{ key: 'a', label: 'Miete', valueMinor: 200 }, { key: 'b', label: 'Material', valueMinor: 100 }]} currency="CHF" label="Grösste Aufwände" tone="out" />,
     );
     const bars = container.querySelectorAll<HTMLElement>('.chart-rank__bar');
     expect(bars[0]?.style.width).toBe('100%');
     expect(bars[1]?.style.width).toBe('50%');
-    expect(screen.getByRole('list', { name: 'Grösste Aufwände' })).toBeInTheDocument();
+    expect(screen.getByRole('list', { name: 'Grösste Aufwände' })).toHaveClass('chart-rank--out');
+  });
+
+  it('D257 item 7: RankBars draws turnover in the incoming hue, never the warm expense hue', () => {
+    const { container } = wrap(<RankBars rows={[{ key: 'a', label: 'Oktober', valueMinor: 500 }]} currency="CHF" label="Umsatz" tone="in" />);
+    expect(container.querySelector('.chart-rank')).toHaveClass('chart-rank--in');
   });
 });

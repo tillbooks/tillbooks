@@ -28,6 +28,11 @@
  * command palette and the first-run landing all consume. Both are derived, never authored.
  */
 
+import { BOOK_AREAS, type BookArea } from '../../../src/core/settings/bookAreas.js';
+
+/** No row: the default of the book layer (a tree with every area, as the editor and the tests read it). */
+const NO_ROWS: ReadonlySet<string> = new Set();
+
 /** The rail icon set. One name per surface; the mapping lives in nav-icons.tsx. */
 export type NavIconName =
   | 'search'
@@ -48,6 +53,7 @@ export type NavIconName =
   | 'payments'
   | 'openItems'
   | 'dunning'
+  | 'bank'
   | 'bankAccounts'
   | 'reconciliation'
   | 'reports'
@@ -62,6 +68,25 @@ export type NavIconName =
   | 'correspondence'
   | 'agent'
   | 'overview'
+  // Menu icons (owner pick B, 22.11.2026): the pages and groups that shared a glyph.
+  | 'attention'
+  | 'turnover'
+  | 'cashRegister'
+  | 'creditorPayments'
+  | 'quotes'
+  | 'captureInbox'
+  | 'export'
+  | 'sales'
+  | 'purchasing'
+  | 'masterData'
+  // D257 item 1: the Bereiche settings area and the six Betriebsart tiles of "Anlegen".
+  | 'areas'
+  | 'bizService'
+  | 'bizShop'
+  | 'bizFood'
+  | 'bizBuild'
+  | 'bizClub'
+  | 'bizAll'
   // The rail's own glyphs (D178): not surface icons, drawn by the same one-svg module (nav-icons.tsx).
   | 'star'
   | 'starFilled'
@@ -111,6 +136,9 @@ export const SURFACE_CATALOG: readonly Surface[] = [
   { path: '/operations', labelKey: 'nav.operations', icon: 'setup', navId: 'operations' },
   { path: '/members', labelKey: 'nav.members', icon: 'members', navId: 'members' },
   { path: '/customization', labelKey: 'nav.customization', icon: 'customization', navId: 'customization' },
+  // G23 (D230): the workspace's forms, and its setup as one file. Pages of the Einstellungen (areas Firma, Daten).
+  { path: '/forms', labelKey: 'nav.forms', icon: 'customization', navId: 'forms' },
+  { path: '/configuration', labelKey: 'nav.configuration', icon: 'migration', navId: 'configuration' },
   { path: '/automations', labelKey: 'nav.automations', icon: 'automations', navId: 'automations' },
   { path: '/extensions', labelKey: 'nav.extensions', icon: 'customization', navId: 'extensions' },
   { path: '/writing-style', labelKey: 'nav.writingStyle', icon: 'correspondence', navId: 'writing-style' },
@@ -121,13 +149,17 @@ export const SURFACE_CATALOG: readonly Surface[] = [
   { path: '/document-templates', labelKey: 'nav.documentTemplates', icon: 'documents', navId: 'document-templates' },
   { path: '/dispatch', labelKey: 'nav.dispatch', icon: 'documents', navId: 'dispatch' },
   { path: '/migration', labelKey: 'nav.migration', icon: 'migration', navId: 'migration' },
+  // A04 (02.12.2026): the Eröffnungsbilanz as its own step, linked from Einrichten; off the rail.
+  { path: '/opening-balance', labelKey: 'nav.openingBalance', icon: 'migration', navId: 'opening-balance' },
   { path: '/environments', labelKey: 'nav.environments', icon: 'migration', navId: 'environments' },
   { path: '/onboarding', labelKey: 'nav.onboarding', icon: 'setup', navId: 'onboarding' },
   { path: '/first-run', labelKey: 'nav.firstRun', icon: 'setup', navId: 'first-run' },
 
   // The two every-morning queues (tasks, attention) and local correspondence.
   { path: '/tasks', labelKey: 'nav.tasks', icon: 'tasks', navId: 'tasks' },
-  { path: '/attention', labelKey: 'nav.attention', icon: 'dunning', navId: 'attention' },
+  { path: '/attention', labelKey: 'nav.attention', icon: 'attention', navId: 'attention' },
+  // The Einrichten hub (02.12.2026): what is set up, what is open, never a gate.
+  { path: '/einrichten', labelKey: 'nav.einrichten', icon: 'setup', navId: 'einrichten' },
   // G22 (D127): the recurring checklists, the MWST-Periode first. Filed in the Buchhaltung group
   // beside the MWST pair it walks (the daily cluster keeps its six leaves, D118 A1: the rail never
   // scrolls); its due items reach the daily rhythm through the Pendenzen hub.
@@ -166,7 +198,7 @@ export const SURFACE_CATALOG: readonly Surface[] = [
   // Sales.
   { path: '/deals', labelKey: 'nav.deals', icon: 'deals', navId: 'deals' },
   { path: '/forecast', labelKey: 'nav.forecast', icon: 'reports', navId: 'forecast' },
-  { path: '/quotes', labelKey: 'nav.quotes', icon: 'documents', navId: 'quotes' },
+  { path: '/quotes', labelKey: 'nav.quotes', icon: 'quotes', navId: 'quotes' },
   { path: '/sales-orders', labelKey: 'nav.salesOrders', icon: 'documents', navId: 'sales-orders' },
   { path: '/documents', labelKey: 'nav.documents', icon: 'documents', navId: 'documents' },
   { path: '/open-items', labelKey: 'nav.openItems', icon: 'openItems', navId: 'open-items' },
@@ -179,20 +211,23 @@ export const SURFACE_CATALOG: readonly Surface[] = [
   { path: '/po-versions', labelKey: 'nav.poVersions', icon: 'bills', navId: 'po-versions' },
   { path: '/goods-receipts', labelKey: 'nav.goodsReceipts', icon: 'bills', navId: 'goods-receipts' },
   { path: '/landed-costs', labelKey: 'nav.landedCosts', icon: 'bills', navId: 'landed-costs' },
+  { path: '/supplier-returns', labelKey: 'nav.supplierReturns', icon: 'bills', navId: 'supplier-returns' },
   { path: '/bills', labelKey: 'nav.bills', icon: 'bills', navId: 'bills' },
   { path: '/three-way-match', labelKey: 'nav.threeWayMatch', icon: 'bills', navId: 'three-way-match' },
   { path: '/procurement-analytics', labelKey: 'nav.procurementAnalytics', icon: 'reports', navId: 'procurement-analytics' },
-  { path: '/capture-inbox', labelKey: 'nav.captureInbox', icon: 'files', navId: 'capture-inbox' },
+  { path: '/capture-inbox', labelKey: 'nav.captureInbox', icon: 'captureInbox', navId: 'capture-inbox' },
 
   // Bank.
   { path: '/payments', labelKey: 'nav.payments', icon: 'payments', navId: 'payments' },
-  { path: '/creditor-payments', labelKey: 'nav.creditorPayments', icon: 'payments', navId: 'creditor-payments' },
+  { path: '/creditor-payments', labelKey: 'nav.creditorPayments', icon: 'creditorPayments', navId: 'creditor-payments' },
   // A2: the bank inbox replaced the Abgleich screen; `/reconciliation` stays as a redirect in the
   // router (REDIRECTS), so old links and the engine's deep links land here.
   { path: '/bank', labelKey: 'nav.bankInbox', icon: 'reconciliation', navId: 'bank-inbox' },
   { path: '/bank-accounts', labelKey: 'nav.bankAccounts', icon: 'bankAccounts', navId: 'bank-accounts' },
   // A42: the Umsatz review, the settlement events of a period before they are booked.
-  { path: '/umsatz', labelKey: 'nav.umsatz', icon: 'payments', navId: 'umsatz' },
+  { path: '/umsatz', labelKey: 'nav.umsatz', icon: 'turnover', navId: 'umsatz' },
+  // D243 cluster R: the Kasse, its cash book, count, takings, counter sale and registers.
+  { path: '/kasse', labelKey: 'nav.kasse', icon: 'cashRegister', navId: 'kasse' },
 
   // Accounting. `/mwst` and `/vat` nest under the MWST parent in the tree. Abrechnung dropped its
   // "MWST-" prefix (the parent already says it); the /vat row keeps it as "MWST-Einstellungen" since
@@ -208,7 +243,7 @@ export const SURFACE_CATALOG: readonly Surface[] = [
 
   // Treuhänder review and export.
   { path: '/review', labelKey: 'nav.review', icon: 'tasks', navId: 'review' },
-  { path: '/export', labelKey: 'nav.export', icon: 'reports', navId: 'export' },
+  { path: '/export', labelKey: 'nav.export', icon: 'export', navId: 'export' },
 ];
 
 /** Catalog lookup by `navId`. Built once; the resolver and the sync test both read it. */
@@ -288,14 +323,14 @@ export const NAV_TREE: readonly NavTreeGroup[] = [
     // field above the tree (Cmd K), the agent's archive behind the settings gear.
     navId: 'overview-cluster',
     labelKey: null,
-    items: [leaf('overview'), leaf('attention')],
+    items: [leaf('overview'), leaf('attention'), leaf('einrichten')],
   },
   {
     // Bank: the bank inbox first (every bank line lands there), then turnover, the payment verbs and the
     // rarely touched Bankkonten register.
     navId: 'bank',
     labelKey: 'nav.group.bank',
-    items: [leaf('bank-inbox'), leaf('umsatz'), leaf('payments'), leaf('bank-accounts')],
+    items: [leaf('bank-inbox'), leaf('umsatz'), leaf('payments'), leaf('kasse'), leaf('bank-accounts')],
   },
   {
     // Sales: the pipeline (deals), the documents (quotes, orders, Belege), the receivable's chase (open
@@ -324,6 +359,7 @@ export const NAV_TREE: readonly NavTreeGroup[] = [
       leaf('po-versions'),
       leaf('goods-receipts'),
       leaf('landed-costs'),
+      leaf('supplier-returns'),
       leaf('bills'),
       leaf('three-way-match'),
       leaf('capture-inbox'),
@@ -432,6 +468,8 @@ export const OFF_RAIL: ReadonlySet<string> = new Set([
   'hausbuch',
   'members',
   'customization',
+  'forms',
+  'configuration',
   'automations',
   'extensions',
   'writing-style',
@@ -440,36 +478,61 @@ export const OFF_RAIL: ReadonlySet<string> = new Set([
   'migration',
   'environments',
   'onboarding',
+  'opening-balance',
 ]);
 
-/**
- * D210: the rows the COMPACT menu leaves out (`nav.menu_scope`, default `compact`; `all` shows them).
- * Row keys as in `MenuLayout.hidden`: a page or a parent by navId, a headed group as `group:<navId>`.
- * Every one stays routed, in the palette, and pinnable as a favourite (a pin always shows).
- */
-/** D210: `nav.menu_scope`, the compact menu (default) or every area. */
+/** D210: `nav.menu_scope`, the person's menu: compact (default) or every page of the book's areas. */
 export type MenuScope = 'compact' | 'all';
 export const MENU_SCOPES: readonly MenuScope[] = ['compact', 'all'];
 
-export const COMPACT_HIDDEN: ReadonlySet<string> = new Set([
-  'group:projects',
-  'lager-group',
-  'anlagen-group',
-  'deals',
-  'sales-orders',
-  'requisitions',
-  'purchasing',
-  'po-versions',
-  'goods-receipts',
-  'landed-costs',
-  'three-way-match',
-  'fx',
-  'report-builder',
-  'procurement-analytics',
-  'asset-reports',
-  'forecast',
-  'review',
-]);
+/**
+ * D257 item 1: THE ROWS OF EACH OPTIONAL AREA. An area the book switched off (`areas.<id>` = false, a WORKSPACE
+ * setting, `src/core/settings/bookAreas.ts`) leaves these rows out of the menu of every person in the book. Row
+ * keys as in `MenuLayout.hidden`: a page or a parent by navId. Every row not named here is core and shows in every
+ * book. `nav-areas.test.ts` holds that no row is named twice and that every name is a row of the tree.
+ */
+export const AREA_ROWS: Readonly<Record<BookArea, readonly string[]>> = {
+  kasse: ['kasse'],
+  offerten: ['quotes'],
+  pipeline: ['deals', 'forecast'],
+  auftraege: ['sales-orders'],
+  mahnwesen: ['dunning'],
+  serien: ['recurring'],
+  kreditoren: ['bills', 'capture-inbox', 'creditor-payments'],
+  bestellungen: ['requisitions', 'purchasing', 'po-versions', 'goods-receipts', 'landed-costs', 'supplier-returns', 'three-way-match', 'procurement-analytics'],
+  lager: ['lager-group'],
+  anlagen: ['anlagen-group', 'asset-reports'],
+  projekte: ['projects', 'time'],
+  personal: ['personal'],
+  fx: ['fx'],
+  korrespondenz: ['correspondence'],
+};
+
+/**
+ * The rows the book leaves out of every person's menu: the rows of each area that is off. `areasOn` is the set
+ * of areas the book shows; while the book's answer is not known it is the registry defaults
+ * (`DEFAULT_BOOK_AREAS`), so the menu never flashes rows a book may not show.
+ */
+export function bookHiddenRows(areasOn: ReadonlySet<BookArea>): Set<string> {
+  const out = new Set<string>();
+  for (const area of BOOK_AREAS) if (!areasOn.has(area)) for (const row of AREA_ROWS[area]) out.add(row);
+  return out;
+}
+
+/**
+ * D210, narrowed by D257: the SPECIALIST pages the person's compact menu (`nav.menu_scope = compact`, the default)
+ * leaves out; `all` shows them. Which AREAS show is no longer the person's: it is the book's (`AREA_ROWS`), and
+ * the person layer only ever hides more, never shows an area the book switched off (a pinned favourite shows
+ * anyway, its own lane). So these are the advanced pages inside rows the book shows: the report builder, the
+ * fiduciary review, and the analyses of three areas (shown only while their area is on).
+ * Every one stays routed, in the palette, and pinnable as a favourite.
+ */
+export const COMPACT_HIDDEN: ReadonlySet<string> = new Set(['report-builder', 'review', 'forecast', 'procurement-analytics', 'asset-reports']);
+
+/** The rows the menu leaves out for a person: what the book hides, then the person's scope. */
+export function menuHiddenRows(bookHidden: ReadonlySet<string>, scope: MenuScope): Set<string> {
+  return new Set(scope === 'compact' ? [...bookHidden, ...COMPACT_HIDDEN] : bookHidden);
+}
 
 // --- 3. The route registry: the route projection the router consumes -----------------------------
 
@@ -1007,10 +1070,11 @@ export function menuContainerLabelKey(id: string): string | null {
  */
 export function personalNavTree(
   layout: MenuLayout,
-  { visibleOnly, scope = 'all' }: { visibleOnly: boolean; scope?: MenuScope },
+  { visibleOnly, scope = 'all', bookHidden = NO_ROWS }: { visibleOnly: boolean; scope?: MenuScope; bookHidden?: ReadonlySet<string> },
 ): NavTreeGroup[] {
-  // D210: the compact menu leaves the COMPACT_HIDDEN rows out, exactly as if the person had hidden them.
-  const hidden = new Set(scope === 'compact' ? [...layout.hidden, ...COMPACT_HIDDEN] : layout.hidden);
+  // D257: the book's switched-off areas, then D210's compact scope, then the person's own hidden rows. Each
+  // layer only hides more: nothing the person sets shows a row the book left out.
+  const hidden = new Set([...layout.hidden, ...menuHiddenRows(bookHidden, scope)]);
   const skip = (id: string): boolean => visibleOnly && hidden.has(id);
   const rows = (container: string): NavTreeNode[] => {
     const out: NavTreeNode[] = [];
@@ -1039,13 +1103,16 @@ export function personalNavTree(
 }
 
 /** The glyph a headed group wears under the `icon_14` header style (D178 point 17; the default since
- *  D201, so every menu row, group headers included, carries an icon). */
+ *  D201, so every menu row, group headers included, carries an icon). Since the menu icons pick (owner,
+ *  option B, 22.11.2026) a group shows its area and never a page's glyph: the folded rail sets the group
+ *  icons beside favourite pages with no words, so a shared glyph was ambiguous. One exception by the
+ *  owner's word: Buchhaltung and its Journal wear the same open book. `nav-icons-unique.test.ts`. */
 export const GROUP_ICON: Readonly<Record<string, NavIconName>> = {
   projects: 'projects',
-  'master-data': 'contacts',
-  sales: 'deals',
-  purchasing: 'bills',
-  bank: 'bankAccounts',
+  'master-data': 'masterData',
+  sales: 'sales',
+  purchasing: 'purchasing',
+  bank: 'bank',
   accounting: 'journal',
 };
 

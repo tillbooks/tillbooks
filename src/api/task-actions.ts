@@ -63,7 +63,7 @@ export function taskActions(h: TaskActionHelpers): readonly ActionDef[] {
     ctxAction(
       'tasks_create',
       'write:correctable:internal',
-      'Lege eine Aufgabe an: a cross-entity to-do with an assignee, an optional due date (dueAt, may be in the past: it lands in the Überfällig bucket), an optional reminder (reminderAt, refused when already past or after the due date), an optional link to any registered record (entityKind/entityId, validated against the OP3 entity registry), and an optional RFC-5545-subset recurrence rule (FREQ=DAILY|WEEKLY|MONTHLY|YEARLY, INTERVAL, BYDAY for weekly, UNTIL or COUNT).',
+      'Lege eine Aufgabe an: a cross-entity to-do with an assignee, an optional due date (dueAt, may be in the past: it lands in the Überfällig bucket), an optional reminder (reminderAt, refused when already past or after the due date), an optional link to any registered record (entityKind/entityId, validated against the OP3 entity registry; entityKind setup_step with a step id from setup_status asks a person about an Einrichten step, shown on that step and in Pendenzen), and an optional RFC-5545-subset recurrence rule (FREQ=DAILY|WEEKLY|MONTHLY|YEARLY, INTERVAL, BYDAY for weekly, UNTIL or COUNT).',
       ctxSchema(
         {
           title: STR,

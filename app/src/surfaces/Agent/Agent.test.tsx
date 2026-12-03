@@ -40,7 +40,7 @@ function fakeTransport(canned: Canned): Transport {
 const NO_DIAL_RIGHT: Capabilities = { whoami: null, can: (c) => c !== 'manage_agent_dial', refresh: () => undefined };
 
 function trustRows(over: Record<string, Partial<Record<string, unknown>>> = {}) {
-  const caps = ['post', 'issue', 'send', 'dun', 'pay', 'vat-file', 'customize', 'plugin-install', 'close-period', 'go-live', 'erase', 'share', 'stock'];
+  const caps = ['post', 'issue', 'send', 'dun', 'pay', 'vat-file', 'customize', 'plugin-install', 'close-period', 'go-live', 'erase', 'share', 'stock', 'catalog'];
   return caps.map((capability) => ({
     capability,
     stored: 'ask',
@@ -144,7 +144,7 @@ describe('Berechtigungen', () => {
     });
     fireEvent.click(await screen.findByRole('tab', { name: 'Berechtigungen' }));
     expect(await screen.findByText('Buchen')).toBeInTheDocument();
-    expect(screen.getAllByText('Noch nichts vorgeschlagen')).toHaveLength(13);
+    expect(screen.getAllByText('Noch nichts vorgeschlagen')).toHaveLength(14); // D00 S6 adds the catalog family
     // D156: the two new families render with their de-CH labels, never their raw ids.
     expect(screen.getAllByText('Löschen').length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText('Freigeben').length).toBeGreaterThanOrEqual(1);

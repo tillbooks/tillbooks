@@ -29,10 +29,17 @@
     "error": {
       "unknownCode": "Unbekannter MWST-Code.",
       "archivedCode": "Code archiviert, wähle einen anderen.",
-      "vatAccountTag": "Setze den MWST-Code auf die Ertrags- oder Aufwandzeile, nicht auf das MWST-Konto selbst."
+      "vatAccountTag": "Setze den MWST-Code auf die Ertrags- oder Aufwandzeile, nicht auf das MWST-Konto selbst.",
+      "wrongDirection": "Code für Einkäufe, wähle einen Code für Verkäufe."
     },
     "needsConfig": "MWST ist für diesen Arbeitsbereich noch nicht eingerichtet.",
-    "needsConfigCta": "MWST einrichten"
+    "needsConfigCta": "MWST einrichten",
+    "hint": {
+      "abroad": "Ort der Leistung im Ausland (Ziffer 221). Im Inland ausgenommen und nicht optierbar: AUSGENOMMEN (Ziffer 230)."
+    },
+    "warn": {
+      "abroadDomestic": "Kunde in der Schweiz: Ist der Ort der Leistung wirklich im Ausland?"
+    }
   },
   "help": {
     "Vat": {

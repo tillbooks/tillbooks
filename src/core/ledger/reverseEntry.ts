@@ -15,12 +15,20 @@ import { postEntry, VAT_SETTLEMENT_SOURCE, FX_SOURCE } from './postEntry.js';
 import type { LineInput } from './postEntry.js';
 import { requireString, optionalDate, optionalText } from './inputGuards.js';
 import { ACCRUAL_SOURCE, PROVISION_SOURCE } from '../accruals/lines.js';
+import { tieoutHoldRefusal, releaseTieoutHoldFor } from '../migration/tieoutEntries.js';
+import { isGovernedSeat } from '../access/capability.js';
 
 export interface ReverseEntryInput {
   entryId: string;
   date?: string;
   description?: string;
   idempotencyKey: string;
+  /**
+   * D172, a person's per-call override: reverse an entry a data migration step tied its stock or asset
+   * register out against (otherwise `owned_by migration_rollback_step`). Required, audited, and written
+   * onto the released hold rows; an agent seat is refused `human_only`. Ignored on an entry nothing holds.
+   */
+  overrideReason?: string;
 }
 
 interface OriginalRow {
@@ -114,6 +122,9 @@ interface OriginalRow {
  *     source is shared with the import-sourced openings, which stay raw: ownership is by row only.
  *     Measured before: the raw Storno of a wage journal returned ok and the hand-off history still
  *     listed the posting as standing.
+ * And for EVERY caller, of ANY source, an entry a committed G09 sub-ledger step (inventory, fixed_assets)
+ * tied out against refuses `owned_by migration_rollback_step` naming the step, until that step is rolled
+ * back (G09 critic B1, 02.12.2026; the recorded set in `migration/tieoutEntries.ts`).
  * The row-backed sources with NO undo verb (the import-sourced openings) are still reversible raw and
  * still strand their row: owning them would leave no way back at all, which is a design call recorded
  * in `docs/critique/governance-dial-and-owned-reversals.md` and D141.3.
@@ -145,6 +156,12 @@ export const DOCUMENT_REVERSAL_OWNER = 'transition_document';
 /** The owner token of a vendor bill's purchase entry. */
 export const VENDOR_BILL_REVERSAL_OWNER = 'void_vendor_bill';
 
+/** D237 / A47: the owner token of a supplier Anzahlung's own posting (its set-offs and refunds stay raw). */
+export const SUPPLIER_PREPAYMENT_REVERSAL_OWNER = 'void_supplier_prepayment';
+
+/** D237 / A49: the owner token of a supplier credit note's posting. */
+export const VENDOR_CREDIT_REVERSAL_OWNER = 'void_vendor_credit';
+
 /** The owner token of an H04 depreciation run's journal. */
 export const DEPRECIATION_RUN_REVERSAL_OWNER = 'asset_depreciation_run_reverse';
 
@@ -174,6 +191,9 @@ function assetEventOwner(types: readonly string[]): OwnerResolver {
   };
 }
 
+/** D241 an-ch-private-use: a private-share posting's entry belongs to `asset_private_share_reverse`. */
+export const PRIVATE_SHARE_REVERSAL_OWNER = 'asset_private_share_reverse';
+
 /** The owner token of an A34 wage journal posting's entry (D171). */
 export const WAGE_JOURNAL_REVERSAL_OWNER = 'wage_journal_reverse';
 
@@ -192,6 +212,18 @@ export const OWNED_REVERSAL_SOURCES: Readonly<Record<string, string | OwnerResol
       .prepare('SELECT 1 AS p FROM bank_line_decision WHERE workspace_id = ? AND entry_id = ? AND superseded_at IS NULL LIMIT 1')
       .get(ctx.workspaceId, entryId);
     if (live !== undefined) return 'reopen_bank_line';
+    // D216 W3: an entry of a payout breakdown that carries no bank leg (an earlier MWST period's, or a member's
+    // under `members_via_clearing`) belongs to its line's booking while that booking is live: reversed alone it
+    // would hand its members back to the import while the line's entry still books the rest.
+    const side = ctx.store.db
+      .prepare(
+        `SELECT 1 AS p FROM journal_entry e JOIN bank_line_decision d ON d.workspace_id = e.workspace_id AND d.superseded_at IS NULL
+          WHERE e.workspace_id = ? AND e.id = ? AND e.idempotency_key LIKE 'payout-side-%'
+            AND substr(e.idempotency_key, 1, length('payout-side-' || d.bank_txn_id || '-')) = 'payout-side-' || d.bank_txn_id || '-'
+          LIMIT 1`,
+      )
+      .get(ctx.workspaceId, entryId);
+    if (side !== undefined) return 'reopen_bank_line';
     // D178 E3 (critic E3-R2-1, D141.3): a VAT clearing of a received Anzahlung (applied to an invoice, or
     // corrected for a refund) is owned by the bank line while the Guthaben's payment stands: reversed alone
     // it would put the tax on 2200 twice. `reopen_bank_line` reverses it with the payment (the payment is
@@ -212,7 +244,24 @@ export const OWNED_REVERSAL_SOURCES: Readonly<Record<string, string | OwnerResol
     const bill = ctx.store.db
       .prepare('SELECT 1 AS p FROM vendor_bill WHERE workspace_id = ? AND entry_id = ? LIMIT 1')
       .get(ctx.workspaceId, entryId);
-    return bill !== undefined ? VENDOR_BILL_REVERSAL_OWNER : null;
+    if (bill !== undefined) return VENDOR_BILL_REVERSAL_OWNER;
+    // D237: a correction of a posted bill (reclass, VAT code) is reversed with the bill's void, never alone:
+    // reversed alone it would put the bill back on its old account while the bill reads the new one.
+    const correction = ctx.store.db
+      .prepare('SELECT 1 AS p FROM vendor_bill_correction WHERE workspace_id = ? AND entry_id = ? LIMIT 1')
+      .get(ctx.workspaceId, entryId);
+    if (correction !== undefined) return VENDOR_BILL_REVERSAL_OWNER;
+    // D237 / A49: a credit note's posting is reversed by its own void, which releases its applications.
+    const credit = ctx.store.db
+      .prepare('SELECT 1 AS p FROM vendor_credit WHERE workspace_id = ? AND entry_id = ? LIMIT 1')
+      .get(ctx.workspaceId, entryId);
+    if (credit !== undefined) return VENDOR_CREDIT_REVERSAL_OWNER;
+    // D237 / A47: an Anzahlung's own posting is reversed by its void; a set-off or a refund reverses raw and the
+    // record follows the ledger (it stops counting).
+    const prepayment = ctx.store.db
+      .prepare('SELECT 1 AS p FROM supplier_prepayment WHERE workspace_id = ? AND entry_id = ? LIMIT 1')
+      .get(ctx.workspaceId, entryId);
+    return prepayment !== undefined ? SUPPLIER_PREPAYMENT_REVERSAL_OWNER : null;
   },
   invoice: documentOwner,
   credit_note: documentOwner,
@@ -220,13 +269,24 @@ export const OWNED_REVERSAL_SOURCES: Readonly<Record<string, string | OwnerResol
     const run = ctx.store.db
       .prepare('SELECT 1 AS p FROM asset_depreciation_run WHERE workspace_id = ? AND journal_entry_id = ? LIMIT 1')
       .get(ctx.workspaceId, entryId);
-    return run !== undefined ? DEPRECIATION_RUN_REVERSAL_OWNER : null;
+    if (run !== undefined) return DEPRECIATION_RUN_REVERSAL_OWNER;
+    // D241 an-ch-extra: an extra depreciation or impairment entry belongs to the register's undo verb.
+    return assetEventOwner(['extra_depreciation', 'impairment'])(ctx, entryId);
   },
   inventory_valuation: (ctx, entryId) => {
     const run = ctx.store.db
       .prepare('SELECT 1 AS p FROM inventory_valuation_run WHERE workspace_id = ? AND journal_entry_id = ? LIMIT 1')
       .get(ctx.workspaceId, entryId);
     return run !== undefined ? INVENTORY_VALUATION_REVERSAL_OWNER : null;
+  },
+  // D243 R04: by ROW. A counter sale names its posting as `pos_sale.entry_id`; reversed alone its record
+  // would still read as sold (and refundable). `pos_sale_void` is its one door. A refund's entry is owned the
+  // same way: it is corrected by a new sale, never by a raw Storno.
+  pos: (ctx, entryId) => {
+    const sale = ctx.store.db
+      .prepare('SELECT 1 AS p FROM pos_sale WHERE workspace_id = ? AND entry_id = ? LIMIT 1')
+      .get(ctx.workspaceId, entryId);
+    return sale !== undefined ? 'pos_sale_void' : null;
   },
   // D141 follow-up 2: the row-backed source that had an undo verb all along. A raw Storno left the voucher
   // `allocated` and its receipt layers carrying a capitalised cost the GL no longer did.
@@ -236,12 +296,13 @@ export const OWNED_REVERSAL_SOURCES: Readonly<Record<string, string | OwnerResol
       .get(ctx.workspaceId, entryId);
     return voucher !== undefined ? LANDED_COST_REVERSAL_OWNER : null;
   },
-  // D168: by ROW. A claim names its approve posting as `posted_entry_id`; an `expense_claim` entry no
+  // D168: by ROW. A claim names its approve posting as `posted_entry_id` (and, D240, an owner-account
+  // settlement as `settlement_entry_id`); an `expense_claim` entry no
   // claim names stays reversible raw (C16a's reasoning for `payment`).
   expense_claim: (ctx, entryId) => {
     const claim = ctx.store.db
-      .prepare('SELECT 1 AS p FROM expense_claim WHERE workspace_id = ? AND posted_entry_id = ? LIMIT 1')
-      .get(ctx.workspaceId, entryId);
+      .prepare('SELECT 1 AS p FROM expense_claim WHERE workspace_id = ? AND (posted_entry_id = ? OR settlement_entry_id = ?) LIMIT 1')
+      .get(ctx.workspaceId, entryId, entryId);
     return claim !== undefined ? EXPENSE_CLAIM_REVERSAL_OWNER : null;
   },
   // D169: by ROW. A run names its fee posting as `fee_entry_id`; a `dunning` entry no run names stays
@@ -255,18 +316,40 @@ export const OWNED_REVERSAL_SOURCES: Readonly<Record<string, string | OwnerResol
   },
   // D170: by ROW. An `asset_acquisition` entry (acquisition, capitalisation or opening) or an
   // `asset_disposal` entry no event row names stays reversible raw (C16a's reasoning for `payment`).
-  asset_acquisition: assetEventOwner(['acquisition', 'additional_capitalisation', 'opening']),
+  // D241 an-stamm-split: the split's self-cancelling entry belongs to the register's undo as well.
+  asset_acquisition: assetEventOwner(['acquisition', 'additional_capitalisation', 'opening', 'split_out', 'expensed']),
   asset_disposal: assetEventOwner(['disposal']),
+  // D241 an-ch-private-use: by ROW, like the run's entries.
+  asset_private_share: (ctx, entryId) => {
+    const post = ctx.store.db
+      .prepare('SELECT 1 AS p FROM asset_private_share_post WHERE workspace_id = ? AND journal_entry_id = ? LIMIT 1')
+      .get(ctx.workspaceId, entryId);
+    return post !== undefined ? PRIVATE_SHARE_REVERSAL_OWNER : null;
+  },
   // D171: by ROW, never by source. `import` is shared: A04's opening balances and the migration openings
   // post it too, and those stay reversible raw (their own undo is `migration_rollback_step`). Only an
   // entry a `wage_journal_posts` row names belongs to `wage_journal_reverse`; the key is A34's
   // `WAGE_JOURNAL_SOURCE`, spelled out because importing it from the payroll module would close an
   // import cycle through A02.
+  // (G09 critic B1: an entry a committed sub-ledger step tied out against is held for EVERY caller, whatever
+  // its source, by `migrationTieoutHold` in `reverse` below; it is not a per-source rule.)
   import: (ctx, entryId) => {
     const posting = ctx.store.db
       .prepare('SELECT 1 AS p FROM wage_journal_posts WHERE workspace_id = ? AND posted_entry_id = ? LIMIT 1')
       .get(ctx.workspaceId, entryId);
     return posting !== undefined ? WAGE_JOURNAL_REVERSAL_OWNER : null;
+  },
+  // D248 round 3, by ROW: a Kassensturz names its difference entry as `cash_count.difference_entry_id`. A count stands
+  // iff it has no `cash_count_reversal` row, so its money moves only through the count verbs: reversed raw, the
+  // difference left the books while the count still stood (or, reversing the verb's own storno, came back while the
+  // count read reversed). The mirrors resolve through the walk, so every storno of it is owned too. A `manual` entry
+  // no count names stays reversible raw. The token is `CASH_COUNT_REVERSAL_OWNER`, spelled out because importing it
+  // from the cash module would close an import cycle through A02.
+  manual: (ctx, entryId) => {
+    const count = ctx.store.db
+      .prepare('SELECT 1 AS p FROM cash_count WHERE workspace_id = ? AND difference_entry_id = ? LIMIT 1')
+      .get(ctx.workspaceId, entryId);
+    return count !== undefined ? 'reverse_cash_count' : null;
   },
   payment: (ctx, entryId) => {
     const payment = ctx.store.db
@@ -394,6 +477,33 @@ function reverse(ctx: WorkspaceContext, input: ReverseEntryInput, owner: string 
       ownedSource: original.source,
     });
   }
+  // G09 critic B1 (02.12.2026): a migrated stock or asset register posts nothing and was tied out, at commit,
+  // against the exact entries recorded here. Reversing one of them would leave the register at its value
+  // while the GL moved, so every caller (the owning verbs and the migration's own internal reversals too) is
+  // refused until the step that recorded it is rolled back.
+  // The refusal itself lives in `postEntry`'s reversesEntryId check, the chokepoint every reversal passes;
+  // it is read here first only so the person's override (D172) can release the hold in the same transaction
+  // as the mirror. The override is the public verb's alone: an owning verb or an internal scope never
+  // carries one, and an agent seat or the system is refused (a stored rule never reaches here: the automation input denylist refuses it).
+  const held = tieoutHoldRefusal(ctx, input.entryId, original.source);
+  let overrideReason: string | null = null;
+  if (held !== undefined) {
+    const given = input.overrideReason;
+    if (given !== undefined && given !== null && typeof given !== 'string') {
+      return err('invalid_input', { field: 'overrideReason', reason: 'overrideReason must be text' });
+    }
+    const trimmed = typeof given === 'string' ? given.trim() : '';
+    if (trimmed.length === 0 || owner !== null || scope !== null) return held;
+    if (trimmed.length > 500) return err('invalid_input', { field: 'overrideReason', reason: 'overrideReason is at most 500 characters' });
+    if (isGovernedSeat(ctx.store, ctx.actor) || ctx.actor === 'system') {
+      return err('human_only', {
+        verb: 'reverse_entry',
+        entryId: input.entryId,
+        reason: 'reversing an entry a data migration step tied out against is a person\'s act; an agent rolls the step back under migration_rollback_step or asks a person',
+      });
+    }
+    overrideReason = trimmed;
+  }
   const owned = ownerOf(ctx, original);
   if (owned !== null && owner !== owned.verb) {
     return err('owned_by', { verb: owned.verb, entryId: input.entryId, source: original.source, ownedEntryId: owned.ownedEntryId, ownedSource: owned.source });
@@ -468,16 +578,44 @@ function reverse(ctx: WorkspaceContext, input: ReverseEntryInput, owner: string 
   const currency = first?.currency ?? undefined;
   const fxRate = first?.fx_rate ?? undefined;
 
-  const posted = postEntry(ctx, {
-    date: input.date ?? ctx.clock.now().slice(0, 10),
-    source: 'reversal',
-    reversesEntryId: input.entryId,
-    idempotencyKey: scopedKey,
-    lines: mirror,
-    ...(description !== undefined ? { description } : {}),
-    ...(currency !== undefined ? { currency } : {}),
-    ...(fxRate !== undefined && fxRate !== null ? { fxRate } : {}),
-  });
-  if (!posted.ok) return posted;
-  return ok({ reversalId: posted.entryId });
+  const post = (): ReturnType<typeof postEntry> =>
+    postEntry(ctx, {
+      date: input.date ?? ctx.clock.now().slice(0, 10),
+      source: 'reversal',
+      reversesEntryId: input.entryId,
+      idempotencyKey: scopedKey,
+      lines: mirror,
+      ...(description !== undefined ? { description } : {}),
+      ...(currency !== undefined ? { currency } : {}),
+      ...(fxRate !== undefined && fxRate !== null ? { fxRate } : {}),
+    });
+
+  if (overrideReason === null) {
+    const posted = post();
+    if (!posted.ok) return posted;
+    return ok({ reversalId: posted.entryId });
+  }
+
+  // D172 override: release the hold, audit the act, post the mirror, all or nothing. A refused post rolls the
+  // release back, so the hold never lifts without the reversal it was lifted for.
+  const reason = overrideReason;
+  try {
+    return ctx.store.tx(() => {
+      releaseTieoutHoldFor(ctx, input.entryId, reason);
+      const posted = post();
+      if (!posted.ok) throw new OverrideAbort(posted);
+      ctx.audit.record({ entityKind: 'journal_entry', entityId: input.entryId, action: 'override_migration_tieout_hold', actor: ctx.actor, at: ctx.clock.now() });
+      return ok({ reversalId: posted.entryId });
+    });
+  } catch (e) {
+    if (e instanceof OverrideAbort) return e.refusal;
+    throw e;
+  }
+}
+
+/** Thrown inside the override's transaction so a refused post rolls the hold release back. */
+class OverrideAbort extends Error {
+  constructor(readonly refusal: Extract<ReturnType<typeof postEntry>, { ok: false }>) {
+    super('override_post_refused');
+  }
 }

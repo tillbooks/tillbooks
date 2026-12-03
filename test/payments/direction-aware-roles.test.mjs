@@ -100,7 +100,7 @@ function postVendorBillFor(t, ctx, vendorId, { key, currency, amountMinor = 1000
     dueDate: billDate,
     amountMinor,
     amountIsGross: true,
-    taxCode: null,
+    taxCode: 'none',
     expenseAccountId: t.acc('6500'),
     ...(currency !== undefined ? { currency } : {}),
     idempotencyKey: `vb-${key}`,
@@ -168,7 +168,8 @@ test('a Skonto reduces the side of the books its settlement actually clears', ()
   assert.equal(door.ok, false);
   assert.equal(door.error, 'allocation_target_side_mismatch');
 
-  // (a') And a real purchase-side Skonto, on a real vendor bill, is refused with its own reason.
+  // (a') D237 / A48: a real purchase-side Skonto, on a real vendor bill, now books, and it reduces COST: by
+  // default on the bill's own expense account (`bills.skonto_account = expense_account`), never revenue.
   const vendorId = addVendor(t.ctx, 'Lieferant GmbH', 'sk-vendor');
   const bill = postVendorBillFor(t, t.ctx, vendorId, { key: 'sk-bill', billDate: '2026-07-10' });
   const purchaseSkonto = recordPayment(t.ctx, {
@@ -180,8 +181,14 @@ test('a Skonto reduces the side of the books its settlement actually clears', ()
     intent: PAYMENT_INTENTS.record,
     idempotencyKey: 'p-sk-bill',
   });
-  assert.equal(purchaseSkonto.ok, false);
-  assert.equal(purchaseSkonto.reason, 'skonto_only_on_incoming_invoice_payments');
+  assert.equal(purchaseSkonto.ok, true, JSON.stringify(purchaseSkonto));
+  const reduced = t.store.db
+    .prepare(
+      `SELECT a.number, a.type, l.credit_minor AS credit FROM journal_line l JOIN account a ON a.id = l.account_id
+        WHERE l.entry_id = ? AND l.credit_minor > 0 AND a.number <> '1020'`,
+    )
+    .all(purchaseSkonto.entryId);
+  assert.deepEqual(reduced, [{ number: '6500', type: 'expense', credit: 2000 }], 'a purchase discount reduces COST');
 
   // (b) The side-choice rule, pinned on the same facts `buildLegs` resolves from: the two Skonto
   // roles differ by side, land in the two mirrored chart blocks, and carry the right types.

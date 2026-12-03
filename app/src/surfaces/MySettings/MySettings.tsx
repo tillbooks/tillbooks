@@ -26,15 +26,16 @@ import { useEffect, useId, useMemo, useState, type KeyboardEvent } from 'react';
 
 import { useI18n } from '../../i18n';
 import { useWorkspaceId } from '../../app/workspace';
-import { usePrefsCatalog, usePrefsStore, type PrefValue, type PrefView } from '../../lib/prefs';
+import { usePref, usePrefsCatalog, usePrefsStore, type PrefValue, type PrefView, type PrefsStore } from '../../lib/prefs';
 import { EmptyState, ErrorBanner, NoWorkspaceState, Skeleton, refusalText } from '../../components/states';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
-import { SettingGroup, SettingRow } from '../../components/SettingRow';
+import { SettingColumns, SettingGroup, SettingRow } from '../../components/SettingRow';
 import { IconButton } from '../../components/IconButton';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { Segmented } from '../../components/Segmented';
 import { Select } from '../../components/Select';
 import { parseDraft } from '../Settings/SettingControl';
+import { useChoiceStyle, withChoiceIcons } from '../Settings/choiceIcons';
 import './MySettings.css';
 
 type Localised = { en: string; 'de-CH': string };
@@ -90,7 +91,6 @@ export function MySettings() {
     <SurfaceHeader
       title={t('mySettings.title')}
       titleId="my-settings-title"
-      subtitle={t('mySettings.subtitle')}
       help={<SurfaceHelp surface="MySettings" />}
       actions={search}
     />
@@ -121,34 +121,7 @@ export function MySettings() {
             filtered={{ onClear: () => setQuery('') }}
           />
         ) : (
-          groupPrefs(shown).map((group) => {
-            const areaLabel = textOf(group.label, locale);
-            const allInArea = (prefs ?? []).filter((p) => p.area.id === group.id);
-            const anyStored = allInArea.some((p) => !p.isDefault || p.stale);
-            return (
-              <SettingGroup
-                key={group.id}
-                title={areaLabel}
-                dataKey={group.id}
-                action={
-                  anyStored && store !== null ? (
-                    <button
-                      type="button"
-                      className="setting-row-reset"
-                      aria-label={t('mySettings.resetGroupContext', { area: areaLabel })}
-                      onClick={() => void store.resetArea(group.id)}
-                    >
-                      {t('mySettings.resetGroup')}
-                    </button>
-                  ) : undefined
-                }
-              >
-                {group.prefs.map((p) => (
-                  <PrefRow key={p.key} pref={p} />
-                ))}
-              </SettingGroup>
-            );
-          })
+          <MySettingsGroups shown={shown} prefs={prefs ?? []} store={store} />
         )}
       </>
     );
@@ -162,8 +135,49 @@ export function MySettings() {
   );
 }
 
+/**
+ * D216 E1: the person's preferences by area, in the settings columns (`settings.layout`, two columns from 1200px).
+ * Shared by this page and the Einstellungen shell, where Meine Einstellungen is the rail's first entry (E3).
+ */
+export function MySettingsGroups({ shown, prefs, store }: { shown: readonly PrefView[]; prefs: readonly PrefView[]; store: PrefsStore | null }) {
+  const { t, locale } = useI18n();
+  const [layout] = usePref<string>('settings.layout');
+  const groups = groupPrefs(shown).map((group) => {
+    const areaLabel = textOf(group.label, locale);
+    const allInArea = prefs.filter((p) => p.area.id === group.id);
+    const anyStored = allInArea.some((p) => !p.isDefault || p.stale);
+    return {
+      key: group.id,
+      rows: group.prefs.length,
+      node: (
+        <SettingGroup
+          title={areaLabel}
+          dataKey={group.id}
+          action={
+            anyStored && store !== null ? (
+              // D214 rules: a glyph, its words on hover and focus, never "Alle zurücksetzen" as text.
+              <IconButton icon="reset" small name={t('mySettings.resetGroup')} context={areaLabel} onClick={() => void store.resetArea(group.id)} />
+            ) : undefined
+          }
+        >
+          {group.prefs.map((p) => (
+            <PrefRow key={p.key} pref={p} />
+          ))}
+        </SettingGroup>
+      ),
+    };
+  });
+  return <SettingColumns groups={groups} layout={layout} />;
+}
+
+/** D216 E2: the unit of a number preference, shown inside its field instead of in its name ("Höhe ... (px)"). */
+const PREF_UNITS: Readonly<Record<string, string>> = {
+  'bank.detail_height': 'px',
+  'bank.detail_width': 'px',
+};
+
 /** One preference: its words, its control, its default, its reset and its last refusal. */
-function PrefRow({ pref }: { pref: PrefView }) {
+export function PrefRow({ pref }: { pref: PrefView }) {
   const { t, locale } = useI18n();
   // The parent subscribes to the store and re-renders every row on a change, so a plain read is enough.
   const store = usePrefsStore();
@@ -183,9 +197,9 @@ function PrefRow({ pref }: { pref: PrefView }) {
 
   const set = (next: PrefValue) => void store?.set(pref.key, next);
 
-  // D187 (Einstellungen A): the name, one short line that says what it does, the control on the right.
-  // "Standard" shows only while the value is not the default; its tooltip names the default. A setting
-  // that holds only in this workspace says so after its line (the page's own line says "only for you").
+  // D187 (Einstellungen A): the name, what it does on its tooltip, the control on the right. The reset shows
+  // only while the value is not the default; its tooltip names the default. A setting that holds only in
+  // this workspace says so after its description (D214 rules: the page has no sentence of its own).
   const description = (
     <>
       {textOf(pref.description, locale)}
@@ -238,13 +252,19 @@ function PrefControl({
   onChange: (next: PrefValue) => void;
 }) {
   const { t, locale } = useI18n();
+  const choiceStyle = useChoiceStyle();
   const schema = pref.schema;
 
   if (schema.type === 'enum') {
-    const options = schema.values.map((v) => ({
-      value: v,
-      label: pref.valueLabels?.[v] === undefined ? v : textOf(pref.valueLabels[v] as Localised, locale),
-    }));
+    // D214 point 8: Farbschema and Dichte as icons, their words on hover and focus (`settings.choice_style`).
+    const options = withChoiceIcons(
+      pref.key,
+      schema.values.map((v) => ({
+        value: v,
+        label: pref.valueLabels?.[v] === undefined ? v : textOf(pref.valueLabels[v] as Localised, locale),
+      })),
+      choiceStyle,
+    );
     const current = typeof pref.value === 'string' ? pref.value : String(pref.value);
     return options.length <= 5 ? (
       <Segmented options={options} value={current} onChange={onChange} labelledBy={labelId} disabled={disabled} />
@@ -256,6 +276,7 @@ function PrefControl({
         ariaLabel={textOf(pref.label, locale)}
         describedBy={describedBy}
         disabled={disabled}
+        fitLongest
       />
     );
   }
@@ -323,8 +344,11 @@ function TypedField({
     if (event.key === 'Escape') setDraft(String(pref.value));
   };
 
+  // D216 E2: the unit inside the field ("320 px"), the range on hover and for a screen reader, never a visible line.
+  const unit = PREF_UNITS[pref.key] ?? '';
+  const bounds = schema.type === 'string' ? undefined : t('mySettings.bounds', { min: String(schema.min), max: String(schema.max) });
   return (
-    <span className="my-settings-typed">
+    <span className={unit !== '' ? 'my-settings-typed my-settings-typed--unit' : 'my-settings-typed'} title={bounds}>
       <input
         className="field"
         inputMode={schema.type === 'string' ? undefined : 'numeric'}
@@ -337,9 +361,10 @@ function TypedField({
         onBlur={commit}
         onKeyDown={onKeyDown}
       />
-      {(schema.type === 'integer' || schema.type === 'number') && (
-        <span className="field-hint" id={hintId}>
-          {t('mySettings.bounds', { min: String(schema.min), max: String(schema.max) })}
+      {unit !== '' && <span className="my-settings-unit">{unit}</span>}
+      {bounds !== undefined && (
+        <span className="visually-hidden" id={hintId}>
+          {bounds}
         </span>
       )}
     </span>

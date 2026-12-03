@@ -258,7 +258,7 @@ test('R5-M1 a different bill that leaves the amount OPEN leaves no live amount, 
   assert.equal(captureExtract(t.ctx, { captureId, source: 'operator', fields: [{ key: 'amount', value: { minor: 432100, currency: 'CHF' } }] }).ok, true);
   supply(t, captureId, bill({ name: 'Richtige Firma GmbH', amount: '', tp: 'NON' }));
   assert.equal(live(t, captureId).amount, undefined);
-  const commit = captureCommit(t.ctx, { captureId, target: { kind: 'vendor_bill', vendorId: vendor.contact.id, billDate: '2026-03-01', expenseAccountId: t.acc('6500') }, idempotencyKey: 'c' });
+  const commit = captureCommit(t.ctx, { captureId, target: { taxCode: 'none', kind: 'vendor_bill', vendorId: vendor.contact.id, billDate: '2026-03-01', expenseAccountId: t.acc('6500') }, idempotencyKey: 'c' });
   assert.equal(commit.ok, false);
   assert.equal(commit.error, 'needs_amount');
 });

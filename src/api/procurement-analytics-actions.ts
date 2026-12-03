@@ -33,6 +33,7 @@ import {
   procurementPoCycle,
   procurementAnomalies,
   procurementPoHistory,
+  procurementItemPriceTrend,
 } from '../core/procurement/index.js';
 import type { ActionKind } from './actionKind.js';
 
@@ -132,6 +133,14 @@ export function procurementAnalyticsActions(h: ProcurementAnalyticsActionHelpers
       `Vollständige Bestellhistorie (complete PO history) for one po_id: an ordered timeline of creation, I01 revisions/amendments, posted I02 goods receipts, I03 landed-cost allocations and I04 three-way matches, each with its timestamp, actor, summary, amount / quantity and a deep-link ref. The running open quantity and open value are the live commitment (ordered minus billed) for the PO and reconcile to it exactly. A DERIVED read; posts nothing. A po_id from another workspace is not_found (tenant isolation); a just-created PO returns only its creation event.`,
       ctxSchema({ po_id: STR, from_date: STR, to_date: STR }, ['po_id']),
       (ctx, input) => procurementPoHistory(ctx, as(input)),
+    ),
+    // D236 ek-ana-price-trend.
+    ctxAction(
+      'procurement_item_price_trend',
+      'read',
+      `Einkaufspreis eines Artikels über die Zeit (purchase price trend of one item): per supplier, every order line of the item (sent, received or closed orders, dated by the order day, with the price in the order currency and its CHF base) and every supplier price row (dated by its valid-from day, with its minimum quantity), oldest first, each point naming its source (order or price_list). Filter by supplierContactId and a from / to day. A DERIVED read; posts nothing. An itemId from another workspace is not_found.`,
+      ctxSchema({ itemId: STR, supplierContactId: STR, from: STR, to: STR }, ['itemId']),
+      (ctx, input) => procurementItemPriceTrend(ctx, as(input)),
     ),
   ];
 }

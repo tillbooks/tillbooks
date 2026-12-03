@@ -13,14 +13,15 @@ import { axe } from 'jest-axe';
 
 import { resetPrefsModuleForTests } from '../../lib/prefs';
 import { resetNavPrefsForTests } from '../../app/nav-prefs';
-import { fakePrefsEngine, renderWithRail } from '../../app/rail-test-kit';
+import { fakePrefsEngine, renderWithRail, showEveryArea } from '../../app/rail-test-kit';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { GroupOverview } from './GroupOverview';
 
-/** D210: the compact menu leaves Lager, Anlagen and Projekte out of the rail (and so out of the tiles). */
+/** D210, D257: the book's default areas and the compact menu leaves Lager, Anlagen and Projekte out of the rail (and so out of the tiles). */
 async function renderAllAreas(path: string) {
   const engine = fakePrefsEngine();
   engine.put('ws_a', 'nav.menu_scope', 'all');
+  showEveryArea(engine, 'ws_a');
   const view = renderWithRail(
     <Routes>
       <Route path="area/:groupId" element={<GroupOverview />} />

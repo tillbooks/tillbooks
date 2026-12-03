@@ -178,6 +178,15 @@ const LIST_VERB_FOR_KIND = {
   // export/posting union) through the shared applySavedView seam, the list_captures precedent one
   // capability over; `list_payroll_handoffs` declares savedViewId.
   payroll_handoff: 'list_payroll_handoffs',
+  // Q01 (D242): the gated wage-file records ride the same hand-off history read (`wageFiles`), the
+  // coverage-read precedent; it declares savedViewId.
+  payroll_wage_file: 'list_payroll_handoffs',
+  // Q02 (D242): the net-pay runs read applies a stored runMonth filter through the shared applySavedView
+  // seam, and it lists the advances too (the coverage-read precedent, `bank_channel_status` over two kinds);
+  // the slip list applies a stored employeeId/kind filter. Both declare savedViewId.
+  payroll_net_pay_run: 'list_payroll_net_pay_runs',
+  payroll_advance: 'list_payroll_net_pay_runs',
+  payroll_slip: 'list_payroll_slips',
   // A33: the channel health read is the list over both channel kinds; a saved view over `ebics_order`
   // stores a status filter ("Awaiting bank release", "Rejected this quarter", spec §6b) applied to the
   // browsable order log through the shared applySavedView seam, and `ebics_connection` shares the same

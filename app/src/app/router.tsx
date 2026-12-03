@@ -22,9 +22,12 @@ import { installMotionNavigation } from '../lib/motion';
 
 import Setup from '../surfaces/Setup';
 import Settings from '../surfaces/Settings/Settings';
+import MySettings from '../surfaces/MySettings';
 import Operations from '../surfaces/Operations';
 import Members from '../surfaces/Members';
 import Customization from '../surfaces/Customization';
+import Forms from '../surfaces/Forms';
+import Configuration from '../surfaces/Configuration';
 import Automations from '../surfaces/Automations';
 import Extensions from '../surfaces/Extensions';
 import Accounts from '../surfaces/Accounts';
@@ -49,24 +52,24 @@ import VatReturn from '../surfaces/VatReturn';
 import Fx from '../surfaces/Fx';
 import Recurring from '../surfaces/Recurring';
 import Migration from '../surfaces/Migration';
+import OpeningBalance from '../surfaces/OpeningBalance';
 import Environments from '../surfaces/Environments';
 import Projects from '../surfaces/Projects';
 import Time from '../surfaces/Time';
 import Inventory from '../surfaces/Inventory';
 import Tasks from '../surfaces/Tasks';
 import Attention from '../surfaces/Attention';
+import Einrichten from '../surfaces/Einrichten';
 import Checklists from '../surfaces/Checklists';
 import Correspondence from '../surfaces/Correspondence';
 import WritingStyle from '../surfaces/WritingStyle';
-import MySettings from '../surfaces/MySettings';
 import Hausbuch from '../surfaces/Hausbuch';
+import Kasse from '../surfaces/Kasse/Kasse';
 import DocumentTemplates from '../surfaces/DocumentTemplates';
 import Dispatch from '../surfaces/Dispatch';
-import Deals from '../surfaces/Deals';
-import Forecast from '../surfaces/Forecast';
 import Quotes from '../surfaces/Quotes';
 import SalesOrders from '../surfaces/SalesOrders';
-import Purchasing from '../surfaces/Purchasing';
+import Einkauf from '../surfaces/Einkauf';
 import Hr from '../surfaces/Hr';
 import Uebersicht from '../surfaces/Uebersicht';
 import ReportBuilder from '../surfaces/ReportBuilder';
@@ -75,7 +78,6 @@ import FirstRun from '../surfaces/FirstRun';
 import Search from '../surfaces/Search';
 import AssetCategories from '../surfaces/FixedAssets';
 import AssetRegister from '../surfaces/FixedAssets/AssetRegister';
-import Requisitions from '../surfaces/Requisitions';
 import Agent from '../surfaces/Agent';
 import PurchaseVersions from '../surfaces/PurchaseVersions';
 import Warehouses from '../surfaces/Warehouses';
@@ -87,9 +89,8 @@ import AssetMaintenance from '../surfaces/FixedAssets/AssetMaintenance';
 import AssetReports from '../surfaces/FixedAssets/AssetReports';
 import LotSerial from '../surfaces/LotSerial';
 import InventoryMovements from '../surfaces/InventoryMovements';
-import GoodsReceipt from '../surfaces/GoodsReceipt';
-import LandedCosts from '../surfaces/LandedCosts';
-import ThreeWayMatch from '../surfaces/ThreeWayMatch';
+// D236 Einkauf (A55 supplier returns)
+import SupplierReturns from '../surfaces/SupplierReturns';
 import ProcurementAnalytics from '../surfaces/ProcurementAnalytics';
 import InventoryValuation from '../surfaces/InventoryValuation';
 import ValuationRuns from '../surfaces/ValuationRuns';
@@ -113,6 +114,8 @@ const SURFACES: Record<string, ReactElement> = {
   '/operations': <Operations />,
   '/members': <Members />,
   '/customization': <Customization />,
+  '/forms': <Forms />,
+  '/configuration': <Configuration />,
   '/automations': <Automations />,
   '/extensions': <Extensions />,
   '/accounts': <Accounts />,
@@ -134,10 +137,13 @@ const SURFACES: Record<string, ReactElement> = {
   '/umsatz': <Umsatz />,
   '/creditor-payments': <CreditorPayments />,
   '/bank': <Bank />,
+  // D243 cluster R: the Kasse.
+  '/kasse': <Kasse />,
   '/reports': <Reports />,
   '/report-builder': <ReportBuilder />,
   '/recurring': <Recurring />,
   '/migration': <Migration />,
+  '/opening-balance': <OpeningBalance />,
   '/environments': <Environments />,
   '/onboarding': <Onboarding />,
   '/first-run': <FirstRun />,
@@ -147,23 +153,27 @@ const SURFACES: Record<string, ReactElement> = {
   '/inventory': <Inventory />,
   '/tasks': <Tasks />,
   '/attention': <Attention />,
+  '/einrichten': <Einrichten />,
   '/checklisten': <Checklists />,
   '/correspondence': <Correspondence />,
   '/writing-style': <WritingStyle />,
   // D178 point 7: the person's own preferences (G00 spec §10).
+  // D216 E3: one shell for both settings pages; Meine Einstellungen is the Einstellungen rail's first entry.
   '/my-settings': <MySettings />,
   // N00: the house notes (Einstellungen > Hausbuch).
   '/hausbuch': <Hausbuch />,
   '/document-templates': <DocumentTemplates />,
   '/dispatch': <Dispatch />,
-  '/deals': <Deals />,
-  '/forecast': <Forecast />,
+  // D235 layout A: Pipeline and Prognose are tabs of the Aufträge page; their routes stay and open that tab.
+  '/deals': <SalesOrders tab="pipeline" />,
+  '/forecast': <SalesOrders tab="forecast" />,
   '/quotes': <Quotes />,
   '/sales-orders': <SalesOrders />,
-  '/purchasing': <Purchasing />,
+  // UI pass 25.11.2026 (Einkauf pick A): one page, five tabs; each tab's old route opens that tab.
+  '/purchasing': <Einkauf />,
   '/asset-categories': <AssetCategories />,
   '/assets': <AssetRegister />,
-  '/requisitions': <Requisitions />,
+  '/requisitions': <Einkauf tab="req" />,
   '/po-versions': <PurchaseVersions />,
   '/warehouses': <Warehouses />,
   '/depreciation': <AssetDepreciation />,
@@ -174,9 +184,10 @@ const SURFACES: Record<string, ReactElement> = {
   '/asset-reports': <AssetReports />,
   '/lot-serial-tracking': <LotSerial />,
   '/inventory-movements': <InventoryMovements />,
-  '/goods-receipts': <GoodsReceipt />,
-  '/landed-costs': <LandedCosts />,
-  '/three-way-match': <ThreeWayMatch />,
+  '/goods-receipts': <Einkauf tab="gr" />,
+  '/landed-costs': <Einkauf tab="lc" />,
+  '/supplier-returns': <SupplierReturns />,
+  '/three-way-match': <Einkauf tab="match" />,
   '/procurement-analytics': <ProcurementAnalytics />,
   '/inventory-valuation': <InventoryValuation />,
   '/inventory-valuation-runs': <ValuationRuns />,
@@ -228,8 +239,8 @@ const surfaceRoutes: RouteObject[] = ROUTE_REGISTRY.map((entry) => ({
   // The path is stored with a leading slash in the registry; the child route wants it relative.
   // Documents owns a nested route tree (list / new / :id), so it mounts with a splat and resolves
   // its own sub-routes internally. Payments does the same for `/payments/new`, the P21 handover.
-  // D186, D204: `/overview/kennzahlen` opens the Übersicht with its card sheet.
-  path: ['/documents', '/payments', '/overview', '/settings'].includes(entry.path)
+  // D186, D204: `/overview/kennzahlen` opens the Übersicht with its card sheet. D228 point 8: `/items/:itemId` is the item page.
+  path: ['/documents', '/payments', '/overview', '/settings', '/items'].includes(entry.path)
     ? `${entry.path.replace(/^\//, '')}/*`
     : entry.path.replace(/^\//, ''),
   element: SURFACES[entry.path] ?? <Placeholder titleKey={entry.labelKey} />,

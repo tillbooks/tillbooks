@@ -131,6 +131,8 @@ describe('critic probe: /goods-receipts Buchen targets', () => {
     );
     await userEvent.click(await screen.findByRole('row', { name: /GR-1/ }));
     await userEvent.click(await screen.findByRole('button', { name: 'Buchen' }));
+    // D236 (ek-gr-reverse-confirm): Buchen asks first.
+    await userEvent.click(await screen.findByRole('button', { name: 'Ja, buchen' }));
     await waitFor(() => expect(screen.queryByRole('heading', { name: 'GR-1' })).toBeNull());
     // Nothing else was opened in its place, so no Buchen is on screen at all.
     expect(screen.queryByRole('button', { name: 'Buchen' })).toBeNull();

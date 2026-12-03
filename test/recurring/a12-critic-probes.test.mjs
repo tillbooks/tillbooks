@@ -674,14 +674,27 @@ test('C14: a lost run-log write does not re-bill: the invoked verb replays its m
 test('C15: a code-less template bills zero VAT BY EXPLICIT CHOICE on the wire; the Studio now always offers the picker', () => {
   // The surface half of the repair lives in `app/src/surfaces/Recurring/`: every position row
   // mounts the A06 TaxCodePicker (asserted by the component suite), so the Studio can no longer
-  // build this shape by omission. The WIRE keeps accepting it, deliberately: a code-less line is
-  // how a non-registered seller or an exempt supply is expressed, exactly as on `create_document`.
-  // This probe pins that boundary so the engine half is never "fixed" into refusing it.
+  // build this shape by omission. D234 W0 (A12 US-A12.5, the owner's fold choice 2) moved the WIRE
+  // boundary this probe pinned: in a VAT-REGISTERED book (this seller is one) a line without a code is
+  // now refused at save, so it can never repeat at 0% unattended. Zero VAT stays expressible BY
+  // EXPLICIT CHOICE, the not-taxable code `none`; a book that is not registered still saves a code-less
+  // line (test/recurring/serie-vat-required.test.mjs).
   const { deps, workspaceId, contactId } = sellerWorkspace('c15');
-  const created = call(deps, 'create_recurring_schedule', {
+  const omitted = call(deps, 'create_recurring_schedule', {
     workspaceId,
     contactId,
     lines: [{ description: 'Beratung', quantityMilli: 1000, unitPriceMinor: 200000 }],
+    interval: 'monthly',
+    anchorDate: '2026-07-01',
+    autoIssue: true,
+    idempotencyKey: 'c15-omitted',
+  });
+  assert.equal(omitted.error, 'invalid_input');
+  assert.equal(omitted.field, 'lines[1].taxCode');
+  const created = call(deps, 'create_recurring_schedule', {
+    workspaceId,
+    contactId,
+    lines: [{ description: 'Beratung', quantityMilli: 1000, unitPriceMinor: 200000, taxCode: 'none' }],
     interval: 'monthly',
     anchorDate: '2026-07-01',
     autoIssue: true,

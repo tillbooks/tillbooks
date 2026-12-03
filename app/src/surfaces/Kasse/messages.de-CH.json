@@ -1,0 +1,57 @@
+{
+  "nav": {
+    "kasse": "Kasse"
+  },
+  "kasse": {
+    "title": "Kasse",
+    "tabs": "Bereiche der Kasse",
+    "tab": {
+      "kassenbuch": "Kassenbuch",
+      "kassensturz": "Kassensturz",
+      "tagesumsatz": "Tagesumsatz",
+      "verkauf": "Verkauf",
+      "kassen": "Kassen"
+    },
+    "onBank": {
+      "title": "Kassen",
+      "open": "Kassen öffnen"
+    },
+    "download": "Kassenbuch herunterladen",
+    "downloadContext": "Der gezeigte Monat als CSV für Excel",
+    "pos": {
+      "off": {
+        "title": "Verkauf am Tresen ist aus.",
+        "hint": "Einschalten in Einstellungen › Verkauf.",
+        "action": "Einschalten"
+      }
+    },
+    "statement": {
+      "caption": "Kassenbuch als Auszug",
+      "span": "Anfang {from} · Ende {to}",
+      "count": "Zählen",
+      "zReport": "Z-Bericht",
+      "entry": "Eintrag",
+      "registers": "Kassen",
+      "registersContext": "Kassen verwalten und umbuchen",
+      "state": {
+        "open": "Offen",
+        "confirm": "Bestätigung offen",
+        "closed": "Abgeschlossen"
+      },
+      "tile": {
+        "none": "Noch nicht gezählt",
+        "short": "{day} Fehlbetrag {amount}",
+        "over": "{day} Überschuss {amount}",
+        "even": "{day} ohne Differenz"
+      }
+    }
+  },
+  "help": {
+    "Kasse": {
+      "title": "Kasse",
+      "body": "Das Kassenbuch zeigt jede Einnahme und Ausgabe bar mit dem laufenden Saldo. Oben erfasst du einen Eintrag in einer Zeile, eine Zeile der Liste öffnet sich darunter mit Buchung und Beleg.\n\nIm Kassensturz zählst du die Kasse und buchst eine Differenz mit Grund, der Tagesumsatz bucht die Einnahmen eines Tages nach Satz und Zahlart. Ob die Seite Reiter oder einen fortlaufenden Auszug zeigt, wählst du im Zahnrad.",
+      "concepts": [],
+      "docsPath": "introduction"
+    }
+  }
+}

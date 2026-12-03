@@ -175,9 +175,12 @@ test('rounding residual: 1080.00 on an open 1081.00 with the 1.00 written off cl
     [
       ['1020', 108000, 0],
       ['1100', 0, 108100],
+      // D249 (D233 P0): the 1.00 loss is an Entgeltsminderung (MWSTG Art. 41 Abs. 1): its 0.07 VAT (the gross
+      // split at 8.1 %) comes off 2200 and its net 0.93 books on 3805 with the supply's code.
+      ['2200', 7, 0],
       // 3805 Verluste Forderungen, Veränderung Wertberichtigungen. A residual the customer never
       // paid is a LOSS on the receivable, not a discount granted, so it does not go through 3800.
-      ['3805', 100, 0],
+      ['3805', 93, 0],
     ],
   );
   // 108000 + 100 debited, 108100 credited: it closes to the Rappen.
@@ -188,7 +191,7 @@ test('rounding residual: 1080.00 on an open 1081.00 with the 1.00 written off cl
   assert.equal(res.documents[0].openMinor, 0);
   assert.equal(res.documents[0].status, 'settled');
   assert.equal(accountBalance(t.store, t.workspaceId, '1100'), 0);
-  assert.equal(accountBalance(t.store, t.workspaceId, '3805'), 100);
+  assert.equal(accountBalance(t.store, t.workspaceId, '3805'), 93);
   // Not the currency account next door in the Erlösminderungen, and not the discount account: a
   // bad debt is its own line in the Erfolgsrechnung.
   assert.equal(accountBalance(t.store, t.workspaceId, '3806'), 0);
@@ -227,7 +230,8 @@ test('a write-off beyond the threshold is still PERMITTED when it is stated deli
   });
   assert.equal(res.ok, true, JSON.stringify(res));
   assert.equal(res.documents[0].openMinor, 0);
-  assert.equal(accountBalance(t.store, t.workspaceId, '3805'), 18100);
+  // D249: 181.00 lost releases its 13.56 VAT (gross split at 8.1 %); 3805 carries the net.
+  assert.equal(accountBalance(t.store, t.workspaceId, '3805'), 16744);
 });
 
 // --- Case 5, Skonto (US-A14.4, P15), MWSTG Art. 41 ----------------------------------------------
@@ -429,7 +433,7 @@ test('K-1: an over-allocated vendor-bill PREVIEW row never claims paid while the
     dueDate: '2026-07-31',
     amountMinor: 100000,
     amountIsGross: true,
-    taxCode: null,
+    taxCode: 'none',
     expenseAccountId: t.acc('6500'),
     idempotencyKey: 'vb-k1',
   });

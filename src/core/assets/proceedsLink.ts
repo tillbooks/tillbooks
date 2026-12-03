@@ -70,7 +70,13 @@ export interface ProceedsWarning {
     | 'sale_reduced'
     | 'sale_in_other_month'
     | 'sale_in_other_financial_year'
-    | 'abgrenzung_period_locked';
+    | 'abgrenzung_period_locked'
+    // D241
+    | 'sale_without_vat_document'
+    | 'depreciated_past_disposal'
+    | 'related_party_below_value'
+    | 'saldo_rate_of_activity'
+    | 'trade_in';
   [k: string]: unknown;
 }
 

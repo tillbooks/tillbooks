@@ -34,6 +34,7 @@ import { refusalText } from '../../components/states';
 import { useT } from '../../i18n';
 import { ruleRecipeOf, type RuleRecipe } from '../Agent/vorschlagDetails';
 import type { DraftedAction } from '../Agent/model';
+import { payoutRefOf, readPayoutSlot, savePayoutRule, type PayoutRef } from './payoutRule';
 
 /** What saving the rule came to, after the booking landed. */
 export type RuleOutcome =
@@ -45,7 +46,7 @@ export type RuleOutcome =
 /** How the rule's refusals are worded: the ones a person can act on have their own sentence. */
 const RULE_WORDING = {
   own: 'attention.autoRule.error',
-  known: new Set(['no_counterparty', 'not_booked_to_accounts', 'permission_denied', 'invalid_account', 'vat_not_applicable', 'invalid_tax_code', 'rule_slot_changed']),
+  known: new Set(['no_counterparty', 'not_booked_to_accounts', 'permission_denied', 'invalid_account', 'vat_not_applicable', 'invalid_tax_code', 'rule_slot_changed', 'not_a_payout_booking', 'payout_rule_ambiguous']),
   fallback: 'attention.autoRule.error.generic',
 } as const;
 
@@ -56,6 +57,8 @@ export function ruleRefusalText(t: (key: string, params?: Record<string, string 
 
 /** Save the Buchungsregel from the line the approval just booked, under the click's one key. */
 export async function saveRuleFromBooking(client: TillClient, workspaceId: string, plan: RulePlan): Promise<RuleOutcome> {
+  // D221: a payout's rule is the source's payout rule, read off the booking that just landed (no legs).
+  if (plan.payout !== null) return savePayoutRule(client, workspaceId, plan);
   const res = await client.call('set_bank_standard', {
     workspaceId,
     fromBankTxnId: plan.bankTxnId,
@@ -111,12 +114,15 @@ export function RuleConfirm({
   counterparty,
   accounts,
   replaces = null,
+  payout = null,
   busy,
   onConfirm,
   onCancel,
 }: {
   counterparty: string;
   accounts: string;
+  /** D221: the processor of a payout line, whose payout rule the confirm names (its own sentence, no accounts). */
+  payout?: string | null;
   /** The rule this one replaces, in words; the confirm always names it (critic D207 F3). */
   replaces?: string | null;
   busy: boolean;
@@ -127,7 +133,7 @@ export function RuleConfirm({
   return (
     <div className="vorschlag-rule" role="group" aria-label={t('agent.line.automate')}>
       <span className="vorschlag-rule-text">
-        {t('attention.autoRule.confirm', { counterparty, accounts })}
+        {payout !== null ? t('attention.autoRule.confirmPayout', { processor: payout }) : t('attention.autoRule.confirm', { counterparty, accounts })}
         {replaces !== null && (
           <>
             {' '}
@@ -155,6 +161,8 @@ export interface RulePlan extends RuleRecipe {
   replaces: string | null;
   /** One key per click (`newRuleKey`), reused by every retry of that click. */
   idempotencyKey: string;
+  /** D221: the settlement source of a payout line, whose payout rule the star saves (no legs then); null otherwise. */
+  payout: PayoutRef | null;
 }
 
 /** The key of one click of the third icon. */
@@ -189,7 +197,10 @@ export async function readRuleSlot(
   workspaceId: string,
   bankTxnId: string,
   t: (key: string, params?: Record<string, string | number>) => string,
+  payout: PayoutRef | null = null,
 ): Promise<{ ok: true; existing: { id: string; name: string } | null } | { ok: false; refusal: Err }> {
+  // D221: a payout's slot is its source's live payout rule.
+  if (payout !== null) return readPayoutSlot(client, workspaceId, payout);
   const inbox = await client.call('list_bank_inbox', { workspaceId, bankTxnId, status: 'all' });
   if (isErr(inbox.body)) return { ok: false, refusal: inbox.body };
   const line = ((inbox.body as { lines?: unknown }).lines as Record<string, unknown>[] | undefined)?.find((l) => l?.bankTxnId === bankTxnId);
@@ -205,8 +216,12 @@ export async function readRuleSlot(
 
 /** The plan of a Vorschlag the third icon may automate, or null (`ruleRecipeOf`); its slot is read on the click. */
 export function rulePlanOf(action: Pick<DraftedAction, 'actionTool' | 'payload'>, counterparty: string): RulePlan | null {
+  const base = { bankTxnId: String(action.payload.bankTxnId), counterparty, expectSlotStandardId: null, replaces: null, idempotencyKey: '' };
+  // D221: a payout booked with all its parts saves its source's payout rule.
+  const payout = payoutRefOf(action);
+  if (payout !== null) return { ...base, legs: [], viaAccountId: null, payout };
   const recipe = ruleRecipeOf(action);
-  return recipe === null ? null : { ...recipe, bankTxnId: String(action.payload.bankTxnId), counterparty, expectSlotStandardId: null, replaces: null, idempotencyKey: '' };
+  return recipe === null ? null : { ...recipe, ...base, payout: null };
 }
 
 /** One rule that did not save after its booking landed: said in place, with its retry of the SAME plan. */
@@ -230,12 +245,13 @@ export async function repinAfterSlotChange(
   plan: RulePlan,
   t: (key: string, params?: Record<string, string | number>) => string,
 ): Promise<RulePlan | null> {
-  const slot = await readRuleSlot(client, workspaceId, plan.bankTxnId, t);
+  const slot = await readRuleSlot(client, workspaceId, plan.bankTxnId, t, plan.payout);
   if (!slot.ok) return null;
   return { ...plan, expectSlotStandardId: slot.existing?.id ?? null, replaces: slot.existing?.name ?? null, idempotencyKey: newRuleKey(plan.bankTxnId) };
 }
 
 /** A plan's accounts in words, with their MWST code, for a confirm shown away from its Vorschlag row. */
 export function planAccountsWords(t: (key: string, params?: Record<string, string | number>) => string, plan: RulePlan, names: ReadonlyMap<string, string>): string {
+  if (plan.payout !== null) return t('attention.autoRule.payoutParts', { processor: plan.payout.processor });
   return plan.legs.map((l) => [names.get(l.accountId) ?? t('agent.field.accountId'), l.taxCode].filter((x): x is string => x !== null && x !== '').join(' ')).join(', ');
 }

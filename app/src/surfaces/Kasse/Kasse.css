@@ -1,0 +1,57 @@
+/* D243, the Kasse page: the part opened in place from the statement (layout C). Tokens only. */
+.kasse {
+  display: grid;
+  gap: var(--t-space-3);
+  min-width: 0;
+}
+.kasse-part {
+  display: grid;
+  gap: var(--t-space-2);
+  min-width: 0;
+}
+.kasse-part__head {
+  display: flex;
+  gap: var(--t-space-2);
+  align-items: center;
+  justify-content: space-between;
+}
+.kasse-part__title {
+  margin: 0;
+  font-size: var(--t-font-lg);
+}
+.kasse-part__shortcuts {
+  display: flex;
+  justify-content: flex-end;
+}
+/* A grid item keeps its content's min width unless told otherwise: the tab strip and the entry form then
+   widened the whole page past 390 px. Every part of the page shrinks to the window; the tab strip scrolls. */
+.kasse > *,
+.kasse .tabs,
+.kasse .tabs > * {
+  min-width: 0;
+}
+.kasse .tabs-list {
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+/* The chosen tab takes the neutral raise (D154), never the accent: brass is for the posting acts. */
+.kasse .tabs-tab--active,
+.kasse .tabs-tab--active:hover {
+  background: var(--t-bg-elev);
+  color: var(--t-text);
+  box-shadow: var(--t-shadow-card);
+}
+.kasse-tabpart {
+  display: grid;
+  gap: var(--t-space-2);
+  min-width: 0;
+}
+
+/* On the phone the five tabs wrap to a second row instead of scrolling: a tab past the strip's edge is a cut control
+   (class j), and every tab stays one tap away. */
+@media (max-width: 600px) {
+  .kasse .tabs-list:not(.tabs--vertical > .tabs-list) {
+    flex-wrap: wrap;
+    overflow-x: visible;
+  }
+}

@@ -14,6 +14,7 @@ import assert from 'node:assert/strict';
 
 import { getAction } from '../../dist/api/registry.js';
 import { handleRest } from '../../dist/api/rest.js';
+import { shapeRefusal } from '../../dist/api/refusal-shape.js';
 import { freshDeps, mintWorkspace } from '../api/support.mjs';
 
 const OPENING_VERBS = [
@@ -98,10 +99,9 @@ test('every A04 verb has a REST twin whose body IS the registry result', () => {
   // D158: `fx.deps` is the agent seat, and the opening position is dial-governed under `post`, so the
   // seat's valid set is a Vorschlag (200, nothing posted) while its invalid one above was refused by the
   // verb's own check with the registry's own 422. The refusal is identical drafted or direct.
-  assert.deepEqual(bad.body, fx.call('set_opening_balances', {
-    lines: [{ account: '1020', debitMinor: 100 }, { account: '2800', creditMinor: 40 }],
-    idempotencyKey: 'rest-unb',
-  }));
+  // D213 (R11): the door answers the verb's own Result in the one refusal shape (`retryable`, `fix`).
+  const unbalanced = { lines: [{ account: '1020', debitMinor: 100 }, { account: '2800', creditMinor: 40 }], idempotencyKey: 'rest-unb' };
+  assert.deepEqual(bad.body, shapeRefusal(unbalanced, fx.call('set_opening_balances', unbalanced)));
   const proposed = fx.rest('set_opening_balances', { lines: balancedSet(fx.accId), idempotencyKey: 'rest-prop' });
   assert.equal(proposed.status, 200);
   assert.equal(proposed.body.drafted, true);

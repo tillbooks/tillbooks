@@ -9,7 +9,7 @@
  * carries an idempotency key.
  */
 import { describe, it, expect } from 'vitest';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 
@@ -131,6 +131,8 @@ function renderSurface(canned: Canned, asked?: Array<{ action: string; input: Re
   );
 }
 
+type Asked = Array<{ action: string; input: Record<string, unknown> }>;
+
 /** D152 rule 5: a receipt opens by the person's act. Click its row, as the person would. */
 async function openReceipt(name: RegExp = /GR-2026-0001/) {
   await userEvent.click(await screen.findByRole('row', { name }));
@@ -144,7 +146,8 @@ describe('GoodsReceipt, the receipt document surface', () => {
     // Status is glyph AND label, never colour alone.
     expect(screen.getAllByText(new RegExp(de.goodsReceipt.status.draft)).length).toBeGreaterThan(0);
     // Money is rendered from integer Rappen, never a float on the wire.
-    expect(screen.getByText('CHF 400.00')).toBeInTheDocument();
+    // D236 (ek-gr-total): the value shows on the list row and in the detail.
+    expect(screen.getAllByText('CHF 400.00').length).toBeGreaterThan(0);
     // The fixed-date rule is stated rather than implied by a missing field.
     expect(screen.getAllByText(de.goodsReceipt.dateIsFixed).length).toBeGreaterThan(0);
     // K-38: the day reads TT.MM.JJJJ in the list, the detail and the trail, never the ISO form.
@@ -165,6 +168,8 @@ describe('GoodsReceipt, the receipt document surface', () => {
     const post = await screen.findByRole('button', { name: de.goodsReceipt.post });
     await waitFor(() => expect(post).not.toBeDisabled());
     await userEvent.click(post);
+    // D236 (ek-gr-reverse-confirm): Buchen asks first.
+    await userEvent.click(await screen.findByRole('button', { name: de.goodsReceipt.confirm.post }));
 
     await waitFor(() => expect(asked.some((a) => a.action === 'goods_receipt_post')).toBe(true));
     const call = asked.find((a) => a.action === 'goods_receipt_post');
@@ -212,6 +217,8 @@ describe('GoodsReceipt, the receipt document surface', () => {
     const post = await screen.findByRole('button', { name: de.goodsReceipt.post });
     await waitFor(() => expect(post).not.toBeDisabled());
     await userEvent.click(post);
+    // D236 (ek-gr-reverse-confirm): Buchen asks first.
+    await userEvent.click(await screen.findByRole('button', { name: de.goodsReceipt.confirm.post }));
 
     expect(await screen.findByText(de.goodsReceipt.errors.period_locked)).toBeInTheDocument();
   });
@@ -250,6 +257,18 @@ describe('GoodsReceipt, the receipt document surface', () => {
     const call = asked.find((a) => a.action === 'goods_receipt_reject_lines');
     expect(call?.input).not.toHaveProperty('reason');
     expect(call?.input.lineIds).toEqual(['grl_1']);
+  });
+
+  it('D236 ek-use-two-receipts: the order drawer link opens the one receipt form on that order', async () => {
+    const asked: Asked = [];
+    const canned = baseCanned();
+    canned.goods_receipt_create = ok(DETAIL());
+    renderSurface(canned, asked, '/goods-receipts?receiveFor=po_1');
+
+    const dialog = await screen.findByRole('dialog', { name: de.goodsReceipt.form.createTitle });
+    await userEvent.click(within(dialog).getByRole('button', { name: de.goodsReceipt.save }));
+    await waitFor(() => expect(asked.some((a) => a.action === 'goods_receipt_create')).toBe(true));
+    expect(asked.find((a) => a.action === 'goods_receipt_create')?.input.poId).toBe('po_1');
   });
 
   it('adds a line against the order open quantity, and can hold it for inspection', async () => {
@@ -613,6 +632,8 @@ describe('GoodsReceipt, a write in flight across a workspace switch (critic roun
     const post = await screen.findByRole('button', { name: de.goodsReceipt.post });
     await waitFor(() => expect(post).not.toBeDisabled());
     await userEvent.click(post);
+    // D236 (ek-gr-reverse-confirm): Buchen asks first.
+    await userEvent.click(await screen.findByRole('button', { name: de.goodsReceipt.confirm.post }));
     await waitFor(() => expect(asked.some((a) => a.action === 'goods_receipt_post')).toBe(true));
     // The post went out under ws_a, with its own receipt id: the engine call itself is unchanged.
     expect(asked.find((a) => a.action === 'goods_receipt_post')?.input).toMatchObject({ workspaceId: 'ws_a', grId: 'gr_1' });
@@ -683,5 +704,255 @@ describe('GoodsReceipt, a line submit spanning a workspace switch completes wher
     await userEvent.click(await screen.findByRole('row', { name: /GR-2026-0001/ }));
     expect(await screen.findByRole('button', { name: de.goodsReceipt.post })).toBeInTheDocument();
     expect(screen.queryByText(de.goodsReceipt.errors.qty_exceeds_open)).not.toBeInTheDocument();
+  });
+});
+
+describe('GoodsReceipt, D236 Einkauf (slice RCV)', () => {
+  it('ek-gr-short: a short delivery asks keep or close, and close sends rest close', async () => {
+    const asked: Asked = [];
+    const canned = baseCanned();
+    canned.goods_receipt_preview = ok(PREVIEW({ restOpenQty: 2 }));
+    canned.goods_receipt_post = ok(DETAIL({ status: 'posted' }));
+    renderSurface(canned, asked);
+    await openReceipt();
+    const post = await screen.findByRole('button', { name: de.goodsReceipt.post });
+    await waitFor(() => expect(post).not.toBeDisabled());
+    await userEvent.click(post);
+    const dialog = await screen.findByRole('alertdialog', { name: de.goodsReceipt.confirm.postTitle.replace('{number}', 'GR-2026-0001') });
+    expect(dialog).toBeInTheDocument();
+    // Nothing is posted before the confirm.
+    expect(asked.some((a) => a.action === 'goods_receipt_post')).toBe(false);
+    await userEvent.click(screen.getByRole('radio', { name: de.goodsReceipt.confirm.restClose }));
+    await userEvent.click(screen.getByRole('button', { name: de.goodsReceipt.confirm.post }));
+    await waitFor(() => expect(asked.some((a) => a.action === 'goods_receipt_post')).toBe(true));
+    expect(asked.find((a) => a.action === 'goods_receipt_post')?.input.rest).toBe('close');
+  });
+
+  it('ek-gr-short: a delivery that completes the order offers no rest choice and sends none', async () => {
+    const asked: Asked = [];
+    const canned = baseCanned();
+    canned.goods_receipt_preview = ok(PREVIEW({ restOpenQty: 0 }));
+    canned.goods_receipt_post = ok(DETAIL({ status: 'posted' }));
+    renderSurface(canned, asked);
+    await openReceipt();
+    const post = await screen.findByRole('button', { name: de.goodsReceipt.post });
+    await waitFor(() => expect(post).not.toBeDisabled());
+    await userEvent.click(post);
+    await screen.findByRole('alertdialog');
+    expect(screen.queryByRole('radio', { name: de.goodsReceipt.confirm.restClose })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: de.goodsReceipt.confirm.post }));
+    await waitFor(() => expect(asked.some((a) => a.action === 'goods_receipt_post')).toBe(true));
+    expect(asked.find((a) => a.action === 'goods_receipt_post')?.input).not.toHaveProperty('rest');
+  });
+
+  it('ek-gr-reverse-confirm: Stornieren asks first; closing the dialog reverses nothing', async () => {
+    const asked: Asked = [];
+    const canned = baseCanned();
+    canned.goods_receipt_list = ok({ goodsReceipts: [ROW({ status: 'posted' })] });
+    canned.goods_receipt_get = ok(DETAIL({ status: 'posted' }, [LINE({ movementId: 'stockmv_1' })]));
+    canned.goods_receipt_reverse = ok(DETAIL({ status: 'reversed' }));
+    renderSurface(canned, asked);
+    await openReceipt();
+    await userEvent.click(await screen.findByRole('button', { name: de.goodsReceipt.reverse }));
+    await screen.findByRole('alertdialog', { name: de.goodsReceipt.confirm.reverseTitle.replace('{number}', 'GR-2026-0001') });
+    await userEvent.click(screen.getAllByRole('button', { name: de.goodsReceipt.close }).at(-1) as HTMLElement);
+    expect(asked.some((a) => a.action === 'goods_receipt_reverse')).toBe(false);
+    await userEvent.click(screen.getByRole('button', { name: de.goodsReceipt.reverse }));
+    await userEvent.click(await screen.findByRole('button', { name: de.goodsReceipt.confirm.reverse }));
+    await waitFor(() => expect(asked.some((a) => a.action === 'goods_receipt_reverse')).toBe(true));
+    expect(asked.find((a) => a.action === 'goods_receipt_reverse')?.input).not.toHaveProperty('reason');
+  });
+
+  it('ek-gr-edit: a draft line is changed through a change op and removed through a remove op', async () => {
+    const asked: Asked = [];
+    const canned = baseCanned();
+    canned.goods_receipt_upsert_lines = ok(DETAIL());
+    renderSurface(canned, asked);
+    await openReceipt();
+    await userEvent.click(await screen.findByRole('button', { name: /Bearbeiten/ }));
+    await screen.findByRole('dialog', { name: de.goodsReceipt.form.lineEditTitle });
+    const qty = screen.getByLabelText(de.goodsReceipt.form.qty);
+    await userEvent.clear(qty);
+    await userEvent.type(qty, '3');
+    await userEvent.click(screen.getByRole('button', { name: de.goodsReceipt.save }));
+    await waitFor(() => expect(asked.some((a) => a.action === 'goods_receipt_upsert_lines')).toBe(true));
+    const change = (asked.find((a) => a.action === 'goods_receipt_upsert_lines')?.input.ops as Array<Record<string, unknown>>)[0];
+    expect(change).toMatchObject({ op: 'change', lineId: 'grl_1', qty: 3 });
+    expect(change).not.toHaveProperty('poLineId');
+
+    await userEvent.click(await screen.findByRole('button', { name: /Position entfernen/ }));
+    await waitFor(() => expect(asked.filter((a) => a.action === 'goods_receipt_upsert_lines').length).toBe(2));
+    const remove = (asked.filter((a) => a.action === 'goods_receipt_upsert_lines')[1]?.input.ops as Array<Record<string, unknown>>)[0];
+    expect(remove).toEqual({ op: 'remove', lineId: 'grl_1' });
+  });
+
+  it('ek-gr-inspect-lines: only the chosen held lines are accepted', async () => {
+    const asked: Asked = [];
+    const canned = baseCanned();
+    canned.goods_receipt_list = ok({ goodsReceipts: [ROW({ status: 'posted' })] });
+    canned.goods_receipt_get = ok(
+      DETAIL({ status: 'posted' }, [
+        LINE({ id: 'grl_1', description: 'Schraube', inspectionStatus: 'pending' }),
+        LINE({ id: 'grl_2', description: 'Mutter', inspectionStatus: 'pending' }),
+      ]),
+    );
+    canned.goods_receipt_accept_lines = ok(DETAIL({ status: 'posted' }));
+    renderSurface(canned, asked);
+    await openReceipt();
+    const second = await screen.findByRole('checkbox', { name: de.goodsReceipt.pickLine.replace('{line}', 'Mutter') });
+    expect(second).toBeChecked();
+    await userEvent.click(second);
+    await userEvent.click(screen.getByRole('button', { name: de.goodsReceipt.accept }));
+    await waitFor(() => expect(asked.some((a) => a.action === 'goods_receipt_accept_lines')).toBe(true));
+    expect(asked.find((a) => a.action === 'goods_receipt_accept_lines')?.input.lineIds).toEqual(['grl_1']);
+  });
+
+  it('ek-gr-dn-ref, ek-list-views, ek-gr-billed, ek-gr-files: the delivery note is sent, the view reaches the list, billing shows, files hang on the receipt', async () => {
+    const asked: Asked = [];
+    const canned = baseCanned();
+    canned.goods_receipt_list = ok({ goodsReceipts: [ROW({ status: 'posted', billingStatus: 'partial', supplierDeliveryNote: 'LS-4711' })] });
+    canned.goods_receipt_get = ok(DETAIL({ status: 'posted', supplierDeliveryNote: 'LS-4711' }, [LINE({ movementId: 'stockmv_1' })]));
+    canned.list_saved_views = ok({
+      savedViews: [{ viewId: 'sv_1', entityKind: 'goods_receipt', name: 'Offen', shared: false, ownerActor: 'studio', filters: {}, sort: [], columns: [], layout: 'table', isDefault: false }],
+    });
+    canned.files_list_linked = ok({ files: [] });
+    canned.goods_receipt_create = ok(DETAIL());
+    renderSurface(canned, asked);
+    // The billing word and the delivery note sit on the row.
+    expect(await screen.findByText(de.goodsReceipt.billing.partial)).toBeInTheDocument();
+    expect(screen.getByText(/LS-4711/)).toBeInTheDocument();
+    await openReceipt();
+    await waitFor(() => expect(asked.some((a) => a.action === 'files_list_linked' && a.input.entityKind === 'goods_receipt' && a.input.entityId === 'gr_1')).toBe(true));
+    expect(asked.find((a) => a.action === 'list_saved_views')?.input.entityKind).toBe('goods_receipt');
+
+    await userEvent.click(screen.getByRole('button', { name: de.goodsReceipt.new }));
+    await screen.findByRole('dialog', { name: de.goodsReceipt.form.createTitle });
+    await userEvent.type(screen.getByLabelText(de.goodsReceipt.form.deliveryNote), 'LS-0815');
+    // Carrier and tracking stay hidden while goods_receipts.carrier_fields is off.
+    expect(screen.queryByLabelText(de.goodsReceipt.form.carrier)).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: de.goodsReceipt.save }));
+    await waitFor(() => expect(asked.some((a) => a.action === 'goods_receipt_create')).toBe(true));
+    expect(asked.find((a) => a.action === 'goods_receipt_create')?.input.supplierDeliveryNote).toBe('LS-0815');
+  });
+
+  it('ek-list-errors: a cost override refusal reads in words', async () => {
+    const canned = baseCanned();
+    canned.goods_receipt_post = reject('rest_has_held_lines', { grId: 'gr_1' });
+    renderSurface(canned);
+    await openReceipt();
+    const post = await screen.findByRole('button', { name: de.goodsReceipt.post });
+    await waitFor(() => expect(post).not.toBeDisabled());
+    await userEvent.click(post);
+    await userEvent.click(await screen.findByRole('button', { name: de.goodsReceipt.confirm.post }));
+    expect(await screen.findByText(de.goodsReceipt.errors.rest_has_held_lines)).toBeInTheDocument();
+    for (const code of ['cost_override_required', 'needs_fx_rate', 'not_found', 'invalid_input', 'invalid_reference']) {
+      expect((de.goodsReceipt.errors as Record<string, string>)[code]).toBeTruthy();
+    }
+  });
+
+  it('ek-gr-multi-po: off, no further orders are offered; on, same-supplier orders join the receipt as poIds', async () => {
+    const pos = [
+      { id: 'po_1', number: 'PO-2026-0001', status: 'sent', supplierContactId: 'c_1' },
+      { id: 'po_2', number: 'PO-2026-0002', status: 'sent', supplierContactId: 'c_1' },
+      { id: 'po_3', number: 'PO-2026-0003', status: 'sent', supplierContactId: 'c_9' },
+    ];
+    const off = baseCanned();
+    off.po_list = ok({ pos });
+    const { unmount } = renderSurface(off);
+    await userEvent.click(await screen.findByRole('button', { name: de.goodsReceipt.new }));
+    await screen.findByRole('dialog', { name: de.goodsReceipt.form.createTitle });
+    expect(screen.queryByText(de.goodsReceipt.form.morePos)).toBeNull();
+    unmount();
+
+    const asked: Asked = [];
+    const on = baseCanned();
+    on.po_list = ok({ pos });
+    on.settings_get = (input) => ok({ setting: { key: input.key, value: input.key === 'goods_receipts.multi_po' } });
+    on.goods_receipt_create = ok(DETAIL());
+    renderSurface(on, asked);
+    await userEvent.click(await screen.findByRole('button', { name: de.goodsReceipt.new }));
+    await screen.findByText(de.goodsReceipt.form.morePos);
+    // Only the same supplier's other order is offered.
+    expect(screen.queryByRole('checkbox', { name: 'PO-2026-0003' })).toBeNull();
+    await userEvent.click(screen.getByRole('checkbox', { name: 'PO-2026-0002' }));
+    await userEvent.click(screen.getByRole('button', { name: de.goodsReceipt.save }));
+    await waitFor(() => expect(asked.some((a) => a.action === 'goods_receipt_create')).toBe(true));
+    expect(asked.find((a) => a.action === 'goods_receipt_create')?.input).toMatchObject({ poId: 'po_1', poIds: ['po_2'] });
+  });
+});
+
+describe('GoodsReceipt, D236 slice C1', () => {
+  const FIELD_DEF = {
+    fieldDefId: 'fd_1',
+    entityKind: 'goods_receipt',
+    key: 'rampe',
+    labelI18n: { 'de-CH': 'Rampe', en: 'Ramp' },
+    type: 'text',
+    options: null,
+    required: false,
+    defaultValue: null,
+    sort: 0,
+    archived: false,
+    draft: false,
+  };
+
+  it('ek-po-location: a new receipt starts at the location the order names, and sends it', async () => {
+    const asked: Asked = [];
+    const canned = baseCanned();
+    canned.po_list = ok({ pos: [{ id: 'po_1', number: 'PO-2026-0001', status: 'sent', supplierContactId: 'c_1', locationId: 'loc_2' }] });
+    canned.location_list = ok({ locations: [{ id: 'loc_1', name: 'Hauptlager' }, { id: 'loc_2', name: 'Rampe Ost' }] });
+    canned.goods_receipt_create = ok(DETAIL());
+    renderSurface(canned, asked);
+    await userEvent.click(await screen.findByRole('button', { name: de.goodsReceipt.new }));
+    await screen.findByRole('dialog', { name: de.goodsReceipt.form.createTitle });
+    expect(screen.getByText('Rampe Ost')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: de.goodsReceipt.save }));
+    await waitFor(() => expect(asked.some((a) => a.action === 'goods_receipt_create')).toBe(true));
+    expect(asked.find((a) => a.action === 'goods_receipt_create')?.input.defaultLocationId).toBe('loc_2');
+  });
+
+  it('ek-po-location: an order without a location sends none, so the engine default applies', async () => {
+    const asked: Asked = [];
+    const canned = baseCanned();
+    canned.location_list = ok({ locations: [{ id: 'loc_1', name: 'Hauptlager' }, { id: 'loc_2', name: 'Rampe Ost' }] });
+    canned.goods_receipt_create = ok(DETAIL());
+    renderSurface(canned, asked);
+    await userEvent.click(await screen.findByRole('button', { name: de.goodsReceipt.new }));
+    await screen.findByRole('dialog', { name: de.goodsReceipt.form.createTitle });
+    await userEvent.click(screen.getByRole('button', { name: de.goodsReceipt.save }));
+    await waitFor(() => expect(asked.some((a) => a.action === 'goods_receipt_create')).toBe(true));
+    expect(asked.find((a) => a.action === 'goods_receipt_create')?.input.defaultLocationId).toBeUndefined();
+  });
+
+  it('ek-po-fields: the receipt shows its own fields and writes a change on goods_receipt', async () => {
+    const asked: Asked = [];
+    const canned = baseCanned();
+    canned.files_list_linked = ok({ files: [] });
+    canned.list_field_defs = (input) => ok({ fieldDefs: input.entityKind === 'goods_receipt' ? [FIELD_DEF] : [] });
+    canned.list_field_values = ok({ values: [{ key: 'rampe', value: 'Nord' }] });
+    canned.set_field_value = ok({});
+    renderSurface(canned, asked);
+    await openReceipt();
+    const input = await screen.findByLabelText('Rampe');
+    await waitFor(() => expect(input).toHaveValue('Nord'));
+    expect(screen.getByRole('group', { name: de.goodsReceipt.ownFields })).toBeInTheDocument();
+    await userEvent.clear(input);
+    await userEvent.type(input, 'Ost');
+    await waitFor(() => expect(asked.some((a) => a.action === 'set_field_value')).toBe(true), { timeout: 2000 });
+    const writes = asked.filter((a) => a.action === 'set_field_value');
+    // One write per pause, never one per keystroke.
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.input).toMatchObject({ entityKind: 'goods_receipt', entityId: 'gr_1', fieldKey: 'rampe', value: 'Ost' });
+    expect(typeof writes[0]?.input.idempotencyKey).toBe('string');
+  });
+
+  it('ek-po-fields: a kind without a live field shows no empty group', async () => {
+    const canned = baseCanned();
+    canned.files_list_linked = ok({ files: [] });
+    canned.list_field_defs = ok({ fieldDefs: [{ ...FIELD_DEF, archived: true }] });
+    renderSurface(canned);
+    await openReceipt();
+    await screen.findByText(de.goodsReceipt.trailTitle);
+    expect(screen.queryByRole('group', { name: de.goodsReceipt.ownFields })).toBeNull();
   });
 });

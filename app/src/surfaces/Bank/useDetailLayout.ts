@@ -39,10 +39,11 @@ export const PAGE_MIN_HEIGHT = 320;
 
 /**
  * B5 judge: the height a bottom-docked area needs to show its controls (header, focus bar, mode switch, a
- * picker, the footer). A workspace that cannot give it that beside the list's minimum docks right instead,
+ * picker, the footer). D216 W5 (owner: "Unten" must work): the area's own body scrolls, so it needs only the
+ * smallest height a person may give it (`bank.detail_height` min, 200px); 360 blocked it on every laptop window. A workspace that cannot give it that beside the list's minimum docks right instead,
  * for as long as the room stays short; the person's preference is not rewritten.
  */
-export const BOTTOM_AREA_NEEDS = 360;
+export const BOTTOM_AREA_NEEDS = 200;
 
 /** The edge the area takes in this room: bottom falls back to right when the bottom cannot hold the controls. */
 export function edgeForRoom(edge: DockEdge, room: { width: number; height: number } | null): DockEdge {
@@ -156,6 +157,10 @@ export interface DetailLayout {
   bounds: { min: number; max: number };
   /** Dock at an edge: the person's choice, written to `bank.detail_position`. */
   dock: (edge: DockEdge) => void;
+  /** D216 W5: any of the four positions (in the row, automatic, right, bottom), written to `bank.detail_position`. */
+  place: (position: 'inline' | 'automatic' | DockEdge) => void;
+  /** The stored position as the control shows it. */
+  position: 'inline' | 'automatic' | DockEdge;
   /** A size the pointer or a key is driving now (shown at once, written by `commit`). */
   drive: (size: number) => void;
   /** Write the driven size to the edge's preference. */
@@ -210,12 +215,20 @@ export function useDetailLayout(openCount: number | null, entryKey: string | nul
     const value = Math.round(Math.min(def.max, Math.max(def.min, d.size)));
     void (d.edge === 'right' ? w(value) : h(value)).then(() => setDriven((cur) => (cur === d ? null : cur)));
   }, []);
+  const place = useCallback(
+    (next: 'inline' | 'automatic' | DockEdge) => {
+      setDriven(null);
+      void setPosition(next);
+    },
+    [setPosition],
+  );
   const reset = useCallback(() => {
     setDriven(null);
     void (latest.current.edge === 'right' ? widthMeta.reset() : heightMeta.reset());
   }, [widthMeta, heightMeta]);
 
-  return { preference, inline: position === 'inline', bottomBlocked, edge, size, bounds, dock, drive, commit, reset };
+  const shownPosition: 'inline' | 'automatic' | DockEdge = position === 'inline' || position === 'right' || position === 'bottom' ? position : 'automatic';
+  return { preference, inline: position === 'inline', bottomBlocked, edge, size, bounds, dock, place, position: shownPosition, drive, commit, reset };
 }
 
 /**

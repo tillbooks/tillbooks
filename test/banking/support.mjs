@@ -28,6 +28,7 @@ import { createAccount } from '../../dist/core/accounts/index.js';
 import { recordExchangeRate } from '../../dist/core/fx/index.js';
 import { OPENING_BALANCE_ACCOUNT_NUMBER } from '../../dist/core/banking/index.js';
 import { ok as okResult, err as errResult } from '../../dist/core/result.js';
+import { pinLegacyIssue } from '../fixtures/s1a-legacy-pin.mjs';
 
 export const AT = '2026-07-19T00:00:00.000Z';
 
@@ -68,6 +69,7 @@ export function setup({ at = AT, realPeriods = false, baseCurrency } = {}) {
     name: 'Muster Grafik GmbH',
     ...(baseCurrency !== undefined ? { baseCurrency } : {}),
   }).workspaceId;
+  pinLegacyIssue(deps.store.db, workspaceId); // Verkauf S1a (D232): an existing book (U3)
   const ctx = makeContext(store, {
     workspaceId,
     actor: 'user_1',
@@ -159,6 +161,7 @@ export function seedRate(ctx, { currency, rate, asOf, key }) {
  */
 export function secondWorkspace(t, name = 'Nachbar AG') {
   const workspaceId = createWorkspace(t.deps, { name }).workspaceId;
+  pinLegacyIssue(t.deps.store.db, workspaceId); // Verkauf S1a (D232): an existing book (U3)
   const ctx = makeContext(t.store, { workspaceId, actor: 'user_2', clock: t.clock, ids: t.ids });
   const acc = (number) => accountId(t.store, workspaceId, number);
   return { ctx, workspaceId, acc, bankLedgerId: acc('1020') };
@@ -208,6 +211,20 @@ export function counts(store, workspaceId) {
   };
 }
 
+/*
+ * One prepared `SELECT *` per table per connection, reused. Preparing it on every snapshot left every
+ * statement live until exit as native memory V8 never collects, and the exit then spent minutes
+ * finalizing them (the stall that cancelled test/access/permission-boundary.test.mjs).
+ */
+const rowsStatements = new WeakMap();
+function rowsStatement(store, table) {
+  let byTable = rowsStatements.get(store.db);
+  if (byTable === undefined) rowsStatements.set(store.db, (byTable = new Map()));
+  let statement = byTable.get(table);
+  if (statement === undefined) byTable.set(table, (statement = store.db.prepare(`SELECT * FROM "${table}" ORDER BY rowid`)));
+  return statement;
+}
+
 /**
  * Every row of every table, as one comparable string: the ONLY honest way to assert "this changed
  * nothing".
@@ -224,7 +241,7 @@ export function snapshot(store) {
     .all()
     .map((r) => r.name);
   const out = {};
-  for (const table of tables) out[table] = store.db.prepare(`SELECT * FROM "${table}" ORDER BY rowid`).all();
+  for (const table of tables) out[table] = rowsStatement(store, table).all();
   return JSON.stringify(out);
 }
 

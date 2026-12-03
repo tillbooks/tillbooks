@@ -129,6 +129,13 @@ function liquidityWorld() {
   });
   const vendor = call('create_contact', { partyRole: 'vendor', name: 'Server Hosting AG', idempotencyKey: 'v' }).contact.id;
   call('set_creditor_bank_profile', { vendorId: vendor, iban: IBAN, idempotencyKey: 'cbp' });
+  // D237: a new supplier's first IBAN waits for a person (vendors.new_iban_confirm); the run only pays a confirmed one.
+  // A person confirms it (an agent may only propose one), so the seat is a person's for this one call.
+  const seat = w.deps.actor;
+  w.deps.actor = 'studio';
+  const confirmed = call('confirm_creditor_iban', { vendorId: vendor, confirm: true, iban: IBAN, idempotencyKey: 'cbp-confirm' });
+  w.deps.actor = seat;
+  assert.equal(confirmed.ok, true, JSON.stringify(confirmed));
   const bill = (billDate, dueDate, amountMinor, key) =>
     call('record_expense', { vendorId: vendor, billDate, dueDate, amountMinor, amountIsGross: true, currency: 'CHF', taxCode: 'VST-M', expenseAccountId: accId('6500'), vendorReference: `RE-${key}`, idempotencyKey: key });
   const planned = bill('2026-07-06', '2026-08-05', 500_000, 'bill-planned');
@@ -196,13 +203,13 @@ test('K1 capture_commit (vendor bill): a create_vendor_bill under `K:<capture>:v
   const captureId = capturedBill(t);
   const K = 'commit-agent-1';
   // The squat: a CHF 99'999.00 bill to ANOTHER vendor, under the key the commit derives (create_vendor_bill's engine function).
-  const squat = createVendorBill(t.ctx, {
+  const squat = createVendorBill(t.ctx, { taxCode: 'none',
     vendorId: decoy, billDate: '2026-07-01', dueDate: '2026-07-31', amountMinor: 9_999_900, amountIsGross: true,
     expenseAccountId: t.acc('6500'), idempotencyKey: `${K}:${captureId}:vb`,
   });
   assert.equal(squat.ok, true, JSON.stringify(squat));
 
-  const commit = captureCommit(t.ctx, { captureId, target: { kind: 'vendor_bill', vendorId, billDate: '2026-07-01', expenseAccountId: t.acc('6500') }, idempotencyKey: K });
+  const commit = captureCommit(t.ctx, { captureId, target: { taxCode: 'none', kind: 'vendor_bill', vendorId, billDate: '2026-07-01', expenseAccountId: t.acc('6500') }, idempotencyKey: K });
   if (commit.ok) {
     assert.notEqual(commit.targetId, squat.vendorBillId, 'the capture was committed onto the squatter\'s CHF 99\'999.00 bill');
     const bill = getVendorBill(t.ctx, { vendorBillId: commit.targetId }).vendorBill;
@@ -223,7 +230,7 @@ test('K1 capture_commit (vendor bill): a files_link under `K:<capture>:lk` canno
   const squat = linkFile(t.ctx, { fileId: documentId, entityKind: 'contact', entityId: vendorId, idempotencyKey: `${K}:${captureId}:lk` });
   assert.equal(squat.ok, true, JSON.stringify(squat));
 
-  const commit = captureCommit(t.ctx, { captureId, target: { kind: 'vendor_bill', vendorId, billDate: '2026-07-01', expenseAccountId: t.acc('6500') }, idempotencyKey: K });
+  const commit = captureCommit(t.ctx, { captureId, target: { taxCode: 'none', kind: 'vendor_bill', vendorId, billDate: '2026-07-01', expenseAccountId: t.acc('6500') }, idempotencyKey: K });
   assert.equal(commit.ok, true, JSON.stringify(commit));
   const file = t.store.db.prepare('SELECT entity_kind, entity_id FROM stored_file WHERE workspace_id = ? AND id = ?').get(t.workspaceId, documentId);
   assert.deepEqual({ ...file }, { entity_kind: 'vendor_bill', entity_id: commit.targetId }, 'the commit answered ok while the receipt stayed linked where the squatter put it');

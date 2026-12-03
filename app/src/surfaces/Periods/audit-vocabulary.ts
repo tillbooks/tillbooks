@@ -219,6 +219,25 @@ export const AUDIT_ENTITY_KINDS = [
   // D173 (owner Q8): a supplementary wage journal (posted next to the month's standing one, with a
   // reason kept in the entry description) stamps its own `post` row under this kind.
   'payroll_supplementary',
+  // Q01 (D242): the gated wage file (`upload`), a payroll settlement (`post`), and the person a Quellensteuer
+  // correction concerns (`post`, the person named in the chain only).
+  'payroll_wage_file',
+  'payroll_settlement',
+  'payroll_qst_correction_employee',
+  // Q03 (D242): a payroll accrual (`post`).
+  'payroll_accrual',
+  // Q02, Q04, Q05 (D242): the payroll records that stamp the audit chain.
+  'payroll_bexio_import',
+  'payroll_column_mapping',
+  'payroll_payout_profile',
+  'payroll_garnishment',
+  'payroll_net_pay_run',
+  'payroll_pay_date_override',
+  'payroll_net_pay_supplementary',
+  'payroll_advance',
+  'payroll_profile',
+  'payroll_ahv_declared',
+  'payroll_slip',
   // D173 (owner Q14): every non-regular wage journal stamps a `post` row whose kind names the run.
   'payroll_run_bonus',
   'payroll_run_thirteenth',
@@ -246,6 +265,16 @@ export const AUDIT_ENTITY_KINDS = [
   // landed_cost.ts), the one indirected kind among the literal emitters; the guard resolves that
   // indirection since the K-6 hardening, so removing this entry reddens the suite by name.
   'landed_cost_voucher',
+  // D03 sales (D235): the delivery note, the sales order and the item master each stamp their own
+  // lifecycle words; the kinds exist so the AuditPanel renders a word and not the raw key.
+  'delivery_note',
+  'sales_order',
+  'item',
+  // D236 Einkauf (A55 supplier returns). The return is the attributable object of goods sent back to a supplier: the
+  // engine stamps `create`, `update` (a draft edit), `send`, `cancel`, `reverse`, `record` (a credit linked) and
+  // `close` on it; the bonus agreement gets `create` and `update`. No new ACTION word.
+  'supplier_return',
+  'supplier_bonus_agreement',
   // H08 maintenance log. The log is the attributable object of a service event: the engine stamps
   // `create`, `update` and `cancel` on it. It posts NOTHING (the captured cost is descriptive TCO
   // metadata), so no `post` word is emitted; this kind exists so the AuditPanel renders a word rather
@@ -308,6 +337,48 @@ export const AUDIT_ENTITY_KINDS = [
   // A43 §2, the table door: a source's table mapping stamps `create` and `update`, and `confirm_id_change` when
   // a person confirmed a changed id derivation while events were booked; its own history table holds old and new.
   'settlement_table_mapping',
+  // D218, the UI pilot: a person's account change on a payout part booked from its bank line stamps `create`.
+  'settlement_payout_leg_override',
+  'settlement_payout_rule',
+  // D00 S5a/S6: one bulk act on the catalog (a bulk set, archive, revert, agent upsert or import) stamps `update`,
+  // `archive`, `reverse`, `apply` or `import`; the act row holds every item's before and after value.
+  'item_bulk_act',
+  // D00 S4a: a write of a set's component list stamps `update` against the set item; the rows hold the list.
+  'item_component',
+  // A document raised for an archived contact on a stated reason stamps `contact_archived_override` against it.
+  'document',
+  // D235 critic m2: an issued invoice line, a shipping or packing part whose price carries an exact split's rounding.
+  'document_line',
+  // A bank line booked to a contact as an Anzahlung: the revDSG erasure that goes ahead anyway stamps its decision.
+  'bank_line_decision',
+  // D234 W0 (B04 US-B04.11): a Mandat whose changed terms were applied to a period still waiting to be billed.
+  'retainer',
+  // D234 W2 (A12 US-A12.18, .19, .21, .26): a Serie whose period was skipped, whose change applied, or that paused.
+  'recurring_schedule',
+  // D243 cluster R, the Kasse: the Kassen, transfers, Gründe, counts, day closes, takings, voucher and counter sales,
+  // and the journal entry a photographed Z report is filed on.
+  'cash_register',
+  'cash_transfer',
+  'cash_reason',
+  'cash_day_event',
+  'cash_count',
+  'pos_sale',
+  'journal_entry',
+  'cash_takings',
+  'cash_voucher_sale',
+  // Integration 2511 (D241 assets, D240 expenses): the asset master, its private share, an advance, a category.
+  'asset',
+  'asset_private_share',
+  'expense_advance',
+  'expense_category',
+  // Integration 2511 (D237 Kreditoren): the three-way match, a bill import, a bill series, a purchase order (its
+  // short form), a supplier prepayment and a supplier credit note.
+  'three_way_match',
+  'vendor_bill_import',
+  'bill_series',
+  'po',
+  'supplier_prepayment',
+  'vendor_credit',
 ] as const;
 
 /** Every action the audit log can name. */
@@ -360,6 +431,9 @@ export const AUDIT_ACTIONS = [
   'apply',
   'override',
   'set_auto_apply',
+  // Imports (stock, assets, payroll master): a person reversed a migration tie-out entry on an audited reason; the
+  // entry itself stamps `reverse`, this row records who lifted the hold and why.
+  'override_migration_tieout_hold',
   // D204: a migration control waived without a mandatory reason; an implementation task's status (set_<status>).
   'waive',
   'set_open',
@@ -397,6 +471,12 @@ export const AUDIT_ACTIONS = [
   //   - `refreeze_override` (D174): one run's fee reversal deviated from the dunning settings, with a
   //     reason (it stands in the correcting entry's text). Not `override` of a lock or a rule.
   'refreeze_override',
+  //   - `order_line_override` (D235 W0): an invoice made from a sales order was issued with another price or VAT
+  //     code than its order line, with a reason (it stands on the order link row).
+  'order_line_override',
+  //   - `order_charge_rounding` (D235 critic m2): a shipping or packing part issued at a price that only carries the
+  //     Rappen rounding of the charge's exact split; the row names the invoice line.
+  'order_charge_rounding',
   //   - `override_proceeds_check` (D191): one disposal reversed although its proceeds document stands; the reason is on the correcting row.
   'override_proceeds_check',
   //   - `proceeds_cleared` (D192): a disposal took its proceeds from its invoice's sale line (the fact the
@@ -406,6 +486,10 @@ export const AUDIT_ACTIONS = [
   //     workspace setting, its reason on the disposal's description.
   'override_proceeds_booking',
   'override_cross_year_sale',
+  // D03 sales: `override_counted_since_issue` is the audited override of the counted-since-issue check,
+  // and `hold` parks a sales order; neither is a near miss of an existing word.
+  'override_counted_since_issue',
+  'hold',
   // A25. Three words, each refused a near miss:
   //   - `comment` is not `record`: `record` mints a statutory input (a rate, a credit), while a
   //     comment only ever asks a question about a posting that already exists.
@@ -494,6 +578,14 @@ export const AUDIT_ACTIONS = [
   // a data record, nor `post`, which is a ledger effect: an export writes a file, not a booking).
   // A34's wage-journal posting records `post` (already above), the money-path stamp it deserves.
   'export',
+  // Q01 (D242): `upload` records that the provider wage file was stored under its gated record.
+  'upload',
+  // Q02 to Q04 (D242): a declared basis or wage, a garnishment set or ended, a payroll profile or absence detail.
+  'declare',
+  'set',
+  'end',
+  'payroll_profile_set',
+  'payroll_absence_detail_set',
   // M02: `enable` records that a workspace owner turned the §I sync publish stream ON (the egress
   // consent act). Its OFF twin reuses `disable` (above), the same generic toggle the automation-rule
   // pause records: an auditor reads "Sync publishing enabled / disabled" from the entityKind + action.
@@ -525,6 +617,69 @@ export const AUDIT_ACTIONS = [
   // D209: the agent approved a Vorschlag on the owner's word (the words themselves ride on the row, `ownerWord`).
   // Not `approve`: no person clicked; the owner said so in a message, and the agent recorded and ran it.
   'approve_on_owner_word',
+  // The two stated-reason overrides a contact act can carry. Neither is `update`: each records that a refusal
+  // was knowingly set aside, and by whom, which a plain edit would hide.
+  'contact_archived_override',
+  'anonymise_anzahlung_override',
+  // D234 W0 (B04 US-B04.11): a coverage change applied to a closed period still waiting to be billed, on a reason.
+  'retainer_pending_override',
+  'retainer_close_before_notice',
+  // D234 W2 (A12): a period skipped on a reason, a resume that differs from the setting, a pending change the tick
+  // applied, a Serie the tick paused for an unpaid invoice.
+  'recurring_period_skipped',
+  // D234 W3 (A12 US-A12.16): a Serie that never ran, deleted.
+  'recurring_schedule_deleted',
+  'recurring_resume_missed_override',
+  'recurring_pending_change_applied',
+  'recurring_paused_unpaid',
+  // D234 W4 (A12 US-A12.23): a Serie's history, who changed it and when; the action names the kind of change.
+  'recurring_schedule_created',
+  'recurring_schedule_updated',
+  'recurring_change_planned',
+  'recurring_index_confirmed',
+  'recurring_schedule_paused',
+  'recurring_schedule_resumed',
+  'recurring_schedule_ended',
+  // D234 W5 (A12 US-A12.23, the Mandat half): a Mandat's history, who changed it and when.
+  'retainer_created',
+  'retainer_updated',
+  'retainer_change_planned',
+  'retainer_pending_change_applied',
+  'retainer_end_planned',
+  'retainer_closed',
+  'retainer_draft_voided',
+  'retainer_tax_code_backfilled',
+  // D243 R03 (ka-law-month-total): takings over several days booked with the audited span reason.
+  'create_span_override',
+  // Integration 2511 (D241 assets): audited overrides and the method change of an asset, a private-share line left out.
+  'override_capitalise_min',
+  'override_extra_depreciation',
+  'method_change',
+  'private_share_line_excluded',
+  // D240 expenses: a reimbursement paid or returned, by advance or owner account, a new payee, an own claim approved.
+  'pay',
+  'return',
+  'reimburse_by_advance',
+  'reimburse_owner_account',
+  'reimburse_new_payee',
+  'line_delete',
+  'approve_own',
+  // D237 Kreditoren: a proposal, a status report, a reclassification, a VAT correction, a retention release, a
+  // pause and its resume, a prepayment or credit applied, a refund, a changed reference, a write-off, a linked line.
+  'propose',
+  'status_report',
+  'reclassify',
+  'correct_vat',
+  'retention_release',
+  'pause',
+  'resume',
+  'none',
+  'prepayment_applied',
+  'credit_applied',
+  'refund',
+  'update_reference',
+  'write_off',
+  'link_line',
 ] as const;
 
 export type AuditEntityKind = (typeof AUDIT_ENTITY_KINDS)[number];

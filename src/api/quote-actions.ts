@@ -69,9 +69,23 @@ export function quoteActions(h: QuoteActionHelpers): readonly ActionDef[] {
         unitPriceMinor: INT,
         taxCode: STR,
         supplyDate: STR,
+        // US-C02.11 (S5a): an optional position; it never counts in the total and converts only when picked.
+        optional: BOOL,
+        fillFromItem: {
+          type: 'boolean',
+          description:
+            'D00 S1: fill this line from its item (needs itemId). Price at the line date (else the document date, else today) for the document contact, the item VAT code and text, per the setting items.line.fill; what the call states wins. Refused: item_archived, item_draft, item_not_sold, tax_code_required (while VAT-registered), price_required (items.line.fill name_only), tax_code_wrong_direction (a code that is not a sales code), archived_tax_code (an inactive code), currency_mismatch. Absent: the line is written as before.',
+        },
+        filledFromItemAt: {
+          type: 'string',
+          description: 'D00 S1: when the line was filled from its item (answered on every read). Send it back unchanged on a rewrite of the lines; a currency change of a draft holding a filled line is refused (currency_mismatch).',
+        },
       },
     },
   } as const;
+
+  /** US-C02.11: a list of quote positions (1, 2, ...). */
+  const POSITIONS = { type: 'array', items: INT } as const;
 
   const QUOTE_PATCH = {
     type: 'object',
@@ -115,8 +129,8 @@ export function quoteActions(h: QuoteActionHelpers): readonly ActionDef[] {
     ctxAction(
       'quotes_accept',
       'write:final:statutory',
-      'Nimm eine Offerte an: either by the single-use token (the cloud accept host, the one write reachable without an authenticated actor, scoped to exactly one quote by its H-TENANT token-hash lookup) or by quoteId + actor (the human "Als angenommen markieren"). Refuses acceptance after valid_until (quote_expired, OR Art. 3), stamps accepted_by, invalidates the token (single-use), and moves the quote to accepted. Posts nothing; conversion is a separate step.',
-      ctxSchema({ quoteId: STR, token: STR, actor: STR, acceptedBy: STR, idempotencyKey: STR }, []),
+      'Nimm eine Offerte an: either by the single-use token (the cloud accept host, the one write reachable without an authenticated actor, scoped to exactly one quote by its H-TENANT token-hash lookup) or by quoteId + actor (the human "Als angenommen markieren"). Refuses acceptance after valid_until (quote_expired, OR Art. 3), stamps accepted_by, invalidates the token (single-use), and moves the quote to accepted. pickedOptions names the optional positions the customer takes (a position the quote lacks: unknown_position; a required one: invalid_input); the picks are stored once and are part of the record, and the result carries the accepted figures. Posts nothing; conversion is a separate step.',
+      ctxSchema({ quoteId: STR, token: STR, actor: STR, acceptedBy: STR, pickedOptions: POSITIONS, idempotencyKey: STR }, []),
       (ctx, input) => acceptQuote(ctx, as(input)),
     ),
     ctxAction(
@@ -143,8 +157,8 @@ export function quoteActions(h: QuoteActionHelpers): readonly ActionDef[] {
     ctxAction(
       'quotes_convert',
       'write:correctable:internal',
-      'Wandle eine angenommene Offerte um in einen Auftrag (order) oder direkt in eine Rechnung (invoice): a DIRECT 1:1 pass-through to A10 convertDocument, which clones the frozen document_line rows (the VAT trace travels with them) and marks the source converted. C02 posts nothing; revenue is recognised only when A11 later issues the invoice. Idempotent and single-issue: converting an already-converted quote returns the existing target, never a second document. A non-accepted quote is refused (illegal_transition).',
-      ctxSchema({ quoteId: STR, to: STR, idempotencyKey: STR }, ['quoteId', 'to']),
+      'Wandle eine angenommene Offerte um in einen Auftrag (order) oder direkt in eine Rechnung (invoice): a DIRECT 1:1 pass-through to A10 convertDocument, which copies the frozen lines (the VAT trace travels with them): every required line plus the picked options, or only the listed positions (a position the quote lacks: unknown_position; an option not picked: option_not_picked; none: no_lines). The quote becomes converted, also after a subset. C02 posts nothing; revenue is recognised only when A11 later issues the invoice. The same conversion again (same target, same positions) returns the existing target; any other conversion of a converted quote, or one beside a D03 sales order, is refused (already_converted, naming the target and its status; the way out is duplicate_document). A non-accepted quote is refused (illegal_transition).',
+      ctxSchema({ quoteId: STR, to: STR, positions: POSITIONS, idempotencyKey: STR }, ['quoteId', 'to']),
       (ctx, input) => convertQuote(ctx, as(input)),
     ),
     ctxAction(

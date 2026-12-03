@@ -39,7 +39,8 @@ import { bookBankLine } from '../../dist/core/banking/index.js';
 import { getAction } from '../../dist/api/registry.js';
 import { runGoverned } from '../../dist/api/agent-gate.js';
 import { blankToken } from '../../dist/api/settlement-feed-host.js';
-import { importLines, secondWorkspace, assertClaimInvariantHolds } from '../banking/bank-inbox-support.mjs';
+import { importLines, assertClaimInvariantHolds } from '../banking/bank-inbox-support.mjs';
+import { secondWorkspace } from './support.mjs';
 import { settlementWorld, setTemplate, templateKinds, must, refused, balanceOf, SYSTEM, PROCESSOR } from './support.mjs';
 
 afterEach(assertClaimInvariantHolds);
@@ -869,7 +870,7 @@ test('an event stating two payoutIds appears in both compositions with conflict:
 // R7: the security seams
 // ================================================================================================
 
-test('[INVARIANT call-tool] call_tool refuses a human-only verb and a secret-argument verb for every seat, and the trace strips a nested feedToken', () => {
+test('[INVARIANT call-tool] call_tool refuses a secret-argument verb for every seat, dispatches a dialled verb like its own door, and the trace strips a nested feedToken', () => {
   // Guards batch-actions.ts callToolExclusion (`human_only`, `secret_argument`) and agent-gate.ts recordCall
   // (`stripSecretsDeep` over the whole recorded input).
   const t = recutWorld();
@@ -881,8 +882,10 @@ test('[INVARIANT call-tool] call_tool refuses a human-only verb and a secret-arg
       name: 'resolve_settlement_event',
       args: { workspaceId: t.workspaceId, system: SYSTEM, processor: PROCESSOR, eventId: 'kw:sale:2001', resolution: 'not_test', reason: 'x', idempotencyKey: `${actor}-r` },
     });
-    assert.equal(resolveVia.error, 'call_tool_not_dispatchable', actor);
-    assert.equal(resolveVia.reason, 'human_only', actor);
+    // D213 P4a: `resolve_settlement_event` is a dialled books write now (no human-only tag), so call_tool dispatches
+    // it like its own door: the agent's call drafts a Vorschlag (post at ask), a person's runs.
+    assert.equal(resolveVia.ok, true, `${actor}: ${JSON.stringify(resolveVia)}`);
+    assert.equal(resolveVia.drafted === true, actor === 'agent', `${actor}: ${JSON.stringify(resolveVia)}`);
     const sourceVia = runGoverned(deps, getAction('call_tool'), {
       workspaceId: t.workspaceId,
       name: 'set_settlement_source',
@@ -890,7 +893,7 @@ test('[INVARIANT call-tool] call_tool refuses a human-only verb and a secret-arg
     });
     assert.equal(sourceVia.error, 'call_tool_not_dispatchable', actor);
   }
-  assert.equal(count(t, 'settlement_test_resolution'), 0, 'nothing resolved');
+  assert.equal(count(t, 'settlement_test_resolution'), 1, 'only the person\'s nested call resolved; the agent\'s waits as a Vorschlag');
   const traced = t.store.db.prepare("SELECT args_json FROM agent_call WHERE workspace_id = ? AND verb = 'call_tool'").all(t.workspaceId);
   assert.ok(traced.length > 0);
   for (const row of traced) {

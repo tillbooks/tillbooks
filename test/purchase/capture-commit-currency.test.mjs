@@ -57,7 +57,7 @@ for (const ccy of ['CHF', 'EUR']) {
     const captureId = capturedBill(t, ccy);
     const commit = captureCommit(t.ctx, {
       captureId,
-      target: { kind: 'vendor_bill', vendorId, billDate: '2026-07-01', expenseAccountId: t.acc('6500') },
+      target: { taxCode: 'none', kind: 'vendor_bill', vendorId, billDate: '2026-07-01', expenseAccountId: t.acc('6500') },
       idempotencyKey: 'c',
     });
     assert.equal(commit.ok, true, JSON.stringify(commit));
@@ -106,7 +106,7 @@ test('R1-H2 a correction whose amount currency disagrees with the read currency 
   const captureId = capturedBill(t, 'EUR');
   const commit = captureCommit(t.ctx, {
     captureId,
-    target: { kind: 'vendor_bill', vendorId, billDate: '2026-07-01', expenseAccountId: t.acc('6500') },
+    target: { taxCode: 'none', kind: 'vendor_bill', vendorId, billDate: '2026-07-01', expenseAccountId: t.acc('6500') },
     corrections: [{ key: 'amount', value: { minor: 10000, currency: 'CHF' } }],
     idempotencyKey: 'c',
   });
@@ -122,7 +122,7 @@ test('R1-H2 a bare { minor } correction takes the capture\'s read currency, not 
   const captureId = capturedBill(t, 'EUR');
   const commit = captureCommit(t.ctx, {
     captureId,
-    target: { kind: 'vendor_bill', vendorId, billDate: '2026-07-01', expenseAccountId: t.acc('6500') },
+    target: { taxCode: 'none', kind: 'vendor_bill', vendorId, billDate: '2026-07-01', expenseAccountId: t.acc('6500') },
     corrections: [{ key: 'amount', value: { minor: 12000 } }],
     idempotencyKey: 'c',
   });

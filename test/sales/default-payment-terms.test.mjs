@@ -345,7 +345,7 @@ test('a vendor bill recorded without a due date stores the derived one', () => {
   }
   // An explicit due date always wins.
   const v = createContact(t.ctx, { partyRole: 'vendor', name: 'Lieferant Explizit', idempotencyKey: 'vx', paymentTermsDays: 45 });
-  const r = recordExpense(t.ctx, {
+  const r = recordExpense(t.ctx, { taxCode: 'none',
     vendorId: v.contact.id,
     billDate: '2026-07-01',
     dueDate: '2026-07-05',

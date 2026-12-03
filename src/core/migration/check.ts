@@ -31,6 +31,7 @@ import type { WorkspaceContext } from '../context.js';
 import type { Result } from '../result.js';
 import { err, ok } from '../result.js';
 import { getFileContent } from '../files/files.js';
+import { sourceReadContext } from './payrollMaster.js';
 import { applySavedView } from '../customization/views.js';
 import { parseSource, isParseFailure, type ParsedRow } from './adapters/parse.js';
 import type { PlanRow, StepRow } from './plan.js';
@@ -98,7 +99,7 @@ function buildEnv(ctx: WorkspaceContext, plan: PlanRow, step: StepRow, against: 
     const classes = file.data_classes === null ? [] : (JSON.parse(file.data_classes) as string[]);
     if (classes.length > 0 && !classes.includes(step.data_class)) continue;
     files.push({ fileId: file.file_id, sha256: file.sha256, asAt: file.as_at });
-    const content = getFileContent(ctx, { fileId: file.file_id });
+    const content = getFileContent(ctx, { fileId: file.file_id }, sourceReadContext(ctx, step.data_class));
     if (!content.ok) continue; // document_integrity reports the broken file; the rows are simply absent.
     const bytes = Buffer.from(content.contentBase64 as string, 'base64');
     const parsed = parseSource(file.adapter ?? 'csv', bytes, step.data_class);
@@ -628,6 +629,8 @@ export interface SeamCheckControl {
   readonly id: string;
   readonly status: ControlStatusValue;
   readonly detail?: string;
+  readonly kind: string;
+  readonly scope: string;
 }
 
 /**
@@ -651,7 +654,9 @@ export function seamCheckStep(
   const outcome = runCheck(ctx, plan, stepRow, 'testmandant');
   return {
     controls: outcome.controls.map((c) =>
-      c.detail === null ? { id: c.controlId, status: c.status } : { id: c.controlId, status: c.status, detail: c.detail },
+      c.detail === null
+        ? { id: c.controlId, status: c.status, kind: c.kind, scope: c.scope }
+        : { id: c.controlId, status: c.status, detail: c.detail, kind: c.kind, scope: c.scope },
     ),
     checkHash: outcome.checkHash,
   };

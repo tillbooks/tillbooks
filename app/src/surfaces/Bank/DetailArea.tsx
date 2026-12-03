@@ -37,7 +37,7 @@ import {
 import { useT } from '../../i18n';
 import { IconButton } from '../../components/IconButton';
 import { Segmented } from '../../components/Segmented';
-import { GripGlyph } from '../../components/icons';
+import { DockAutoGlyph, DockBottomGlyph, DockInlineGlyph, DockRightGlyph, GripGlyph } from '../../components/icons';
 import {
   DIVIDER_PX,
   SIZE_WRITE_DELAY_MS,
@@ -145,6 +145,12 @@ export interface DetailAreaProps {
   titleId: string;
   facts: ReactNode;
   onDock: (edge: DockEdge) => void;
+  /**
+   * D216 W5: the person's position (`bank.detail_position`) and the way to every one of its four values from the
+   * area itself: in the row, right, bottom, automatic. Without it the control offers the two edges (D178).
+   */
+  position?: 'inline' | 'automatic' | DockEdge;
+  onPlace?: (position: 'inline' | 'automatic' | DockEdge) => void;
   /** D195: the workspace is too short for the area at the bottom: "Unten" says so instead of snapping back. */
   bottomBlocked?: boolean;
   onClose: () => void;
@@ -155,7 +161,7 @@ export interface DetailAreaProps {
   children: ReactNode;
 }
 
-export function DetailArea({ id, lineId, edge, size, titleId, facts, onDock, bottomBlocked = false, onClose, onHeaderPointerDown, dragging, children }: DetailAreaProps) {
+export function DetailArea({ id, lineId, edge, size, titleId, facts, onDock, position, onPlace, bottomBlocked = false, onClose, onHeaderPointerDown, dragging, children }: DetailAreaProps) {
   const t = useT();
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.key !== 'Escape' || event.defaultPrevented) return;
@@ -183,16 +189,33 @@ export function DetailArea({ id, lineId, edge, size, titleId, facts, onDock, bot
         <span className="bank-area__grip" aria-hidden="true">
           <GripGlyph size={16} />
         </span>
-        <Segmented<DockEdge>
-          className="bank-area__dock"
-          label={t('bankInbox.area.dockLabel')}
-          options={[
-            { value: 'right', label: t('bankInbox.area.dockRight') },
-            { value: 'bottom', label: t('bankInbox.area.dockBottom'), disabled: bottomBlocked, reason: t('bankInbox.area.dockBottomBlocked') },
-          ]}
-          value={edge}
-          onChange={onDock}
-        />
+        {onPlace !== undefined ? (
+          // D216 W5: all four positions as icons, their words on hover; a blocked one is visibly disabled with its
+          // reason (never a live-looking choice that snaps back).
+          <Segmented<'inline' | 'automatic' | DockEdge>
+            className="bank-area__dock bank-area__dock--four"
+            label={t('bankInbox.area.dockLabel')}
+            options={[
+              { value: 'inline', label: t('bankInbox.area.dockInline'), icon: <DockInlineGlyph size={16} /> },
+              { value: 'right', label: t('bankInbox.area.dockRight'), icon: <DockRightGlyph size={16} /> },
+              { value: 'bottom', label: t('bankInbox.area.dockBottom'), icon: <DockBottomGlyph size={16} />, disabled: bottomBlocked, reason: t('bankInbox.area.dockBottomBlocked') },
+              { value: 'automatic', label: t('bankInbox.area.dockAuto'), icon: <DockAutoGlyph size={16} /> },
+            ]}
+            value={position ?? edge}
+            onChange={onPlace}
+          />
+        ) : (
+          <Segmented<DockEdge>
+            className="bank-area__dock"
+            label={t('bankInbox.area.dockLabel')}
+            options={[
+              { value: 'right', label: t('bankInbox.area.dockRight') },
+              { value: 'bottom', label: t('bankInbox.area.dockBottom'), disabled: bottomBlocked, reason: t('bankInbox.area.dockBottomBlocked') },
+            ]}
+            value={edge}
+            onChange={onDock}
+          />
+        )}
         <IconButton icon="close" small className="bank-area__close" context={t('bankInbox.area.closeContext')} onClick={onClose} placement="bottom" />
       </header>
       <div className="bank-area__body">

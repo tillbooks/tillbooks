@@ -16,6 +16,7 @@
       "hint": "New books start with the Swiss KMU chart of accounts.",
       "name_label": "Company name",
       "name_placeholder": "Company name",
+      "betriebsart": "Kind of business",
       "action": "Create",
       "busy": "Creating …"
     },

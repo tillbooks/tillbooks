@@ -52,7 +52,8 @@ test('prompts/list offers one prompt per shipped template with workspaceId (requ
   try {
     const { prompts } = await client.listPrompts();
     const names = prompts.filter((p) => p.name.startsWith('checklist_')).map((p) => p.name);
-    assert.deepEqual(names, ['checklist_vat_period', 'checklist_month_close', 'checklist_year_close'], 'the three shipped templates, in picker order, and never the test fixture');
+    // D243 R02 adds the Kasse's month and year templates after the three and Lohn's two (Q04).
+    assert.deepEqual(names, ['checklist_vat_period', 'checklist_month_close', 'checklist_year_close', 'checklist_lohn_monat', 'checklist_lohn_jahr', 'checklist_kasse_monat', 'checklist_kasse_jahr'], 'the seven shipped templates, in picker order, and never the test fixture');
     for (const [name, label] of [['checklist_vat_period', /MWST-Periode/], ['checklist_month_close', /Monatsabschluss/], ['checklist_year_close', /Jahresabschluss/]]) {
       const prompt = prompts.find((p) => p.name === name);
       assert.ok(prompt, `${name} is offered`);

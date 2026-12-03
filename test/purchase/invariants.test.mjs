@@ -192,7 +192,7 @@ test('a vendor from another workspace is refused as if unknown, so no contact id
   const t = setup();
   const vendorId = addVendor(t.ctx);
   const w2 = secondWorkspace(t);
-  const res = createVendorBill(w2.ctx, {
+  const res = createVendorBill(w2.ctx, { taxCode: 'none',
     ...billInput(t, vendorId, { idempotencyKey: 'ten-vendor' }),
     // The EXPENSE account must be workspace 2's own, so the vendor is the only foreign reference.
     expenseAccountId: w2.acc('6500'),

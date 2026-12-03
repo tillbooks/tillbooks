@@ -26,9 +26,16 @@
    Joined onto the base row class by the DataTable rowClassName hook. */
 .lc-row--reversed td,
 .lc-row--reversed th { color: var(--t-text-dim); }
+/* D236 (slice LC): the manual-share input sits in a numeric cell, sized to a percent; the eVV row
+   follows the allocation table with the shared row gap. */
+.lc-share { inline-size: 6rem; text-align: end; }
+.lc-evv { margin-block-start: var(--t-space-2); align-items: end; }
 .lc-journal {
   margin-inline-end: auto;
   font-size: var(--t-font-sm);
   line-height: var(--t-lh-sm);
   color: var(--t-text-dim);
 }
+
+/* D236 ek-lc-weight: the measure cell of a receipt line under by weight / by volume. */
+.field--measure { width: 7rem; text-align: right; }

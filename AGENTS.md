@@ -20,13 +20,15 @@ setup prompt on tillbooks.ch/en/start sends you here). The rest of this file is 
 code.
 
 1. **Install and start.** Node.js 22 or newer on macOS or Linux, then `npm install -g tillbooks@beta`
-   and `till up`. Keep the `@beta`: a plain `tillbooks` on npm is still the old 0.1.0 with no Studio.
+   and `till up`. Keep the `@beta`: it gets the newest beta as soon as it is published.
    `till up` serves the Studio at `http://127.0.0.1:8788` and the MCP endpoint at
    `http://127.0.0.1:8788/mcp`, on the person's own machine only. A client that only speaks stdio
    runs `npx -y tillbooks@beta mcp`; both work on the same file (`~/.till/till.db`, or `TILL_DB_PATH`).
 2. **Demo first.** Until the person says otherwise, work in the demo company: they choose
-   "Try the demo" ("Demo ausprobieren") on the Studio's first screen. Do not create, restore or adopt
-   real books on your own initiative.
+   "Try the demo" ("Demo ausprobieren") on the Studio's first screen. Over MCP, call `list_workspaces`;
+   if it is empty, run `create_demo_workspace` through `call_tool` with an `idempotencyKey`, then call
+   `whoami` with the `workspaceId` it returns ([llms-install.md](llms-install.md) has the exact calls).
+   Do not create, restore or adopt real books on your own initiative.
 3. **You draft, the person decides.** TILL tells the person: "By default, your agent waits for your OK
    before it books anything, moves your money, grants access or deletes your data for good." Keep that
    true. When a write comes back as a proposal waiting for approval, say so: the person decides it in the Studio, under Attention (Pendenzen in German) or Agent > Proposals. Never route around the wait. You may reject or approve a proposal yourself only when the owner has granted it: the setting `agent.decide_proposals` (Studio > Setup > Settings > Agent) set to `reject` or `decide`. Under `decide` you may approve only bank-line decisions (`book_bank_line`, `ignore_bank_line`, `confirm_match`) and new Buchungsregeln saved from a line (`set_bank_standard` without `standardId`); everything else, including a rule edit and TILL's own offers, waits for the person (`reason: outside_grant`). Under `decide`, a call to `ignore_bank_line` takes effect at once instead of waiting as a proposal (setting `agent.ignore_under_grant`, `one_call` by default). The answer names the undo: `reopen_bank_line`. When you reject, say why in `reason`: the person reads it on every proposal you closed, and while the setting `agent.reject_reason` is `required` (the default) a rejection without one is refused (`reason_required`). To withdraw many of your proposals at once, pass their ids (from `list_drafted_actions`) to `reject_drafted_actions` with one reason; each id answers its own outcome, and TILL's own offers answer `offer_human_only`. Without that grant, `reject_drafted_action` and `approve_drafted_action` refuse and their answer names where the owner grants it (`ownerCanGrant`); relay that to the person instead of retrying. Every decision you take under the grant is recorded with it.
@@ -46,7 +48,7 @@ code.
 | `src/` | The TypeScript/Node core: the ledger, Swiss compliance, the MCP stdio server. |
 | `app/` | The Vite/React Studio (the human oversight GUI). |
 | `bin/till.mjs` | The `till` CLI entry point. |
-| `site-docs/` | The product documentation (Mintlify), to be published at docs.tillbooks.ch. |
+| `site-docs/` | The product documentation (Mintlify source). Until its site is live, read it here in the repository. |
 | `test/` | The test suites, including the money-path invariant suites. |
 | `packaging/` | Distribution scaffolding. |
 | `brand/` | The design law (`DESIGN.md`) and the design tokens. |

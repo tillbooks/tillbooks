@@ -194,6 +194,7 @@ function prefs(seed: Record<string, string | number | boolean> = {}): PrefsStore
   const store = new PrefsStore(null, null, { useCache: false });
   // D195: the D178 layout these suites were written for (the row editor is the default since v12).
   store.seed('bank.detail_position', 'automatic');
+  store.seed('bank.docked_list', 'table');
   for (const [k, v] of Object.entries(seed)) store.seed(k, v);
   return store;
 }
@@ -301,8 +302,9 @@ describe('the list bar (A39 §20.4)', () => {
     const listCall = calls.find((c) => c.action === 'list_bank_inbox' && c.input.limit === 200);
     expect(listCall?.input).toMatchObject({ direction: 'out', from: '2026-10-01', to: '2026-10-31', status: 'open' });
     const group = screen.getByRole('radiogroup', { name: 'Richtung' });
-    expect(within(group).getByRole('radio', { name: 'Belastungen (137)' })).toHaveAttribute('aria-checked', 'true');
-    expect(within(group).getByRole('radio', { name: 'Gutschriften (300)' })).toBeInTheDocument();
+    // D216 B1: the counts muted after the word, without brackets.
+    expect(within(group).getByRole('radio', { name: 'Belastungen 137' })).toHaveAttribute('aria-checked', 'true');
+    expect(within(group).getByRole('radio', { name: 'Gutschriften 300' })).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Weiter' }));
     await waitFor(() => expect(calls.some((c) => c.action === 'list_bank_inbox' && c.input.offset === 200)).toBe(true));
     await waitFor(() => expect(screen.getByText('201 bis 400 von 437')).toBeInTheDocument());

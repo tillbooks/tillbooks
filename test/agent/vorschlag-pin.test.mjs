@@ -111,6 +111,30 @@ const rowOf = (/** @type {Fx} */ fx, /** @type {string} */ actionId) =>
  * @type {Record<string, (fx: Fx, base: Record<string, any>) => Record<string, unknown>>}
  */
 const PIN_SHAPE = {
+  // D00 S6: a new item pins the item it is a variant of, and a price list upsert the list it re-scopes; the
+  // conformance scenarios create from nothing, so these shapes name an existing parent and an existing list.
+  create_item: (fx, base) => {
+    const parent = /** @type {any} */ (fx.call('create_item', { name: 'Grundmodell', defaultUnitPriceMinor: 12000, idempotencyKey: 'pin-ci-parent' }));
+    assert.equal(parent.ok, true, JSON.stringify(parent));
+    return { ...base, variantOfId: parent.item.id };
+  },
+  price_lists_upsert: (fx, base) => {
+    const list = /** @type {any} */ (fx.call('price_lists_upsert', { name: 'Händler', segment: 'key_account', idempotencyKey: 'pin-plu-before' }));
+    assert.equal(list.ok, true, JSON.stringify(list));
+    return { ...base, priceListId: list.priceList.id };
+  },
+  // D213 P4a: the template and the source pin the saved rows they REPLACE, so a person's save comes first (the
+  // record the family test then changes behind the proposal).
+  set_settlement_template: (fx, base) => {
+    const saved = /** @type {any} */ (fx.call('set_settlement_template', { ...base, idempotencyKey: 'pin-stt-before' }));
+    assert.equal(saved.ok, true, JSON.stringify(saved));
+    return base;
+  },
+  set_settlement_source: (fx, base) => {
+    const saved = /** @type {any} */ (fx.call('set_settlement_source', { ...base, idempotencyKey: 'pin-sss-before' }));
+    assert.equal(saved.ok, true, JSON.stringify(saved));
+    return base;
+  },
   create_recurring_schedule: (fx, base) => {
     const doc = /** @type {any} */ (
       fx.call('create_document', {
@@ -287,7 +311,7 @@ test('N1 REPRO: the agent proposes issuing a CHF 1,000 draft, rewrites it to CHF
   const rewrite = /** @type {Body} */ (
     handleRest(
       'update_document',
-      { workspaceId: fx.workspaceId, documentId: input.invoiceId, patch: { lines: [{ description: 'Beratung', quantity: 1, unitPriceMinor: 9999900 }] } },
+      { idempotencyKey: 'pin-r12-4', workspaceId: fx.workspaceId, documentId: input.invoiceId, patch: { lines: [{ description: 'Beratung', quantity: 1, unitPriceMinor: 9999900 }] } },
       agent,
     ).body
   );
@@ -618,7 +642,7 @@ test('PROPOSE AGAIN: the same key after a change voids the old Vorschlag and que
   const first = /** @type {Body} */ (handleRest('issue_invoice', input, agent).body);
   handleRest(
     'update_document',
-    { workspaceId: fx.workspaceId, documentId: input.invoiceId, patch: { lines: [{ description: 'Beratung', quantity: 1, unitPriceMinor: 250000 }] } },
+    { idempotencyKey: 'pin-r12-5', workspaceId: fx.workspaceId, documentId: input.invoiceId, patch: { lines: [{ description: 'Beratung', quantity: 1, unitPriceMinor: 250000 }] } },
     agent,
   );
   const second = /** @type {Body} */ (handleRest('issue_invoice', input, agent).body);
@@ -1135,16 +1159,16 @@ test('p11 TAX RATE (R2-B2): the rate of the line\'s code changes after the propo
   getAction('update_company_profile').run({ ...fx.deps, actor: 'studio' }, { workspaceId: ws, mwstNo: 'CHE-116.281.710 MWST' });
   fx.deps.store.db.prepare('UPDATE workspace SET vat_registered = 1 WHERE id = ?').run(ws);
   const tc = fx.deps.store.db.prepare("SELECT kind, rate_bp, esa_form_line FROM tax_code WHERE workspace_id = ? AND code = 'UST81'").get(ws);
-  const made = handleRest('vat_code_upsert', { workspaceId: ws, code: 'UXX', kind: tc.kind, rateBp: 810, formLine: tc.esa_form_line, label: 'Normal' }, agent).body;
+  const made = handleRest('vat_code_upsert', { idempotencyKey: 'pin-r12-vat-1', workspaceId: ws, code: 'UXX', kind: tc.kind, rateBp: 810, formLine: tc.esa_form_line, label: 'Normal' }, agent).body;
   assert.equal(made.ok, true, JSON.stringify(made));
   const repointed = handleRest(
     'update_document',
-    { workspaceId: ws, documentId: input.invoiceId, patch: { lines: [{ description: 'Beratung', unitPriceMinor: 100000, taxCode: 'UXX' }] } },
+    { idempotencyKey: 'pin-r12-6', workspaceId: ws, documentId: input.invoiceId, patch: { lines: [{ description: 'Beratung', unitPriceMinor: 100000, taxCode: 'UXX' }] } },
     agent,
   ).body;
   assert.equal(repointed.ok, true, JSON.stringify(repointed));
   const { decided, actionId } = proposeChangeApprove(fx, 'issue_invoice', input, () =>
-    handleRest('vat_code_upsert', { workspaceId: ws, code: 'UXX', kind: tc.kind, rateBp: 0, formLine: tc.esa_form_line, label: 'Normal' }, agent).body,
+    handleRest('vat_code_upsert', { idempotencyKey: 'pin-r12-vat-2', workspaceId: ws, code: 'UXX', kind: tc.kind, rateBp: 0, formLine: tc.esa_form_line, label: 'Normal' }, agent).body,
   );
   assert.equal(decided.error, 'vorschlag_stale', JSON.stringify(decided).slice(0, 300));
   assert.equal(fx.deps.store.db.prepare('SELECT status FROM document WHERE id = ?').get(input.invoiceId).status, 'draft');
@@ -1158,8 +1182,9 @@ test('p11 TAX RATE (R2-B2): the rate of the line\'s code changes after the propo
 test('ITEM COST (N-d): a stock move that omits its cost goes stale when the item cost changes', () => {
   const fx = fixture();
   const { unitCostMinor: _c, ...input } = SCENARIO.stock_move(fx);
-  const { decided } = proposeChangeApprove(fx, 'stock_move', input, (agent) =>
-    handleRest('update_item', { workspaceId: fx.workspaceId, itemId: input.itemId, patch: { costPriceMinor: 999900 } }, agent).body,
+  // The cost change is a person's: since D00 S6 an agent's update_item is itself drafted on the catalog dial.
+  const { decided } = proposeChangeApprove(fx, 'stock_move', input, () =>
+    handleRest('update_item', { workspaceId: fx.workspaceId, itemId: input.itemId, patch: { costPriceMinor: 999900 } }, { ...fx.deps, actor: 'studio' }).body,
   );
   assert.equal(decided.error, 'vorschlag_stale', JSON.stringify(decided).slice(0, 300));
   fx.deps.store.close();
@@ -1350,10 +1375,10 @@ test('D163 INTENT: an explicit due date stays content, and moving it after the p
   const fx = fixture();
   const input = SCENARIO.issue_invoice(fx);
   const agent = { ...fx.deps, actor: 'agent' };
-  const set = /** @type {Body} */ (handleRest('update_document', { workspaceId: fx.workspaceId, documentId: input.invoiceId, patch: { dueDate: '2026-12-31' } }, agent).body);
+  const set = /** @type {Body} */ (handleRest('update_document', { idempotencyKey: 'pin-r12-7', workspaceId: fx.workspaceId, documentId: input.invoiceId, patch: { dueDate: '2026-12-31' } }, agent).body);
   assert.equal(set.ok, true, JSON.stringify(set));
   const { decided } = proposeChangeApprove(fx, 'issue_invoice', input, (a) =>
-    handleRest('update_document', { workspaceId: fx.workspaceId, documentId: input.invoiceId, patch: { dueDate: '2027-06-30' } }, a).body,
+    handleRest('update_document', { idempotencyKey: 'pin-r12-8', workspaceId: fx.workspaceId, documentId: input.invoiceId, patch: { dueDate: '2027-06-30' } }, a).body,
   );
   assert.equal(decided.error, 'vorschlag_stale', JSON.stringify(decided).slice(0, 300));
   assert.equal(issuedDoc(fx, input.invoiceId).status, 'draft');
@@ -1364,7 +1389,7 @@ test('D163 INTENT: an explicit due date survives the issue, and a crashed approv
   const fx = fixture();
   const input = SCENARIO.issue_invoice(fx);
   const agent = { ...fx.deps, actor: 'agent' };
-  handleRest('update_document', { workspaceId: fx.workspaceId, documentId: input.invoiceId, patch: { dueDate: '2026-12-31' } }, agent);
+  handleRest('update_document', { idempotencyKey: 'pin-r12-9', workspaceId: fx.workspaceId, documentId: input.invoiceId, patch: { dueDate: '2026-12-31' } }, agent);
   const drafted = /** @type {Body} */ (handleRest('issue_invoice', input, agent).body);
   assert.equal(drafted.drafted, true, JSON.stringify(drafted));
   const actionId = /** @type {string} */ (drafted.actionId);
@@ -1395,7 +1420,7 @@ test('D164 DATE: the agent proposes issue_invoice, moves the document-level Leis
   const fx = fixture();
   const input = SCENARIO.issue_invoice(fx);
   const { decided, actionId } = proposeChangeApprove(fx, 'issue_invoice', input, (agent) =>
-    handleRest('update_document', { workspaceId: fx.workspaceId, documentId: input.invoiceId, patch: { supplyDate: '2023-06-30' } }, agent).body,
+    handleRest('update_document', { idempotencyKey: 'pin-r12-10', workspaceId: fx.workspaceId, documentId: input.invoiceId, patch: { supplyDate: '2023-06-30' } }, agent).body,
   );
   assert.equal(decided.error, 'vorschlag_stale', JSON.stringify(decided).slice(0, 300));
   assert.equal(issuedDoc(fx, input.invoiceId).status, 'draft', 'nothing was issued');
@@ -1407,7 +1432,7 @@ test('D164 CARD: the VAT the card shows is priced at the document-level Leistung
   const fx = fixture();
   const input = SCENARIO.issue_invoice(fx);
   const agent = { ...fx.deps, actor: 'agent' };
-  const set = /** @type {Body} */ (handleRest('update_document', { workspaceId: fx.workspaceId, documentId: input.invoiceId, patch: { supplyDate: '2023-06-30' } }, agent).body);
+  const set = /** @type {Body} */ (handleRest('update_document', { idempotencyKey: 'pin-r12-11', workspaceId: fx.workspaceId, documentId: input.invoiceId, patch: { supplyDate: '2023-06-30' } }, agent).body);
   assert.equal(set.ok, true, JSON.stringify(set));
   const drafted = /** @type {Body} */ (handleRest('issue_invoice', input, agent).body);
   assert.equal(drafted.drafted, true, JSON.stringify(drafted));
@@ -1558,6 +1583,10 @@ function proposeCase(/** @type {(typeof CRASH_CASES)[number]} */ c) {
   return { fx, input, drafted };
 }
 
+/** The send verbs whose death after the dispatching intent stays pending with send_outcome_unknown (A10 M18, D235 m1). */
+// D236 slice D: po_mail answers a death between its intent and the transport as sales_order_send does (pending, never twice).
+const PENDING_UNKNOWN_VERBS = new Set(['send_invoice', 'sales_order_send', 'delivery_note_notify', 'po_mail']);
+
 /**
  * One census run: propose, die at `moment`, then (per `after`) leave everything as it is, change a
  * pinned record the way any ungoverned writer could (`changed`), or strip the commit mark as a row that
@@ -1688,7 +1717,8 @@ test('D165 CRASH CENSUS (mid-act, critic finding 1): a death after the FIRST com
     // send_invoice's own design: a death after its 'dispatching' attempt and before the transport
     // answered cannot tell whether the mail left, so it answers send_outcome_unknown and keeps the row
     // pending for a person to check, never sending twice (A10 M18). Not a settle, and not a defect.
-    if (r.verb === 'send_invoice' && r.detail === 'send_outcome_unknown (pending)') continue;
+    // D235 m1: the order mails answer a death between their intent and the transport as send_invoice does.
+    if (PENDING_UNKNOWN_VERBS.has(r.verb) && r.detail === 'send_outcome_unknown (pending)') continue;
     if (r.outcome !== 'settled') {
       problems.push(`${r.name}: ${r.detail}`);
       continue;
@@ -1754,7 +1784,8 @@ test('D165 CRASH SWEEP (r2 finding 2): a death after EVERY marked transaction of
         // A death after the transport was reached and before it answered is unknown by design (A10 M18,
         // A15's dispatching marker): never sent twice, not a settle and not a defect.
         const unknown =
-          (r.verb === 'send_invoice' && r.detail === 'send_outcome_unknown (pending)') ||
+          // D235 m1: the order mails answer a death between their intent and the transport as send_invoice does.
+          (PENDING_UNKNOWN_VERBS.has(r.verb) && r.detail === 'send_outcome_unknown (pending)') ||
           /** @type {any} */ (r.result)?.result?.outcomes?.some((/** @type {any} */ o) => o.outcome === 'send_outcome_unknown') === true;
         if (after === 'none') {
           if (r.outcome !== 'settled' && !unknown) problems.push(`${at}: ${r.detail}`);

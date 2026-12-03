@@ -98,7 +98,7 @@ const mkVendor = (ctx, seed) =>
   must(createContact(ctx, { partyRole: 'vendor', name: `Lieferant ${seed}`, idempotencyKey: `v-${seed}` }), 'contact').contact.id;
 
 function mkBill(ctx, acc, vendor, seed, amountMinor, extra = {}) {
-  const b = must(createVendorBill(ctx, { vendorId: vendor, billDate: '2026-03-01', amountMinor, expenseAccountId: acc('6500'), idempotencyKey: `bill-${seed}`, ...extra }), 'bill');
+  const b = must(createVendorBill(ctx, { taxCode: 'none', vendorId: vendor, billDate: '2026-03-01', amountMinor, expenseAccountId: acc('6500'), idempotencyKey: `bill-${seed}`, ...extra }), 'bill');
   must(postVendorBill(ctx, { vendorBillId: b.vendorBillId, idempotencyKey: `post-${seed}` }), 'post');
   return b.vendorBillId;
 }
@@ -125,7 +125,7 @@ function generatePain001Xml() {
   must(setCreditorBankProfile(ctx, { vendorId: vFt, iban: PLAIN_IBAN, idempotencyKey: 'p-ft' }), 'profile');
 
   const bank = mkBank(ctx, acc);
-  const created = must(createPaymentBatch(ctx, { bankAccountId: bank, itemIds: [bQr, bFt], executionDate: '2026-07-20', idempotencyKey: 'batch-1' }), 'batch');
+  const created = must(createPaymentBatch(ctx, { bankAccountId: bank, itemIds: [bQr, bFt], executionDate: '2027-01-11', idempotencyKey: 'batch-1' }), 'batch');
   const gen = must(generatePain001(ctx, { batchId: created.batchId, idempotencyKey: 'gen-1' }), 'generate');
   return Buffer.from(gen.xmlBase64, 'base64').toString('utf8');
 }
@@ -323,3 +323,32 @@ function runXmllint(schemaPath, docPath) {
   }
   return { status, output };
 }
+
+// D237 (kr-ch-address, kr-pay-batch-booking, kr-pay-charges): the supplier's structured address and the two
+// file options, validated against the same vendored SIX schema; the options are frozen on the run.
+test('pain.001 D237: a creditor with an address writes a structured PstlAdr; per_payment and SHAR are frozen on the run; the file validates', async () => {
+  const { settingsSet } = await import('../../dist/core/settings/settings.js');
+  const t = setup();
+  const { ctx, acc } = t;
+  const bank = must(createBankAccount(ctx, { name: 'Zahlkonto', iban: PLAIN_IBAN, ledgerAccountId: acc('1020'), idempotencyKey: 'd237-bank' }), 'bank');
+  const vendor = must(createContact(ctx, {
+    partyRole: 'vendor', name: 'Synthetica Gärtnerei AG', idempotencyKey: 'd237-v',
+    address: { street: 'Seestrasse', houseNo: '12a', zip: '8800', city: 'Thalwil', country: 'CH' },
+  }), 'vendor').contact.id;
+  const bill = must(createVendorBill(ctx, { taxCode: 'none', vendorId: vendor, billDate: '2026-03-01', dueDate: '2026-03-31', amountMinor: 45000, expenseAccountId: acc('6500'), vendorReference: 'SG-1', idempotencyKey: 'd237-bill' }), 'bill');
+  must(postVendorBill(ctx, { vendorBillId: bill.vendorBillId, idempotencyKey: 'd237-post' }), 'post');
+  must(setCreditorBankProfile(ctx, { vendorId: vendor, iban: 'CH5604835012345678009', idempotencyKey: 'd237-cbp' }), 'cbp');
+  must(settingsSet(ctx, { key: 'creditor_payments.batch_booking', value: 'per_payment', idempotencyKey: 'd237-bb' }), 'bb');
+  must(settingsSet(ctx, { key: 'creditor_payments.charge_bearer', value: 'SHAR', idempotencyKey: 'd237-cb' }), 'cb');
+  const batch = must(createPaymentBatch(ctx, { bankAccountId: bank.bankAccountId, itemIds: [bill.vendorBillId], executionDate: '2027-01-11', idempotencyKey: 'd237-batch' }), 'batch');
+  // A later change of the setting does not change this run's file.
+  must(settingsSet(ctx, { key: 'creditor_payments.charge_bearer', value: 'SLEV', idempotencyKey: 'd237-cb2' }), 'cb2');
+  const gen = must(generatePain001(ctx, { batchId: batch.batchId, idempotencyKey: 'd237-gen' }), 'gen');
+  const xml = Buffer.from(gen.xmlBase64, 'base64').toString('utf8');
+  assert.match(xml, /<Cdtr><Nm>Synthetica Gärtnerei AG<\/Nm><PstlAdr><StrtNm>Seestrasse<\/StrtNm><BldgNb>12a<\/BldgNb><PstCd>8800<\/PstCd><TwnNm>Thalwil<\/TwnNm><Ctry>CH<\/Ctry><\/PstlAdr><\/Cdtr>/);
+  assert.match(xml, /<BtchBookg>false<\/BtchBookg>/);
+  assert.match(xml, /<ChrgBr>SHAR<\/ChrgBr>/);
+  const r = validateXml(xml, SCHEMA);
+  assert.deepEqual(r.errors, []);
+  assert.equal(r.valid, true);
+});

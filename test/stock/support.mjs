@@ -12,6 +12,7 @@ import { createWorkspace } from '../../dist/core/setup/index.js';
 import { ledgerPorts } from '../../dist/core/ledger/index.js';
 import { createItem } from '../../dist/core/sales/index.js';
 import { upsertStockLocation } from '../../dist/core/stock/index.js';
+import { pinLegacyIssue } from '../fixtures/s1a-legacy-pin.mjs';
 
 export const AT = '2026-07-01T00:00:00.000Z';
 
@@ -29,6 +30,7 @@ export function setup({ costMinor = 2000, reorder = 5 } = {}) {
   const store = new SqliteStore({ clock });
   const deps = { store, clock, ids };
   const workspaceId = createWorkspace(deps, { name: 'Lager GmbH' }).workspaceId;
+  pinLegacyIssue(deps.store.db, workspaceId); // Verkauf S1a (D232): an existing book (U3)
   const ctx = makeContext(store, { workspaceId, actor: 'u1', clock, ids, ...ledgerPorts({ store, workspaceId, ids }) });
 
   const item = createItem(ctx, { name: 'Widget', defaultUnitPriceMinor: 5000, idempotencyKey: 'it1' });
@@ -58,11 +60,26 @@ export function setup({ costMinor = 2000, reorder = 5 } = {}) {
 /** A second workspace in the SAME database, the only shape in which a §H-TENANT claim means anything. */
 export function secondWorkspace(t, name = 'Nachbar GmbH') {
   const workspaceId = createWorkspace(t.deps, { name }).workspaceId;
+  pinLegacyIssue(t.deps.store.db, workspaceId); // Verkauf S1a (D232): an existing book (U3)
   const ctx = makeContext(t.store, { workspaceId, actor: 'u2', clock: t.clock, ids: t.ids, ...ledgerPorts({ store: t.store, workspaceId, ids: t.ids }) });
   const item = createItem(ctx, { name: 'Gadget', defaultUnitPriceMinor: 3000, idempotencyKey: 'it2' });
   t.store.db.prepare('UPDATE item SET track_stock = 1, cost_price_minor = ? WHERE id = ?').run(1500, item.item.id);
   const loc = upsertStockLocation(ctx, { name: 'Nebenlager', idempotencyKey: 'loc2' });
   return { ctx, workspaceId, itemId: item.item.id, locId: loc.location.id };
+}
+
+/*
+ * One prepared `SELECT *` per table per connection, reused. Preparing it on every snapshot left every
+ * statement live until exit as native memory V8 never collects, and the exit then spent minutes
+ * finalizing them (the stall that cancelled test/access/permission-boundary.test.mjs).
+ */
+const rowsStatements = new WeakMap();
+function rowsStatement(store, table) {
+  let byTable = rowsStatements.get(store.db);
+  if (byTable === undefined) rowsStatements.set(store.db, (byTable = new Map()));
+  let statement = byTable.get(table);
+  if (statement === undefined) byTable.set(table, (statement = store.db.prepare(`SELECT * FROM "${table}" ORDER BY rowid`)));
+  return statement;
 }
 
 /** Every row of every table, so "nothing changed" is a claim about the database and not a feeling. */
@@ -72,7 +89,7 @@ export function snapshot(store) {
     .all()
     .map((r) => r.name);
   const out = {};
-  for (const t of tables) out[t] = store.db.prepare(`SELECT * FROM "${t}" ORDER BY rowid`).all();
+  for (const t of tables) out[t] = rowsStatement(store, t).all();
   return JSON.stringify(out);
 }
 

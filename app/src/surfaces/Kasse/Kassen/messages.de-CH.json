@@ -1,0 +1,83 @@
+{
+  "kassen": {
+    "title": "Kassen",
+    "loading": "Kassen werden geladen…",
+    "denied": "Für die Kassen brauchst du das Recht, die Kasse zu sehen.",
+    "default": "Standard",
+    "archived": "Archiviert",
+    "add": "Kasse hinzufügen",
+    "addContext": "Eine weitere Kasse oder ein Tresor, auf eigenem Konto",
+    "transfer": "Geld verschieben",
+    "transferSave": "Verschieben",
+    "procedure": "Arbeitsanweisung",
+    "procedureContext": "Aus deinen Kasse-Einstellungen erzeugt (GeBüV Art. 4)",
+    "showArchived": "Archivierte zeigen",
+    "hideArchived": "Archivierte ausblenden",
+    "archivedContext": "Kassen ohne Geld, mit ihrem Verlauf",
+    "negativeWarning": "Verschoben. Die abgebende Kasse ist jetzt im Minus: Eine Kasse kann nicht weniger als nichts enthalten, prüfe die fehlende Buchung.",
+    "empty": {
+      "title": "Noch keine Kasse.",
+      "hint": "Das Konto 1000 Kasse fehlt im Kontenplan."
+    },
+    "kind": {
+      "till": "Kasse",
+      "safe": "Tresor"
+    },
+    "col": {
+      "name": "Kasse",
+      "kind": "Art",
+      "account": "Konto",
+      "currency": "Währung",
+      "float": "Wechselgeld",
+      "state": "Zustand",
+      "balance": "Bestand"
+    },
+    "field": {
+      "name": "Name",
+      "kind": "Art",
+      "currency": "Währung",
+      "currencyInfo": "Leer lassen für Franken. Eine Kasse in Euro wird zum Kurs des Buchungstags umgerechnet.",
+      "accountNumber": "Kontonummer",
+      "accountInfo": "Leer lassen: TILL legt das nächste freie Konto ab 1001 an.",
+      "float": "Wechselgeld",
+      "floatInfo": "Der Betrag, der nach dem Abschluss in der Kasse bleibt.",
+      "costCenter": "Filiale",
+      "noCostCenter": "Keine Filiale",
+      "from": "Von",
+      "to": "Nach",
+      "choose": "Kasse wählen",
+      "amount": "Betrag",
+      "date": "Datum",
+      "text": "Text"
+    },
+    "drawer": {
+      "newTitle": "Neue Kasse",
+      "close": "Schliessen",
+      "save": "Speichern",
+      "archive": "Archivieren",
+      "unarchive": "Zurückholen",
+      "done": "Fertig"
+    },
+    "refusal": {
+      "module_disabled": "Das ist in den Einstellungen der Kasse ausgeschaltet.",
+      "register_not_empty": "In dieser Kasse liegt noch Geld. Verschiebe es zuerst in eine andere Kasse.",
+      "register_is_default": "Die Standardkasse bleibt immer.",
+      "register_archived": "Diese Kasse ist archiviert.",
+      "register_not_found": "Diese Kasse gibt es nicht.",
+      "same_register": "Wähle zwei verschiedene Kassen.",
+      "currency_mismatch": "Die beiden Kassen führen verschiedene Währungen.",
+      "negative_balance": "Die abgebende Kasse würde ins Minus gehen.",
+      "account_in_use": "Dieses Konto gehört schon zu einer Kasse oder einem Bankkonto.",
+      "account_type_mismatch": "Eine Kasse braucht ein Aktivkonto.",
+      "cost_center_not_found": "Diese Filiale gibt es nicht.",
+      "needs_account": "Es ist kein freies Konto von 1001 bis 1009 übrig. Gib eine Kontonummer an.",
+      "needs_fx_rate": "Für diesen Tag fehlt ein Kurs.",
+      "invalid_input": "Prüfe die Angaben."
+    },
+    "state": {
+      "never": "Noch nicht gezählt",
+      "confirm": "Zählung vom {day}, Bestätigung offen",
+      "counted": "Gezählt am {day}"
+    }
+  }
+}

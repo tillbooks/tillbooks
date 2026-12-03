@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { callTool } from '../../dist/api/mcp.js';
 import { handleRest } from '../../dist/api/rest.js';
 import { freshDeps, recordingRelay } from './support.mjs';
+import { pinLegacyIssue } from '../fixtures/s1a-legacy-pin.mjs';
 
 /** Run a tool through the MCP path and decode the JSON content block back to a Result. */
 function viaMcp(deps, name, input) {
@@ -37,6 +38,9 @@ test('MCP and REST produce identical Results across a representative write flow'
   const ws = step('create_workspace', { name: 'Acme GmbH', idempotencyKey: 'ws-1' });
   assert.equal(ws.ok, true);
   const workspaceId = ws.workspaceId;
+  // Verkauf S1a (D232): this flow is about the two faces, not the issue preflight: both books issue as existing ones.
+  pinLegacyIssue(mcp.store.db, workspaceId);
+  pinLegacyIssue(rest.store.db, workspaceId);
 
   // The KMU chart is seeded deterministically, so an account's id matches across both stores.
   const accId = (store, number) =>
@@ -54,7 +58,7 @@ test('MCP and REST produce identical Results across a representative write flow'
   // phase0-installable r1, P0.4e-5b): the creditor IBAN decides where every QR-bill is paid.
   // D161: `vat_configure` is governed under the vat-file strong default (an MWST election decides
   // what a return computes), so the flow grants vat-file too, explicitly and as the human.
-  for (const [name, key] of [['post', 'dial-post'], ['issue', 'dial-issue'], ['send', 'dial-send'], ['pay', 'dial-pay'], ['vat-file', 'dial-vat']]) {
+  for (const [name, key] of [['post', 'dial-post'], ['issue', 'dial-issue'], ['send', 'dial-send'], ['pay', 'dial-pay'], ['vat-file', 'dial-vat'], ['catalog', 'dial-catalog']]) {
     const gm = viaMcp({ ...mcp, actor: 'studio' }, 'set_agent_dial', { workspaceId, capability: name, level: 'auto', idempotencyKey: key });
     const gr = viaRest({ ...rest, actor: 'studio' }, 'set_agent_dial', { workspaceId, capability: name, level: 'auto', idempotencyKey: key });
     assert.deepEqual(gm, gr, `grant parity mismatch for ${name}`);
@@ -212,6 +216,12 @@ test('MCP and REST produce identical Results across a representative write flow'
     creditorName: 'Acme GmbH',
     address: { street: 'Bahnhofstrasse', buildingNo: '1', zip: '8000', town: 'Zürich', country: 'CH' },
     qrIban: 'CH4431999123000889012',
+  });
+  // Verkauf S1a (D232): the payment part is built once, AT ISSUE, so the customer's address is there before it.
+  step('update_contact', {
+    workspaceId,
+    contactId: con.contact.id,
+    patch: { address: { street: 'Musterstrasse', houseNo: '5', zip: '3000', city: 'Bern', country: 'CH' } },
   });
   const inv = step('create_document', {
     workspaceId,

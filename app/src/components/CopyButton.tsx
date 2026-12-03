@@ -15,7 +15,7 @@
  *  - It does not announce through a live region it owns. The confirmation replaces the button's own
  *    accessible name, which is already what a screen reader is focused on.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 
 import { useT } from '../i18n';
 
@@ -31,6 +31,8 @@ export interface CopyButtonProps {
   idleText?: string;
   /** D195: the trigger's class, replacing the ghost button (a quiet text link in the bank strip). */
   className?: string;
+  /** D216 Z2: a small glyph after the idle text (the reference's copy mark). Decorative. */
+  trailing?: ReactNode;
 }
 
 type Outcome = 'idle' | 'copied' | 'failed';
@@ -38,7 +40,7 @@ type Outcome = 'idle' | 'copied' | 'failed';
 /** How long the confirmation stays before the button returns to its resting label. */
 const SETTLE_MS = 2000;
 
-export function CopyButton({ value, label, idleText, className }: CopyButtonProps) {
+export function CopyButton({ value, label, idleText, className, trailing }: CopyButtonProps) {
   const t = useT();
   const [outcome, setOutcome] = useState<Outcome>('idle');
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -83,6 +85,7 @@ export function CopyButton({ value, label, idleText, className }: CopyButtonProp
       onClick={() => void copy()}
     >
       {text}
+      {outcome === 'idle' ? trailing : null}
     </button>
   );
 }

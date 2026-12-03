@@ -2,6 +2,63 @@
   "$comment": "What's new (spec O00, D199): shown once in the Studio after an update and on tillbooks.ch/changelog. One entry per released version, newest first; the first entry may be the one \"unreleased\" entry (no date) for develop builds, renamed to the version when it is released. Each entry holds 2 to 4 items: kind (new, improved or fixed), icon (a name from RELEASE_ICONS in notes.ts), a title of at most 40 characters with no final period, a body of ONE sentence of at most 110 characters ending in a period, both in en and de-CH (du, real umlauts, ss never the sharp s), no em dashes, through the humanizer. Optional go: a Studio route such as /journal. node ops/release.mjs bump refuses a version without an entry, and test/releases/whats-new.test.mjs fails when the running version has none.",
   "releases": [
     {
+      "version": "1.0.0-beta.7",
+      "date": "2026-12-03",
+      "items": [
+        {
+          "kind": "improved",
+          "icon": "agent",
+          "title": {
+            "en": "A short tool list for agents",
+            "de-CH": "Eine kurze Werkzeugliste für Agenten"
+          },
+          "body": {
+            "en": "Your agent starts with the everyday tools and reaches every other verb through call_tool.",
+            "de-CH": "Dein Agent beginnt mit den Werkzeugen für den Alltag und erreicht jedes andere Verb über call_tool."
+          }
+        },
+        {
+          "kind": "new",
+          "icon": "receipt",
+          "title": {
+            "en": "A Kasse for cash and the counter",
+            "de-CH": "Eine Kasse für Bargeld und Tresen"
+          },
+          "body": {
+            "en": "Keep a Kassenbuch per Kasse, count the cash, and book a counter sale with its VAT in one entry.",
+            "de-CH": "Führe ein Kassenbuch pro Kasse, zähle das Bargeld und buche Tresenverkäufe samt MWST in einer Buchung."
+          },
+          "go": "/kasse"
+        },
+        {
+          "kind": "new",
+          "icon": "layout",
+          "title": {
+            "en": "One page to set up your book",
+            "de-CH": "Eine Seite zum Einrichten"
+          },
+          "body": {
+            "en": "Setup shows what your business needs, what already works and what is still missing.",
+            "de-CH": "Einrichten zeigt, was dein Betrieb braucht, was schon geht und was noch fehlt."
+          },
+          "go": "/einrichten"
+        },
+        {
+          "kind": "new",
+          "icon": "export",
+          "title": {
+            "en": "Move in and keep your numbers",
+            "de-CH": "Umziehen, Nummern behalten"
+          },
+          "body": {
+            "en": "Invoice numbers carry on, and stock, assets and employees come over from your old system.",
+            "de-CH": "Rechnungsnummern laufen weiter, und Lager, Anlagen und Personal kommen aus dem alten System mit."
+          },
+          "go": "/migration"
+        }
+      ]
+    },
+    {
       "version": "1.0.0-beta.6",
       "date": "2026-11-18",
       "items": [

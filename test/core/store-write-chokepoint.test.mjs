@@ -456,8 +456,18 @@ test('q18: the agent door takes a key-less create_item; racing a newer TILL it i
     const tool = (verb, input) => JSON.parse(callTool(deps, verb, input).content[0].text);
     const ws = tool('create_workspace', { name: 'Agent AG', idempotencyKey: 'ws' });
     assert.equal(ws.ok, true, JSON.stringify(ws));
+    // D213 (R12): a key-less agent write exists only where the owner switched the key rule off; this test
+    // is about that write (no idempotency memo to stop it), so the owner switches it off first.
+    const off = JSON.parse(callTool({ ...deps, actor: 'studio' }, 'settings_set', { workspaceId: ws.workspaceId, key: 'agent.require_idempotency_key', value: 'off', reason: 'q18', idempotencyKey: 'q18-off' }).content[0].text);
+    assert.equal(off.ok, true, JSON.stringify(off));
+    // D228 (D00 S6): create_item is governed by the catalog dial, an ordinary ask, so a default agent call
+    // drafts a Vorschlag and writes no item at all. This test is about the WRITE, so the owner grants the
+    // catalog dial first, exactly as the key rule above.
+    const dial = JSON.parse(callTool({ ...deps, actor: 'studio' }, 'set_agent_dial', { workspaceId: ws.workspaceId, capability: 'catalog', level: 'auto', idempotencyKey: 'q18-dial' }).content[0].text);
+    assert.equal(dial.ok, true, JSON.stringify(dial));
     const quiet = tool('create_item', { workspaceId: ws.workspaceId, name: 'Beratung ruhig', defaultUnitPriceMinor: 15000 });
     assert.equal(quiet.ok, true, `premise: the agent door accepts a key-less money write: ${JSON.stringify(quiet)}`);
+    assert.equal(readBook(path, "SELECT COUNT(*) AS n FROM item WHERE name = 'Beratung ruhig'").row.n, 1, 'premise: the quiet call WROTE an item, it drafted nothing');
     const calls = () => readBook(path, 'SELECT COUNT(*) AS n FROM agent_call').row.n;
     const callsBefore = calls();
     const newer = await newerTillAt(store, path, /INSERT INTO item\b/, 'item', 'default_unit_price_minor');

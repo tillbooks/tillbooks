@@ -40,6 +40,10 @@ import { evaluateAndFire } from './fire.js';
 // E03's `task.due` source: the row this file reserved for it by name (see TICK_SOURCES below).
 // The tasks module imports only TYPES back from here, so the runtime graph stays acyclic.
 import { taskDueTickSource } from '../tasks/tickSource.js';
+// D239 pj-bud-alert: B03's `project.budget_reached` source, the same shape (type-only imports back from here).
+import { projectBudgetTickSource } from '../costing/tickSource.js';
+// D241 an-mnt-warranty: `asset.warranty_due`, one row, the same type-only shape as E03's.
+import { warrantyDueTickSource } from '../assets/warranty.js';
 
 /**
  * One source of occurrences the tick can produce.
@@ -127,7 +131,7 @@ function occurrence(rule: RuleRow, dueInstant: string): AutomationEvent {
  * `{ events: ['debtor.aging_bucket_crossed'], due(...) { ... } }` the same way. Neither touches a
  * line below.
  */
-export const TICK_SOURCES: readonly TickSource[] = [scheduleSource, taskDueTickSource];
+export const TICK_SOURCES: readonly TickSource[] = [scheduleSource, taskDueTickSource, projectBudgetTickSource, warrantyDueTickSource];
 
 interface TickRuleRow extends RuleRow {
   last_fired_at: string | null;

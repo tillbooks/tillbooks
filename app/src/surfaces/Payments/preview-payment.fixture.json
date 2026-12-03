@@ -39,11 +39,17 @@
       "skontoMinor": 0,
       "skontoVatMinor": 0,
       "writeOffMinor": 0,
+      "feeMinor": 0,
       "settlementMinor": 50000,
       "settlementBaseMinor": 50000,
       "resultingOpenMinor": 0,
       "resultingStatus": "settled",
-      "writeOffOfferedMinor": 0
+      "writeOffOfferedMinor": 0,
+      "recoveryMinor": 0,
+      "writeOffVat": null,
+      "writeOffPieces": null,
+      "recoveryPieces": [],
+      "warnings": []
     }
   ],
   "legs": [
@@ -65,6 +71,7 @@
   "istVat": null,
   "fx": null,
   "writeOffThresholdMinor": 100,
+  "anzahlungVat": null,
   "balanced": true,
   "error": null,
   "ok": true,

@@ -40,6 +40,7 @@
  * Capability gates (A24) pre-disable or hide what the role cannot do, with the reason on the control;
  * the engine's refusal remains the real gate and renders with its cause and fix (outcome 5).
  */
+import { PAYOUT_REFUSALS, payoutEventsLeftOpenWords, payoutRefusalWords } from './payoutWarning';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 
@@ -53,6 +54,7 @@ import { useT, useI18n, formatDate, formatMoney } from '../../i18n';
 import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, refusalText, useRevealAfterDelay } from '../../components/states';
 import { channelRefusal, numberJumpText } from '../BankAccounts/channelWording';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
+import { IconButton } from '../../components/IconButton';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { Tabs } from '../../components/Tabs';
 import { TooltipPortalContext } from '../../components/Tooltip';
@@ -69,12 +71,15 @@ import type {
   BankAccountBalance,
   BankAccountOption,
   BankInboxLine,
+  BankStandard,
   DraftTarget,
   IgnoreReason,
   LineVorschlag,
   RowDraft,
 } from './model';
 import {
+  accountDraft,
+  lineRuleIds,
   bookCapability,
   bookTargetOf,
   bookingTargetFor,
@@ -86,6 +91,7 @@ import {
   draftTargetOf,
   isBookable,
   isCredit,
+  isPayoutTarget,
   lineDate,
   isSureAndUntouched,
   isUntouched,
@@ -111,6 +117,9 @@ import { DetailDrawer } from '../../components/DetailDrawer';
 import { bookingTextToSend, bookStateOf, defaultBookingText, splitStateOf, splitTargetOf, startSplit, takesBookingText, type SplitDraft } from './rowState';
 import { activePreset, ruleTargetOf, type PickResult, type TurnoverPreset } from './pickers';
 import { InlineRow } from './InlineRow';
+import { BankLedgerDecided, BankLedgerLine } from './BankLedgerLine';
+import { BzList, useBzLook } from '../../components/Buchungszeile/Buchungszeile';
+import { RefusalNote } from './RefusalNote';
 import { InlineStrip } from './InlineStrip';
 import { TrustLine, TrustSummary } from './TrustLine';
 import { ImportDialog, type ImportResult } from './ImportDialog';
@@ -134,13 +143,18 @@ import { DetailArea, DetailDivider, DrawerArea, useDockDrag } from './DetailArea
 import { FactsCard } from './FactsCard';
 import { HouseRuleLine } from './HouseRuleLine';
 import { DuplicateCheck } from './DuplicateCheck';
-import { DirectionFilter, ListCount, PeriodFilter, isoDateOrNull, periodInverted } from './ListControls';
+import { DirectionFilter, ListCount, PeriodToggle, isoDateOrNull, periodInverted } from './ListControls';
 import { duplicateFlagOf } from './statementFacts';
 import { useDetailLayout, useMeasuredRoom, usePageFit } from './useDetailLayout';
 import { usePref } from '../../lib/prefs';
 import { useBulkBookScope, useRowApproveMode, type FocusNav } from './BookingModes';
 import { useIgnoreDefaultReason } from './useIgnoreDefaultReason';
+import { useProposalPrecedence } from './useProposalPrecedence';
+import { ViewMenu, VIEW_PREF_KEYS } from '../Attention/ViewMenu';
 import './Bank.css';
+
+/** D224: the Bank gear, the line choice first, then D218's line keys, the receipt filter and the title's chip. */
+const BANK_VIEW_KEYS: readonly string[] = ['bank.line_view', ...VIEW_PREF_KEYS, 'bank.receipt_filter', 'bank.status_chip'];
 
 type Tab = 'open' | 'booked' | 'ignored';
 
@@ -343,6 +357,8 @@ export function Bank() {
   const bulkScope = useBulkBookScope(workspaceId);
   // D195 + D196: Mehr's Ignorieren is one click with the workspace's `bank.ignore_default_reason`.
   const ignoreDefault: IgnoreReason = useIgnoreDefaultReason();
+  // D216: a rule and the agent disagreeing on a line are both named (`bank.proposal_precedence`, show_both).
+  const precedence = useProposalPrecedence();
 
   // --- view state -------------------------------------------------------------------------------
   const tab: Tab = params.get('tab') === 'booked' ? 'booked' : params.get('tab') === 'ignored' ? 'ignored' : 'open';
@@ -386,7 +402,28 @@ export function Bank() {
   // never scrolls; the list and the detail area each own their scroll (the D177 panel measured the window
   // on every scroll and fought the page's own scrollbar).
   const [bankEl, setBankEl] = useState<HTMLElement | null>(null);
-  usePageFit(bankEl);
+  // D215 points 1, 3, 4, 5 and 7: the one Buchungszeile and the list that scrolls with the page.
+  const [linesLayoutPref] = usePref<string>('lines.layout');
+  // D216: the person's look of the lines (`lines.rare_place` with D215's `lines.rare_actions`, `appearance.list_date`).
+  const look = useBzLook();
+  // D216 Z5: the phone's select mode (the pick boxes show only in it under `lines.phone_select = mode`).
+  const [selectMode, setSelectMode] = useState(false);
+  // D216 B1 (phone): the filters behind one glyph beside the search.
+  const [phoneFilters, setPhoneFilters] = useState(false);
+  const [ruleSavePref, , ruleSaveMeta] = usePref<string>('lines.rule_save');
+  const [ruleNamePref] = usePref<string>('bank.rule_name');
+  const [listScrollPref] = usePref<string>('bank.list_scroll');
+  const [statusChipPref] = usePref<string>('bank.status_chip');
+  // D216, judge round 4 round 2 (W5): beside a docked detail, the round 4 list (`lines`, default) or the older table.
+  const [dockedListPref] = usePref<string>('bank.docked_list');
+  const [ruleNotePref] = usePref<string>('lines.rule_note');
+  // D224 (owner's pick A, 22.11.2026): the Bank line is the Pendenzen line (`pendenzen`, the default); `ledger` keeps
+  // the D215/D216 line. "Ohne Beleg" finds open lines too (`bank.receipt_filter = open_and_booked`, the default).
+  const [lineViewPref] = usePref<string>('bank.line_view');
+  const [receiptFilterPref] = usePref<string>('bank.receipt_filter');
+  const pendenzenLine = lineViewPref !== 'ledger';
+  const receiptOnOpen = receiptFilterPref !== 'booked_only';
+  const linesLayout = linesLayoutPref === 'fields' || linesLayoutPref === 'sheet' ? linesLayoutPref : 'ledger';
   const workspaceRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const room = useMeasuredRoom(workspaceRef);
@@ -519,6 +556,10 @@ export function Bank() {
   // D178 point 10 (A39 §18.2): where the detail area docks and how big it is, per person; automatic decided
   // once, when the open count first answers on entry. A header drag docks it at the other edge.
   const layout = useDetailLayout(counts.open, workspaceId, room);
+  // D215 point 7 (`bank.list_scroll = page`, the default): a list that opens its lines in place scrolls with the
+  // page and keeps its header; `box` (and every docked detail area) keeps D178 N2's own scroll box.
+  const pageScroll = listScrollPref !== 'box' && layout.inline && linesLayout !== 'sheet';
+  usePageFit(pageScroll ? null : bankEl);
   const dockDrag = useDockDrag(workspaceRef, layout.edge, layout.dock);
   const [lookups, setLookups] = useState<Lookups>(EMPTY_LOOKUPS);
   // D195 (v12): the turnover presets (`get_settlement_template`) the row's account picker offers on money in.
@@ -827,11 +868,12 @@ export function Bank() {
       if (direction === 'in' && !isCredit(line)) return false;
       if (direction === 'out' && isCredit(line)) return false;
       if (tab !== 'open') return facet === 'noreceipt' ? line.needsReceipt : true;
+      if (facet === 'noreceipt') return receiptOnOpen && line.needsReceipt === true;
       if (facet === 'needs') return needsYou(line);
       if (facet === 'sure') return isSure(line);
       return true;
     });
-  }, [lines, tab, facet, direction, needsYou, isSure, onlyFresh, freshStatement]);
+  }, [lines, tab, facet, direction, needsYou, isSure, onlyFresh, freshStatement, receiptOnOpen]);
   useCommitAck(freshStatement, visible);
   // D167 polish 10: a Gebucht row says what it booked on its one line; the entries of the booked rows in
   // view are read once each.
@@ -1024,6 +1066,28 @@ export function Bank() {
     const response = await client.call('book_bank_line', { workspaceId, ...input, idempotencyKey: keyFor(line.bankTxnId, ['book_bank_line', input]) });
     if (isErr(response.body)) {
       setBusyLine(null);
+      // D216 W3: the payout's plan moved since the line showed it (a new event, a later figure), or the line is no
+      // longer that payout (critic LOW 3: a stale payout draft). Nothing was written: the old draft goes, the line is
+      // read again so it shows what the engine proposes now, and the toast says so.
+      const payoutCode = response.body.error;
+      if (isPayoutTarget(sent) && (PAYOUT_REFUSALS as readonly string[]).includes(payoutCode)) {
+        setDrafts((d) => {
+          if (d[line.bankTxnId] === undefined) return d;
+          const { [line.bankTxnId]: _gone, ...rest } = d;
+          return rest;
+        });
+        setSplits(({ [line.bankTxnId]: _split, ...others }) => others);
+        say({
+          tone: 'warn',
+          message:
+            payoutCode === 'payout_breakdown_changed'
+              ? t('bankInbox.payoutPlan.changed', { party: partyOf(t, line) })
+              : t('bankInbox.payoutPlan.stale', { party: partyOf(t, line), reason: payoutRefusalWords(t, payoutCode) }),
+          quiet: true,
+        });
+        reload();
+        return false;
+      }
       // A41.3 re-cut v3: the receipt this booking attaches is assigned to ANOTHER bank line (or a second
       // booking needs its reason): the dialog names the line, "Lösen", then the person books again.
       if (
@@ -1050,10 +1114,12 @@ export function Bank() {
         : '';
     const vorschlagText =
       opts.leavesOpen === true ? t('bankInbox.ack.vorschlagLeftOpen') : closed === null ? '' : t(closed ? 'bankInbox.ack.selfBooked' : 'bankInbox.ack.selfBookedOpen');
-    const detailText = [remainderText, warningsText(t, body.warnings), vorschlagText].filter((x) => x !== '').join(' ');
+    // D216 W3/F4: a payout line booked another way than its breakdown leaves the payout's events open: said here.
+    const leftOpen = payoutEventsLeftOpenWords(t, body) ?? '';
+    const detailText = [remainderText, warningsText(t, body.warnings), leftOpen, vorschlagText].filter((x) => x !== '').join(' ');
     const detail = detailText === '' ? undefined : detailText;
     say({
-      tone: closed === false || opts.leavesOpen === true ? 'warn' : 'success',
+      tone: closed === false || opts.leavesOpen === true || leftOpen !== '' ? 'warn' : 'success',
       message:
         body.state === 'matched'
           ? entryDateOf(line, target) === null
@@ -1304,6 +1370,12 @@ export function Bank() {
       t('bankInbox.ack.ignoredWhy', { party: partyOf(t, line), reason: t(`bankInbox.ignore.reason.${reason}.label`) }),
       { label: t('bankInbox.ack.undoShort'), run: () => void undoIgnore(line) },
     );
+  /**
+   * D215 critic F6: the ledger line's one-click Ignorieren names no reason: the engine applies the workspace's
+   * `bank.ignore_default_reason`, so the click never sends `other` while the Studio is still reading the default.
+   */
+  const ignoreByDefault = (line: BankInboxLine) =>
+    void simpleWrite(line, 'ignore_bank_line', {}, t('bankInbox.ack.ignored', { party: partyOf(t, line) }), { label: t('bankInbox.ack.undoShort'), run: () => void undoIgnore(line) });
   const reopen = (line: BankInboxLine, reason: string | undefined) =>
     void simpleWrite(
       line,
@@ -1338,10 +1410,13 @@ export function Bank() {
     }
     const closedOthers = others.length === 0 ? true : await closeVorschlaege(others);
     setBusyLine(null);
+    // D216 W3/F4: an approved booking that took a payout line another way says the events it left open.
+    const leftOpen = payoutEventsLeftOpenWords(t, response.body);
+    const approvedDetail = [closedOthers ? '' : t('bankInbox.ack.selfBookedOpen'), leftOpen ?? ''].filter((x) => x !== '').join(' ');
     say({
-      tone: closedOthers ? 'success' : 'warn',
+      tone: closedOthers && leftOpen === null ? 'success' : 'warn',
       message: t('bankInbox.ack.approved', { party: partyOf(t, line) }),
-      ...(closedOthers ? {} : { detail: t('bankInbox.ack.selfBookedOpen') }),
+      ...(approvedDetail === '' ? {} : { detail: approvedDetail }),
       quiet: true,
     });
     afterDecision(line);
@@ -1367,12 +1442,28 @@ export function Bank() {
    * It posts nothing; future lines arrive prefilled with ★ and count for the bulk button. A refusal is the
    * line's, in words, and keeps everything the person entered.
    */
-  const setStandard = async (line: BankInboxLine) => {
+  /** D215 critic F7: the rule standing in the line's slot (its counterparty and direction, no text), as listed. */
+  const slotRuleOf = (line: BankInboxLine): BankStandard | undefined =>
+    lineRuleIds(line)
+      .map((id) => lookups.standardById.get(id))
+      .find((r): r is BankStandard => r !== undefined && r.matchText === null && r.invalidReason === null);
+  /** `pin`: the slot rule the person saw when choosing the save (W6, critic LOW 6); undefined reads it now. */
+  const setStandard = async (line: BankInboxLine, note?: string, pin?: string | null) => {
     const target = drafts[line.bankTxnId]?.target ?? null;
     const leg = target?.kind === 'accounts' && target.legs.length === 1 ? target.legs[0] : undefined;
     if (workspaceId === null || leg === undefined) return;
     // `taxCode` is left out for "Ohne MWST": the engine reads a missing code as none.
-    const input = { bankTxnId: line.bankTxnId, accountId: leg.accountId, ...(leg.taxCode !== '' ? { taxCode: leg.taxCode } : {}) };
+    // D215 critic F7: pinned to the rule the line showed in its slot (none: null), so a rule saved meanwhile in
+    // another tab is refused (`rule_slot_changed`) instead of replaced unnamed.
+    // D216 W6: the comment to the agent rides the save (`note`, the rule editor's parameter), only when written.
+    const written = note === undefined ? '' : note.trim();
+    const input = {
+      bankTxnId: line.bankTxnId,
+      accountId: leg.accountId,
+      ...(leg.taxCode !== '' ? { taxCode: leg.taxCode } : {}),
+      expectSlotStandardId: pin !== undefined ? pin : (slotRuleOf(line)?.id ?? null),
+      ...(written !== '' ? { note: written } : {}),
+    };
     setBusyLine(line.bankTxnId);
     const response = await client.call('set_bank_standard', { workspaceId, ...input, idempotencyKey: keyFor(line.bankTxnId, ['set_bank_standard', input]) });
     setBusyLine(null);
@@ -1785,6 +1876,10 @@ export function Bank() {
 
   // --- states -------------------------------------------------------------------------------------
   const headerMenu = [
+    // D216 B1: the rules live in the title's ⋯ (one button style in the title row: the menu, the download).
+    ...(rulesReadable && accounts !== null && accounts.length > 0
+      ? [{ key: 'rules', label: lookups.standardById.size > 0 ? t('bankInbox.rules.headerCount', { count: lookups.standardById.size }) : t('bankInbox.rules.header'), onSelect: () => setRulesOpen(true) }]
+      : []),
     { key: 'accounts', label: t('bankInbox.header.bankAccounts'), onSelect: () => navigate('/bank-accounts') },
     ...(runtimeReady && unplacedCount > 0 && !noStatementAnywhere
       ? [{ key: 'suggest', label: suggestBusy ? t('bankInbox.suggest.busy') : t('bankInbox.suggest.action'), onSelect: () => void suggestAccounts(), disabled: !canPost || suggestBusy }]
@@ -1794,19 +1889,46 @@ export function Bank() {
     ...(activeFeeds.length > 0 ? [{ key: 'fetch', label: t('bankInbox.header.fetchFromBank'), onSelect: () => void fetchStatements(), disabled: !canPay || fetchBusy }] : []),
     { key: 'import', label: t('bankInbox.header.importFile'), onSelect: openImport, disabled: !canPay },
   ];
+  // D216 B1/B2 (`bank.status_chip`): the balance check as one chip beside the title; its card holds the accounts.
+  const trustBalances = summary.filter((b) => accountFilter === '' || b.bankAccountId === accountFilter);
+  const trustChip =
+    trustBalances.length > 1 ? (
+      <TrustSummary
+        chip={statusChipPref === 'words' ? 'words' : 'icons'}
+        balances={trustBalances}
+        onShowOpen={(id) => {
+          setParam('tab', null);
+          setParam('account', id);
+        }}
+      />
+    ) : trustBalances.length === 1 ? (
+      trustBalances.map((b) => (
+        <TrustLine
+          key={b.bankAccountId}
+          chip={statusChipPref === 'words' ? 'words' : 'icons'}
+          balance={b}
+          named={accounts !== null && accounts.length > 1}
+          onShowOpen={() => {
+            setParam('tab', null);
+            setParam('account', accounts !== null && accounts.length > 1 ? b.bankAccountId : null);
+          }}
+        />
+      ))[0]
+    ) : undefined;
   const header = (
     <SurfaceHeader
       title={t('bankInbox.title')}
       titleId="bank-title"
-      subtitle={accounts !== null && accounts.length === 1 && accounts[0] !== undefined ? `${accounts[0].name} · ${accounts[0].currency}` : accounts !== null && accounts.length > 1 ? t('bankInbox.subtitleMany', { count: accounts.length }) : undefined}
       help={<SurfaceHelp surface="Bank" />}
+      // D216 B1/B2: the warning is a chip beside the title (glyphs and counts, its words on hover and in the card).
+      titleAside={trustChip}
       actions={
         accounts !== null && accounts.length > 0 ? (
           <>
-            {/* D175: the rules live in their own sheet, never on the inbox; one quiet text button opens it. */}
-            {rulesReadable && (
-              <button type="button" className="btn btn--ghost bank-rules-link" onClick={() => setRulesOpen(true)}>
-                {lookups.standardById.size > 0 ? t('bankInbox.rules.headerCount', { count: lookups.standardById.size }) : t('bankInbox.rules.header')}
+            {/* D224 point 2: the bulk act first, so nothing jumps when it is absent (another tab, one line). */}
+            {sureLines.length > 1 && !noStatementAnywhere && (
+              <button type="button" className="btn btn--primary" disabled={bulkBusy || !canPost || !canPay} onClick={() => void bookAllSure()}>
+                {bulkBusy ? t('bankInbox.row.busy') : t('bankInbox.bulk.bookSure', { count: sureLines.length })}
               </button>
             )}
             <OverflowMenu label={t('bankInbox.header.more')} items={headerMenu} />
@@ -1829,12 +1951,8 @@ export function Bank() {
                 {...(lastFetched !== undefined ? { caption: t('bankInbox.header.lastFetched', { date: formatDate(lastFetched) }) } : {})}
               />
             )}
-            {/* D167 polish 3: at one line the bulk button only repeats that row's Buchen. */}
-            {sureLines.length > 1 && !noStatementAnywhere && (
-              <button type="button" className="btn btn--primary" disabled={bulkBusy || !canPost || !canPay} onClick={() => void bookAllSure()}>
-                {bulkBusy ? t('bankInbox.row.busy') : t('bankInbox.bulk.bookSure', { count: sureLines.length })}
-              </button>
-            )}
+            {/* D224 point 2: the gear "Ansicht anpassen", D218's menu with the Bank keys around the line keys. */}
+            <ViewMenu keys={BANK_VIEW_KEYS} />
           </>
         ) : undefined
       }
@@ -1844,7 +1962,7 @@ export function Bank() {
   if (workspaceId === null) return <NoWorkspaceState />;
   if (!canRead) {
     return (
-      <section className="bank" aria-labelledby="bank-title" ref={setBankEl}>
+      <section className="bank" aria-labelledby="bank-title" ref={setBankEl} data-scroll={pageScroll ? 'page' : 'box'}>
         {header}
         <PermissionDenied title={t('bankInbox.denied.title')} body={t('bankInbox.denied.body')} />
       </section>
@@ -1852,7 +1970,7 @@ export function Bank() {
   }
   if (accountsError !== null) {
     return (
-      <section className="bank" aria-labelledby="bank-title" ref={setBankEl}>
+      <section className="bank" aria-labelledby="bank-title" ref={setBankEl} data-scroll={pageScroll ? 'page' : 'box'}>
         {header}
         {accountsError.error === 'permission_denied' ? (
           <PermissionDenied title={t('bankInbox.denied.title')} body={t('bankInbox.denied.body')} />
@@ -1864,7 +1982,7 @@ export function Bank() {
   }
   if (accounts === null) {
     return (
-      <section className="bank" aria-labelledby="bank-title" ref={setBankEl}>
+      <section className="bank" aria-labelledby="bank-title" ref={setBankEl} data-scroll={pageScroll ? 'page' : 'box'}>
         {header}
         <div className="bank-list panel">
           <BankSkeleton />
@@ -1874,7 +1992,7 @@ export function Bank() {
   }
   if (accounts.length === 0) {
     return (
-      <section className="bank" aria-labelledby="bank-title" ref={setBankEl}>
+      <section className="bank" aria-labelledby="bank-title" ref={setBankEl} data-scroll={pageScroll ? 'page' : 'box'}>
         {header}
         <EmptyState title={t('bankInbox.first.noAccountTitle')} hint={t('bankInbox.first.noAccountHint')} action={{ label: t('bankInbox.first.createAccount'), to: '/bank-accounts?new=1' }} />
       </section>
@@ -1912,6 +2030,8 @@ export function Bank() {
   const setVat = (line: BankInboxLine, code: string) => {
     const target = drafts[line.bankTxnId]?.target;
     if (target?.kind !== 'accounts' || target.legs.length !== 1 || target.legs[0] === undefined) return;
+    // D216 W3 (critic M1): a payout's legs are the engine's plan; a code changed here would ride its settlement marker.
+    if (isPayoutTarget(target)) return;
     // `...target` keeps a Durchlaufkonto (D175) the one leg routes through.
     setDrafts((d) => ({ ...d, [line.bankTxnId]: { target: { ...target, legs: [{ ...(target.legs[0] as NonNullable<(typeof target.legs)[0]>), taxCode: code }] }, source: 'edited' } }));
     focusBookFor.current = line.bankTxnId;
@@ -2053,7 +2173,9 @@ export function Bank() {
   // whole workspace. Docked right, the table's MWST, paperclip and pick columns step aside (D177); docked at
   // the bottom the table keeps its full width and every column.
   // D195 (v12): `inline` opens the line in place, in the list; no area docks and no drawer opens.
-  const inline = layout.inline;
+  // D215 point 1: `lines.layout = sheet` (direction C) opens the line in the detail area beside or under the list.
+  const inline = layout.inline && linesLayout !== 'sheet';
+  const ledger = inline && linesLayout === 'ledger';
   const areaOpen = !inline && wide && selectedLine !== undefined;
   // D178 point 9 (A39 §20.2): the focus view, one line at a time. The stepper walks the list in view; "Liste
   // ausblenden" (a per-person preference) gives the area the whole workspace, except while a split's
@@ -2231,8 +2353,191 @@ export function Bank() {
       />
     );
 
+  /** D215 point 2: "Keine Regel" books the line by its legs as they stand: a one-leg rule becomes that account. */
+  const noRule = (line: BankInboxLine) => {
+    const target = effectiveDraft(line)?.target ?? null;
+    if (target?.kind === 'rule') {
+      const rule = lookups.standardById.get(target.standardId);
+      const rest = rule?.legs.length === 1 ? rule.legs[0] : undefined;
+      setDrafts((d) => ({ ...d, [line.bankTxnId]: rest === undefined ? { target: null, source: 'edited' } : { target: accountDraft(line, rest.accountId, rest.taxCode ?? ''), source: 'edited' } }));
+      return;
+    }
+    if (target?.kind === 'ignore') setDrafts((d) => ({ ...d, [line.bankTxnId]: { target: null, source: 'edited' } }));
+  };
+
+  /** D215 (`lines.layout = ledger`, the default): the open tab as the one Buchungszeile list. */
+  // Judge round 4, round 2 (W5): with the detail docked ("Unten", "Rechts") the open tab keeps the same round 4 list
+  // (one content-sized grid, the free space at the end, the currency code and the list dates), its lines opening in
+  // the area, never in place; the older table stays only for a line opened in place in the fields layout.
+  const listInArea = !inline && tab === 'open' && dockedListPref !== 'table';
+  const ledgerRows =
+    visible.length === 0 || !(ledger || listInArea) || tab !== 'open' ? null : (
+      <BzList
+        box
+        stickyHead={pageScroll}
+        // D224: the Pendenzen line shows the star on every line without a rule (while `lines.rule_save` keeps its
+        // default), so four actions share the column; and, as on Pendenzen, the free width goes to the bank's text, so
+        // an open booking never cuts a field beside empty space.
+        actsWidth={ruleSavePref === 'star' || (pendenzenLine && ruleSaveMeta.isDefault) ? 124 : 92}
+        {...(pendenzenLine ? { spareDefault: 'text' as const } : {})}
+        selecting={selectMode || picked.size > 0}
+        label={t(`bankInbox.caption.${tab}`)}
+        className={pendenzenLine ? 'bank-ledger bank-ledger--pendenzen' : 'bank-ledger'}
+        head={{
+          box: (
+            <label className="check-cell">
+              <input
+                type="checkbox"
+                aria-label={t('bankInbox.pick.all')}
+                checked={visible.length > 0 && pickedLines.length === visible.length}
+                ref={(el) => {
+                  if (el !== null) el.indeterminate = pickedLines.length > 0 && pickedLines.length < visible.length;
+                }}
+                onChange={() => setPicked(pickedLines.length === visible.length ? new Set() : new Set(visible.map((l) => l.bankTxnId)))}
+              />
+            </label>
+          ),
+        }}
+      >
+        {visible.map((line) => {
+          const isSel = line.bankTxnId === selectedId;
+          const accountName = accounts.length > 1 && accountFilter === '' ? accounts.find((a) => a.id === line.bankAccountId)?.name : undefined;
+          if (line.state !== 'open') {
+            return (
+              <BankLedgerDecided
+                key={line.bankTxnId}
+                line={line}
+                summary={rowSummary(line)}
+                undoLabel={line.state === 'ignored' ? t('bankInbox.decided.unignore') : line.state === 'matched' ? t('bankInbox.decided.unmatch') : t('bankInbox.decided.reopen')}
+                canUndo={canPost && busyLine !== line.bankTxnId}
+                onUndo={() => {
+                  setSelectedId(line.bankTxnId);
+                  setMode('reopen');
+                }}
+              />
+            );
+          }
+          const draft = effectiveDraft(line);
+          const split = splits[line.bankTxnId];
+          const splitState = split === undefined ? null : splitStateOf(line, split);
+          const vorschlag = lineVorschlag(line, lookups.vorschlaege);
+          const target = draft?.target ?? null;
+          const accountsTarget = target?.kind === 'accounts' ? target : null;
+          const canSetRule = accountsTarget !== null && accountsTarget.legs.length > 0 && accountsTarget.legs.every((l) => l.accountId !== '') && (splitState === null || splitState.complete);
+          const recipeShaped = accountsTarget !== null && (accountsTarget.legs.length > 1 || (accountsTarget.viaAccountId ?? '') !== '');
+          const standardId = line.standardId ?? null;
+          const editorTarget =
+            target !== null &&
+            (target.kind === 'contact' || target.kind === 'expense_claims' || target.kind === 'allocations' || (target.kind === 'rule' && target.asks.some((a) => a.computed === undefined)));
+          const panel = !listInArea && isSel && (mode !== 'details' || editorTarget) ? panelFor(line) : null;
+          const refusal = refusals[line.bankTxnId] ?? null;
+          return (
+            <BankLedgerLine
+              key={line.bankTxnId}
+              workspaceId={workspaceId}
+              line={line}
+              draft={draft}
+              lookups={lookups}
+              presets={presets}
+              selected={isSel}
+              inArea={listInArea}
+              onToggle={() => toggle(line)}
+              onDropFiles={receipts.canAttach ? (files: File[]) => void attachTo({ bankTxnId: line.bankTxnId, party: partyOf(t, line) }, files) : null}
+              {...(accountName !== undefined ? { accountName } : {})}
+              fresh={freshStatement !== null && line.statementId === freshStatement}
+              justCommitted={ackLineId === line.bankTxnId}
+              busy={busyLine === line.bankTxnId || bulkBusy}
+              vorschlag={vorschlag}
+              canBook={canBookTarget}
+              canPost={canPost}
+              canAttach={receipts.canAttach}
+              canDecideVorschlag={canDecideVorschlag}
+              ruleNameMode={ruleNamePref}
+              rareMode={look.rare === 'menu' ? 'menu' : 'icons'}
+              rarePlace={look.rare === 'bottom_left' ? 'bottom_left' : 'actions_column'}
+              listDate={look.listDate}
+              starMode={ruleSavePref === 'star'}
+              pilot={pendenzenLine}
+              onPick={(result) => pickOnRow(line, result)}
+              onClear={() => {
+                setOpenPicker(null);
+                endSplit(line);
+                setDrafts((d) => ({ ...d, [line.bankTxnId]: { target: null, source: 'edited' } }));
+              }}
+              onVat={(code) => setVat(line, code)}
+              text={texts[line.bankTxnId] ?? defaultBookingText(line)}
+              onText={(text) => setTexts((x) => ({ ...x, [line.bankTxnId]: text }))}
+              onBook={() => approveLine(line)}
+              approveMode={approveMode}
+              onReview={() => select(line.bankTxnId)}
+              onReject={vorschlag !== undefined ? () => void reject(line, vorschlag, '') : null}
+              onPickRule={(id) => {
+                endSplit(line);
+                pickRule(line, id);
+              }}
+              onNoRule={() => noRule(line)}
+              onIgnore={() => ignoreByDefault(line)}
+              onSaveRule={
+                standardId !== null
+                  ? () => openRule(standardId)
+                  : canSetRule
+                    ? () => {
+                        if (!recipeShaped) {
+                          void setStandard(line);
+                          return;
+                        }
+                        setSelectedId(line.bankTxnId);
+                        setMode('rule');
+                      }
+                    : null
+              }
+              // D216 W6: a save at once first offers the comment to the agent (`lines.rule_note`).
+              onSaveRuleWithNote={standardId === null && canSetRule && !recipeShaped ? (note: string, pin: string | null) => void setStandard(line, note, pin) : null}
+              ruleNote={ruleNotePref === 'off' ? 'off' : 'ask'}
+              precedence={precedence}
+              // D215 critic F7: the words say what the choice does: save now (naming the slot rule it replaces),
+              // or open the rule form.
+              ruleSaveWords={standardId !== null || recipeShaped ? { kind: 'form', replaces: null } : canSetRule ? { kind: 'now', replaces: slotRuleOf(line)?.id ?? null } : null}
+              onLink={() => {
+                setSelectedId(line.bankTxnId);
+                setMode('link');
+              }}
+              onAttach={() => pickReceiptFor(line)}
+              onAgent={() => askAgent(line)}
+              bookRef={(el) => {
+                bookRefs.current.set(line.bankTxnId, el);
+              }}
+              picked={picked.has(line.bankTxnId)}
+              onTogglePick={() => togglePick(line.bankTxnId)}
+              split={split}
+              splitState={splitState}
+              onSplit={() => beginSplit(line)}
+              onSplitChange={(next) => setSplits((x) => ({ ...x, [line.bankTxnId]: next }))}
+              onAssignCandidate={line.state === 'open' && assigner.canAssign ? () => void attachCandidate(line) : null}
+              panel={panel}
+              refusal={refusal === null ? null : <RefusalNote error={refusal} context={{ currency: line.currency, lineState: line.state }} onAction={(action) => onRefusalAction(line, action)} />}
+              reader={
+                <LineBeleg
+                  workspaceId={workspaceId}
+                  line={line}
+                  canAttach={receipts.canAttach}
+                  onAttach={(files) => void attachTo({ bankTxnId: line.bankTxnId, party: partyOf(t, line) }, files)}
+                  assigner={assigner}
+                  onAssignChanged={() => {
+                    ackLine(line.bankTxnId);
+                    reload();
+                  }}
+                  onSaid={(tone, message) => say({ tone, message, quiet: true })}
+                />
+              }
+            />
+          );
+        })}
+      </BzList>
+    );
+
   const rows =
-    visible.length === 0 ? null : (
+    ledgerRows !== null ? ledgerRows : visible.length === 0 ? null : (
       <table className="bank-table" aria-labelledby="bank-list-caption" data-picking={picked.size > 0 ? 'true' : undefined} data-layout={inline ? 'inline' : undefined}>
         <caption id="bank-list-caption" className="visually-hidden">
           {t(`bankInbox.caption.${tab}`)}
@@ -2636,7 +2941,6 @@ export function Bank() {
     );
 
   const accountOptions = [{ value: '', label: t('bankInbox.accounts.all') }, ...accounts.map((a) => ({ value: a.id, label: a.name }))];
-  const trustBalances = summary.filter((b) => accountFilter === '' || b.bankAccountId === accountFilter);
 
   // The facets with their counts, each offered only when it would change something (not 0, not every
   // line): a filter that changes nothing is noise. One that is ON stays, so it can be switched off.
@@ -2648,6 +2952,8 @@ export function Bank() {
       ? [
           { value: 'needs', key: 'bankInbox.filter.needs', count: lines.filter(needsYou).length },
           { value: 'sure', key: 'bankInbox.filter.sure', count: lines.filter(isSure).length },
+          // D224 point 3: open lines that need a receipt, under the same words as the Gebucht tab's filter.
+          ...(receiptOnOpen ? [{ value: 'noreceipt' as const, key: 'bankInbox.filter.noReceipt', count: lines.filter((l) => l.needsReceipt === true).length }] : []),
         ]
       : tab === 'booked'
         ? [{ value: 'noreceipt', key: 'bankInbox.filter.noReceipt', count: lines.filter((l) => l.needsReceipt).length }]
@@ -2675,37 +2981,11 @@ export function Bank() {
     // D177 (UX judge round 2): every tooltip on /bank renders in the overlay layer, so neither the table's
     // panel nor the Details panel's scroll ever clips one.
     <TooltipPortalContext.Provider value={true}>
-    <section className="bank" aria-labelledby="bank-title" ref={setBankEl}>
+    <section className="bank" aria-labelledby="bank-title" ref={setBankEl} data-scroll={pageScroll ? 'page' : 'box'}>
       {header}
       {fetchError !== null && <ErrorBanner error={fetchError} message={channelRefusal(t, fetchError)} />}
       {receiptError !== null && <ErrorBanner error={receiptError.error} message={receiptError.message} />}
       {bookAgainDialog}
-      {/* Two or more accounts in view: one summary line, every account in its card (D152, 02.10.2026). */}
-      {trustBalances.length > 1 ? (
-        <div className="bank-trusts">
-          <TrustSummary
-            balances={trustBalances}
-            onShowOpen={(id) => {
-              setParam('tab', null);
-              setParam('account', id);
-            }}
-          />
-        </div>
-      ) : trustBalances.length === 1 ? (
-        <div className="bank-trusts">
-          {trustBalances.map((b) => (
-            <TrustLine
-              key={b.bankAccountId}
-              balance={b}
-              named={accounts.length > 1}
-              onShowOpen={() => {
-                setParam('tab', null);
-                setParam('account', accounts.length > 1 ? b.bankAccountId : null);
-              }}
-            />
-          ))}
-        </div>
-      ) : null}
       {ack !== null && (
         <ActionFeedback
           key={ack.id}
@@ -2743,7 +3023,7 @@ export function Bank() {
           )}
         </ActionFeedback>
       )}
-      <div className="bank-toolbar">
+      <div className="bank-toolbar" data-filters-open={phoneFilters ? 'true' : undefined}>
         <Tabs
           tabs={tabs}
           activeId={tab}
@@ -2765,6 +3045,20 @@ export function Bank() {
             select(null);
           }}
         />
+        {/* D216 B1: one toolbar row: the tabs, the direction, the Zeitraum behind its glyph, then the tools. On a phone
+            (P2/B1) the direction, the Zeitraum, the account and "Auswählen" live behind one filter glyph beside the
+            search; the wrapper is no box on a desktop. */}
+        <div className="bank-toolbar__more">
+          <DirectionFilter value={direction} counts={inbox?.directionCounts ?? null} onChange={setDirection} />
+          <PeriodToggle from={periodFrom} to={periodTo} onChange={setPeriod} />
+          {/* D216 Z5: on a phone the pick boxes show in a select mode only (`lines.phone_select = mode`). */}
+          {tab === 'open' && ledger && look.phoneSelect === 'mode' && (
+            <button type="button" className="btn btn--ghost btn--sm bank-select-mode" aria-pressed={selectMode} onClick={() => setSelectMode((x) => !x)}>
+              {t(selectMode ? 'bankInbox.selectMode.done' : 'bankInbox.selectMode.start')}
+            </button>
+          )}
+        </div>
+        <IconButton icon="filter" small className="bank-phone-filter" name={t('bankInbox.phoneFilterName')} context={t('bankInbox.phoneFilter')} aria-expanded={phoneFilters} onClick={() => setPhoneFilters((x) => !x)} />
         <div className="bank-toolbar__tools">
           {/* D167 polish 2: the one calm status line. Always in the DOM (an empty live region), on the
               toolbar's own line, so a small act's confirmation never pushes the table down. */}
@@ -2836,12 +3130,10 @@ export function Bank() {
           </label>
         </div>
       </div>
-      {/* D178 N3 (A39 §20.4): the list's own bar: the direction with the engine's counts, the Zeitraum, and
-          the honest count of the whole filtered list with its pages. */}
-      <div className="bank-listbar">
-        <DirectionFilter value={direction} counts={inbox?.directionCounts ?? null} onChange={setDirection} />
-        <PeriodFilter from={periodFrom} to={periodTo} onChange={setPeriod} />
-        {inbox !== null && (
+      {/* D178 N3 (A39 §20.4): the honest count of the whole filtered list with its pages. D216 B1: "34" is said
+          once (in the tab); the count shows only when the list has pages, a reader hears it always. */}
+      {inbox !== null && (
+        <div className="bank-listbar" data-paged={inbox.more || pageAt.before > 0 || inbox.total > PAGE ? 'true' : undefined}>
           <ListCount
             view={{ offset: pageAt.before, shown: inbox.lines.length, total: inbox.total, pageSize: PAGE, more: inbox.more }}
             onPrevious={() => {
@@ -2858,8 +3150,8 @@ export function Bank() {
               listRef.current?.scrollTo?.({ top: 0 });
             }}
           />
-        )}
-      </div>
+        </div>
+      )}
       {linkMissing && selectedId === null && (
         <p className="bank-link-missing" role="status">
           {t('bankInbox.panel.linkMissing')}
@@ -2875,7 +3167,7 @@ export function Bank() {
         data-list={listHidden ? 'hidden' : undefined}
         style={areaOpen ? ({ '--bank-area-size': `${layout.size}px` } as CSSProperties) : undefined}
       >
-        <div className="bank-list panel" ref={listRef} tabIndex={-1} aria-label={t('bankInbox.area.listLabel')}>
+        <div className={`bank-list panel${ledgerRows !== null ? ' bank-list--ledger' : ''}`} ref={listRef} tabIndex={-1} aria-label={t('bankInbox.area.listLabel')}>
           {listBody}
         </div>
         {areaOpen && selectedLine !== undefined && (
@@ -2897,6 +3189,8 @@ export function Bank() {
               titleId={factsTitleId}
               facts={factsFor(selectedLine)}
               onDock={layout.dock}
+              position={layout.position}
+              onPlace={layout.place}
               bottomBlocked={layout.bottomBlocked}
               onClose={closeArea}
               onHeaderPointerDown={dockDrag.onHeaderPointerDown}

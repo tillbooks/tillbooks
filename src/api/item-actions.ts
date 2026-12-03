@@ -29,6 +29,12 @@ import {
   listPriceLists,
   getPriceList,
   resolvePrice,
+  itemSalesSummary,
+  setItemComponents,
+  itemsBulkUpdate,
+  itemsUpsert,
+  itemsImportPreview,
+  itemsImportCommit,
 } from '../core/sales/index.js';
 import type { ActionKind } from './actionKind.js';
 
@@ -53,7 +59,7 @@ function as<T>(input: ActionInput): T {
 
 /** The D00 verbs, in append order. */
 export function itemActions(h: ItemActionHelpers): readonly ActionDef[] {
-  const { ctxAction, ctxSchema, STR, INT } = h;
+  const { ctxAction, ctxSchema, STR, INT, BOOL } = h;
 
   return [
     ctxAction(
@@ -140,6 +146,76 @@ export function itemActions(h: ItemActionHelpers): readonly ActionDef[] {
       'Delete a price list together with its price rows. A price row has no reader apart from its list and a document line already snapshots the price it resolved, so the cascade removes nothing any issued document depends on. Refused with price_list_referenced if anything still points at the list.',
       ctxSchema({ priceListId: STR, idempotencyKey: STR }, ['priceListId']),
       (ctx, input) => deletePriceList(ctx, as(input)),
+    ),
+    // D00 US-D00.9 (Artikel U1): the item page's "Zahlen" and the list's figure columns.
+    ctxAction(
+      'item_sales_summary',
+      'read',
+      'Turnover, quantity and margin per item (D00 US-D00.9), a pure read over the lines of issued invoices and credit notes (draft and cancelled documents never count; a credit note subtracts). period: business_year (default, the fiscal year asOf falls in), last_12_months or all; asOf is an ISO day, default today; itemId narrows to one item (not_found otherwise). Returns { period: {kind, from, to}, items: [{itemId, quantityMilli, lines, byCurrency: [{currency, netMinor, costedNetMinor, costMinor, marginMinor, marginBp, uncostedLines}]}], lineCostTracked }. Amounts are net integer Rappen per document currency, never converted. An item never invoiced in the period is ABSENT, not zero. The margin uses the cost snapshot on each line, never the item\'s current cost: a line without one counts in the turnover and is named in uncostedLines, and a margin over no costed line is null. A24: needs read_master_data AND read_sales; cost and margin need read_books too (until read_item_costs exists), otherwise they are null and costsVisible is false.',
+      ctxSchema({ itemId: STR, period: STR, asOf: STR }),
+      (ctx, input) => itemSalesSummary(ctx, as(input)),
+    ),
+    // D00 S4a (US-D00.18): sets on quotes and invoices, without stock.
+    ctxAction(
+      'item_components_set',
+      'write:reversible:internal',
+      'Make an item a SET (Paket): replace its whole component list, components [{ itemId, quantityMilli }] (quantityMilli an integer above 0, 1000 = one unit; each component once; [] makes it an ordinary item again). A set is one line at its own price on quotes and invoices, its revenue on its own account and its VAT code its own; it moves no stock (S4a), so a sales order refuses it (set_not_deliverable). Refused: not_found (the item or a component), set_cycle (the set itself), set_nested (a component that is a set, or the item is another set\'s component), set_not_stockable (the item tracks stock or has stock history), set_in_use (an unissued document, an open order or a live recurring template uses the set), invalid_quantity. While VAT-registered the MWSTG Art. 19 test runs at today with the set\'s code: each component counts at its base price times quantity under its own code; one treatment (an output rate class, zero or exempt) must reach 70 % and the set\'s code must carry it, else set_mixed_vat or set_vat_not_predominant; also set_exempt_component (an exempt part in a taxable-led set), set_component_untaxed, set_component_wrong_direction, set_component_currency, set_export_service (EXPORT0 on a service), set_zero_total, set_saldo_unchecked (Saldosteuersatz method). The same test runs again at every invoice issue and records its basis on the line (never shown to the customer). dryRun: true writes nothing and answers check { ok, basis | error, detail } instead of refusing; with it components may be omitted (the stored list), and taxCode and supplyDate judge a line\'s code at the line\'s date. Answers { itemId, components, isSet, check, dryRun, changed }. Idempotent on idempotencyKey.',
+      ctxSchema(
+        {
+          itemId: STR,
+          components: {
+            type: 'array',
+            items: { type: 'object', properties: { itemId: STR, quantityMilli: INT }, required: ['itemId', 'quantityMilli'] },
+          },
+          dryRun: BOOL,
+          taxCode: STR,
+          supplyDate: STR,
+          idempotencyKey: STR,
+        },
+        ['itemId'],
+      ),
+      (ctx, input) => setItemComponents(ctx, as(input)),
+    ),
+    // D00 S5a (US-D00.23 without the reprice): one audited bulk act over a selection, with a way back.
+    ctxAction(
+      'items_bulk_update',
+      'write:reversible:internal',
+      'Change many items in one audited act (D00 S5a). Pass itemIds (at most the setting items.bulk.max, default 1000; more is bulk_too_large) and exactly one of: set (only defaultTaxCode, revenueAccountId and categoryId; any other key is field_not_bulk; null clears; each value meets the single write\'s checks: a sales code must be an active output, zero-rated or exempt code, else tax_code_wrong_direction or tax_code_inactive, an archived revenue account is account_archived), archive: true (the same selection archived; its way back is unarchive_item), or revertOf: an act id (restores the before values of that act; an item changed since is stale_selection; items whose before value is refused today are listed as revert_value_invalid and the rest revert only with confirmPartial: true, which only a person may pass). dryRun: true writes nothing and answers digest, the changes field by field, the unchanged items and the counts of open lines that keep their snapshotted code (only the revenue account moves at issue). The commit needs that digest (stale_selection when the items moved) and writes one item_bulk_act row, answered as actId; applied whole in one transaction. Prices, currency, cost, kind, stock tracking and unit are never bulk-set. Governed by the catalog dial (D00 S6): an agent\'s commit is drafted at ask, its dry run stays free; a governed seat that bypasses the seam is refused catalog_needs_approval unless catalog is auto. Needs manage_master_data.',
+      ctxSchema({
+        itemIds: { type: 'array', items: STR },
+        set: { type: 'object', properties: { defaultTaxCode: STR, revenueAccountId: STR, categoryId: STR } },
+        archive: h.BOOL,
+        revertOf: STR,
+        confirmPartial: h.BOOL,
+        dryRun: h.BOOL,
+        digest: STR,
+        reason: STR,
+        idempotencyKey: STR,
+      }),
+      (ctx, input) => itemsBulkUpdate(ctx, as(input)),
+    ),
+    // D00 S6 (US-D00.29): many items in one call by Artikelnummer, one result per row.
+    ctxAction(
+      'items_upsert',
+      'write:reversible:internal',
+      'Create or update many items in one call by Artikelnummer (D00 S6). items: [{ sku (required, non-empty and already trimmed, else invalid_input), and only the fields to change: name, defaultUnitPriceMinor (integer Rappen), currency, defaultTaxCode, revenueAccountId, unit, kind, categoryId, costPriceMinor, trackStock, reorderPointQty, description, note, status }]. A row matches the item with that Artikelnummer, else creates one (a new item needs name and defaultUnitPriceMinor); an omitted field keeps its value. An archived match is refused item_archived; two rows with one SKU are both refused duplicate_sku_in_batch. Every row meets the single write\'s checks; a row\'s refusal never stops the others, and with atomic: true any refusal stops all (rows_refused, nothing written). A created item without a VAT code carries the warning tax_code_missing. Answers results (one per row, in order: ok, itemId, created, error), the counts and actId: one item_bulk_act row whose way back is items_bulk_update revertOf plus archive_item for the created ids. Governed by the catalog dial: an agent\'s call is drafted at ask. Replay under the same idempotencyKey answers the same results. Needs manage_master_data.',
+      ctxSchema({ items: { type: 'array', items: { type: 'object' } }, atomic: h.BOOL, idempotencyKey: STR }, ['items']),
+      (ctx, input) => itemsUpsert(ctx, as(input)),
+    ),
+    // D00 S6 (US-D00.24): the catalog import, preview then commit.
+    ctxAction(
+      'items_import_preview',
+      'write:reversible:internal',
+      'Read a catalog file and classify every row (D00 S6): csv (the text) or contentBase64 (an XLSX or CSV file). Headers: Artikelnummer, Bezeichnung, Verkaufspreis (a decimal amount, "1\'480.00"; more than two decimals is price_precision), Währung, MWST-Code, Ertragskonto (the account number), Kategorie (the name), Einheit, Art, Beschreibung. A blank cell keeps the stored value (setting items.import.blank_cell), #leer clears (never the price: no_price). Matching by Artikelnummer (setting items.import.match: sku or sku_then_name); an archived match is item_archived; an unknown category refuses or is created at commit (items.import.unknown_category). Stores the classification for items.import.preview_hours and answers previewId, expiresAt, counts {new, changed, unchanged, refused}, rows (changed field by field, refused with the reason) and correctionCsv (the refused rows, the reason in the first column). Changes no item. Needs manage_master_data.',
+      ctxSchema({ csv: STR, contentBase64: STR, idempotencyKey: STR }),
+      (ctx, input) => itemsImportPreview(ctx, as(input)),
+    ),
+    ctxAction(
+      'items_import_commit',
+      'write:reversible:internal',
+      'Apply a stored import preview by item id (D00 S6): the new and changed rows are written through the single-write checks as one item_bulk_act row (kind import), the refused rows stay refused. A matched item that changed after the preview, or a create whose Artikelnummer appeared after it, is refused stale_preview for that row. A foreign or unknown previewId is not_found, an expired one preview_expired, a committed one preview_committed. Answers results per row, the counts and actId; the way back is items_bulk_update revertOf plus archive_item for the created ids. Governed by the catalog dial: an agent\'s call is drafted at ask. Needs manage_master_data.',
+      ctxSchema({ previewId: STR, reason: STR, idempotencyKey: STR }, ['previewId']),
+      (ctx, input) => itemsImportCommit(ctx, as(input)),
     ),
   ];
 }

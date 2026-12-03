@@ -23,6 +23,8 @@ import { bankReconciledForPeriod } from '../banking/bankInbox.js';
 import type { ReadMemo } from './anchor.js';
 import { fiscalYearStartOf, monthsBetween, type ChecklistPeriod } from './periods.js';
 import type { ChecklistCheckKey } from './types.js';
+// D243 R02: the Kasse's checks (no cycle: the count slice imports nothing from the checklists).
+import { evaluateCashCheck } from '../cash/count/checks.js';
 
 export { liveReturnOf } from './anchor.js';
 export type { LiveReturn } from './anchor.js';
@@ -153,6 +155,12 @@ export function evaluateCheck(ctx: WorkspaceContext, key: ChecklistCheckKey, per
         return { key, passed: lockOnYear(ctx, period) };
       case 'seal_on_year':
         return { key, passed: sealOnYear(ctx, period) };
+      // D243 R02: the Kasse's checks, composed beside the count engine.
+      case 'cash_days_closed':
+      case 'cash_never_negative':
+      case 'cash_counted':
+      case 'cash_year_end_counted':
+        return { key, ...evaluateCashCheck(ctx, key, period) };
     }
   } catch (e) {
     return { key, passed: null, reason: e instanceof Error ? e.message : String(e) };

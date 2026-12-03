@@ -50,6 +50,8 @@ export const CAPTURE_FIELD_KEYS = [
   // A41.4 (D184): the VAT amount the receipt prints, `{ minor, currency }`. Stated by an agent or a person
   // (`capture_extract`); no QR or Swico tag carries it. Compared with the computed VAT, never booked.
   'vat_amount',
+  // D237 (kr-use-swico-31): the Leistungsdatum from Swico `/31/` (or typed by a person), which prices the VAT.
+  'supply_date',
 ] as const;
 export type CaptureFieldKey = (typeof CAPTURE_FIELD_KEYS)[number];
 export function isCaptureFieldKey(v: unknown): v is CaptureFieldKey {

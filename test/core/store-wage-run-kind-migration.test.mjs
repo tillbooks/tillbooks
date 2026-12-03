@@ -35,6 +35,7 @@ import { DATA_MIGRATIONS, D167_INPUT_CODES } from '../../dist/core/store/migrati
 import { getAction } from '../../dist/api/registry.js';
 import { fixedClock } from '../../dist/core/clock.js';
 import { sequenceIdGen } from '../../dist/core/ids.js';
+import { assertOnlyU3Pins, u3PinCount } from './u3-pins-support.mjs';
 
 const AT = '2026-07-20T09:00:00.000Z';
 const OLD_INDEX = "CREATE UNIQUE INDEX asset_transaction_one_disposal ON asset_transaction (workspace_id, asset_id) WHERE type = 'disposal'";
@@ -52,10 +53,10 @@ function tables(db) {
 function rowCounts(db) {
   return Object.fromEntries(tables(db).map((name) => [name, db.prepare(`SELECT COUNT(*) AS n FROM "${name}"`).get().n]));
 }
-/** A digest of every row of every table except the named columns of the named tables. */
-function contentDigest(db, skip = {}) {
+/** A digest of every row of every table except the named columns of the named tables (and the omitted tables). */
+function contentDigest(db, skip = {}, omit = []) {
   const h = createHash('sha256');
-  for (const name of tables(db)) {
+  for (const name of tables(db).filter((t) => !omit.includes(t))) {
     h.update(name);
     for (const row of db.prepare(`SELECT * FROM "${name}" ORDER BY rowid`).all()) {
       for (const col of skip[name] ?? []) delete row[col];
@@ -201,8 +202,8 @@ function assertUpgradeFrom10(file) {
   const db = new Database(file);
   db.exec('ALTER TABLE wage_journal_posts DROP COLUMN run_kind');
   db.prepare(`DELETE FROM tax_code WHERE code IN (${D167_INPUT_CODES.map(() => '?').join(',')})`).run(...D167_INPUT_CODES);
-  const settingsEmpty = ['workspace_setting', 'workspace_setting_change'].every((t) => db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get().n === 0);
-  assert.ok(settingsEmpty, 'no setting was invented');
+  // The only settings a migration writes are the U3 pins (D232 generations 21 and 22), value for value.
+  assertOnlyU3Pins(db, 10, 'migrated from 10');
   db.exec('DROP TABLE workspace_setting_change; DROP TABLE workspace_setting;');
   assert.equal(contentDigest(db), digest, 'all other rows identical');
   db.close();
@@ -255,18 +256,23 @@ test('(b) a live generation-13 book runs only the generation-14 step', () => {
     regress(file, 13);
     const raw = new Database(file);
     const before = rowCounts(raw);
-    const digest = contentDigest(raw);
+    const SETTINGS_TABLES = ['workspace_setting', 'workspace_setting_change'];
+    const digest = contentDigest(raw, {}, SETTINGS_TABLES);
     raw.close();
     observingSteps((ran) => {
       const store = new SqliteStore({ location: file });
       assert.deepEqual(ran, Array.from({ length: SCHEMA_GENERATION - 13 }, (_, i) => 14 + i), 'd173 and only the steps after it ran');
       assert.equal(store.db.pragma('user_version', { simple: true }), SCHEMA_GENERATION);
-      assert.deepEqual(rowCounts(store.db), before, 'no row count changed');
+      // The U3 pins (D232) add one setting and one history row per workspace and moved default; nothing else moves.
+      const pins = u3PinCount(store.db, 13);
+      const expected = { ...before, workspace_setting: before.workspace_setting + pins, workspace_setting_change: before.workspace_setting_change + pins };
+      assert.deepEqual(rowCounts(store.db), expected, 'no row count changed but the U3 pins');
+      assertOnlyU3Pins(store.db, 13, 'migrated from 13');
       assert.deepEqual(postings(store.db).map((p) => p.run_kind), ['regular', 'regular']);
       store.close();
     });
     const db = new Database(file);
-    assert.equal(contentDigest(db, { wage_journal_posts: ['run_kind'] }), digest, 'every pre-existing row is identical');
+    assert.equal(contentDigest(db, { wage_journal_posts: ['run_kind'] }, SETTINGS_TABLES), digest, 'every pre-existing row is identical');
     db.close();
   });
 });

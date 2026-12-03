@@ -43,6 +43,7 @@ import { Select } from '../../components/Select';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { DetailDrawer } from '../../components/DetailDrawer';
 import './InventoryValuation.css';
+import { parseFrancsToMinor } from '../../lib/stockInput';
 
 /** The J03 rejection codes with a surface-scoped message. Others fall through to the global mapping. */
 const J03_ERROR_CODES = new Set([
@@ -323,12 +324,13 @@ export function InventoryValuation() {
       if (liveWorkspace.current !== workspaceId) return;
       const mine = ++detailSeq.current;
       setDetailLoading(true);
-      const parsedNrv = Number.parseInt(netRealisable, 10);
+      // lg-val-nrv-input: the field takes francs per unit ("12,50"), read exactly into Rappen.
+      const parsedNrv = parseFrancsToMinor(netRealisable);
       const response = await client.call('inventory_valuation_preview', {
         workspaceId,
         itemIds: [item.id],
         asOf: at,
-        ...(Number.isInteger(parsedNrv) ? { netRealisableValues: { [item.id]: parsedNrv } } : {}),
+        ...(parsedNrv !== null ? { netRealisableValues: { [item.id]: parsedNrv } } : {}),
       });
       if (mine !== detailSeq.current || liveWorkspace.current !== workspaceId) return;
       setValuation(isErr(response.body) ? null : (parseValuation(response.body)[0] ?? null));
@@ -491,7 +493,7 @@ export function InventoryValuation() {
                 <input className="field" type="date" value={asOf} onChange={(e) => setAsOf(e.target.value)} />
               </Field>
               <Field label={t('invValuation.netRealisableValue')} hint={t('invValuation.nrvHint')}>
-                <input className="field" type="number" min="0" value={nrv} onChange={(e) => setNrv(e.target.value)} />
+                <input className="field" inputMode="decimal" value={nrv} onChange={(e) => setNrv(e.target.value)} />
               </Field>
             </>
           )
@@ -529,7 +531,7 @@ export function InventoryValuation() {
           </section>
 
           {items.length === 0 ? (
-            <EmptyState title={t('invValuation.empty.title')} hint={t('invValuation.empty.hint')} />
+            <EmptyState title={t('invValuation.empty.title')} hint={t('invValuation.empty.hint')} action={{ to: '/items', label: t('stock.empty_cta') }} />
           ) : (
             <div className="iv-split">
               <section className="iv-pane" aria-label={t('invValuation.listLabel')}>

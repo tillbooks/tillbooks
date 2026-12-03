@@ -59,7 +59,8 @@ function ready(seed) {
 
 // --- Item 5: nothing may pretend the QR data is frozen at issue ------------------------------------
 
-test('r2 item 5 (fact): an IBAN change moves the QR-bill of an invoice issued BEFORE it (the QR-bill is resolved live)', () => {
+// Verkauf S1a (D232), inverted on purpose: the QR data IS frozen at issue now (D146 built).
+test('r2 item 5 (fact, S1a): an IBAN change moves NO QR-bill of an invoice issued before it (frozen at issue)', () => {
   const w = ready('live-iban');
   const cid = w.contact('Muster AG', CUSTOMER_ADDRESS, 'c1');
   const earlier = w.invoice(cid, 'd1');
@@ -68,7 +69,8 @@ test('r2 item 5 (fact): an IBAN change moves the QR-bill of an invoice issued BE
   assert.match(issued.qr.swissQrPayload, new RegExp(IBAN_A));
   must(w.call('set_creditor_profile', { iban: IBAN_B }), 'the IBAN changes after issue');
   const reread = must(w.call('get_document', { documentId: earlier, include: ['qr'] }), 'reread').qr;
-  assert.match(reread.swissQrPayload, new RegExp(IBAN_B), 'the earlier invoice now asks to be paid into the NEW account');
+  assert.match(reread.swissQrPayload, new RegExp(IBAN_A), 'the earlier invoice keeps the account it was issued with');
+  assert.doesNotMatch(reread.swissQrPayload, new RegExp(IBAN_B), 'and never asks for the new one');
 });
 
 test(
@@ -76,8 +78,10 @@ test(
   () => {
     const sentence = CONSEQUENCE_FOR_ACTION.set_creditor_profile;
     assert.doesNotMatch(sentence, /issued afterwards/, sentence);
-    // It names the true reach until the D146 freeze: invoices already open move too.
-    assert.match(sentence, /already open/, sentence);
+    // Verkauf S1a (D232): it names both reaches: an invoice issued since the freeze keeps its account, an older
+    // open one (issued before S1a, read live) takes the new one.
+    assert.match(sentence, /keeps the account it was issued with/, sentence);
+    assert.match(sentence, /older open invoice/, sentence);
     assert.match(sentence, /dunned/, sentence);
     // The Vorschlag card copy says the same, in both locales (du register in de-CH). D156: the card reads
     // the ONE engine catalogue, so both locales are read from it (the Studio projection is held equal to
@@ -85,10 +89,11 @@ test(
     const read = (loc) => CONSEQUENCE_ENTRY_FOR_ACTION.set_creditor_profile[loc];
     const en = read('en');
     assert.doesNotMatch(en, /issued afterwards/, en);
-    assert.match(en, /already open/, en);
+    assert.match(en, /older open invoice/, en);
     const de = read('de-CH');
     assert.doesNotMatch(de, /danach ausgestellte/, de);
-    assert.match(de, /offener Rechnungen/, de);
+    assert.match(de, /ältere offene Rechnung/, de);
+    assert.match(de, /behält ihr Konto/, de);
     assert.match(de, /\bdu\b/, de);
   },
 );

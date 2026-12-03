@@ -35,13 +35,15 @@ test('callTool on an unknown tool returns a structured unknown_action Result, no
   store.close();
 });
 
-test('a verb rejection is returned as content, not as an MCP protocol error', () => {
+test('a verb rejection is returned as content with isError, never as a protocol error (D213, R11)', () => {
   const { deps, store } = makeApiDeps();
-  // Missing required fields: the verb rejects, but it is a normal Result the caller reads.
+  // Missing required fields: the verb rejects. It is a normal Result the caller reads (no JSON-RPC error,
+  // no throw), and the tool result says isError: true, which is how MCP marks a tool execution error.
   const res = callTool(deps, 'create_workspace', {});
   const parsed = JSON.parse(res.content[0].text);
   assert.equal(parsed.ok, false);
-  assert.equal(res.isError, undefined);
+  assert.equal(res.isError, true);
+  assert.equal(typeof parsed.retryable, 'boolean', 'every refusal says whether the same call may succeed later');
   store.close();
 });
 

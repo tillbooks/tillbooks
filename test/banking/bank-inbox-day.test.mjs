@@ -51,7 +51,7 @@ function goLiveBook() {
   const migrated = must(postEntry(t.ctx, { date: '2026-09-29', source: 'manual', description: 'Übernahme: Akonto Pflegevertrag', idempotencyKey: 'migrated', lines: [{ account: t.acc('1020'), debit: 50000 }, { account: t.acc('3400'), credit: 50000 }] }));
   const bills = [60000, 40000].map((a, i) => postedBill(t, { grossMinor: a, seed: `day-${i}`, vendorName: i === 0 ? 'Lieferant Tannenweg AG' : 'Lieferant Birkenhof GmbH' }));
   for (const [i, b] of bills.entries()) must(setCreditorBankProfile(t.ctx, { vendorId: b.vendorId, iban: 'CH7200235123456789012', idempotencyKey: `day-cbp-${i}` }));
-  const batch = must(createPaymentBatch(t.ctx, { bankAccountId: t.bankAccountId, itemIds: bills.map((b) => b.vendorBillId), executionDate: '2026-09-30', idempotencyKey: 'day-run' }));
+  const batch = must(createPaymentBatch(t.ctx, { bankAccountId: t.bankAccountId, itemIds: bills.map((b) => b.vendorBillId), executionDate: '2027-01-11', idempotencyKey: 'day-run' }));
   must(generatePain001(t.ctx, { batchId: batch.batchId, idempotencyKey: 'day-gen' }));
   const items = t.store.db.prepare('SELECT id, amount_minor FROM payment_batch_item WHERE batch_id = ? ORDER BY rowid').all(batch.batchId);
   assert.deepEqual(items.map((i) => i.amount_minor), [60000, 40000]);

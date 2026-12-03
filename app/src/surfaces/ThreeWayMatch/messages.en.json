@@ -34,7 +34,10 @@
         "variance": "Variance",
         "reversed": "Reversed",
         "nothing_received": "Nothing received",
-        "no_candidate_po": "No candidate order"
+        "no_candidate_po": "No candidate order",
+        "already_matched": "Already matched",
+        "in_tolerance": "Within tolerance",
+        "none": "No order"
       },
       "done": {
         "matched": "Match recorded. The bill is cleared for payment.",
@@ -59,9 +62,51 @@
         "bill_not_convertible": "This foreign-currency bill has no CHF figure yet: post it first.",
         "out_of_tolerance": "The variance is out of tolerance. Override with a reason to proceed.",
         "match_already_exists": "This bill already has an active match.",
-        "reason_required": "A reason of at least five characters is required."
+        "reason_required": "A reason of at least five characters is required.",
+        "bill_not_matchable": "A voided bill cannot be matched.",
+        "match_not_reversible": "This match is already reversed.",
+        "match_variance_held": "The bill differs from its order beyond the tolerance. Override the match or correct the bill before paying it.",
+        "variance_exceeded": "The bill differs from the order beyond the tolerance.",
+        "already_matched": "This bill is already matched to this order.",
+        "invalid_reference": "The bill and the order do not belong to the same supplier.",
+        "invalid_transition": "The order is not sent or received.",
+        "not_found": "The bill or the order no longer exists.",
+        "invalid_input": "An entry is missing or not valid.",
+        "needs_account": "Pick a cost account for the bill.",
+        "permission_denied": "You do not have the right for this step."
       },
-      "search": "Search suppliers"
+      "search": "Search suppliers",
+      "po": "Order",
+      "saved": "Saved match",
+      "bill": "Bill",
+      "reverse": "Reverse match",
+      "reverseTitle": "Reverse this match?",
+      "reverseBody": "The billed quantities go back to the order. The match stays on record as reversed.",
+      "reverseConfirm": "Reverse",
+      "pending": "Preview until the bill is posted",
+      "charges": "Freight set apart",
+      "chargesInput": "Freight and surcharges (net)",
+      "chargesInvalid": "Enter the freight and surcharge amount as a number.",
+      "chargesLandedCost": "Freight proposed as landed costs",
+      "proposal": "Proposed: {number}",
+      "adoptProposal": "Use the proposal",
+      "proposalBasis": { "reference": "By the bill's reference", "amount": "By the amount", "supplier": "The supplier's open order" },
+      "tolerance": "Tolerance",
+      "openBill": "Open the bill",
+      "openPo": "Open the order",
+      "vat": {
+        "mismatch": "VAT code differs from the order",
+        "mixed": "Order has several VAT codes"
+      },
+      "gate": {
+        "hold": "Payment held"
+      },
+      "doneReversed": "Match reversed.",
+      "colBill": "Bill",
+      "colPo": "Order",
+      "billDraft": "Record the bill",
+      "toBills": "Go to bills",
+      "clearSearch": "Clear search"
     }
   },
   "help": {

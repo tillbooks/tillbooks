@@ -6,7 +6,7 @@
 import { describe, it, expect } from 'vitest';
 
 import { CATALOG, type Locale } from '../../i18n';
-import { formatItemParams, itemSubtitle, itemTitle } from './itemText';
+import { formatItemParams, itemSubtitle, itemTitle, sourceDisplayName } from './itemText';
 
 function tFor(locale: Locale) {
   return (key: string, params?: Record<string, string | number>): string => {
@@ -27,6 +27,43 @@ describe('formatItemParams', () => {
     });
     // No currency: a ...Minor number stays a number (never a guessed currency).
     expect(formatItemParams({ amountMinor: 100 })).toEqual({ amountMinor: 100 });
+  });
+
+  it('D216: a calendar day or an instant is formatted by its VALUE, whatever the param is called (no raw ISO date in a title)', () => {
+    expect(formatItemParams({ day: '2026-11-01', through: '2026-11-06', since: '2026-10-02T05:02:00.000Z', period: '2026-Q3', month: '2026-10' })).toEqual({
+      day: '01.11.2026',
+      through: '06.11.2026',
+      since: '02.10.2026, 07:02',
+      period: '2026-Q3',
+      month: '2026-10',
+    });
+  });
+
+  it('D216: a settlement source key reads by its display name, never the lowercase key', () => {
+    expect(formatItemParams({ processor: 'zahlfix', system: 'kurswerk' })).toEqual({ processor: 'Zahlfix', system: 'Kurswerk' });
+    expect(formatItemParams({ processor: 'stripe' }).processor).toBe('Stripe');
+    expect(formatItemParams({ processor: 'sumup' }).processor).toBe('SumUp');
+    expect(formatItemParams({ processor: 'twint' }).processor).toBe('TWINT');
+    expect(formatItemParams({ processor: 'paypal' }).processor).toBe('PayPal');
+    expect(sourceDisplayName('zahl fix-pay')).toBe('Zahl Fix-Pay');
+    // A name already cased stays as given.
+    expect(sourceDisplayName('ZKB Pay')).toBe('ZKB Pay');
+  });
+});
+
+describe('D216 W3: the payout Pendenz titles in words', () => {
+  const t = (key: string, params?: Record<string, string | number>) => {
+    const raw = key.split('.').reduce<unknown>((node, part) => (typeof node === 'object' && node !== null ? (node as Record<string, unknown>)[part] : undefined), CATALOG['de-CH']);
+    return typeof raw === 'string' ? raw.replace(/\{(\w+)\}/g, (_m, k: string) => String(params?.[k] ?? `{${k}}`)) : key;
+  };
+  it('a payout of 0.00: the processor by name, the day as TT.MM.JJJJ, the amount in the money format', () => {
+    const title = itemTitle(t, { queueId: 'settlement_payout_open', titleKey: 'attention.item.settlementPayoutOpen.title', titleParams: { processor: 'zahlfix', day: '2026-11-01', count: 5 }, currency: 'CHF' });
+    expect(title).toBe('Zahlfix: Auszahlung von CHF 0.00 am 01.11.2026, Teile zu buchen: 5');
+    expect(title).not.toMatch(/\d{4}-\d{2}-\d{2}/);
+  });
+  it('the open events: the processor by name, the day as TT.MM.JJJJ', () => {
+    const title = itemTitle(t, { queueId: 'settlement_payout_open', titleKey: 'attention.item.settlementOpenEvents.title', titleParams: { processor: 'zahlfix', count: 3, through: '2026-11-06' } });
+    expect(title).toBe('Zahlfix: offene Ereignisse ohne Bankzeile bis 06.11.2026: 3');
   });
 });
 

@@ -12,7 +12,11 @@ export {
   listRetainers,
   readRetainer,
   pendingPeriods,
+  feePendingPeriods,
+  feeIsDue,
   mapRetainer,
+  RETAINER_HISTORY_ACTIONS,
+  retainerHistoryOf,
 } from './retainers.js';
 export type {
   RetainerRow,
@@ -21,7 +25,8 @@ export type {
   RetainerCloseInput,
   RetainerListFilter,
 } from './retainers.js';
-export { generateInvoice, runDue, burnDown, computeCoverage } from './draws.js';
+export { generateInvoice, runDue, burnDown, computeCoverage, planPeriod, failedRuns, mandateFeeText, RETAINER_CATCH_UP_CAP } from './draws.js';
+export { settledPeriodKeys, mandateCoverage } from './coverage.js';
 export type { GenerateInvoiceInput, RunDueInput, BurnDownInput } from './draws.js';
 export {
   RETAINER_PERIODS,

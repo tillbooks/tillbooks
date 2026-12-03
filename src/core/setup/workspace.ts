@@ -11,6 +11,7 @@
  * A03's period math.
  */
 
+import { seedExpenseCategories } from '../hr/categories.js';
 import type { SqliteStore } from '../store/sqlite-store.js';
 import type { Clock } from '../clock.js';
 import type { IdGen } from '../ids.js';
@@ -139,6 +140,8 @@ export function createWorkspace(deps: SetupDeps, input: CreateWorkspaceInput): R
       );
     // Born with the KMU chart (A01).
     seedChartOfAccounts(makeContext(deps.store, { workspaceId: id, clock: deps.clock, ids: deps.ids }));
+    // D240 (E02 US-E02.8, e6): born with the Swiss expense categories; a book from before keeps its five.
+    seedExpenseCategories(makeContext(deps.store, { workspaceId: id, clock: deps.clock, ids: deps.ids }));
     // Born with the two default checklist rules (G22 §10.8, D129): the MWST-Periode and the
     // Monatsabschluss start themselves on the daily tick once a period has ended; the owner disables
     // either on /automations and the seed never re-enables it (it keys on the rule id). The author

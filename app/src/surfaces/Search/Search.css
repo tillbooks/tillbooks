@@ -112,6 +112,16 @@
   max-width: 100%;
 }
 
+/* D212 phase C: a record hit's day and amount, one quiet line, tabular so amounts align down the group. */
+.search-hit-facts {
+  display: flex;
+  gap: var(--t-space-1);
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+  color: var(--t-text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
 .search-hit-snippet {
   font-size: var(--t-font-md);
   line-height: var(--t-lh-md);
@@ -419,4 +429,12 @@
   border: 1px solid var(--t-border);
   border-radius: var(--t-radius-sm);
   padding: 0 var(--t-space-0-5);
+}
+
+/* Judge round 4, round 2: on a touch screen the palette carries no keyboard hint ("Enter zum Ausführen, Esc zum
+   Schliessen"): there are no keys to press, and a helper sentence is noise. The running state still shows. */
+@media (hover: none) {
+  .palette-foot .palette-legend:not([data-running]) {
+    display: none;
+  }
 }

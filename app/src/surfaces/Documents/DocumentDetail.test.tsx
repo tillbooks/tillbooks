@@ -83,7 +83,7 @@ describe('DocumentDetail, C3 provenance', () => {
     // The fixture creation row (`null -> draft`) carries `actor: 'user_1'`.
     renderDetail({ get_document: doc(), get_contact: contact, vat_preview: VAT_PREVIEW });
     await screen.findByRole('heading', { name: /O-2026-0001/ });
-    expect(screen.getByText(/Erfasst durch user_1/)).toBeInTheDocument();
+    expect(screen.getByText(/Erfasst durch Person 1/)).toBeInTheDocument();
   });
 
   it('names the agent in words when the creating actor is the agent', async () => {

@@ -40,7 +40,6 @@
       "source": "Source",
       "detail": "Detail",
       "amount": "Amount",
-      "minutes": "{minutes} min",
       "timeEntry": "Time entry",
       "invoiceLine": "Invoice line",
       "creditNoteLine": "Credit note line",

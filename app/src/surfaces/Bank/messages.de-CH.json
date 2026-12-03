@@ -272,6 +272,7 @@
       }
     },
     "reason": {
+      "payout_breakdown": "Auszahlung mit allen Teilen",
       "existing_entry_reference": "In der Buchhaltung steht schon eine Buchung vom {date} mit derselben Referenz: {description}. Abgleichen verbindet beide, es entsteht keine neue Buchung.",
       "existing_entry_amount_date": {
         "one": "In der Buchhaltung steht eine Buchung vom {date} über denselben Betrag, noch ohne Bankzeile ({days} Tag Abstand). Keine Referenz verbindet beide sicher, es könnte auch eine zweite Zahlung sein.",
@@ -360,7 +361,8 @@
       "writeOff": "Als Verlust ausbuchen",
       "fees": "Darin enthalten: Mahngebühren von {fees}.",
       "onAccount": "Als Guthaben",
-      "surplusLegend": "{rest} zu viel"
+      "surplusLegend": "{rest} zu viel",
+      "bankFee": "Als Bankspesen buchen"
     },
     "batch": {
       "title": "Zahlungslauf",
@@ -538,7 +540,7 @@
       "batch_payments_kept": "Die Zahlungen des Zahlungslaufs bleiben gebucht. Eine davon stornierst du unter Zahlungen.",
       "not_day_end_statement": "Das ist kein Tagesendauszug: ihm fehlt die Auszugsnummer oder der Schlusssaldo. Importiere für diesen Tag auch den Tagesendauszug camt.053.",
       "statement_number_jump": "Die Auszugsnummer springt: zwischen dem letzten Auszug im Buch und diesem fehlen Nummern. Importiere diese Auszüge von Hand, falls es sie gibt.",
-      "possible_cross_format_duplicate": "Eine neue Zeile gleicht einer Zeile aus einem anderen Dateiformat. TILL hat sie importiert und markiert: Prüfe sie im Bankeingang und ignoriere sie als Duplikat, falls sie eines ist.",
+      "possible_cross_format_duplicate": "Eine neue Zeile gleicht einer Zeile aus einem anderen Dateiformat. TILL hat sie importiert und markiert: Prüfe sie in den Bankzeilen und ignoriere sie als Duplikat, falls sie eines ist.",
       "overlap_same_movement": "Neue Zeilen gleichen Bewegungen, die schon in den Büchern stehen. TILL hat sie importiert und markiert: Entscheide pro Zeile, oder alle exakten Treffer auf einmal.",
       "covered_period_new_line": "Neue Zeilen liegen an Tagen, für die schon ein Auszug importiert ist. TILL hat sie markiert: Prüfe, ob sie neu sind."
     },
@@ -709,9 +711,9 @@
         },
         "warning": {
           "account_unverified": "Das Konto in der Datei ist keine IBAN: Prüfe, dass es das richtige Bankkonto ist.",
-          "possible_cross_format_duplicate": "Eine neue Zeile gleicht einer Zeile aus einem anderen Dateiformat. Prüfe sie im Bankeingang.",
-          "overlap_same_movement": "Einige Zeilen sind schon aus einer anderen Lieferung derselben Tage im Buch. Sie warten im Bankeingang: Entscheide Duplikat oder Kein Duplikat.",
-          "covered_period_new_line": "Einige Zeilen fallen auf Tage, für die schon ein Auszug im Buch ist, und passen dort zu keiner Zeile. Prüfe sie im Bankeingang.",
+          "possible_cross_format_duplicate": "Eine neue Zeile gleicht einer Zeile aus einem anderen Dateiformat. Prüfe sie in den Bankzeilen.",
+          "overlap_same_movement": "Einige Zeilen sind schon aus einer anderen Lieferung derselben Tage im Buch. Sie warten in den Bankzeilen: Entscheide Duplikat oder Kein Duplikat.",
+          "covered_period_new_line": "Einige Zeilen fallen auf Tage, für die schon ein Auszug im Buch ist, und passen dort zu keiner Zeile. Prüfe sie in den Bankzeilen.",
           "not_day_end_statement": "Die Datei ist kein Tagesauszug: Importiere auch den Tagesauszug dieses Tages.",
           "csv_fill_untied": "Ein Zeitraum schliesst nicht an die Auszüge an. Er ist trotzdem importiert (Einstellung), die Lücke bleibt offen.",
           "csv_fill_chain_broken": "Bei einem Zeitraum geht der Saldo nicht auf. Er ist trotzdem importiert (Einstellung).",
@@ -808,7 +810,8 @@
       "remainder": {
         "open": "Offen bleiben {amount}.",
         "written_off": "{amount} als Verlust ausgebucht.",
-        "on_account": "{amount} bleiben als Guthaben stehen."
+        "on_account": "{amount} bleiben als Guthaben stehen.",
+        "fee": "{amount} als Bankspesen gebucht."
       },
       "undo": "Rückgängig",
       "bulk": {
@@ -956,6 +959,14 @@
       "writeOffAboveThreshold": {
         "title": "Der Rest von {rest} ist zu gross zum Abschreiben.",
         "body": "Mit einem Klick schreibst du bis {threshold} ab. Lass den Rest offen, dann mahnst oder buchst du ihn später."
+      },
+      "feeAboveThreshold": {
+        "title": "Die Gebühr von {fee} ist zu gross für eine Buchung mit einem Klick.",
+        "body": "Der Kontoauszug nennt keine Spesen, und ein Klick bucht bis {threshold}. Lass den Rest offen, oder erfasse die Zahlung und gib die Gebühr selbst an."
+      },
+      "chargesNotDeducted": {
+        "title": "Die Spesen des Kontoauszugs wurden von dieser Gutschrift nicht abgezogen.",
+        "body": "Die Bank nennt Spesen für diese Zeile, hat sie aber nicht vom Betrag abgezogen. Lass den Rest offen, statt ihn als Gebühr zu buchen."
       },
       "differenceReasonMissing": {
         "title": "Sag, warum der Betrag abweicht.",
@@ -1321,6 +1332,16 @@
         "other": "Die Vorschläge konnten nicht berechnet werden."
       }
     },
+    "phoneFilter": "Richtung, Zeitraum, Konto und Auswahl",
+    "phoneFilterName": "Weitere Filter",
+    "payoutOpenEvents": {
+      "some": "{count} Ereignisse der Auszahlung bleiben offen: buche die Auszahlung mit ihrer Aufteilung.",
+      "unknown": "Ereignisse der Auszahlung bleiben offen: buche die Auszahlung mit ihrer Aufteilung."
+    },
+    "selectMode": {
+      "start": "Auswählen",
+      "done": "Fertig"
+    },
     "direction": {
       "label": "Richtung",
       "in": "Gutschriften",
@@ -1537,6 +1558,11 @@
         "none": "Keine Treffer seit {date}",
         "failed": "Der Test hat nicht geklappt."
       },
+      "payout": {
+        "saved": "Regel gespeichert: Auszahlungen von {processor} buchen künftig mit allen Teilen.",
+        "unchanged": "Die Regel gab es schon.",
+        "failed": "Regel nicht gespeichert: {reason}"
+      },
       "saveFromBooked": {
         "action": "Als Regel speichern",
         "already": "Bereits durch Regel «{name}» gebucht",
@@ -1640,6 +1666,8 @@
     "area": {
       "listLabel": "Bankzeilen",
       "dockLabel": "Position der Details",
+      "dockInline": "In der Zeile",
+      "dockAuto": "Automatisch",
       "dockRight": "Rechts",
       "dockBottom": "Unten",
       "dockBottomBlocked": "Zu wenig Höhe: Die Details brauchen unten mehr Platz, darum stehen sie rechts.",
@@ -1950,6 +1978,28 @@
       "withVat": "{label}, MWST {vat}",
       "thisPayout": "diese Auszahlung",
       "held": "bleibt bei {processor}"
+    },
+    "payoutPlan": {
+      "tip": "Die Auszahlung mit allen ihren Teilen, wie der Abrechnungsbericht sie nennt: jeder Verkauf mit seiner MWST, jede Gebühr, jede Weitergabe.",
+      "membersBooked": "Teile gebucht: {count}",
+      "membersOnClearing": "Auf dem Verrechnungskonto: {count}",
+      "residual": "Rest {amount}",
+      "changed": "Die Auszahlung von {party} hat sich geändert. Die Zeile zeigt jetzt ihre neue Aufteilung: prüfe sie und buche noch einmal.",
+      "refused": {
+        "payout_not_found": "Der Abrechnungsbericht kennt diese Auszahlung nicht.",
+        "payout_not_this_line": "Diese Bankzeile ist nicht diese Auszahlung.",
+        "settlement_template_missing": "Für diese Quelle fehlt die Buchungsvorlage.",
+        "payout_residual": "Die Teile erklären die Auszahlung nicht ganz, der Rest wird nicht gebucht.",
+        "payout_transfer_only": "Die Bankzeile bucht hier nur das Verrechnungskonto, die Teile bucht der Import.",
+        "payout_not_zero": "Eine Auszahlung mit Betrag buchst du mit ihrer Bankzeile.",
+        "payout_nothing_to_book": "Von dieser Auszahlung ist nichts mehr zu buchen.",
+        "payout_breakdown_changed": "Die Auszahlung hat sich geändert, lies sie neu.",
+        "open_events_within_grace": "Offene Ereignisse warten noch auf ihre Bankzeile.",
+        "other": "Die Auszahlung lässt sich so nicht buchen."
+      },
+      "earlierPeriod": "Frühere MWST-Periode",
+      "entry": "Buchung vom {date}",
+      "stale": "Die Auszahlung von {party} lässt sich so nicht mehr buchen: {reason} Die Zeile zeigt jetzt, was TILL vorschlägt."
     }
   },
   "qrmatch": {
@@ -1990,7 +2040,7 @@
       }
     },
     "act": {
-      "openBankLines": "Im Bankeingang öffnen"
+      "openBankLines": "Bankzeilen öffnen"
     }
   },
   "statementGap": {

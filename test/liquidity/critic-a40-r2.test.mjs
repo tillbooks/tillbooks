@@ -17,6 +17,7 @@ import { SqliteStore } from '../../dist/core/store/sqlite-store.js';
 import { fixedClock } from '../../dist/core/clock.js';
 import { sequenceIdGen } from '../../dist/core/ids.js';
 import { optimisePaymentPlan, horizonDates, isClearingDay } from '../../dist/core/liquidity/index.js';
+import { pinLegacyIssue } from '../fixtures/s1a-legacy-pin.mjs';
 
 const IBAN_A = 'CH93 0076 2011 6238 5295 7';
 const IBAN_B = 'CH56 0483 5012 3456 7800 9';
@@ -29,6 +30,7 @@ function depsAt(iso = '2026-07-16T08:00:00.000Z') {
 /** VAT configured (effektiv), a Kontokorrent on 1020 with CHF 50'000 capital posted on 1.7. */
 function book(deps, name = 'Beispiel Handels GmbH') {
   const res = getAction('create_workspace').run(deps, { name, idempotencyKey: 'ws' });
+  pinLegacyIssue(deps.store.db, res.workspaceId); // Verkauf S1a (D232): an existing book (U3), this suite is not about the preflight
   assert.equal(res.ok, true, JSON.stringify(res));
   const workspaceId = res.workspaceId;
   const accId = (n) => deps.store.db.prepare('SELECT id FROM account WHERE workspace_id = ? AND number = ?').get(workspaceId, n).id;

@@ -17,8 +17,12 @@ import { Link } from 'react-router-dom';
 
 import { HelpHint } from '../../components/HelpHint';
 import { formatDate, formatMoney, useT } from '../../i18n';
+import type { BankTileFigures } from './BankTile';
 import { Sparkline } from '../../components/charts/LineChart';
 import type { CompareMode } from './layout';
+import { Fill } from './Fill';
+import { shortDate, trueMinus } from './listDate';
+import { NavIcon } from '../../app/nav-icons';
 
 type T = ReturnType<typeof useT>;
 
@@ -85,6 +89,14 @@ export function valueOf(t: T, tile: KpiTile): { text: string; money: boolean } {
   return { text: '–', money: false };
 }
 
+/**
+ * D214 point 5 (U9): does the engine answer a figure at all? A real zero is a figure; a tile whose source is not
+ * set up (no time tracking, no Buchungsregel decisions, no expenses) answers none and its face would say "–".
+ */
+export function hasFigure(tile: KpiTile): boolean {
+  return typeof tile.valueRappen === 'number' || typeof tile.valueBp === 'number' || (tile.valueQuantity !== undefined && tile.valueQuantity !== null);
+}
+
 /** The one comparison line, or null (no comparison chosen, none answered, or a zero base). */
 export function CompareLine({ tile, mode }: { tile: KpiTile; mode: CompareMode }) {
   const t = useT();
@@ -113,7 +125,7 @@ export function EstimateLine({ tile }: { tile: KpiTile }) {
   return (
     <span className="uebersicht-estimate">
       <span className="uebersicht-estimate__mark" aria-hidden="true" />
-      {t('dashboard.estimate.line', { amount: formatMoney(e.revenueMinor, tile.currency ?? 'CHF') })}
+      {t('dashboard.estimate.line', { amount: bareText(e.revenueMinor, tile.currency ?? 'CHF') })}
     </span>
   );
 }
@@ -146,7 +158,8 @@ export function KpiDetail({ tile, mode, trend }: { tile: KpiTile; mode: CompareM
   const t = useT();
   const cur = tile.currency ?? 'CHF';
   const d = tile.detail ?? {};
-  const money = (key: string): string => formatMoney(typeof d[key] === 'number' ? (d[key] as number) : 0, cur);
+  // Judge round 4 (U3): the detail lines say no "CHF", as the big figure above them (a screen reader still hears it).
+  const money = (key: string): ReactNode => <BareMoney minor={typeof d[key] === 'number' ? (d[key] as number) : 0} currency={cur} />;
   let rows: ReactNode = null;
   switch (tile.tile) {
     case 'free_cash':
@@ -183,6 +196,29 @@ export function KpiDetail({ tile, mode, trend }: { tile: KpiTile; mode: CompareM
         </span>
       );
       break;
+    // D215 point 9: the open items' own overdue part (the engine's `overdueMinor`), shown when there is one.
+    case 'ar_aging':
+    case 'ap_aging':
+      rows =
+        typeof d.overdueMinor === 'number' && d.overdueMinor > 0 ? (
+          <span className="uebersicht-detail">
+            <Row label={t('dashboard.detail.overdue')}>{money('overdueMinor')}</Row>
+            {/* Judge round 4: the customers' credits the figure nets (an over-payment, a credit note of a paid
+                invoice), so an overdue part above the open total adds up on the card itself. */}
+            {typeof d.creditMinor === 'number' && d.creditMinor < 0 ? <Row label={t('dashboard.detail.credit')}>{money('creditMinor')}</Row> : null}
+          </span>
+        ) : null;
+      break;
+    // D215 point 9: the result's two parts, from the same answer.
+    case 'result':
+      rows =
+        typeof d.revenueMinor === 'number' && typeof d.expenseMinor === 'number' ? (
+          <span className="uebersicht-detail">
+            <Row label={t('dashboard.tile.revenue')}>{money('revenueMinor')}</Row>
+            <Row label={t('dashboard.tile.expense')}>{money('expenseMinor')}</Row>
+          </span>
+        ) : null;
+      break;
     case 'receipt_rate':
       rows = (
         <span className="uebersicht-detail-line">
@@ -196,7 +232,7 @@ export function KpiDetail({ tile, mode, trend }: { tile: KpiTile; mode: CompareM
       if (c !== null && c !== undefined && typeof tile.valueRappen === 'number') {
         rows = (
           <span className="uebersicht-detail-line">
-            {t('dashboard.detail.previous', { against: t(`dashboard.compare.short.${mode}`), amount: formatMoney(c.value, cur) })}
+            {t('dashboard.detail.previous', { against: t(`dashboard.compare.short.${mode}`), amount: bareText(c.value, cur) })}
           </span>
         );
       }
@@ -211,6 +247,29 @@ export function KpiDetail({ tile, mode, trend }: { tile: KpiTile; mode: CompareM
 }
 
 // --- the bank figure ------------------------------------------------------------------------------
+
+/** Judge round 4 (U3): a figure in a detail sentence without its currency code, the true minus as everywhere. */
+function bareText(minor: number, currency: string): string {
+  const text = formatMoney(minor, currency);
+  const at = text.indexOf(' ');
+  return trueMinus(at > 0 && text.slice(0, at) === currency ? text.slice(at + 1) : text) as string;
+}
+
+/**
+ * D214 U8: a figure of the bank breakdown without its currency ("4'596'015.00"); the block names the currency
+ * once above the figures, and a screen reader still hears it with every figure.
+ */
+function BareMoney({ minor, currency }: { minor: number; currency: string }) {
+  const text = formatMoney(minor, currency);
+  const at = text.indexOf(' ');
+  // D216 U3: the true minus (U+2212) the preview sets, never a hyphen.
+  return (
+    <>
+      <span className="visually-hidden">{currency} </span>
+      {trueMinus(at > 0 && text.slice(0, at) === currency ? text.slice(at + 1) : text)}
+    </>
+  );
+}
 
 function AccountFigure({ a }: { a: BankAccountFigure }) {
   const t = useT();
@@ -227,22 +286,34 @@ function AccountFigure({ a }: { a: BankAccountFigure }) {
       {!judged ? (
         <p className="uebersicht-account__state">{t(`dashboard.balance.reason.${a.reason ?? 'no_statement'}`)}</p>
       ) : open || unexplained ? (
-        <dl className="uebersicht-account__diff">
-          <dt>{t('dashboard.balance.booked')}</dt>
-          <dd className="t-money">{formatMoney(a.bookedMinor, a.currency)}</dd>
-          {open ? (
-            <>
-              <dt>{t('dashboard.balance.open')}</dt>
-              <dd className="t-money">{formatMoney(a.openMinor, a.currency)}</dd>
-            </>
-          ) : null}
-          {unexplained ? (
-            <>
-              <dt>{t('dashboard.balance.unexplained')}</dt>
-              <dd className="t-money">{formatMoney(a.differenceMinor as number, a.currency)}</dd>
-            </>
-          ) : null}
-        </dl>
+        <div className="uebersicht-account__breakdown">
+          {/* D214 U8: the currency once for the block, over the figures' column. */}
+          <p className="uebersicht-account__cur" aria-hidden="true">
+            {a.currency}
+          </p>
+          <dl className="uebersicht-account__diff">
+            <dt>{t('dashboard.balance.booked')}</dt>
+            <dd className="t-money">
+              <BareMoney minor={a.bookedMinor} currency={a.currency} />
+            </dd>
+            {open ? (
+              <>
+                <dt>{t('dashboard.balance.open')}</dt>
+                <dd className="t-money">
+                  <BareMoney minor={a.openMinor} currency={a.currency} />
+                </dd>
+              </>
+            ) : null}
+            {unexplained ? (
+              <>
+                <dt>{t('dashboard.balance.unexplained')}</dt>
+                <dd className="t-money">
+                  <BareMoney minor={a.differenceMinor as number} currency={a.currency} />
+                </dd>
+              </>
+            ) : null}
+          </dl>
+        </div>
       ) : (
         <p className="uebersicht-account__state">
           <span className="uebersicht-account__ok" aria-hidden="true">
@@ -255,32 +326,140 @@ function AccountFigure({ a }: { a: BankAccountFigure }) {
   );
 }
 
+/**
+ * D216 U3 (version A, `overview.bank_tile = table`): the accounts on the bank as ONE table, so Saldo, Gebucht,
+ * Offen and Ungeklärt compare down a column: Konto and Stand as wide as their longest entry, the four figures
+ * sharing the rest, a total in the base currency when two or more accounts hold it. A base-currency figure carries
+ * no code (the total row names it once); a foreign one keeps its code. A figure that does not apply is a dash.
+ */
+function AccountsTable({ accounts, base }: { accounts: readonly BankAccountFigure[]; base: string }) {
+  const t = useT();
+  const fig = (minor: number, currency: string): ReactNode =>
+    currency === base ? <BareMoney minor={minor} currency={currency} /> : trueMinus(formatMoney(minor, currency));
+  // The home currency's accounts first (they carry the total), the foreign ones after, each by name.
+  const ordered = [...accounts].sort((a, b) => Number(a.currency !== base) - Number(b.currency !== base) || a.name.localeCompare(b.name));
+  const dash = <span aria-hidden="true">–</span>;
+  const inBase = accounts.filter((a) => a.currency === base);
+  const saldo = (a: BankAccountFigure): number => (a.bankMinor !== null ? a.bankMinor : a.bookedMinor);
+  const sum = (pick: (a: BankAccountFigure) => number): number => inBase.reduce((n, a) => n + pick(a), 0);
+  return (
+    <table className="uebersicht-acct" aria-label={t('dashboard.balance.tableLabel')}>
+      <thead>
+        <tr>
+          <th scope="col" className="uebersicht-acct__name">{t('dashboard.balance.col.account')}</th>
+          <th scope="col" className="uebersicht-acct__num">{t('dashboard.balance.col.balance')}</th>
+          <th scope="col" className="uebersicht-acct__num uebersicht-acct__more">{t('dashboard.balance.booked')}</th>
+          <th scope="col" className="uebersicht-acct__num uebersicht-acct__more">{t('dashboard.balance.open')}</th>
+          <th scope="col" className="uebersicht-acct__num uebersicht-acct__more">{t('dashboard.balance.unexplained')}</th>
+          <th scope="col" className="uebersicht-acct__date uebersicht-acct__more">{t('dashboard.balance.col.asOf')}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {ordered.map((a) => {
+          const judged = a.bankMinor !== null;
+          return (
+            <tr key={a.bankAccountId}>
+              <th scope="row" className="uebersicht-acct__name">
+                {t('dashboard.balance.account', { name: a.name, last4: a.ibanLast4 })}
+              </th>
+              <td className="uebersicht-acct__num t-money">{fig(saldo(a), a.currency)}</td>
+              <td className="uebersicht-acct__num uebersicht-acct__more t-money">{judged ? fig(a.bookedMinor, a.currency) : dash}</td>
+              <td className="uebersicht-acct__num uebersicht-acct__more t-money">{judged && a.openCount > 0 ? fig(a.openMinor, a.currency) : dash}</td>
+              <td className="uebersicht-acct__num uebersicht-acct__more t-money">
+                {judged && a.differenceMinor !== null && a.differenceMinor !== 0 ? fig(a.differenceMinor, a.currency) : dash}
+              </td>
+              <td className="uebersicht-acct__date uebersicht-acct__more t-num">
+                {judged && a.statementDate !== null ? shortDate(formatDate(a.statementDate)) : t(`dashboard.balance.reasonShort.${a.reason ?? 'no_statement'}`)}
+              </td>
+            </tr>
+          );
+        })}
+      </tbody>
+      {inBase.length > 1 ? (
+        <tfoot>
+          <tr>
+            <th scope="row" className="uebersicht-acct__name">{t('dashboard.balance.total', { currency: base })}</th>
+            <td className="uebersicht-acct__num uebersicht-acct__total t-money">{fig(sum(saldo), base)}</td>
+            <td className="uebersicht-acct__num uebersicht-acct__more t-money">{fig(sum((a) => (a.bankMinor !== null ? a.bookedMinor : 0)), base)}</td>
+            <td className="uebersicht-acct__num uebersicht-acct__more t-money">{fig(sum((a) => (a.bankMinor !== null && a.openCount > 0 ? a.openMinor : 0)), base)}</td>
+            <td className="uebersicht-acct__num uebersicht-acct__more t-money">{fig(sum((a) => (a.bankMinor !== null ? (a.differenceMinor ?? 0) : 0)), base)}</td>
+            <td className="uebersicht-acct__more" />
+          </tr>
+        </tfoot>
+      ) : null}
+    </table>
+  );
+}
+
 /** The bank tile's face: one figure per Bankkonto, and Buchen once, where lines wait. */
-export function BankBalanceFace({ tile, bookHere = true }: { tile: KpiTile; bookHere?: boolean }) {
+export function BankBalanceFace({
+  tile,
+  bookHere = true,
+  footer = null,
+  fill = null,
+  table = false,
+}: {
+  tile: KpiTile;
+  bookHere?: boolean;
+  footer?: BankTileFigures | null;
+  /** D215 point 9 (`overview.item_height = row_filled`): the balance line that fills the card's spare room. */
+  fill?: readonly number[] | null;
+  /** D216 U3 (`overview.bank_tile = table`, the default): the accounts as one table with a total. */
+  table?: boolean;
+}) {
   const t = useT();
   const accounts = tile.accounts ?? [];
+  const base = tile.currency ?? accounts[0]?.currency ?? 'CHF';
   const waiting = accounts.some((a) => a.bankMinor !== null && (a.openCount > 0 || (a.differenceMinor ?? 0) !== 0));
   return (
-    <section className="uebersicht-tile uebersicht-tile--bank" aria-labelledby="uebersicht-bank-balance">
-      <h2 id="uebersicht-bank-balance" className="uebersicht-tile-head uebersicht-tile-head--title">
-        <span aria-hidden="true" className="uebersicht-glyph">
-          {(tile as { glyph?: string }).glyph ?? ''}
+    <section className={table ? 'uebersicht-tile uebersicht-tile--bank uebersicht-tile--table' : 'uebersicht-tile uebersicht-tile--bank'} aria-labelledby="uebersicht-bank-balance">
+      {/* D216 U3: the bank's own glyph in the title, the (?) on the title's line at its right end. */}
+      <div className="uebersicht-tile-headrow">
+        <h2 id="uebersicht-bank-balance" className="uebersicht-tile-head uebersicht-tile-head--title">
+          <span aria-hidden="true" className="uebersicht-glyph">
+            <NavIcon name="bank" size={14} />
+          </span>
+          <span className="uebersicht-label">{t('dashboard.tile.bank_balance')}</span>
+        </h2>
+        <span className="uebersicht-tile-hint">
+          <HelpHint label={t('dashboard.settings.about', { name: t('dashboard.tile.bank_balance') })} title={t('dashboard.tile.bank_balance')} body={t('dashboard.tileTip.bank_balance')} placement="bottom" />
         </span>
-        <span className="uebersicht-label">{t('dashboard.tile.bank_balance')}</span>
-      </h2>
-      <span className="uebersicht-tile-hint">
-        <HelpHint label={t('dashboard.settings.about', { name: t('dashboard.tile.bank_balance') })} title={t('dashboard.tile.bank_balance')} body={t('dashboard.tileTip.bank_balance')} placement="bottom" />
-      </span>
-      <div className={accounts.length > 1 ? 'uebersicht-accounts uebersicht-accounts--several' : 'uebersicht-accounts'}>
-        {accounts.map((a) => (
-          <AccountFigure key={a.bankAccountId} a={a} />
-        ))}
       </div>
+      {table ? (
+        <AccountsTable accounts={accounts} base={base} />
+      ) : (
+        <div className={accounts.length > 1 ? 'uebersicht-accounts uebersicht-accounts--several' : 'uebersicht-accounts'}>
+          {accounts.map((a) => (
+            <AccountFigure key={a.bankAccountId} a={a} />
+          ))}
+        </div>
+      )}
       {/* One door to the open lines (D152 rule 3): only when the Bankeingang is not on the page already. */}
       {waiting && bookHere ? (
         <Link to="/bank?status=open" className="btn btn--secondary uebersicht-account__book">
           {t('dashboard.balance.book')}
         </Link>
+      ) : null}
+      {/* D215 point 9: a card taller than its content fills the room with its own balance line, never empty. */}
+      {fill !== null ? (
+        <Fill>
+          {fill.length > 1 ? (
+            <span className="uebersicht-fill__line">
+              <Sparkline values={fill} />
+              <span className="uebersicht-asof">{t('dashboard.fill.balance')}</span>
+            </span>
+          ) : null}
+        </Fill>
+      ) : null}
+      {/* D214 point 6 (`overview.bank_action = footer`): the Bankeingang as this card's last line, the waiting
+          count and the one door to the lines, instead of a tile of its own. */}
+      {footer !== null ? (
+        <p className="uebersicht-account__footer">
+          <span className="t-num">{t(footer.open === 1 ? 'dashboard.bank.openOne' : 'dashboard.bank.open', { count: footer.open })}</span>
+          <Link to="/bank" className={footer.open > 0 ? 'btn btn--secondary' : 'btn btn--ghost'}>
+            {footer.open > 0 ? t('dashboard.bank.book') : t('dashboard.bank.toBank')}
+          </Link>
+        </p>
       ) : null}
     </section>
   );

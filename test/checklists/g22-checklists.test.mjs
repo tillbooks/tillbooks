@@ -137,7 +137,8 @@ test('start refuses: needs_vat_config without A05, period_not_filable naming the
   const bad = refuse(w.call('checklist_start', { templateId: 'vat_period', period: '2026-H1', idempotencyKey: key('bp') }), 'period_not_filable', 'semester on effektiv');
   assert.deepEqual(bad.periods, ['2026-Q1', '2026-Q2', '2026-Q3', '2026-Q4']);
   const unknown = refuse(w.call('checklist_start', { templateId: 'cutover', period: '2026', idempotencyKey: key('ut') }), 'unknown_template', 'unknown template');
-  assert.deepEqual(unknown.known, ['vat_period', 'month_close', 'year_close'], 'the three shipped templates, in picker order');
+  // D243 R02 adds the Kasse's month and year templates after the three and Lohn's two (Q04).
+  assert.deepEqual(unknown.known, ['vat_period', 'month_close', 'year_close', 'lohn_monat', 'lohn_jahr', 'kasse_monat', 'kasse_jahr'], 'the seven shipped templates, in picker order');
 });
 
 // --- System checks (3.1 / 3.2) -------------------------------------------------------------------

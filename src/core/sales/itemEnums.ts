@@ -21,13 +21,24 @@ export function isItemKind(value: unknown): value is ItemKind {
 
 /**
  * The unit an item is quantified in. `piece`/`flat` are counts; the rest are the SI-ish dimensions a
- * Swiss SME actually invoices and stocks in. `reorder_point_qty` and D01's `stock_movements.qty` are
- * integer thousandths, so a divisible unit (kg, l, m) still counts exactly with no float.
+ * Swiss SME actually invoices and stocks in. Document lines count integer thousandths; the stock
+ * ledger (`stock_movement.qty`, J02 and D01) and `reorder_point_qty` count whole units of this unit
+ * (lg-use-qty-unit, decision e2), and a delivery note divides by 1000 once at that boundary.
  */
 export const ITEM_UNITS = ['piece', 'hour', 'day', 'kg', 'g', 'l', 'm', 'm2', 'm3', 'flat'] as const;
 export type ItemUnit = (typeof ITEM_UNITS)[number];
 export function isItemUnit(value: unknown): value is ItemUnit {
   return typeof value === 'string' && (ITEM_UNITS as readonly string[]).includes(value);
+}
+
+/**
+ * D00 US-D00.10: an item's own state next to the `archived` flag. A `draft` is being prepared and is
+ * not meant for a document line yet; `active` is the usual state. Archive stays the soft retire.
+ */
+export const ITEM_STATUSES = ['active', 'draft'] as const;
+export type ItemStatus = (typeof ITEM_STATUSES)[number];
+export function isItemStatus(value: unknown): value is ItemStatus {
+  return typeof value === 'string' && (ITEM_STATUSES as readonly string[]).includes(value);
 }
 
 /** A price list is scoped to exactly one of these (spec §4, XOR with the concrete id/segment value). */

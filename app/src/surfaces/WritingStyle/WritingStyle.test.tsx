@@ -12,6 +12,9 @@
  * DISABLED with the have/need sentence in place, never hidden; Erweitert is collapsed by default;
  * and the updates note states that TILL does not check online.
  */
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
 import { describe, it, expect } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -255,5 +258,23 @@ describe('WritingStyle', () => {
     );
     await screen.findByText('Guten Tag');
     expect(await axe(container)).toHaveNoViolations();
+  });
+});
+
+describe('Schreibstil, the full width of a settings page (D214 rules)', () => {
+  // Comments out, so a rule's selector and body are only themselves.
+  const css = readFileSync(resolve(process.cwd(), 'src/surfaces/WritingStyle/WritingStyle.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const body = (selector: string) => new RegExp(`(^|\\})\\s*${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{([^}]*)\\}`).exec(css)?.[2] ?? '';
+
+  it('the page carries no reading-width cap', () => {
+    expect(body('.voice')).not.toBe('');
+    expect(body('.voice')).not.toMatch(/max-width/);
+  });
+
+  it('the prose keeps a readable measure: the notes, the stale line, a refusal and the style card', () => {
+    expect(body('.voice-no-cloud,\n.voice-corpus-note,\n.voice-note')).toMatch(/max-width:\s*72ch/);
+    for (const selector of ['.voice-stale', '.voice-model-refusal', '.voice-card']) {
+      expect(body(selector), selector).toMatch(/max-width:\s*72ch/);
+    }
   });
 });

@@ -70,7 +70,8 @@
       "taxCode": "VAT",
       "category": "Category",
       "unit": "Unit",
-      "actions": "Actions"
+      "actions": "Actions",
+      "stock": "Stock"
     },
     "tab": {
       "catalog": "Catalog"
@@ -83,7 +84,10 @@
       "unit": "Unit",
       "category": "Category",
       "track_stock": "Track stock",
-      "reorder_point_qty": "Reorder point"
+      "reorder_point_qty": "Reorder point",
+      "description": "Description on quote and invoice",
+      "note": "Internal note",
+      "status": "Status"
     },
     "kind": {
       "product": "Product",
@@ -102,12 +106,129 @@
       "flat": "flat rate"
     },
     "action": {
-      "create_variant": "New variant"
+      "create_variant": "New variant",
+      "activate": "Activate",
+      "to_draft": "Back to draft"
     },
     "error": {
       "sku_taken": "This SKU is already in use.",
       "services_not_stockable": "Services cannot track stock.",
-      "stock_on_hand_nonzero": "Stock on hand must be zero before disabling stock tracking."
+      "stock_on_hand_nonzero": "Stock on hand must be zero before disabling stock tracking.",
+      "text_too_long": "The text is too long (4000 characters at most)."
+    },
+    "loading": "Loading the item",
+    "readOnly": "Read only",
+    "readOnlyHint": "You see the items; a person with the master data right may change them",
+    "missingTaxCode": "No VAT code: the invoice would book without VAT",
+    "missingTaxShort": "missing",
+    "variantsCount": "{n} variants",
+    "status": {
+      "active": "Active",
+      "draft": "Draft"
+    },
+    "filter": {
+      "status": "Status",
+      "missing": "Missing",
+      "missingTax": "without VAT code",
+      "missingAccount": "without revenue account",
+      "invalidTax": "VAT code invalid"
+    },
+    "bulk": {
+      "label": "Selection",
+      "count": "{n} selected",
+      "select": "Select {name}",
+      "selectAll": "Select all",
+      "clear": "Clear the selection",
+      "archiveContext": "Archive {n} items",
+      "deleteContext": "Delete {n} items",
+      "confirmDelete": "Delete {n} items for good? What documents name stays and is not deleted.",
+      "setContext": "Set the VAT code, revenue account or category of {n} items",
+      "undoContext": "Take back the last bulk change",
+      "done": "{n} items changed",
+      "confirmPartial": "{n} items cannot be reset because their earlier value is refused today. Reset the others?",
+      "confirmPartialLabel": "Reset the others"
+    },
+    "gear": {
+      "columns": "Columns",
+      "form": "Customise the form"
+    },
+    "figures": {
+      "quantity": "Quantity",
+      "turnover": "Net turnover",
+      "margin": "Margin",
+      "markup": "Markup",
+      "none": "Not invoiced yet",
+      "marginUnknown": "Margin unknown: the document lines carry no cost price",
+      "deniedName": "Figures",
+      "denied": "Quantity and turnover are for people with the sales right",
+      "marginDenied": "Margin and cost are for people with the bookkeeping right"
+    },
+    "history": {
+      "created": "created"
+    },
+    "page": {
+      "crumb": "Item navigation",
+      "previous": "Previous item",
+      "next": "Next item",
+      "unsaved": "Unsaved",
+      "discard": "Discard"
+    },
+    "group": {
+      "basics": "Basics",
+      "category": "Category",
+      "texts": "Texts",
+      "sales": "Sales",
+      "purchase": "Purchase",
+      "stock": "Stock",
+      "options": "Variants",
+      "figures": "Figures",
+      "history": "History",
+      "custom_fields": "Custom fields",
+      "note": "Note",
+      "set_components": "Set"
+    },
+    "set": {
+      "quantity": "Quantity of {name}",
+      "remove": "Remove {name}",
+      "removeContext": "Takes it out of the set; Save applies it.",
+      "add": "Add component",
+      "save": "Save",
+      "carried": "VAT of the set",
+      "carriedContext": "The share at {treatment} reaches {threshold} % (MWSTG Art. 19): the set carries that VAT code.",
+      "zero": "export, zero-rated",
+      "exempt": "exempt",
+      "asSet": "Make it a set"
+    },
+    "bulkSet": {
+      "title": "Change {n} items",
+      "unchanged": "Unchanged",
+      "clear": "Clear",
+      "check": "Check",
+      "apply": "Change {n}",
+      "changes": "Items that change",
+      "keepCode": "Open lines keep their code",
+      "accountMoves": "Draft lines book to the new account at issue"
+    },
+    "import": {
+      "open": "Import",
+      "openContext": "Import items from a CSV or Excel file",
+      "title": "Import items",
+      "apply": "Apply {n}",
+      "template": "Template",
+      "templateContext": "Download an empty import template with the columns",
+      "new": "New",
+      "changed": "Changed",
+      "unchanged": "Unchanged",
+      "refused": "Refused",
+      "correction": "Correction file",
+      "correctionContext": "Download {n} refused rows with their reason"
+    },
+    "marginScheme": {
+      "title": "Margin scheme",
+      "on": "Collector's item: margin scheme",
+      "off": "Not under the margin scheme",
+      "turnOn": "Flag for the margin scheme",
+      "turnOff": "Remove the flag"
     }
   },
   "pricelists": {
@@ -178,12 +299,55 @@
     "category_nesting_too_deep": "Categories go two levels deep. A subcategory cannot hold another one.",
     "category_cycle": "A category cannot be filed under itself.",
     "variant_chain_not_allowed": "Variants go one level deep. A variant cannot have variants of its own.",
-    "parent_not_found": "The parent record could not be found."
+    "parent_not_found": "The parent record could not be found.",
+    "set_mixed_vat": "No VAT rate reaches 70 % of the set value, so the set cannot be sold under one code. Sell the parts separately or change the set.",
+    "set_vat_not_predominant": "The VAT code does not match the predominant part of the set. Give the set the code of the part that makes up at least 70 %.",
+    "set_exempt_component": "An exempt part cannot sit in a taxable set. Sell it separately.",
+    "set_component_untaxed": "A component has no VAT code. Give it its code first.",
+    "set_component_wrong_direction": "A component carries an input VAT code. A sale needs an output code.",
+    "set_component_currency": "Every component must be in the set's currency.",
+    "set_export_service": "A service coded EXPORT0 cannot sit in a set.",
+    "set_zero_total": "The components add up to 0. Give them prices.",
+    "set_saldo_unchecked": "Sets are not available under the Saldosteuersatz method yet.",
+    "set_cycle": "A set cannot contain itself.",
+    "set_nested": "A set cannot contain another set or be a component itself.",
+    "set_not_stockable": "A set keeps no stock of its own.",
+    "set_in_use": "An open document or a template uses this set. Issue it first or remove the line.",
+    "set_not_deliverable": "A set cannot go onto a sales order yet. Quote or invoice it directly.",
+    "invalid_quantity": "The quantity must be above 0.",
+    "tax_code_wrong_direction": "This VAT code is not a sales code. Pick an output, export or exempt code.",
+    "tax_code_inactive": "This VAT code is deactivated.",
+    "account_archived": "This revenue account is archived.",
+    "stale_selection": "The items changed in the meantime. Check the selection again.",
+    "bulk_too_large": "Too many items for one bulk change. Split the selection.",
+    "field_not_bulk": "This field cannot be changed in bulk.",
+    "revert_partial_needs_confirm": "Some items cannot be reset. Confirm the partial reset.",
+    "unknown_tax_code": "This VAT code is unknown.",
+    "price_precision": "The price has more than two decimals.",
+    "no_price": "An item needs a price.",
+    "not_nullable": "This field cannot be cleared.",
+    "name_ambiguous": "Several items carry this name.",
+    "name_required": "A new item needs a name.",
+    "unknown_category": "This category does not exist.",
+    "unknown_account": "This account does not exist.",
+    "duplicate_sku_in_batch": "This Artikelnummer appears more than once in the file.",
+    "stale_preview": "The item changed after the check.",
+    "preview_expired": "The check expired. Check the file again.",
+    "preview_committed": "This file was already applied.",
+    "unreadable_file": "This file cannot be read.",
+    "catalog_needs_approval": "This change to the item master waits for your approval.",
+    "refused": "Refused."
   },
   "help": {
     "Items": {
       "title": "Products",
-      "body": "The item master: everything you sell or buy, with categories, variants, tax code and prices.\n\nIn the catalog you create and edit items, filtered by category on the left; variants sit indented under their parent. The second tab holds the price lists.\n\nArchiving is a soft flag: the item stays, history included. A hard delete only succeeds for an item nothing references any more.",
+      "body": "The item master: everything you sell or buy, with categories, variants, tax code and prices.\n\nThe list shows the columns you pick in the gear; a click opens the item as its own page. The filters find items without a VAT code or without a revenue account, which would book wrongly. Variants sit folded under their item. The second tab holds the price lists.\n\nArchiving is a soft mark: the item stays with its history. Only an item nothing refers to any more can be deleted for good.",
+      "concepts": [],
+      "docsPath": "introduction"
+    },
+    "ItemPage": {
+      "title": "Item page",
+      "body": "One item on one page: on the left what describes and sells it (texts, sales, variants, purchase), on the right its state (stock, figures, history).\n\nOnce you change a field, the bar at the top saves or discards it. The arrows lead to the previous and next item of the list. Which groups show is set by your business in the form; no form hides the VAT code or the revenue account.\n\nThe figures count invoiced invoices and subtract credit notes; the margin uses the cost price on the document line, never today's.",
       "concepts": [],
       "docsPath": "introduction"
     }

@@ -27,6 +27,11 @@
  *
  * NO CASCADE ANYWHERE. A rule is archived, never deleted, so a run row can never be orphaned; the FK
  * refuses rather than silently taking the history with it.
+ *
+ * THE ONE REWRITE OF A SETTLED RUN: the contact erasure (C00 US-C00.9, `contacts_anonymise`) redacts the
+ * person's words out of `action_input`, the resolved input a rule's template copied from the event. Whole
+ * tokens in JSON string values only; ids and the derived idempotency key stay, so a retry still answers from
+ * the target verb's memo. Every other column of the row (the status included) is still written once.
  */
 
 export const AUTOMATION_SCHEMA_SQL = `

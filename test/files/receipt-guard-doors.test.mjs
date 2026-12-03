@@ -178,7 +178,7 @@ function world() {
   const upload = (key) => run('files_upload', { contentBase64: JPEG.toString('base64'), mime: 'image/jpeg', filename: 'r.jpg', idempotencyKey: key }).file.id;
   const vendor = () => run('create_contact', { partyRole: 'vendor', name: 'Muster Papeterie AG', idempotencyKey: 'vendor' }).contact.id;
   const bill = (key, extra = {}) =>
-    run('create_vendor_bill', { vendorId: vendor(), billDate: '2026-06-10', amountMinor: 8450, expenseAccountId: fx.accId('6500'), idempotencyKey: key, ...extra });
+    run('create_vendor_bill', { taxCode: 'none', vendorId: vendor(), billDate: '2026-06-10', amountMinor: 8450, expenseAccountId: fx.accId('6500'), idempotencyKey: key, ...extra });
   const overrides = () => fx.deps.store.db.prepare('SELECT COUNT(*) AS n FROM receipt_override WHERE workspace_id = ?').get(ws).n;
   return {
     fx, ws, run, agent, post, upload, vendor, bill, overrides,
@@ -222,7 +222,7 @@ const DOORS = {
   'create_vendor_bill attach': { act: (w, x) => w.bill('door', { attach: [{ sourcePath: R }], ...x }) },
   'record_expense attach': {
     act: (w, x) =>
-      w.run('record_expense', { vendorId: w.vendor(), billDate: '2026-06-10', amountMinor: 8450, expenseAccountId: w.fx.accId('6500'), idempotencyKey: 'door', attach: [{ sourcePath: R }], ...x }),
+      w.run('record_expense', { taxCode: 'none', vendorId: w.vendor(), billDate: '2026-06-10', amountMinor: 8450, expenseAccountId: w.fx.accId('6500'), idempotencyKey: 'door', attach: [{ sourcePath: R }], ...x }),
   },
   'book_bank_line attach': {
     setup: (w) => (w.line = SCENARIOS.create_entry_for_txn(w.fx).bankTxnId),
@@ -241,7 +241,7 @@ const DOORS = {
   'capture_commit to a vendor bill': {
     act: (w, x) =>
       w.run('capture_commit', {
-        captureId: capture(w), target: { kind: 'vendor_bill', vendorId: w.vendor(), expenseAccountId: w.fx.accId('6500') }, corrections: amount, idempotencyKey: 'commit', ...x,
+        captureId: capture(w), target: { taxCode: 'none', kind: 'vendor_bill', billDate: '2026-06-10', vendorId: w.vendor(), expenseAccountId: w.fx.accId('6500') }, corrections: amount, idempotencyKey: 'commit', ...x,
       }),
   },
   'capture_commit to an expense line': {
@@ -312,7 +312,7 @@ test('critic R3-B: a drafted attach waits pending; the same receipt captured and
     const cap = w.run('capture_document', { sourcePath: R, idempotencyKey: 'cap' });
     assert.equal(cap.ok, true, JSON.stringify(cap));
     assert.deepEqual(cap.holders.map((x) => [x.entityKind, x.entityId]), [['drafted_action', actionId]], 'the intake names the waiting Vorschlag');
-    const commitInput = { captureId: cap.captureId, target: { kind: 'vendor_bill', vendorId: w.vendor(), expenseAccountId: w.fx.accId('6500') }, corrections: amount, idempotencyKey: 'commit' };
+    const commitInput = { captureId: cap.captureId, target: { taxCode: 'none', kind: 'vendor_bill', billDate: '2026-06-10', vendorId: w.vendor(), expenseAccountId: w.fx.accId('6500') }, corrections: amount, idempotencyKey: 'commit' };
     const commit = w.run('capture_commit', commitInput);
     assert.equal(commit.error, 'receipt_already_booked', JSON.stringify(commit));
     assert.deepEqual(commit.holders.map((x) => x.entityId), [actionId]);
@@ -335,7 +335,7 @@ test('critic R3-B: a drafted attach waits pending; the same receipt captured and
       const [, first] = HOLDERS.pending(v);
       const c = v.run('capture_document', { sourcePath: R, idempotencyKey: 'cap' });
       assert.equal(v.run('approve_drafted_action', { actionId: first }).ok, true);
-      const late = v.run('capture_commit', { captureId: c.captureId, target: { kind: 'vendor_bill', vendorId: v.vendor(), expenseAccountId: v.fx.accId('6500') }, corrections: amount, idempotencyKey: 'commit' });
+      const late = v.run('capture_commit', { captureId: c.captureId, target: { taxCode: 'none', kind: 'vendor_bill', billDate: '2026-06-10', vendorId: v.vendor(), expenseAccountId: v.fx.accId('6500') }, corrections: amount, idempotencyKey: 'commit' });
       assert.equal(late.error, 'receipt_already_booked');
       assert.deepEqual(late.holders.map((x) => x.entityKind), ['journal_entry']);
       assert.equal(v.fx.deps.store.db.prepare("SELECT COUNT(*) AS n FROM stored_file WHERE workspace_id = ? AND entity_kind IS NOT NULL").get(v.ws).n, 1);

@@ -1,0 +1,137 @@
+---
+title: "Close a month"
+description: "Work through the month-end checklist and close May to further bookings."
+---
+
+The agent starts the month-end checklist, checks the bank inbox and the trial balance, and proposes the close.
+A person approves it. After that, the month takes no more bookings.
+
+**Before you start:** May has bookings.
+
+{/* GENERATED:calls START (generated from the server; do not edit) */}
+`till mcp` lists the essentials tools by default. A step marked "through `call_tool`" is not in that list: the agent sends it as `call_tool { name, args }`, exactly as shown. A person's step is the call the Studio sends when the person clicks.
+
+### 1. `checklist_start` (agent, through `call_tool`)
+
+Start the month-end checklist. The checks the system can answer itself are already ticked. Runs at once.
+
+```json
+{
+  "name": "checklist_start",
+  "args": {
+    "workspaceId": "<workspaceId>",
+    "templateId": "month_close",
+    "period": "2026-05",
+    "idempotencyKey": "checklist-2026-05"
+  }
+}
+```
+
+### 2. `checklist_get` (agent, through `call_tool`)
+
+Read the open items and work through them. Runs at once.
+
+```json
+{
+  "name": "checklist_get",
+  "args": {
+    "workspaceId": "<workspaceId>",
+    "runId": "<runId from checklist_start>"
+  }
+}
+```
+
+### 3. `list_bank_inbox` (agent)
+
+Nothing of May may still wait in the bank inbox. Runs at once.
+
+```json
+{
+  "workspaceId": "<workspaceId>",
+  "status": "open"
+}
+```
+
+### 4. `trial_balance` (agent)
+
+Show the person the month in one table. Runs at once.
+
+```json
+{
+  "workspaceId": "<workspaceId>",
+  "periodStart": "2026-05-01",
+  "periodEnd": "2026-05-31"
+}
+```
+
+### 5. `close_month` (agent, through `call_tool`)
+
+Propose the close. Drafts a Vorschlag in the `close-period` family: it does nothing until it is approved.
+
+```json
+{
+  "name": "close_month",
+  "args": {
+    "workspaceId": "<workspaceId>",
+    "period": "2026-05",
+    "idempotencyKey": "close-2026-05"
+  }
+}
+```
+
+### 6. `approve_drafted_action` (person)
+
+The person approves. May gets a soft lock, which reopen_month lifts again. Runs at once.
+
+```json
+{
+  "workspaceId": "<workspaceId>",
+  "actionId": "<actionId from close_month>"
+}
+```
+
+### 7. `list_period_locks` (agent)
+
+The lock is there. Runs at once.
+
+```json
+{
+  "workspaceId": "<workspaceId>"
+}
+```
+
+### 8. `post_entry` (agent)
+
+A late booking into May is refused, not drafted. Book it into an open month or ask the person to reopen May. Refused: `period_locked`.
+
+```json
+{
+  "workspaceId": "<workspaceId>",
+  "date": "2026-05-20",
+  "source": "agent",
+  "description": "Nachtrag Mai",
+  "lines": [
+    {
+      "account": "<id of account 6500>",
+      "debit": 1000
+    },
+    {
+      "account": "<id of account 1020>",
+      "credit": 1000
+    }
+  ],
+  "idempotencyKey": "late-2026-05"
+}
+```
+{/* GENERATED:calls END */}
+
+## What only a person does here
+
+- Approve the close. It is in the `close-period` family.
+- Lock harder. `lock_period` with `kind: hard` is a Vorschlag in the same family. Someone with the right can
+  still lift a hard lock (`unlock_period`). Only a filed MWST period and a closed year stay sealed for good.
+
+## What changes this recipe
+
+- `reopen_month` lifts the soft close; it is a Vorschlag in `close-period` too.
+- `checklist_item_complete` and `checklist_item_skip` work through the open items of the run.

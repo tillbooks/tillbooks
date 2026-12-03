@@ -27,6 +27,8 @@ import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { makeContext } from '../context.js';
 import { seedTaxCodes } from '../vat/index.js';
+import { seedAssetCategories, CATEGORY_SEED_MODES } from '../assets/categorySeed.js';
+import { getSetting, settingsSet } from '../settings/settings.js';
 import { seatFirstOwner } from '../access/index.js';
 import { ledgerPorts } from '../ledger/index.js';
 import type { SetupDeps } from './workspace.js';
@@ -40,6 +42,9 @@ export interface OnboardClientInput {
   baseCurrency?: string;
   vatMethod?: string;
   vatAccounting?: string;
+  /** D241 an-cat-seed: the fixed-asset categories the new book starts with (`assets.category_seed`,
+   * default `estv_degressive`); a value other than the default is stored as the book's setting. */
+  assetCategorySeed?: string;
   idempotencyKey: string;
 }
 
@@ -73,6 +78,9 @@ export function onboardClient(deps: SetupDeps, input: OnboardClientInput): Resul
   }
   if (input.vatAccounting !== undefined && !VAT_TIMINGS.has(input.vatAccounting)) {
     return err('invalid_vat_accounting', { vatAccounting: input.vatAccounting });
+  }
+  if (input.assetCategorySeed !== undefined && !CATEGORY_SEED_MODES.has(input.assetCategorySeed)) {
+    return err('invalid_input', { field: 'assetCategorySeed', allowed: [...CATEGORY_SEED_MODES] });
   }
 
   // Pre-workspace, so the memo lives in the '_system' namespace (the createWorkspace precedent),
@@ -110,6 +118,17 @@ export function onboardClient(deps: SetupDeps, input: OnboardClientInput): Resul
     }
 
     seatFirstOwner(ctx);
+
+    // D241 an-cat-seed: the new book's fixed-asset categories, after the seat so the settings write
+    // (a choice other than the default) is recorded with the owner's book. An existing book is never
+    // seeded (U3): this runs only here, at birth.
+    const seedMode = input.assetCategorySeed ?? String(getSetting<string>(ctx, 'assets.category_seed'));
+    if (input.assetCategorySeed !== undefined && input.assetCategorySeed !== getSetting<string>(ctx, 'assets.category_seed')) {
+      const stored = settingsSet(ctx, { key: 'assets.category_seed', value: input.assetCategorySeed, reason: 'onboarding', idempotencyKey: JSON.stringify(['onboard_client_category_seed', ctx.ids.next('obcs')]) });
+      if (!stored.ok) return stored;
+    }
+    const cats = seedAssetCategories(ctx, seedMode);
+    if (!cats.ok) return cats;
     return ok({ workspaceId });
   });
 }

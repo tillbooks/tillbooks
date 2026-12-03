@@ -180,7 +180,8 @@ interface SerialDraft {
 }
 const EMPTY_SERIAL: SerialDraft = { numbers: '', lotId: '' };
 
-export function LotSerial() {
+/** `embedded`: mounted under the Lager page's Lagerorte und Chargen tab (area 8), headed by a sub-title of its own. */
+export function LotSerial({ embedded = false }: { embedded?: boolean } = {}) {
   const t = useT();
   const client = useClient();
   const workspaceId = useWorkspaceId();
@@ -473,14 +474,18 @@ export function LotSerial() {
 
   return (
     <div className="ls">
-      <SurfaceHeader title={t('lotSerial.title')} help={<SurfaceHelp surface="LotSerial" />} count={showSkeleton ? undefined : shownItems.length} />
+      {embedded ? (
+        <h2 className="ls__subtitle">{t('lotSerial.title')}</h2>
+      ) : (
+        <SurfaceHeader title={t('lotSerial.title')} help={<SurfaceHelp surface="LotSerial" />} count={showSkeleton ? undefined : shownItems.length} />
+      )}
 
       {failed && <ErrorBanner context="read" message={t('lotSerial.error.transport')} onRetry={() => void loadItems()} />}
 
       {showSkeleton ? (
         <Skeleton rows={4} height={36} />
       ) : items.length === 0 ? (
-        <EmptyState title={t('lotSerial.empty.title')} hint={t('lotSerial.empty.hint')} />
+        <EmptyState title={t('lotSerial.empty.title')} hint={t('lotSerial.empty.hint')} action={{ to: '/items', label: t('stock.empty_cta') }} />
       ) : (
         <>
           <FilterBar

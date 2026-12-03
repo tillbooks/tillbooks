@@ -122,6 +122,9 @@ const KNOWN_CLASSES = [
   'bank_accounts',
   'documents',
   'gl_history',
+  'inventory',
+  'fixed_assets',
+  'payroll_master',
 ] as const;
 
 /** The encodings the discover override can FORCE (K-15), mirrored from the engine's SOURCE_ENCODINGS. */

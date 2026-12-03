@@ -2,8 +2,9 @@
  * G03, the first-run path choice and resume point, at `/onboarding` (ENGLISH slug, the
  * `/writing-style` precedent).
  *
- * THREE CARDS, EACH A HAND-OVER, NEVER A SECOND DOOR. **Start fresh** lands on A00's own Setup
- * surface; **Import** lands on the G09-G13 Datenübernahme at `/migration` (an import needs the
+ * THREE CARDS, EACH A HAND-OVER, NEVER A SECOND DOOR. **Start fresh** lands on the Einrichten page (02.12.2026;
+ * A00's own Setup surface while no workspace exists yet); **Import** lands on the G09-G13 Datenübernahme at
+ * `/migration` (an import needs the
  * workspace shell first, so with no workspace it routes through Setup and says so); **Demo** calls
  * `create_demo_workspace` and adopts the minted workspace. G03 sequences existing verbs and
  * re-implements none of their screens.
@@ -45,7 +46,7 @@ type Phase =
   | { status: 'loading' }
   | { status: 'ready'; progress: ProgressDto | null; workspaceKind: string };
 
-const RESUME_TARGET: Record<string, string> = { fresh: '/setup', import: '/migration', demo: '/overview' };
+const RESUME_TARGET: Record<string, string> = { fresh: '/einrichten', import: '/migration', demo: '/overview' };
 
 export function Onboarding(): React.ReactElement {
   const client = useClient();
@@ -177,7 +178,7 @@ export function Onboarding(): React.ReactElement {
         <li className="onboarding-card">
           <h2>{t('onboarding.pathChoice.fresh')}</h2>
           <p>{t('onboarding.pathChoice.freshBody')}</p>
-          <button type="button" className="btn btn--secondary" onClick={() => void choose('fresh', 'company', '/setup')}>
+          <button type="button" className="btn btn--secondary" onClick={() => void choose('fresh', 'company', workspaceId === null ? '/setup' : '/einrichten')}>
             {t('onboarding.pathChoice.fresh')}
           </button>
         </li>

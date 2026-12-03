@@ -13,7 +13,8 @@ export type DepreciationMethod =
   | 'straight_line'
   | 'declining_balance'
   | 'units_of_production'
-  | 'none';
+  | 'none'
+  | 'immediate';
 
 /** How a partial first/last period is charged. `full_period` ignores the calendar and charges a whole
  * month (the default); `actual_days` scales by days-in-service / days-in-period. */
@@ -50,6 +51,17 @@ export interface CalcContext {
   unitsProduced?: number;
   /** For actual_days on a first/last partial period. */
   daysInService?: number;
+  /** D241: the book value a degressive charge is taken from. Absent = the current book value (the H03
+   * month-by-month form). The run passes the book value at the start of the calendar year, so twelve
+   * monthly charges or one yearly charge both come to the Merkblatt rate on the year's opening value. */
+  decliningBaseRappen?: number;
+  /** D241 an-meth-immediate: the share (bp) a Sofortabschreibung takes in the first charged month of a
+   * year, down to CHF 1. Absent = 10000 (100 %). */
+  immediatePctBp?: number;
+  /** D241 an-meth-immediate: over how many calendar years the share is taken (`assets.immediate_years`). */
+  immediateYears?: number;
+  /** D241: the asset's depreciation start (an-stamm-in-service), the year the Sofortabschreibung counts from. */
+  immediateStartDate?: string;
 }
 
 /** The deterministic result of one period's calculation for one asset. */

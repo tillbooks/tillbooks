@@ -179,6 +179,42 @@ CREATE TABLE IF NOT EXISTS migration_source_file (
 CREATE INDEX IF NOT EXISTS migration_source_file_by_plan
 ON migration_source_file (workspace_id, plan_id);
 
+-- Critic B1, round 2 (02.12.2026): the EXACT journal entries a committed sub-ledger step (inventory,
+-- fixed_assets) tied out against: every posted entry with a line on the step's control accounts dated on
+-- or before the Stichtag, recorded in the commit's own transaction right after the tie-out matched their
+-- sum. While a row stands (released_at NULL) no caller may reverse that entry (owned_by
+-- migration_rollback_step); the step's rollback releases its rows. No date or kind is guessed. D172: a
+-- person may still reverse one held entry with a required reason (reverse_entry overrideReason); that
+-- releases the entry's rows with released_by and release_reason set, and the act is audited.
+CREATE TABLE IF NOT EXISTS migration_tieout_entry (
+  id             TEXT PRIMARY KEY,
+  workspace_id   TEXT NOT NULL REFERENCES workspace(id),
+  step_id        TEXT NOT NULL,
+  entry_id       TEXT NOT NULL,
+  recorded_at    TEXT NOT NULL,
+  released_at    TEXT,
+  released_by    TEXT,
+  release_reason TEXT
+);
+
+CREATE INDEX IF NOT EXISTS migration_tieout_entry_by_entry
+ON migration_tieout_entry (workspace_id, entry_id);
+
+CREATE INDEX IF NOT EXISTS migration_tieout_entry_by_step
+ON migration_tieout_entry (workspace_id, step_id);
+
+-- Critic S2 (02.12.2026): the files that carry a personnel master, marked where E00 reads them back. A
+-- row is written when discovery tags a file payroll_master, and copied onto each new version
+-- (files_new_version), so the personnel gate reads the row itself and needs no walk over the version
+-- chain. Never deleted: a personnel file stays one.
+CREATE TABLE IF NOT EXISTS migration_personnel_source (
+  workspace_id TEXT NOT NULL REFERENCES workspace(id),
+  file_id      TEXT NOT NULL,
+  marked_by    TEXT NOT NULL CHECK (marked_by IN ('discovery', 'version')),
+  created_at   TEXT NOT NULL,
+  PRIMARY KEY (workspace_id, file_id)
+);
+
 -- ================================================================================================
 -- G11 Eröffnungsprüfung: the control totals and the persisted check (spec §4). Both §H-TENANT.
 -- ================================================================================================

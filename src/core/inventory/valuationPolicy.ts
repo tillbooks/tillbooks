@@ -35,6 +35,7 @@ import {
   buildLayersByLocation,
   capLayersToQty,
   landedForLayers,
+  layerValueMinor,
   normaliseMethod,
   requiresStandardCost,
 } from './valuation.js';
@@ -166,6 +167,7 @@ interface MovementDbRow {
   qty: number;
   unit_cost_minor: number | null;
   cost_amount_minor: number | null;
+  total_cost_minor: number | null;
   ref_movement_id: string | null;
   moved_at: string;
   movement_type: string | null;
@@ -173,6 +175,8 @@ interface MovementDbRow {
   location_id: string;
   transfer_group_id: string | null;
   idempotency_key: string;
+  lot_id: string | null;
+  serial_id: string | null;
 }
 
 /** §H-TENANT: the ONE item lookup, workspace-scoped, so a foreign id is simply absent. */
@@ -251,8 +255,8 @@ function transferGroupOf(r: MovementDbRow, type: string): string | null {
 function movementsFor(ctx: WorkspaceContext, itemId: string, asOf: string): MovementLine[] {
   const rows = ctx.store.db
     .prepare(
-      `SELECT id, qty, unit_cost_minor, cost_amount_minor, ref_movement_id, moved_at, movement_type,
-              reason, location_id, transfer_group_id, idempotency_key
+      `SELECT id, qty, unit_cost_minor, cost_amount_minor, total_cost_minor, ref_movement_id, moved_at, movement_type,
+              reason, location_id, transfer_group_id, idempotency_key, lot_id, serial_id
          FROM stock_movement WHERE workspace_id = ? AND item_id = ? AND moved_at <= ?
         ORDER BY moved_at ASC, created_at ASC, id ASC`,
     )
@@ -265,10 +269,13 @@ function movementsFor(ctx: WorkspaceContext, itemId: string, asOf: string): Move
       qty: r.qty,
       unitCostMinor: r.unit_cost_minor,
       costAmountMinor: r.cost_amount_minor,
+      totalCostMinor: r.total_cost_minor,
       refMovementId: r.ref_movement_id,
       movementType,
       locationId: r.location_id,
       transferGroupId: transferGroupOf(r, movementType),
+      lotId: r.lot_id,
+      serialId: r.serial_id,
     };
   });
 }
@@ -519,7 +526,7 @@ export function inventoryValuationLayers(ctx: WorkspaceContext, input: LayersInp
   const resolved = resolveMethodAt(ctx, item.id, asOf);
 
   let totalValueMinor = 0n;
-  for (const l of layers) totalValueMinor += BigInt(l.remainingQty) * BigInt(l.unitCostMinor);
+  for (const l of layers) totalValueMinor += layerValueMinor(l);
   // I03: the landed cost still carried by these layers, so this verb's roll-up matches the FIFO
   // preview total for the same scope (both add the receipt's landed cost to its base layer value).
   const landed = landedForLayers(movements, layers);
@@ -905,6 +912,22 @@ export function itemBookValueMinor(ctx: WorkspaceContext, itemId: string): numbe
   if (item === undefined) return 0;
   const { snapshot } = snapshotFor(ctx, item, OPEN_ENDED, null, undefined);
   return calculateItemValue(snapshot, { asOf: OPEN_ENDED, netRealisableValueMinor: null }).totalValueMinor;
+}
+
+/**
+ * THE ONE STOCK-VALUE CALCULATOR for every other reader (Lager re-critic round 2, 24.11.2026). D01 used
+ * to run its own item-wide FIFO and running moving average, and every disagreement with J06 was a reader
+ * asking it. D01 `computeInventoryValue` (stock_valuation_report, stock_run_valuation, the Inventory
+ * screen, the stock_value tile) values through here: each item with a movement at or before `asOf`,
+ * under its resolved method (what J06 posts), or under `methodOverride` as a what-if. Same stream, same
+ * snapshot, same calculator as `inventoryValuationPreview`'s item-level row. §H-TENANT.
+ */
+export function valueItemsAt(ctx: WorkspaceContext, asOf: string, methodOverride?: ValuationMethod): ValuationResult[] {
+  const at = asOf.slice(0, 10);
+  return itemsWithMovements(ctx, at, null).map((item) => {
+    const { snapshot } = snapshotFor(ctx, item, at, null, methodOverride);
+    return calculateItemValue(snapshot, { asOf: at, netRealisableValueMinor: null });
+  });
 }
 
 /** Re-exported for J06, which values the same way the preview does or it values differently. */

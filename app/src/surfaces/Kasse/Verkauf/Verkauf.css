@@ -1,0 +1,98 @@
+/* D243 R04, the Kasse tab «Verkauf»: the design tokens only (brand/DESIGN.md), one accent. */
+.kasse-verkauf {
+  display: grid;
+  gap: var(--t-space-6);
+}
+.kasse-verkauf__sale,
+.kasse-verkauf__day {
+  display: grid;
+  gap: var(--t-space-3);
+}
+.kasse-verkauf__search {
+  position: relative;
+  max-width: 360px;
+}
+.kasse-verkauf__matches {
+  list-style: none;
+  margin: 0;
+  padding: var(--t-space-1);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-elev);
+}
+.kasse-verkauf__lines,
+.kasse-verkauf__list {
+  width: 100%;
+  border-collapse: collapse;
+}
+.kasse-verkauf__lines th,
+.kasse-verkauf__list th {
+  text-align: left;
+  font-weight: 500;
+  color: var(--t-text-dim);
+  padding: var(--t-space-1) var(--t-space-2);
+}
+.kasse-verkauf__lines td,
+.kasse-verkauf__list td {
+  padding: var(--t-space-1) var(--t-space-2);
+  border-top: 1px solid var(--t-border);
+}
+.kasse-verkauf__list .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.kasse-verkauf__pay {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-3);
+}
+.kasse-verkauf__total,
+.kasse-verkauf__change {
+  font-variant-numeric: tabular-nums;
+}
+.kasse-verkauf__receipt {
+  margin: 0;
+  padding: var(--t-space-3);
+  max-width: 420px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  font-family: var(--t-font-mono);
+  background: var(--t-bg-code);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-md);
+}
+.kasse-verkauf__error {
+  color: var(--t-danger);
+  margin: 0;
+}
+.kasse-verkauf__detail {
+  display: grid;
+  gap: var(--t-space-2);
+  padding: var(--t-space-3);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-soft);
+}
+.kasse-verkauf__detail ul {
+  margin: 0;
+  padding-left: var(--t-space-4);
+}
+.kasse-verkauf__detailActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-2);
+}
+.kasse-verkauf .is-open td {
+  background: var(--t-accent-soft);
+}
+@media (max-width: 600px) {
+  .kasse-verkauf__lines thead {
+    display: none;
+  }
+  .kasse-verkauf__lines td {
+    display: block;
+    border-top: 0;
+  }
+}

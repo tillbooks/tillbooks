@@ -60,6 +60,7 @@
  * managed rail keeps its own `payment_batch_transmit` path and is not named here.
  */
 
+import { baseCurrencyOf } from '../fx/rates.js';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
@@ -68,10 +69,17 @@ import { getBankAccount, validateIban } from './bankAccounts.js';
 import { listVendorBills, getVendorBill } from '../purchase/index.js';
 import { classifyReference, isValidQrrReference, isValidScorReference } from '../payments/reference.js';
 import { recordPayment, PAYMENT_INTENTS } from '../payments/index.js';
+import { purchaseSkontoVatMinor, planRefusal } from '../payments/payment.js';
 import { getCompanyProfile } from '../setup/companyProfile.js';
 import { resolveContactRef } from '../sales/contact.js';
 import { applySavedView } from '../customization/views.js';
 import { REFERENCE_MAX_LEN, compactReference, isBlankName, mintFrozenReference, referenceTakenIn } from './pain001Refs.js';
+// D236 Einkauf (match slice, ek-use-pay-gate): the match mark in the run and the hold of purchasing.match_pay_gate.
+import { matchPayGate, matchHoldRefusal } from '../procurement/threeWayMatch.js';
+import { getSetting } from '../settings/settings.js';
+import { isGovernedSeat } from '../access/capability.js';
+import { nextBankingDay, settlementSystemFor, isBankingDay } from './bankingCalendar.js';
+import { runAsBatchSettlement } from '../payments/batchSettlement.js';
 
 // --- §H-ENUM: payment_batch.status, single point -----------------------------------------------
 
@@ -210,45 +218,250 @@ export function setCreditorBankProfile(ctx: WorkspaceContext, input: SetCreditor
   const iban = validated.iban as string;
   const isQrIban = validated.isQrIban === true;
 
-  return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'set_creditor_bank_profile', () => {
-    const existing = ctx.store.db
-      .prepare('SELECT id FROM creditor_bank_profile WHERE workspace_id = ? AND contact_id = ?')
-      .get(ctx.workspaceId, vendor.id) as { id: string } | undefined;
-    const id = existing?.id ?? ctx.ids.next('cbp');
-    if (existing === undefined) {
+  return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'set_creditor_bank_profile', () =>
+    writeCreditorIban(ctx, vendor.id, iban, isQrIban, isGovernedSeat(ctx.store, ctx.actor) ? 'agent' : 'person'),
+  );
+}
+
+/**
+ * D237 THE ONE IBAN WRITER (kr-ven-iban-history, Fehler; kr-ven-iban-approve; kr-ven-new-confirm;
+ * kr-use-capture-iban). Every IBAN a supplier gets passes here and leaves one append-only
+ * `creditor_bank_profile_change` row with the old and the new IBAN, who and when.
+ *
+ *  - No profile yet: the IBAN is stored. It is payable at once unless `vendors.new_iban_confirm` asks for a
+ *    confirmation or the source is an agent (decision 4: from the agent always a proposal).
+ *  - The same IBAN: nothing changes (`unchanged`).
+ *  - Another IBAN: a person under `vendors.iban_change_confirm = direct` changes it at once (`applied`);
+ *    otherwise (the default, an agent, a QR-bill) it waits as `pending_iban` until a person confirms it
+ *    (`confirm_creditor_iban`). The paying IBAN stays the old one, and a run refuses the supplier's bills
+ *    (`iban_change_pending`) until the person decides, so no run pays either IBAN by accident.
+ */
+function writeCreditorIban(
+  ctx: WorkspaceContext,
+  vendorId: string,
+  iban: string,
+  isQrIban: boolean,
+  source: 'person' | 'agent' | 'capture',
+): Result {
+  const at = ctx.clock.now();
+  const existing = ctx.store.db
+    .prepare('SELECT id, iban, pending_iban FROM creditor_bank_profile WHERE workspace_id = ? AND contact_id = ?')
+    .get(ctx.workspaceId, vendorId) as { id: string; iban: string; pending_iban: string | null } | undefined;
+  const history = (oldIban: string | null, outcome: string): void => {
+    ctx.store.db
+      .prepare(
+        `INSERT INTO creditor_bank_profile_change (id, workspace_id, contact_id, old_iban, new_iban, outcome, source, actor, at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(ctx.ids.next('cbpc'), ctx.workspaceId, vendorId, oldIban, iban, outcome, source, ctx.actor, at);
+  };
+  if (existing === undefined) {
+    const id = ctx.ids.next('cbp');
+    const confirmed = source === 'person' && getSetting<string>(ctx, 'vendors.new_iban_confirm') !== 'confirm';
+    ctx.store.db
+      .prepare(
+        `INSERT INTO creditor_bank_profile (id, workspace_id, contact_id, iban, is_qr_iban, updated_by, updated_at, confirmed)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(id, ctx.workspaceId, vendorId, iban, isQrIban ? 1 : 0, ctx.actor, at, confirmed ? 1 : 0);
+    history(null, confirmed ? 'created' : 'proposed');
+    ctx.audit.record({ entityKind: 'creditor_bank_profile', entityId: id, action: 'create', actor: ctx.actor, at });
+    return ok({ creditorBankProfileId: id, vendorId, iban, isQrIban, status: confirmed ? 'created' : 'proposed', pendingConfirmation: !confirmed });
+  }
+  if (existing.iban === iban) {
+    return ok({ creditorBankProfileId: existing.id, vendorId, iban, isQrIban, status: 'unchanged', pendingConfirmation: false });
+  }
+  const direct = source === 'person' && getSetting<string>(ctx, 'vendors.iban_change_confirm') === 'direct';
+  if (direct) {
+    ctx.store.db
+      .prepare(
+        `UPDATE creditor_bank_profile SET iban = ?, is_qr_iban = ?, updated_by = ?, updated_at = ?,
+                pending_iban = NULL, pending_is_qr_iban = NULL, pending_by = NULL, pending_at = NULL, pending_source = NULL
+          WHERE id = ?`,
+      )
+      .run(iban, isQrIban ? 1 : 0, ctx.actor, at, existing.id);
+    history(existing.iban, 'applied');
+    ctx.audit.record({ entityKind: 'creditor_bank_profile', entityId: existing.id, action: 'update', actor: ctx.actor, at });
+    return ok({ creditorBankProfileId: existing.id, vendorId, iban, isQrIban, previousIban: existing.iban, status: 'applied', pendingConfirmation: false });
+  }
+  if (existing.pending_iban === iban) {
+    return ok({ creditorBankProfileId: existing.id, vendorId, iban: existing.iban, proposedIban: iban, status: 'proposed', pendingConfirmation: true });
+  }
+  ctx.store.db
+    .prepare(
+      `UPDATE creditor_bank_profile SET pending_iban = ?, pending_is_qr_iban = ?, pending_by = ?, pending_at = ?, pending_source = ?
+        WHERE id = ?`,
+    )
+    .run(iban, isQrIban ? 1 : 0, ctx.actor, at, source, existing.id);
+  history(existing.iban, 'proposed');
+  ctx.audit.record({ entityKind: 'creditor_bank_profile', entityId: existing.id, action: 'propose', actor: ctx.actor, at });
+  return ok({ creditorBankProfileId: existing.id, vendorId, iban: existing.iban, proposedIban: iban, status: 'proposed', pendingConfirmation: true });
+}
+
+/**
+ * D237 (kr-use-capture-iban): the IBAN a QR-bill names, offered to its supplier through the one writer.
+ * A governed seat's capture is an agent proposal. Called inside `capture_commit`'s transaction.
+ */
+export function proposeCreditorIbanFromCapture(ctx: WorkspaceContext, vendorId: string, ibanRaw: string): Result {
+  const validated = validateIban(ibanRaw);
+  if (!validated.ok) return validated;
+  return writeCreditorIban(ctx, vendorId, validated.iban as string, validated.isQrIban === true, isGovernedSeat(ctx.store, ctx.actor) ? 'agent' : 'capture');
+}
+
+export interface ConfirmCreditorIbanInput {
+  vendorId: string;
+  /** true releases the waiting IBAN (or the unconfirmed first one), false turns the proposal down. */
+  confirm: boolean;
+  /** The IBAN being decided, as the person saw it. A different IBAN waiting now is refused `iban_changed`, so an
+   *  approved proposal never confirms an IBAN that arrived after it (the Vorschlag pin, D237). */
+  iban: string;
+  idempotencyKey: string;
+}
+
+/**
+ * D237 (kr-ven-iban-approve, kr-ven-new-confirm): a PERSON releases or rejects a waiting IBAN. Refused to a
+ * governed seat (`person_only`): an agent never confirms where money goes. History rows `confirmed` or
+ * `rejected`.
+ */
+export function confirmCreditorIban(ctx: WorkspaceContext, input: ConfirmCreditorIbanInput): Result {
+  const guard = requireString(input.vendorId, 'vendorId') ?? requireString(input.idempotencyKey, 'idempotencyKey');
+  if (guard) return guard;
+  if (typeof input.confirm !== 'boolean') return err('invalid_input', { field: 'confirm' });
+  if (isGovernedSeat(ctx.store, ctx.actor)) {
+    return err('person_only', { reason: 'a person confirms the IBAN a supplier is paid at; an agent may only propose one' });
+  }
+  const scopedKey = JSON.stringify(['confirm_creditor_iban', input.vendorId, input.idempotencyKey]);
+  const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, scopedKey, 'confirm_creditor_iban');
+  if (replayed !== undefined) return replayed;
+  const vendor = resolveVendorForProfile(ctx, input.vendorId);
+  if ('ok' in vendor) return vendor;
+  const row = ctx.store.db
+    .prepare('SELECT id, iban, confirmed, pending_iban, pending_is_qr_iban FROM creditor_bank_profile WHERE workspace_id = ? AND contact_id = ?')
+    .get(ctx.workspaceId, vendor.id) as { id: string; iban: string; confirmed: number; pending_iban: string | null; pending_is_qr_iban: number | null } | undefined;
+  if (row === undefined) return err('needs_creditor_iban', { vendorId: vendor.id });
+  if (row.pending_iban === null && row.confirmed === 1) return err('nothing_to_confirm', { vendorId: vendor.id, iban: row.iban });
+  const deciding = row.pending_iban ?? row.iban;
+  const named = typeof input.iban === 'string' ? input.iban.replace(/\s+/g, '').toUpperCase() : '';
+  if (named === '') return err('invalid_input', { field: 'iban', reason: 'name the IBAN you decide on' });
+  if (named !== deciding.replace(/\s+/g, '').toUpperCase()) {
+    return err('iban_changed', { vendorId: vendor.id, waitingIban: deciding, namedIban: named, hint: 'the IBAN waiting now is not the one you decided on: read the profile again' });
+  }
+  return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'confirm_creditor_iban', () => {
+    const at = ctx.clock.now();
+    const history = (oldIban: string | null, newIban: string, outcome: string): void => {
       ctx.store.db
         .prepare(
-          `INSERT INTO creditor_bank_profile (id, workspace_id, contact_id, iban, is_qr_iban, updated_by, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO creditor_bank_profile_change (id, workspace_id, contact_id, old_iban, new_iban, outcome, source, actor, at)
+           VALUES (?, ?, ?, ?, ?, ?, 'person', ?, ?)`,
         )
-        .run(id, ctx.workspaceId, vendor.id, iban, isQrIban ? 1 : 0, ctx.actor, ctx.clock.now());
+        .run(ctx.ids.next('cbpc'), ctx.workspaceId, vendor.id, oldIban, newIban, outcome, ctx.actor, at);
+    };
+    if (row.pending_iban !== null) {
+      if (input.confirm) {
+        ctx.store.db
+          .prepare(
+            `UPDATE creditor_bank_profile SET iban = pending_iban, is_qr_iban = COALESCE(pending_is_qr_iban, 0), confirmed = 1,
+                    updated_by = ?, updated_at = ?, pending_iban = NULL, pending_is_qr_iban = NULL, pending_by = NULL,
+                    pending_at = NULL, pending_source = NULL WHERE id = ?`,
+          )
+          .run(ctx.actor, at, row.id);
+      } else {
+        ctx.store.db
+          .prepare('UPDATE creditor_bank_profile SET pending_iban = NULL, pending_is_qr_iban = NULL, pending_by = NULL, pending_at = NULL, pending_source = NULL WHERE id = ?')
+          .run(row.id);
+      }
+      history(row.iban, row.pending_iban, input.confirm ? 'confirmed' : 'rejected');
     } else {
-      ctx.store.db
-        .prepare(
-          'UPDATE creditor_bank_profile SET iban = ?, is_qr_iban = ?, updated_by = ?, updated_at = ? WHERE id = ?',
-        )
-        .run(iban, isQrIban ? 1 : 0, ctx.actor, ctx.clock.now(), id);
+      // An unconfirmed FIRST IBAN (vendors.new_iban_confirm, or proposed by an agent): confirm or reject it.
+      if (input.confirm) ctx.store.db.prepare('UPDATE creditor_bank_profile SET confirmed = 1, updated_by = ?, updated_at = ? WHERE id = ?').run(ctx.actor, at, row.id);
+      history(null, row.iban, input.confirm ? 'confirmed' : 'rejected');
     }
-    ctx.audit.record({
-      entityKind: 'creditor_bank_profile',
-      entityId: id,
-      action: existing === undefined ? 'create' : 'update',
-      actor: ctx.actor,
-      at: ctx.clock.now(),
-    });
-    return ok({ creditorBankProfileId: id, vendorId: vendor.id, iban, isQrIban });
+    ctx.audit.record({ entityKind: 'creditor_bank_profile', entityId: row.id, action: input.confirm ? 'confirm' : 'reject', actor: ctx.actor, at });
+    return ok({ vendorId: vendor.id, confirmed: input.confirm, bankProfile: creditorBankProfileView(ctx, vendor.id) });
   });
+}
+
+export interface SetCreditorPaymentOptionsInput {
+  vendorId: string;
+  /** The supplier collects by direct debit (LSV+, CH-DD): its bills stay out of every run (kr-pay-direct-debit). */
+  directDebit?: boolean;
+  /** A Zahlungssperre on the supplier with its reason; null lifts it (kr-pay-hold-vendor). */
+  paymentHold?: string | null;
+  idempotencyKey: string;
+}
+
+/** D237 (kr-pay-direct-debit, kr-pay-hold-vendor): how a supplier is paid, beside its IBAN. */
+export function setCreditorPaymentOptions(ctx: WorkspaceContext, input: SetCreditorPaymentOptionsInput): Result {
+  const guard = requireString(input.vendorId, 'vendorId') ?? requireString(input.idempotencyKey, 'idempotencyKey');
+  if (guard) return guard;
+  if (input.directDebit !== undefined && typeof input.directDebit !== 'boolean') return err('invalid_input', { field: 'directDebit' });
+  if (input.paymentHold !== undefined && input.paymentHold !== null && (typeof input.paymentHold !== 'string' || input.paymentHold.trim() === '')) {
+    return err('needs_reason', { field: 'paymentHold' });
+  }
+  const scopedKey = JSON.stringify(['set_creditor_payment_options', input.vendorId, input.idempotencyKey]);
+  const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, scopedKey, 'set_creditor_payment_options');
+  if (replayed !== undefined) return replayed;
+  const vendor = resolveVendorForProfile(ctx, input.vendorId);
+  if ('ok' in vendor) return vendor;
+  const row = readCreditorProfile(ctx, vendor.id);
+  if (row === undefined) return err('needs_creditor_iban', { vendorId: vendor.id, hint: 'store the supplier IBAN first (set_creditor_bank_profile)' });
+  return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'set_creditor_payment_options', () => {
+    if (input.directDebit !== undefined) ctx.store.db.prepare('UPDATE creditor_bank_profile SET direct_debit = ? WHERE id = ?').run(input.directDebit ? 1 : 0, row.id);
+    if (input.paymentHold !== undefined) ctx.store.db.prepare('UPDATE creditor_bank_profile SET payment_hold_reason = ? WHERE id = ?').run(input.paymentHold === null ? null : input.paymentHold.trim(), row.id);
+    ctx.audit.record({ entityKind: 'creditor_bank_profile', entityId: row.id, action: 'update', actor: ctx.actor, at: ctx.clock.now() });
+    return ok({ vendorId: vendor.id, bankProfile: creditorBankProfileView(ctx, vendor.id) });
+  });
+}
+
+/** D237: a supplier's bank profile with its history, for `get_creditor_bank_profile` and the echoes. */
+export function creditorBankProfileView(ctx: WorkspaceContext, vendorId: string): Record<string, unknown> | null {
+  const row = ctx.store.db
+    .prepare('SELECT * FROM creditor_bank_profile WHERE workspace_id = ? AND contact_id = ?')
+    .get(ctx.workspaceId, vendorId) as Record<string, unknown> | undefined;
+  if (row === undefined) return null;
+  const history = ctx.store.db
+    .prepare('SELECT old_iban, new_iban, outcome, source, actor, at FROM creditor_bank_profile_change WHERE workspace_id = ? AND contact_id = ? ORDER BY at, rowid')
+    .all(ctx.workspaceId, vendorId) as Record<string, unknown>[];
+  return {
+    vendorId,
+    iban: row.iban,
+    isQrIban: row.is_qr_iban === 1,
+    confirmed: row.confirmed === 1,
+    pendingIban: row.pending_iban ?? null,
+    pendingBy: row.pending_by ?? null,
+    pendingAt: row.pending_at ?? null,
+    pendingSource: row.pending_source ?? null,
+    directDebit: row.direct_debit === 1,
+    paymentHold: row.payment_hold_reason ?? null,
+    updatedBy: row.updated_by,
+    updatedAt: row.updated_at,
+    history: history.map((h) => ({ oldIban: h.old_iban, newIban: h.new_iban, outcome: h.outcome, source: h.source, actor: h.actor, at: h.at })),
+  };
+}
+
+/** D237: read one supplier's bank profile and its IBAN history (kr-ven-iban-history). */
+export function getCreditorBankProfile(ctx: WorkspaceContext, input: { vendorId: string }): Result {
+  const guard = requireString(input.vendorId, 'vendorId');
+  if (guard) return guard;
+  const vendor = resolveVendorForProfile(ctx, input.vendorId);
+  if ('ok' in vendor) return vendor;
+  return ok({ bankProfile: creditorBankProfileView(ctx, vendor.id) });
 }
 
 interface CreditorProfileRow {
   id: string;
   iban: string;
   is_qr_iban: number;
+  confirmed: number;
+  pending_iban: string | null;
+  direct_debit: number;
+  payment_hold_reason: string | null;
+  updated_at: string;
 }
 
 function readCreditorProfile(ctx: WorkspaceContext, vendorId: string): CreditorProfileRow | undefined {
   return ctx.store.db
-    .prepare('SELECT id, iban, is_qr_iban FROM creditor_bank_profile WHERE workspace_id = ? AND contact_id = ?')
+    .prepare('SELECT id, iban, is_qr_iban, confirmed, pending_iban, direct_debit, payment_hold_reason, updated_at FROM creditor_bank_profile WHERE workspace_id = ? AND contact_id = ?')
     .get(ctx.workspaceId, vendorId) as CreditorProfileRow | undefined;
 }
 
@@ -289,21 +502,15 @@ export function listPayableOpenItems(ctx: WorkspaceContext, input: ListPayableOp
   const guard = optionalDate(input.dueBy, 'dueBy') ?? optionalId(input.vendorId, 'vendorId');
   if (guard) return guard;
 
-  const listed = listVendorBills(ctx, {
-    status: 'posted',
-    ...(input.vendorId !== undefined ? { vendorId: input.vendorId } : {}),
-  });
+  // C7: every open bill, no ceiling: a ceiling cut over every posted bill dropped the oldest open ones.
+  const listed = listVendorBills(
+    ctx,
+    { status: 'posted', ...(input.vendorId !== undefined ? { vendorId: input.vendorId } : {}) },
+    { openOnly: true },
+  );
   if (!listed.ok) return listed;
 
-  const bills = (listed.bills as ReadonlyArray<Record<string, unknown>>).filter((b) => {
-    const openMinor = b.openMinor as number;
-    if (openMinor <= 0) return false;
-    if (input.dueBy !== undefined) {
-      const dueDate = b.dueDate as string | null;
-      if (dueDate === null || dueDate > input.dueBy) return false;
-    }
-    return true;
-  });
+  const bills = (listed.bills as ReadonlyArray<Record<string, unknown>>).filter((b) => isPayable(b, input.dueBy));
 
   const items = bills.map((b) => {
     const vendorId = b.vendorId as string;
@@ -325,24 +532,90 @@ export function listPayableOpenItems(ctx: WorkspaceContext, input: ListPayableOp
       isQrIban: profile === undefined ? null : profile.is_qr_iban === 1,
       referenceKind: classified.kind,
       referenceValid: classified.valid,
-      batchable: BATCHABLE_CURRENCIES.has(b.currency as string),
+      batchable: BATCHABLE_CURRENCIES.has(b.currency as string) && payBlock(ctx, b, profile) === null,
       alreadyBatchedInto: liveBatchFor(ctx, b.id as string),
+      matchGate: matchPayGate(ctx.store.db, ctx.workspaceId, b.id as string), // D236 ek-use-pay-gate (match slice)
+      // D237: why a bill cannot go into a run, in one code (kr-pay-hold-bill, kr-pay-hold-vendor,
+      // kr-pay-direct-debit, kr-ven-iban-approve, kr-ven-new-confirm), null when nothing stands in the way.
+      blockedBy: payBlock(ctx, b, profile),
+      holdReason: (b.holdReason as string | null) ?? null,
+      directDebit: profile?.direct_debit === 1,
+      ibanPending: profile?.pending_iban ?? null,
+      paymentReferenceKind: (b.paymentReferenceKind as string | null) ?? null,
+      paymentReference: (b.paymentReference as string | null) ?? null,
+      paymentMessage: (b.paymentMessage as string | null) ?? null,
+      openMinor: b.openMinor as number,
     };
   });
 
   return ok({ items, total: items.length, asOf: listed.asOf, baseCurrency: listed.baseCurrency });
 }
 
+/**
+ * D237: what keeps a payable bill out of a run, or null. ONE rule, read by `list_payable` (to show it) and
+ * by `create_payment_batch` (to refuse it): a hold on the bill, a supplier that collects by direct debit,
+ * a hold on the supplier under `creditor_payments.vendor_hold = honor`, an IBAN change waiting for a
+ * person, an unconfirmed first IBAN.
+ */
+function payBlock(ctx: WorkspaceContext, b: Record<string, unknown>, profile: CreditorProfileRow | undefined): string | null {
+  if (typeof b.holdReason === 'string' && b.holdReason.length > 0) return 'bill_on_hold';
+  if (profile === undefined) return null;
+  if (profile.direct_debit === 1) return 'direct_debit_supplier';
+  if (profile.payment_hold_reason !== null && getSetting<string>(ctx, 'creditor_payments.vendor_hold') === 'honor') return 'vendor_on_hold';
+  if (profile.pending_iban !== null) return 'iban_change_pending';
+  if (profile.confirmed !== 1) return 'iban_unconfirmed';
+  return null;
+}
+
+/** The ONE rule `listPayableOpenItems` and `countPayableOpenItems` share: a posted bill still open, due by `dueBy`. */
+function isPayable(b: Record<string, unknown>, dueBy: string | undefined): boolean {
+  const openMinor = b.openMinor as number;
+  if (openMinor <= 0) return false;
+  if (dueBy !== undefined) {
+    const dueDate = b.dueDate as string | null;
+    if (dueDate === null || dueDate > dueBy) return false;
+  }
+  return true;
+}
+
+/**
+ * D211: how many bills `listPayableOpenItems({})` lists, without the per-bill creditor profile and
+ * reference reads the list adds (the area figure needs the number, not the rows). Same A17 source, same
+ * rule, so it equals the list's `total` by construction. An A17 refusal comes back as A17's own result
+ * (the area figures land it in `failed`, never as a zero).
+ */
+export function countPayableOpenItems(ctx: WorkspaceContext): Result {
+  const listed = listVendorBills(ctx, { status: 'posted' }, { openOnly: true });
+  if (!listed.ok) return listed;
+  const n = (listed.bills as ReadonlyArray<Record<string, unknown>>).filter((b) => isPayable(b, undefined)).length;
+  return ok({ n });
+}
+
 // --- createPaymentBatch --------------------------------------------------------------------------
 
 export interface CreatePaymentBatchInput {
   bankAccountId: string;
-  itemIds: string[];
+  /** The bills to pay in full. Either this, or `items`, or both (a bill at most once). */
+  itemIds?: string[];
+  /** D237 (kr-pay-partial): a bill with the part to pay now; absent `amountMinor`, the open amount. */
+  items?: { vendorBillId: string; amountMinor?: number; skontoMinor?: number; skontoReason?: string; executionDate?: string }[];
   executionDate: string;
+  /** D237 (kr-pay-debit-ccy): the person confirms the bank converts a run in another currency than the account. */
+  confirmConversion?: boolean;
   idempotencyKey: string;
 }
 
 interface PreparedItem {
+  /** D237 (kr-ch-address): the creditor's structured address as the file carries it, snapshotted like the name. */
+  creditorAddress: CreditorAddress | null;
+  /** D237 / A48 (kr-pay-skonto): the NET Skonto the run's payment takes; the transfer pays open less it and its Vorsteuer. */
+  skontoMinor: number;
+  skontoReason?: string | undefined;
+  /** D237: the AddtlRmtInf (beside a structured reference) or nothing. */
+  message: string | null;
+  /** D237 (kr-pay-date-per-bill): the item's own execution date, or null for the run's. */
+  executionDate: string | null;
+  openMinor: number;
   billId: string;
   vendorId: string;
   amountMinor: number;
@@ -355,11 +628,18 @@ interface PreparedItem {
   creditorName: string;
 }
 
-function prepareBatchItems(ctx: WorkspaceContext, itemIds: readonly string[]): PreparedItem[] | Result {
+function prepareBatchItems(
+  ctx: WorkspaceContext,
+  selection: readonly { billId: string; amountMinor?: number | undefined; skontoMinor?: number | undefined; skontoReason?: string | undefined; executionDate?: string | undefined }[],
+  runExecutionDate: string,
+  ledgerAccountId: string,
+): PreparedItem[] | Result {
   const prepared: PreparedItem[] = [];
   let batchCurrency: string | null = null;
 
-  for (const billId of itemIds) {
+  for (const { billId, amountMinor: askedAmount, skontoMinor: askedSkonto, skontoReason, executionDate: itemDate } of selection) {
+    const executionDate = itemDate ?? runExecutionDate;
+    let askedMinor = askedAmount;
     const got = getVendorBill(ctx, { vendorBillId: billId });
     if (!got.ok) return err('not_found', { vendorBillId: billId });
     const bill = got.vendorBill as Record<string, unknown>;
@@ -370,6 +650,35 @@ function prepareBatchItems(ctx: WorkspaceContext, itemIds: readonly string[]): P
     const openMinor = bill.openMinor as number;
     if (openMinor <= 0) {
       return err('not_payable', { vendorBillId: billId, reason: 'already_settled' });
+    }
+    // D237 / A48 (kr-pay-skonto): the transfer pays the open amount less the net Skonto and its Vorsteuer; the
+    // plan A14 will book at mark paid is checked now (window, terms, full settlement), so a run never carries a
+    // Skonto its settlement would refuse.
+    const skontoMinor = askedSkonto ?? 0;
+    if (!Number.isSafeInteger(skontoMinor) || skontoMinor < 0) {
+      return err('invalid_input', { field: 'items.skontoMinor', vendorBillId: billId });
+    }
+    if (skontoMinor > 0) {
+      const vat = purchaseSkontoVatMinor(ctx, billId, skontoMinor, executionDate, skontoReason);
+      if (typeof vat !== 'number') return vat;
+      askedMinor ??= openMinor - skontoMinor - vat;
+      const refusal = planRefusal(ctx, {
+        direction: 'outgoing',
+        date: executionDate,
+        amountMinor: askedMinor,
+        currency: bill.currency as string,
+        bankAccountId: ledgerAccountId,
+        counterpartyKind: 'supplier',
+        allocations: [{ vendorBillId: billId, amountMinor: askedMinor, skontoMinor, ...(skontoReason !== undefined ? { skontoReason } : {}) }],
+        intent: PAYMENT_INTENTS.record,
+        // A plan only (nothing is written), so a constant key: a derived one would read as an inner write (K1).
+        idempotencyKey: 'skonto-plan-check',
+      });
+      if (refusal !== null) return refusal;
+    }
+    // D237 (kr-pay-partial): a part of the open amount, never more and never nothing.
+    if (askedMinor !== undefined && (!Number.isSafeInteger(askedMinor) || askedMinor <= 0 || askedMinor > openMinor)) {
+      return err('invalid_amount', { vendorBillId: billId, amountMinor: askedMinor, openMinor, reason: 'a part of the open amount: more than 0 and at most what is open' });
     }
     const currency = bill.currency as string;
     if (batchCurrency === null) batchCurrency = currency;
@@ -384,6 +693,7 @@ function prepareBatchItems(ctx: WorkspaceContext, itemIds: readonly string[]): P
     if (existingBatch !== null) {
       return err('already_batched', { vendorBillId: billId, batchId: existingBatch });
     }
+    const held = matchHoldRefusal(ctx.store.db, ctx.workspaceId, billId); if (held !== undefined) return held; // D236 ek-use-pay-gate (match slice)
 
     const vendorId = bill.vendorId as string;
     // D148 (G04 critic merge note): the creditor name is snapshotted into the file the bank receives, so
@@ -406,9 +716,45 @@ function prepareBatchItems(ctx: WorkspaceContext, itemIds: readonly string[]): P
         hint: 'call set_creditor_bank_profile with this vendor and their IBAN before batching this bill',
       });
     }
+    const blocked = payBlock(ctx, bill, profile);
+    if (blocked !== null) {
+      return err(blocked, {
+        vendorBillId: billId,
+        vendorId,
+        ...(blocked === 'bill_on_hold' ? { holdReason: bill.holdReason } : {}),
+        ...(blocked === 'vendor_on_hold' ? { holdReason: profile.payment_hold_reason } : {}),
+        ...(blocked === 'iban_change_pending' ? { pendingIban: profile.pending_iban, hint: 'confirm or reject the new IBAN (confirm_creditor_iban) first' } : {}),
+        ...(blocked === 'iban_unconfirmed' ? { hint: 'confirm the supplier IBAN (confirm_creditor_iban) first' } : {}),
+        ...(blocked === 'direct_debit_supplier' ? { hint: 'this supplier collects by direct debit; the bank line settles the bill' } : {}),
+      });
+    }
     const isQrIban = profile.is_qr_iban === 1;
 
-    const classified = classifyReference((bill.vendorReference as string | null) ?? undefined);
+    // D237 (kr-use-capture-ref, kr-pay-invalid-scor): the bill's own payment reference wins (the capture or a
+    // person stated it and it was checked then); a bill written before D237 classifies its invoice number as
+    // it always did, but a string shaped like an RF reference that fails its check digits is refused, never
+    // sent as free text where the supplier cannot match it.
+    const statedKind = bill.paymentReferenceKind as string | null;
+    const message = (bill.paymentMessage as string | null) ?? null;
+    const classified = statedKind === 'qrr' || statedKind === 'scor'
+      ? { kind: statedKind, valid: true, value: bill.paymentReference as string }
+      : statedKind === 'none'
+        ? { kind: 'none' as const, valid: true, value: null }
+        : classifyReference((bill.vendorReference as string | null) ?? undefined);
+    if (statedKind === null && classified.kind === 'scor' && !classified.valid) {
+      return err('invalid_scor_reference', {
+        vendorBillId: billId,
+        reference: bill.vendorReference,
+        hint: 'the RF reference fails its check digits: correct it (update_vendor_bill_reference) from the paper bill',
+      });
+    }
+    if (statedKind === null && classified.kind === 'none' && typeof bill.vendorReference === 'string' && /^RF\d{2}/i.test(bill.vendorReference.replace(/\s+/g, ''))) {
+      return err('invalid_scor_reference', {
+        vendorBillId: billId,
+        reference: bill.vendorReference,
+        hint: 'this looks like an RF creditor reference but is not a valid one: correct it (update_vendor_bill_reference)',
+      });
+    }
     let referenceKind: 'qrr' | 'scor' | 'none';
     let referenceValue: string | null;
     if (isQrIban) {
@@ -430,29 +776,165 @@ function prepareBatchItems(ctx: WorkspaceContext, itemIds: readonly string[]): P
       return err('invalid_reference', { vendorBillId: billId, reason: 'qrr_reference_on_plain_iban' });
     } else {
       referenceKind = 'none';
-      // SIX IG: Ustrd is max 140 characters, one occurrence.
-      const text = (bill.vendorReference as string | null) ?? null;
+      // SIX IG: Ustrd is max 140 characters, one occurrence. D237: the QR-bill's message first, else the
+      // invoice number, as it always was.
+      const text = message ?? (bill.vendorReference as string | null) ?? null;
       referenceValue = text === null ? null : text.slice(0, 140);
     }
+    const textRule = getSetting<string>(ctx, 'creditor_payments.text_outside_charset');
+    const name = paymentText(creditorName, 70, textRule);
+    if ('refused' in name) return err('text_outside_charset', { vendorBillId: billId, field: 'creditorName', text: creditorName, ...name.refused });
+    const ustrd = referenceKind === 'none' && referenceValue !== null ? paymentText(referenceValue, 140, textRule) : null;
+    if (ustrd !== null && 'refused' in ustrd) return err('text_outside_charset', { vendorBillId: billId, field: 'message', text: referenceValue, ...ustrd.refused });
+    const addtl = referenceKind !== 'none' && message !== null ? paymentText(message, 140, textRule) : null;
+    if (addtl !== null && 'refused' in addtl) return err('text_outside_charset', { vendorBillId: billId, field: 'message', text: message, ...addtl.refused });
 
+    const address = creditorAddressOf(ctx, vendorId, textRule);
+    if (address !== null && 'refused' in address) return err(address.refused.error as string, { vendorBillId: billId, vendorId, ...address.refused });
     prepared.push({
+      creditorAddress: address,
+      executionDate: itemDate ?? null,
       billId,
       vendorId,
-      amountMinor: openMinor,
+      message: addtl !== null && 'text' in addtl ? addtl.text : null,
+      openMinor,
+      amountMinor: askedMinor ?? openMinor,
+      skontoMinor,
+      skontoReason,
       currency,
       creditorIban: profile.iban,
       isQrIban,
       referenceKind,
-      referenceValue,
-      creditorName,
+      referenceValue: ustrd !== null && 'text' in ustrd ? ustrd.text : referenceValue,
+      creditorName: name.text,
     });
   }
 
   return prepared;
 }
 
+/**
+ * D237 (kr-ch-text-rules, Fehler): the SIX Swiss Payment Standards character set for pain.001 text
+ * (the Latin set the Implementation Guidelines list: letters a to z, digits, space, the punctuation
+ * `. , ; : ' + - / ( ) ? * [ ] { } \ ` ´ ~ ! " # % & < > = @ _ $ £ ^` and the Latin-1 letters with
+ * diacritics such as ä ö ü è é à ç ñ and their capitals). Umlauts and accents stay; a character outside the set is
+ * replaced by a full stop, or the run is refused (`creditor_payments.text_outside_charset`). Never
+ * transliterated: `ü` never becomes `ue`. A text longer than its limit (a name 70, a message 140) is refused,
+ * never cut silently, because a cut name may name another party.
+ */
+const SPS_ALLOWED = /[A-Za-z0-9 .,;:'+\-/()?*[\]{}\\`´~!"#%&<>=@_$£^À-ÖØ-öø-ÿŒœŠšŸŽž€]/u;
+
+function paymentText(value: string, max: number, rule: string): { text: string } | { refused: Record<string, unknown> } {
+  const chars = [...value.normalize('NFC')];
+  const outside = chars.filter((c) => !SPS_ALLOWED.test(c));
+  if (outside.length > 0 && rule === 'refuse') return { refused: { characters: [...new Set(outside)], reason: 'outside_sps_charset' } };
+  const text = chars.map((c) => (SPS_ALLOWED.test(c) ? c : '.')).join('');
+  if (chars.length > max) return { refused: { length: chars.length, max, reason: 'too_long' } };
+  return { text };
+}
+
+/** D237 (kr-appr-release): whether this run needs a release under `creditor_payments.release_threshold_minor`. */
+function needsRelease(ctx: WorkspaceContext, batch: BatchRow, items: readonly BatchItemRow[]): boolean {
+  const threshold = getSetting<number>(ctx, 'creditor_payments.release_threshold_minor') ?? 0;
+  if (threshold <= 0) return false;
+  const currency = items[0]?.currency ?? baseCurrencyOf(ctx);
+  if (currency !== baseCurrencyOf(ctx)) return true;
+  void batch;
+  return items.reduce((n, it) => n + it.amount_minor, 0) > threshold;
+}
+
+export interface ReleasePaymentBatchInput {
+  batchId: string;
+  idempotencyKey: string;
+}
+
+/**
+ * D237 (kr-appr-release): a person releases a draft run above the threshold, so its file can be made. Under
+ * `creditor_payments.release_by_other = on` the person who created the run may not release it. A governed seat
+ * never releases (`person_only`): the release is the second pair of eyes. The bank's signature in e-banking stays
+ * the control outside TILL.
+ */
+export function releasePaymentBatch(ctx: WorkspaceContext, input: ReleasePaymentBatchInput): Result {
+  const capable = ctx.capabilities.assert('pay');
+  if (!capable.ok) return capable;
+  const guard = requireString(input.batchId, 'batchId') ?? requireString(input.idempotencyKey, 'idempotencyKey');
+  if (guard) return guard;
+  if (isGovernedSeat(ctx.store, ctx.actor)) {
+    return err('person_only', { reason: 'a person releases a payment run; an agent may draft one' });
+  }
+  const scopedKey = JSON.stringify(['release_payment_batch', input.batchId, input.idempotencyKey]);
+  const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, scopedKey, 'release_payment_batch');
+  if (replayed !== undefined) return replayed;
+  const batch = readBatchRow(ctx, input.batchId);
+  if (batch === undefined) return err('not_found', { batchId: input.batchId });
+  if (batch.status !== 'draft') return err('invalid_input', { field: 'batchId', reason: 'only a draft run is released', status: batch.status });
+  if ((batch.released_at ?? null) !== null) return err('already_released', { batchId: batch.id, releasedBy: batch.released_by ?? null });
+  const createdBy = (batch as BatchRow & { created_by?: string | null }).created_by ?? null;
+  if (getSetting<string>(ctx, 'creditor_payments.release_by_other') === 'on' && createdBy === ctx.actor) {
+    return err('release_by_creator', { batchId: batch.id, hint: 'another person releases this run' });
+  }
+  return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'release_payment_batch', () => {
+    ctx.store.db
+      .prepare('UPDATE payment_batch SET released_by = ?, released_at = ? WHERE workspace_id = ? AND id = ?')
+      .run(ctx.actor, ctx.clock.now(), ctx.workspaceId, batch.id);
+    ctx.audit.record({ entityKind: 'payment_batch', entityId: batch.id, action: 'release', actor: ctx.actor, at: ctx.clock.now() });
+    return ok({ batchId: batch.id, releasedBy: ctx.actor, batch: batchEcho(ctx, batch.id) });
+  });
+}
+
+/** D237 (kr-ch-address): a structured postal address, the CH1 order StrtNm, BldgNb, PstCd, TwnNm, Ctry. */
+interface CreditorAddress {
+  street: string | null;
+  houseNo: string | null;
+  zip: string | null;
+  town: string;
+  country: string;
+}
+
+/**
+ * D237 (kr-ch-address): the supplier's address from the contact, structured, whenever it has a town and a country
+ * (TwnNm and Ctry are mandatory in a structured address since November 2025, SIX IG SPS 2025). No town or no
+ * country: the file names the creditor only (allowed for type D). The text rules apply as they do to the name; a
+ * country that is not two capital letters (ISO 3166-1) is refused.
+ */
+function creditorAddressOf(
+  ctx: WorkspaceContext,
+  vendorId: string,
+  textRule: string,
+): CreditorAddress | { refused: Record<string, unknown> } | null {
+  const survivor = resolveContactRef(ctx, vendorId)?.id ?? vendorId;
+  const row = ctx.store.db
+    .prepare('SELECT address_street, address_house_no, address_zip, address_city, address_country FROM contact WHERE workspace_id = ? AND id = ?')
+    .get(ctx.workspaceId, survivor) as
+    | { address_street: string | null; address_house_no: string | null; address_zip: string | null; address_city: string | null; address_country: string | null }
+    | undefined;
+  if (row === undefined) return null;
+  const town = row.address_city?.trim() ?? '';
+  const country = row.address_country?.trim().toUpperCase() ?? '';
+  if (town === '' || country === '') return null;
+  if (!/^[A-Z]{2}$/.test(country)) return { refused: { error: 'invalid_input', field: 'address.country', country, reason: 'an ISO 3166-1 country code' } };
+  const part = (value: string | null, max: number, field: string): string | null | { refused: Record<string, unknown> } => {
+    const v = value?.trim() ?? '';
+    if (v === '') return null;
+    const t = paymentText(v, max, textRule);
+    return 'refused' in t ? { refused: { error: 'text_outside_charset', field, text: v, ...t.refused } } : t.text;
+  };
+  const street = part(row.address_street, 70, 'address.street');
+  const houseNo = part(row.address_house_no, 16, 'address.houseNo');
+  const zip = part(row.address_zip, 16, 'address.zip');
+  const townText = part(town, 35, 'address.town');
+  for (const p of [street, houseNo, zip, townText]) if (p !== null && typeof p === 'object') return p;
+  return { street: street as string | null, houseNo: houseNo as string | null, zip: zip as string | null, town: townText as string, country };
+}
+
+function postalAddressXml(address: CreditorAddress | null): string {
+  if (address === null) return '';
+  const el = (tag: string, v: string | null) => (v === null ? '' : `<${tag}>${escapeXmlText(v)}</${tag}>`);
+  return `<PstlAdr>${el('StrtNm', address.street)}${el('BldgNb', address.houseNo)}${el('PstCd', address.zip)}${el('TwnNm', address.town)}${el('Ctry', address.country)}</PstlAdr>`;
+}
+
 /** Read one batch row, §H-TENANT. */
-interface BatchRow {
+export interface BatchRow {
   id: string;
   workspace_id: string;
   bank_account_id: string;
@@ -470,6 +952,15 @@ interface BatchRow {
   debtor_iban: string | null;
   /** When the batch first produced a file, frozen once set (critic r3 R3-2). */
   generated_at: string | null;
+  /** D237: the date asked for when a weekend or holiday moved the run. */
+  requested_execution_date?: string | null;
+  /** D237 (kr-appr-release): who released the run, and when. */
+  released_by?: string | null;
+  released_at?: string | null;
+  /** D237 (kr-pay-batch-booking, kr-pay-charges): the file options frozen at creation; NULL renders as before. */
+  batch_booking?: number | null;
+  charge_bearer?: string | null;
+  debit_conversion_confirmed?: number;
   cre_dt_tm: string;
   idempotency_key: string;
   created_by: string | null;
@@ -483,7 +974,7 @@ function readBatchRow(ctx: WorkspaceContext, batchId: unknown): BatchRow | undef
     .get(ctx.workspaceId, batchId) as BatchRow | undefined;
 }
 
-interface BatchItemRow {
+export interface BatchItemRow {
   id: string;
   batch_id: string;
   vendor_bill_id: string;
@@ -502,6 +993,16 @@ interface BatchItemRow {
   seq: number | null;
   /** The Cdtr/Nm the file carries, snapshotted at creation like `creditor_iban` (D148). */
   creditor_name: string | null;
+  /** D237: the AddtlRmtInf snapshot, and the bill's open amount when the item was written. */
+  message?: string | null;
+  open_minor_at_batch?: number | null;
+  /** D237 (kr-ch-address): the creditor's structured address, JSON, frozen at creation; NULL names only. */
+  creditor_address?: string | null;
+  /** D237 / A48: the net Skonto the item's payment takes, and the reason a late one was granted. */
+  skonto_minor?: number | null;
+  skonto_reason?: string | null;
+  /** D237 (kr-pay-date-per-bill): the item's own execution date; null rides on the run's. */
+  execution_date?: string | null;
 }
 
 function readBatchItems(ctx: WorkspaceContext, batchId: string): BatchItemRow[] {
@@ -527,9 +1028,24 @@ function batchEcho(ctx: WorkspaceContext, batchId: string): Record<string, unkno
     pmtInfId: row.pmt_inf_id,
     createdBy: row.created_by,
     createdAt: row.created_at,
+    requestedExecutionDate: row.requested_execution_date ?? null,
+    debitConversionConfirmed: row.debit_conversion_confirmed === 1,
+    // D237 (kr-pay-mixed-total): one run is one currency; its total is stated in it.
+    currency: items[0]?.currency ?? null,
     items: items.map((it) => {
       const vendor = resolveContactRef(ctx, it.vendor_id);
       return {
+        message: it.message ?? null,
+        // D237 (kr-pay-partial): the open amount when the item was written; less than it is a part payment.
+        openMinorAtBatch: it.open_minor_at_batch ?? null,
+        // D237 / A48: the net Skonto this item takes beside the transfer.
+        skontoMinor: it.skonto_minor ?? 0,
+        // D237 (kr-pay-date-per-bill): the date this transfer executes on.
+        executionDate: it.execution_date ?? row.execution_date,
+        // A Skonto item pays less than open and still closes the bill (bills.skonto_part_payment = off).
+        partial: !(it.skonto_minor ?? 0) && it.open_minor_at_batch !== null && it.open_minor_at_batch !== undefined && it.amount_minor < it.open_minor_at_batch,
+        // D237 (kr-dup-new-iban): the first payment to this IBAN, or an IBAN set or changed lately.
+        newIban: isNewIban(ctx, it.vendor_id, it.creditor_iban, row.created_at),
         id: it.id,
         vendorBillId: it.vendor_bill_id,
         vendorId: it.vendor_id,
@@ -574,18 +1090,37 @@ export function createPaymentBatch(ctx: WorkspaceContext, input: CreatePaymentBa
     requireDate(input.executionDate, 'executionDate') ??
     requireString(input.idempotencyKey, 'idempotencyKey');
   if (guard) return guard;
-  if (!Array.isArray(input.itemIds) || input.itemIds.length === 0) {
+  if (input.itemIds !== undefined && !Array.isArray(input.itemIds)) return err('invalid_input', { field: 'itemIds' });
+  if (input.items !== undefined && !Array.isArray(input.items)) return err('invalid_input', { field: 'items' });
+  // D237 (kr-pay-partial): `items` names a bill with the part to pay; `itemIds` pays a bill in full.
+  const selection: { billId: string; amountMinor?: number | undefined; skontoMinor?: number; skontoReason?: string; executionDate?: string }[] = [
+    ...(input.itemIds ?? []).map((id) => ({ billId: id })),
+    ...(input.items ?? []).map((it) => {
+      const item = it as { vendorBillId?: unknown; amountMinor?: number; skontoMinor?: number; skontoReason?: string; executionDate?: string };
+      return {
+        billId: item?.vendorBillId as string,
+        amountMinor: item?.amountMinor,
+        ...(item?.executionDate !== undefined ? { executionDate: item.executionDate } : {}),
+        // D237 / A48 (kr-pay-skonto): the net Skonto the run's payment takes.
+        ...(item?.skontoMinor !== undefined ? { skontoMinor: item.skontoMinor } : {}),
+        ...(item?.skontoReason !== undefined ? { skontoReason: item.skontoReason } : {}),
+      };
+    }),
+  ];
+  if (selection.length === 0) {
     return err('nothing_selected');
   }
-  if (!input.itemIds.every((id) => typeof id === 'string' && id.length > 0)) {
-    return err('invalid_input', { field: 'itemIds' });
+  if (!selection.every((it) => typeof it.billId === 'string' && it.billId.length > 0)) {
+    return err('invalid_input', { field: input.items !== undefined ? 'items' : 'itemIds' });
   }
+  if (input.confirmConversion !== undefined && typeof input.confirmConversion !== 'boolean') return err('invalid_input', { field: 'confirmConversion' });
+  const selectedIds = selection.map((it) => it.billId);
   // F1: the same bill twice in one selection would emit two <CdtTrfTxInf> and the bank would pay the
   // vendor twice. Refused at the door, before anything is read or written. The UNIQUE index on
   // payment_batch_item(workspace_id, batch_id, vendor_bill_id) is the DB floor behind this guard.
-  if (new Set(input.itemIds).size !== input.itemIds.length) {
+  if (new Set(selectedIds).size !== selectedIds.length) {
     const seen = new Set<string>();
-    const duplicates = [...new Set(input.itemIds.filter((id) => (seen.has(id) ? true : (seen.add(id), false))))];
+    const duplicates = [...new Set(selectedIds.filter((id) => (seen.has(id) ? true : (seen.add(id), false))))];
     return err('duplicate_item', {
       field: 'itemIds',
       duplicates,
@@ -619,8 +1154,90 @@ export function createPaymentBatch(ctx: WorkspaceContext, input: CreatePaymentBa
     });
   }
 
-  const prepared = prepareBatchItems(ctx, input.itemIds);
+  // D237 (kr-pay-date-per-bill, off by default): under `creditor_payments.date_per_bill = on` every item keeps its
+  // own execution date (the one it names, else its bill's due date when that is later than the run's), each checked
+  // like the run's (never past, a closing day moves or refuses). The file then carries one PmtInf per date.
+  const perBill = getSetting<string>(ctx, 'creditor_payments.date_per_bill') === 'on';
+  const todayIso = ctx.clock.now().slice(0, 10);
+  const itemDatesMoved: { vendorBillId: string; from: string; to: string }[] = [];
+  for (const it of selection) {
+    if (!perBill) {
+      if (it.executionDate !== undefined) {
+        return err('invalid_input', { field: 'items.executionDate', vendorBillId: it.billId, reason: 'one date per run', hint: 'set creditor_payments.date_per_bill = on for a date per bill' });
+      }
+      continue;
+    }
+    if (it.executionDate !== undefined && (typeof it.executionDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(it.executionDate))) {
+      return err('invalid_input', { field: 'items.executionDate', vendorBillId: it.billId });
+    }
+    const got = getVendorBill(ctx, { vendorBillId: it.billId });
+    if (!got.ok) continue;
+    const bill = got.vendorBill as { dueDate?: string | null; currency?: string };
+    let date = it.executionDate ?? (typeof bill.dueDate === 'string' && bill.dueDate > input.executionDate ? bill.dueDate : input.executionDate);
+    if (date < todayIso) return err('execution_date_past', { vendorBillId: it.billId, executionDate: date, today: todayIso, hint: 'pick today or a later banking day' });
+    const itemSystem = settlementSystemFor(bill.currency ?? 'CHF');
+    if (!isBankingDay(itemSystem, date)) {
+      const next = nextBankingDay(itemSystem, date);
+      if (getSetting<string>(ctx, 'creditor_payments.non_banking_day') === 'refuse') {
+        return err('not_a_banking_day', { vendorBillId: it.billId, executionDate: date, system: itemSystem, nextBankingDay: next });
+      }
+      itemDatesMoved.push({ vendorBillId: it.billId, from: date, to: next });
+      date = next;
+    }
+    it.executionDate = date;
+  }
+  const prepared = prepareBatchItems(ctx, selection, input.executionDate, bankAccount.ledgerAccountId as string);
   if (!Array.isArray(prepared)) return prepared;
+  const runCurrency = prepared[0]?.currency ?? 'CHF';
+  // D237 (kr-pay-batch-booking, kr-pay-charges): the file options, frozen on the run so a re-render is the
+  // same file. A EUR (SEPA) run allows only SLEV or SHAR.
+  const batchBooking = getSetting<string>(ctx, 'creditor_payments.batch_booking') !== 'per_payment';
+  const chargeBearer = getSetting<string>(ctx, 'creditor_payments.charge_bearer') ?? 'SLEV';
+  if (runCurrency === 'EUR' && chargeBearer === 'DEBT') {
+    return err('invalid_input', { field: 'creditor_payments.charge_bearer', chargeBearer, reason: 'a EUR (SEPA) payment allows only SLEV or SHAR' });
+  }
+
+  // D237 (kr-pay-exec-date, Fehler; decision 11): never in the past; a weekend or a closing day of the
+  // run's settlement system (SIC for CHF, TARGET2 for EUR) moves to the next banking day and says so.
+  const today = ctx.clock.now().slice(0, 10);
+  if (input.executionDate < today) {
+    return err('execution_date_past', { executionDate: input.executionDate, today, hint: 'pick today or a later banking day' });
+  }
+  const system = settlementSystemFor(runCurrency);
+  let executionDate = input.executionDate;
+  if (!isBankingDay(system, executionDate)) {
+    const next = nextBankingDay(system, executionDate);
+    if (getSetting<string>(ctx, 'creditor_payments.non_banking_day') === 'refuse') {
+      return err('not_a_banking_day', { executionDate, system, nextBankingDay: next });
+    }
+    executionDate = next;
+  }
+
+  // D237 (kr-pay-debit-ccy, Fehler; decision 16): a EUR run comes from a EUR account. Another currency is
+  // refused until the person confirms the bank converts (`creditor_payments.debit_currency = ask`).
+  const accountCurrency = (bankAccount.currency as string | undefined) ?? 'CHF';
+  if (accountCurrency !== runCurrency) {
+    const rule = getSetting<string>(ctx, 'creditor_payments.debit_currency');
+    if (rule === 'refuse' || input.confirmConversion !== true) {
+      return err('debit_currency_mismatch', {
+        runCurrency,
+        accountCurrency,
+        bankAccountId: input.bankAccountId,
+        hint: rule === 'refuse'
+          ? 'pick a debit account in the run currency'
+          : 'pick a debit account in the run currency, or pass confirmConversion:true if the bank converts',
+      });
+    }
+  }
+
+  // D237 (kr-ch-xsd, Fehler): DbtrAgt is mandatory in the Swiss pain.001, and TILL derives it only from a CH
+  // or LI IBAN (the clearing number). A debit account abroad is refused rather than sent without it.
+  if (swissBcNumberFromIban(bankAccount.iban as string) === null) {
+    return err('debtor_agent_unknown', {
+      bankAccountId: input.bankAccountId,
+      reason: 'the debit account is not a Swiss or Liechtenstein IBAN, so its bank cannot be named in the file',
+    });
+  }
 
   return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'create_payment_batch', () => {
     const batchId = ctx.ids.next('pbatch');
@@ -637,14 +1254,15 @@ export function createPaymentBatch(ctx: WorkspaceContext, input: CreatePaymentBa
       .prepare(
         `INSERT INTO payment_batch
            (id, workspace_id, bank_account_id, execution_date, status, ctrl_sum_minor, nb_of_txs, msg_id,
-            pmt_inf_id, debtor_name, debtor_iban, cre_dt_tm, idempotency_key, created_by, created_at)
-         VALUES (?, ?, ?, ?, 'draft', NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            pmt_inf_id, debtor_name, debtor_iban, cre_dt_tm, idempotency_key, created_by, created_at,
+            requested_execution_date, debit_conversion_confirmed, batch_booking, charge_bearer)
+         VALUES (?, ?, ?, ?, 'draft', NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         batchId,
         ctx.workspaceId,
         input.bankAccountId,
-        input.executionDate,
+        executionDate,
         msgId,
         pmtInfId,
         debtorNameOf(ctx),
@@ -654,6 +1272,10 @@ export function createPaymentBatch(ctx: WorkspaceContext, input: CreatePaymentBa
         input.idempotencyKey,
         ctx.actor,
         ctx.clock.now(),
+        executionDate !== input.executionDate ? input.executionDate : null,
+        accountCurrency !== runCurrency ? 1 : 0,
+        batchBooking ? 1 : 0,
+        chargeBearer,
       );
     const instrTaken = referenceTakenIn(db, ctx.workspaceId, { table: 'payment_batch_item', column: 'instr_id' });
     const endToEndTaken = referenceTakenIn(db, ctx.workspaceId, { table: 'payment_batch_item', column: 'end_to_end_id' });
@@ -664,8 +1286,9 @@ export function createPaymentBatch(ctx: WorkspaceContext, input: CreatePaymentBa
           `INSERT INTO payment_batch_item
              (id, batch_id, workspace_id, vendor_bill_id, vendor_id, amount_minor, currency,
               creditor_iban, is_qr_iban, reference_kind, reference_value, posted_payment_id,
-              instr_id, end_to_end_id, seq, creditor_name, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`,
+              instr_id, end_to_end_id, seq, creditor_name, created_at, message, open_minor_at_batch, skonto_minor, skonto_reason, creditor_address,
+              execution_date)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           itemId,
@@ -686,10 +1309,21 @@ export function createPaymentBatch(ctx: WorkspaceContext, input: CreatePaymentBa
           // an erasure never changes a generated file.
           item.creditorName,
           ctx.clock.now(),
+          item.message,
+          item.openMinor,
+          item.skontoMinor,
+          item.skontoReason ?? null,
+          item.creditorAddress === null ? null : JSON.stringify(item.creditorAddress),
+          item.executionDate,
         );
     }
     ctx.audit.record({ entityKind: 'payment_batch', entityId: batchId, action: 'create', actor: ctx.actor, at: ctx.clock.now() });
-    return ok({ batchId, batch: batchEcho(ctx, batchId) });
+    return ok({
+      batchId,
+      batch: batchEcho(ctx, batchId),
+      ...(executionDate !== input.executionDate ? { executionDateMoved: { from: input.executionDate, to: executionDate, system } } : {}),
+      ...(itemDatesMoved.length > 0 ? { itemDatesMoved } : {}),
+    });
   });
 }
 
@@ -725,14 +1359,14 @@ function hasEbicsChannel(ctx: WorkspaceContext, bankAccountId: string): boolean 
   return row !== undefined;
 }
 
-interface XmlBuildResult {
+export interface XmlBuildResult {
   xml: string;
   ctrlSumMinor: number;
   nbOfTxs: number;
 }
 
 /** A batch and its items with every frozen reference present, the only shape `buildPain001Xml` renders. */
-interface FrozenBatch {
+export interface FrozenBatch {
   batch: BatchRow & { msg_id: string; pmt_inf_id: string; debtor_name: string; debtor_iban: string };
   items: readonly (BatchItemRow & { instr_id: string; end_to_end_id: string; seq: number; creditor_name: string })[];
 }
@@ -787,7 +1421,36 @@ function frozenBatch(batch: BatchRow, items: readonly BatchItemRow[]): { frozen:
  * here reads one, the restored book renders the identical file and the bank's MsgId duplicate check
  * (SIX IG SPS 2025 §3.8) catches a re-upload (D73 precedent: what was generated is what re-renders).
  */
-function buildPain001Xml(frozen: FrozenBatch): XmlBuildResult {
+/** D237 (kr-use-capture-ref): the QR-bill's message beside a structured reference (SIX IG: Strd/AddtlRmtInf). */
+function addtl(message: string | null | undefined): string {
+  return typeof message === 'string' && message.length > 0 ? `<AddtlRmtInf>${escapeXmlText(message)}</AddtlRmtInf>` : '';
+}
+
+/**
+ * D237 (kr-dup-new-iban): an item is flagged when its IBAN was never paid before by a paid run of this
+ * workspace, or when it was set or changed within `creditor_payments.flag_new_iban_days` of the run. 0 turns it off.
+ */
+function isNewIban(ctx: WorkspaceContext, vendorId: string, iban: string, runCreatedAt: string): boolean {
+  const days = getSetting<number>(ctx, 'creditor_payments.flag_new_iban_days');
+  if (days === 0) return false;
+  const paidBefore = ctx.store.db
+    .prepare(
+      `SELECT 1 FROM payment_batch_item pbi JOIN payment_batch pb ON pb.id = pbi.batch_id AND pb.workspace_id = pbi.workspace_id
+        WHERE pbi.workspace_id = ? AND pbi.creditor_iban = ? AND pb.status = 'paid' AND pb.created_at < ? LIMIT 1`,
+    )
+    .get(ctx.workspaceId, iban, runCreatedAt);
+  if (paidBefore === undefined) return true;
+  const since = new Date(Date.parse(runCreatedAt) - days * 86_400_000).toISOString();
+  const changed = ctx.store.db
+    .prepare(
+      `SELECT 1 FROM creditor_bank_profile_change WHERE workspace_id = ? AND contact_id = ? AND new_iban = ?
+          AND outcome IN ('created', 'applied', 'confirmed') AND at >= ? LIMIT 1`,
+    )
+    .get(ctx.workspaceId, vendorId, iban, since);
+  return changed !== undefined;
+}
+
+export function buildPain001Xml(frozen: FrozenBatch): XmlBuildResult {
   const { batch, items } = frozen;
   // Critic r2 R2-1: the debtor IBAN and name are the batch's snapshots; DbtrAgt's clearing number is
   // derived from the frozen IBAN, so it is frozen with it.
@@ -803,8 +1466,7 @@ function buildPain001Xml(frozen: FrozenBatch): XmlBuildResult {
   const currency = items[0]?.currency ?? 'CHF';
   const debtorBc = swissBcNumberFromIban(debtorIban);
 
-  const txLines = items
-    .map((it) => {
+  const txLine = (it: FrozenBatch['items'][number]): string => {
       const instrId = it.instr_id;
       const endToEndId = it.end_to_end_id;
       const amt = minorToDecimalString(it.amount_minor);
@@ -816,24 +1478,34 @@ function buildPain001Xml(frozen: FrozenBatch): XmlBuildResult {
             ? ''
             : `<RmtInf><Ustrd>${escapeXmlText(it.reference_value)}</Ustrd></RmtInf>`
           : it.reference_kind === 'qrr'
-            ? `<RmtInf><Strd><CdtrRefInf><Tp><CdOrPrtry><Prtry>QRR</Prtry></CdOrPrtry></Tp><Ref>${it.reference_value}</Ref></CdtrRefInf></Strd></RmtInf>`
-            : `<RmtInf><Strd><CdtrRefInf><Tp><CdOrPrtry><Cd>SCOR</Cd></CdOrPrtry></Tp><Ref>${it.reference_value}</Ref></CdtrRefInf></Strd></RmtInf>`;
+            ? `<RmtInf><Strd><CdtrRefInf><Tp><CdOrPrtry><Prtry>QRR</Prtry></CdOrPrtry></Tp><Ref>${it.reference_value}</Ref></CdtrRefInf>${addtl(it.message)}</Strd></RmtInf>`
+            : `<RmtInf><Strd><CdtrRefInf><Tp><CdOrPrtry><Cd>SCOR</Cd></CdOrPrtry></Tp><Ref>${it.reference_value}</Ref></CdtrRefInf>${addtl(it.message)}</Strd></RmtInf>`;
       return (
         `<CdtTrfTxInf>` +
         `<PmtId><InstrId>${instrId}</InstrId><EndToEndId>${endToEndId}</EndToEndId></PmtId>` +
         `<Amt><InstdAmt Ccy="${currency}">${amt}</InstdAmt></Amt>` +
-        `<Cdtr><Nm>${cdtrName}</Nm></Cdtr>` +
+        `<Cdtr><Nm>${cdtrName}</Nm>${postalAddressXml(it.creditor_address ? (JSON.parse(it.creditor_address) as CreditorAddress) : null)}</Cdtr>` +
         `<CdtrAcct><Id><IBAN>${cdtrIban}</IBAN></Id></CdtrAcct>` +
         rmtInf +
         `</CdtTrfTxInf>`
       );
-    })
-    .join('');
+  };
 
   const debtorAgt =
     debtorBc === null
       ? ''
       : `<DbtrAgt><FinInstnId><ClrSysMmbId><ClrSysId><Cd>CHBCC</Cd></ClrSysId><MmbId>${debtorBc}</MmbId></ClrSysMmbId></FinInstnId></DbtrAgt>`;
+
+  // D237 (kr-pay-date-per-bill): one PmtInf per execution date, earliest first, the items in their frozen order.
+  // A run whose items all ride on its date renders exactly as before (one PmtInf).
+  const groups: { date: string; items: FrozenBatch['items'][number][] }[] = [];
+  for (const it of items) {
+    const date = it.execution_date ?? batch.execution_date;
+    const g = groups.find((x) => x.date === date);
+    if (g === undefined) groups.push({ date, items: [it] });
+    else g.items.push(it);
+  }
+  groups.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
 
   const xml =
     `<?xml version="1.0" encoding="UTF-8"?>` +
@@ -846,19 +1518,26 @@ function buildPain001Xml(frozen: FrozenBatch): XmlBuildResult {
     `<CtrlSum>${minorToDecimalString(ctrlSumMinor)}</CtrlSum>` +
     `<InitgPty><Nm>${escapeXmlText(debtorName)}</Nm></InitgPty>` +
     `</GrpHdr>` +
-    `<PmtInf>` +
-    `<PmtInfId>${pmtInfId}</PmtInfId>` +
-    `<PmtMtd>TRF</PmtMtd>` +
-    `<BtchBookg>true</BtchBookg>` +
-    `<NbOfTxs>${nbOfTxs}</NbOfTxs>` +
-    `<CtrlSum>${minorToDecimalString(ctrlSumMinor)}</CtrlSum>` +
-    `<ReqdExctnDt><Dt>${batch.execution_date}</Dt></ReqdExctnDt>` +
-    `<Dbtr><Nm>${escapeXmlText(debtorName)}</Nm></Dbtr>` +
-    `<DbtrAcct><Id><IBAN>${debtorIban.replace(/\s+/g, '').toUpperCase()}</IBAN></Id></DbtrAcct>` +
-    debtorAgt +
-    `<ChrgBr>SLEV</ChrgBr>` +
-    txLines +
-    `</PmtInf>` +
+    groups
+      .map(
+        (g, n) =>
+          `<PmtInf>` +
+          // The first group keeps the frozen PmtInfId; a later date's group extends it with `/n`, a form no
+          // frozen reference takes (they disambiguate with `-n`), so it stays unique and re-renders the same.
+          `<PmtInfId>${n === 0 ? pmtInfId : `${pmtInfId.slice(0, REFERENCE_MAX_LEN - `/${n + 1}`.length)}/${n + 1}`}</PmtInfId>` +
+          `<PmtMtd>TRF</PmtMtd>` +
+          `<BtchBookg>${batch.batch_booking === 0 ? 'false' : 'true'}</BtchBookg>` +
+          `<NbOfTxs>${g.items.length}</NbOfTxs>` +
+          `<CtrlSum>${minorToDecimalString(g.items.reduce((s, it) => s + it.amount_minor, 0))}</CtrlSum>` +
+          `<ReqdExctnDt><Dt>${g.date}</Dt></ReqdExctnDt>` +
+          `<Dbtr><Nm>${escapeXmlText(debtorName)}</Nm></Dbtr>` +
+          `<DbtrAcct><Id><IBAN>${debtorIban.replace(/\s+/g, '').toUpperCase()}</IBAN></Id></DbtrAcct>` +
+          debtorAgt +
+          `<ChrgBr>${batch.charge_bearer ?? 'SLEV'}</ChrgBr>` +
+          g.items.map(txLine).join('') +
+          `</PmtInf>`,
+      )
+      .join('') +
     `</CstmrCdtTrfInitn>` +
     `</Document>`;
 
@@ -915,28 +1594,28 @@ export function validatePain001(xml: string): Result {
   // passed (F3). Re-derive against BOTH occurrences with `matchAll`.
   const nbOfTxsMatches = [...xml.matchAll(/<NbOfTxs>(\d+)<\/NbOfTxs>/g)];
   const ctrlSumMatches = [...xml.matchAll(/<CtrlSum>(-?\d+\.\d{2})<\/CtrlSum>/g)];
-  const txCount = (xml.match(/<CdtTrfTxInf>/g) ?? []).length;
-  const amounts = [...xml.matchAll(/<InstdAmt Ccy="[A-Z]{3}">(-?\d+\.\d{2})<\/InstdAmt>/g)].map(
-    (m) => decimalStringToMinor(m[1] as string) ?? 0,
-  );
-  const summedMinor = amounts.reduce((n, a) => n + a, 0);
 
+  // D237 (kr-pay-date-per-bill): with several PmtInf, the A level states the file's totals and every B level its own
+  // group's, so each declaration is checked against the transfers it covers.
+  const scopes: { xml: string }[] = [
+    { xml: xml.replace(/<PmtInf>[\s\S]*?<\/PmtInf>/g, '') + [...xml.matchAll(/<CdtTrfTxInf>[\s\S]*?<\/CdtTrfTxInf>/g)].map((m) => m[0]).join('') },
+    ...[...xml.matchAll(/<PmtInf>[\s\S]*?<\/PmtInf>/g)].map((m) => ({ xml: m[0] })),
+  ];
   if (nbOfTxsMatches.length === 0) {
     errors.push({ code: 'missing_element', element: 'NbOfTxs' });
-  } else {
-    for (const m of nbOfTxsMatches) {
-      if (Number(m[1]) !== txCount) {
-        errors.push({ code: 'nb_of_txs_mismatch', declared: Number(m[1]), actual: txCount });
-      }
-    }
   }
   if (ctrlSumMatches.length === 0) {
     errors.push({ code: 'missing_element', element: 'CtrlSum' });
-  } else {
-    for (const m of ctrlSumMatches) {
-      if (decimalStringToMinor(m[1] as string) !== summedMinor) {
-        errors.push({ code: 'ctrlsum_mismatch', declared: m[1], actualMinor: summedMinor });
-      }
+  }
+  for (const scope of scopes) {
+    const own = scope.xml.replace(/<CdtTrfTxInf>[\s\S]*?<\/CdtTrfTxInf>/g, '');
+    const count = (scope.xml.match(/<CdtTrfTxInf>/g) ?? []).length;
+    const sum = [...scope.xml.matchAll(/<InstdAmt Ccy="[A-Z]{3}">(-?\d+\.\d{2})<\/InstdAmt>/g)].reduce((n, m) => n + (decimalStringToMinor(m[1] as string) ?? 0), 0);
+    for (const m of own.matchAll(/<NbOfTxs>(\d+)<\/NbOfTxs>/g)) {
+      if (Number(m[1]) !== count) errors.push({ code: 'nb_of_txs_mismatch', declared: Number(m[1]), actual: count });
+    }
+    for (const m of own.matchAll(/<CtrlSum>(-?\d+\.\d{2})<\/CtrlSum>/g)) {
+      if (decimalStringToMinor(m[1] as string) !== sum) errors.push({ code: 'ctrlsum_mismatch', declared: m[1], actualMinor: sum });
     }
   }
 
@@ -1010,6 +1689,16 @@ export function generatePain001(ctx: WorkspaceContext, input: GeneratePain001Inp
   }
   const items = readBatchItems(ctx, batch.id);
   if (items.length === 0) return err('nothing_selected', { batchId: batch.id });
+  // D237 (kr-appr-release, off by default): a run above the threshold waits for a person's release before its
+  // FIRST file. A run in another currency than the book counts as above it (no rate is guessed).
+  if (batch.status === 'draft' && needsRelease(ctx, batch, items) && (batch.released_at ?? null) === null) {
+    return err('needs_release', {
+      batchId: batch.id,
+      thresholdMinor: getSetting<number>(ctx, 'creditor_payments.release_threshold_minor'),
+      totalMinor: items.reduce((n, it) => n + it.amount_minor, 0),
+      hint: 'a person releases this run first (release_payment_batch)',
+    });
+  }
   const checked = frozenBatch(batch, items);
   if ('refused' in checked) return checked.refused;
   const { frozen } = checked;
@@ -1157,20 +1846,31 @@ export function markBatchPaid(ctx: WorkspaceContext, input: MarkBatchPaidInput):
     ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'mark_batch_paid', () => {
       const paymentIds: string[] = [];
       for (const item of items) {
-        const posted = recordPayment(ctx, {
+        // D237 (kr-pay-double): the run's own settlement is the one door past `bill_in_payment_run`.
+        const posted = runAsBatchSettlement(() => recordPayment(ctx, {
           direction: 'outgoing',
-          date: input.valueDate,
+          // D237 (kr-pay-date-per-bill): an item whose own date is later than the value date executed on it.
+          date: typeof item.execution_date === 'string' && item.execution_date > input.valueDate ? item.execution_date : input.valueDate,
           amountMinor: item.amount_minor,
           currency: item.currency,
           bankAccountId: ledgerAccountId,
           counterpartyKind: 'supplier',
-          counterpartyId: item.vendor_id,
+          // K1 (code critic finding 7): the item snapshot keeps the vendor as named at batch creation, and
+          // a book merged before K1 can hold a live item on a tombstone, which `recordPayment` refuses. The
+          // payment names the SURVIVOR; the item row and its D148 snapshot stay as they were.
+          counterpartyId: resolveContactRef(ctx, item.vendor_id)?.id ?? item.vendor_id,
           ...(item.reference_value !== null ? { reference: item.reference_value } : {}),
-          allocations: [{ vendorBillId: item.vendor_bill_id, amountMinor: item.amount_minor }],
+          allocations: [{
+            vendorBillId: item.vendor_bill_id,
+            amountMinor: item.amount_minor,
+            // D237 / A48 (kr-pay-skonto): the run paid the reduced amount; the discount books with it.
+            ...(item.skonto_minor ? { skontoMinor: item.skonto_minor } : {}),
+            ...(item.skonto_reason ? { skontoReason: item.skonto_reason } : {}),
+          }],
           intent: PAYMENT_INTENTS.record,
           source: 'manual',
           idempotencyKey: `pain001-item-${item.id}`,
-        });
+        }));
         if (!posted.ok) throw new BatchAbort(posted);
         const paymentId = (posted as unknown as { paymentId: string }).paymentId;
         ctx.store.db
@@ -1209,6 +1909,87 @@ export interface DiscardPaymentBatchInput {
  * is already terminal. Because `liveBatchFor` selects only `draft`/`generated`, a discarded batch's
  * bills become payable again immediately, with no row deleted (§H-AUDIT append-only).
  */
+export interface RemovePaymentBatchItemInput {
+  batchId: string;
+  vendorBillId: string;
+  /** Required when the run already produced a file: that file must not be uploaded any more. */
+  confirmation?: boolean;
+  idempotencyKey: string;
+}
+
+/**
+ * D237 (kr-pay-item-remove): take one bill out of a draft or generated run without losing the rest. A run's
+ * items are append-only and its references frozen, so the run is discarded and the remaining items form a
+ * NEW run (new MsgId, the same amounts, debit account and execution date, or the next banking day when that
+ * date has passed). A generated run needs `confirmation`: its file is void and the new run's file replaces
+ * it. The last item out discards the run and creates nothing. Both writes run inside this composite.
+ */
+/**
+ * Critic 2511-07 F2: the frozen fact a run item's Skonto rests on. `create_payment_batch` checked the window at the
+ * item's own execution date, else the date the run asked for (before a weekend moved it), else the run's date.
+ */
+function skontoDecidedAtRunCreation(batch: BatchRow, item: { execution_date?: string | null }): string {
+  const decidedOn = item.execution_date ?? batch.requested_execution_date ?? batch.execution_date;
+  return `Skonto-Fenster beim Erstellen des Zahlungslaufs ${batch.id} geprüft (Ausführung ${decidedOn})`;
+}
+
+export function removePaymentBatchItem(ctx: WorkspaceContext, input: RemovePaymentBatchItemInput): Result {
+  const guard = requireString(input.batchId, 'batchId') ?? requireString(input.vendorBillId, 'vendorBillId') ?? requireString(input.idempotencyKey, 'idempotencyKey');
+  if (guard) return guard;
+  const scopedKey = JSON.stringify(['remove_payment_batch_item', input.batchId, input.vendorBillId, input.idempotencyKey]);
+  const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, scopedKey, 'remove_payment_batch_item');
+  if (replayed !== undefined) return replayed;
+  const batch = readBatchRow(ctx, input.batchId);
+  if (batch === undefined) return err('not_found', { batchId: input.batchId });
+  if (batch.status === 'paid') return err('already_paid', { batchId: batch.id });
+  if (batch.status === 'discarded') return err('batch_discarded', { batchId: batch.id });
+  if (batch.status === 'generated' && input.confirmation !== true) {
+    return err('confirmation_required', { field: 'confirmation', reason: 'this run already produced a file; after the change only the new file may be uploaded' });
+  }
+  const items = readBatchItems(ctx, batch.id);
+  if (!items.some((it) => it.vendor_bill_id === input.vendorBillId)) return err('not_in_batch', { batchId: batch.id, vendorBillId: input.vendorBillId });
+  const rest = items.filter((it) => it.vendor_bill_id !== input.vendorBillId);
+  return runGuarded(() =>
+    ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'remove_payment_batch_item', () => {
+      const discarded = ctx.store.innerWrite('remove_payment_batch_item', () =>
+        discardPaymentBatch(ctx, { batchId: batch.id, confirmation: true, idempotencyKey: `${input.idempotencyKey}:discard` }),
+      );
+      if (!discarded.ok) throw new BatchAbort(discarded);
+      if (rest.length === 0) return ok({ discardedBatchId: batch.id, batchId: null, removedVendorBillId: input.vendorBillId });
+      const today = ctx.clock.now().slice(0, 10);
+      const created = ctx.store.innerWrite('remove_payment_batch_item', () =>
+        createPaymentBatch(ctx, {
+          bankAccountId: batch.bank_account_id,
+          items: rest.map((it) => ({
+            vendorBillId: it.vendor_bill_id,
+            amountMinor: it.amount_minor,
+            ...(it.skonto_minor ? { skontoMinor: it.skonto_minor } : {}),
+            // Critic 2511-07 F2: the Skonto window was decided when the first run was created, at that run's
+            // execution date. The rebuilt run may start today, after the window: it carries the decision as the
+            // item's recorded reason instead of re-deciding it (and dropping a discount the supplier granted).
+            ...(it.skonto_reason
+              ? { skontoReason: it.skonto_reason }
+              : it.skonto_minor
+                ? { skontoReason: skontoDecidedAtRunCreation(batch, it) }
+                : {}),
+            ...(typeof it.execution_date === 'string' ? { executionDate: it.execution_date < today ? today : it.execution_date } : {}),
+          })),
+          executionDate: batch.execution_date < today ? today : batch.execution_date,
+          ...(batch.debit_conversion_confirmed === 1 ? { confirmConversion: true } : {}),
+          idempotencyKey: `${input.idempotencyKey}:rebatch:${batch.id}`,
+        }),
+      );
+      if (!created.ok) throw new BatchAbort(created);
+      return ok({
+        discardedBatchId: batch.id,
+        batchId: (created as unknown as { batchId: string }).batchId,
+        removedVendorBillId: input.vendorBillId,
+        batch: (created as unknown as { batch: unknown }).batch,
+      });
+    }),
+  );
+}
+
 export function discardPaymentBatch(ctx: WorkspaceContext, input: DiscardPaymentBatchInput): Result {
   const guard = requireString(input.batchId, 'batchId') ?? requireString(input.idempotencyKey, 'idempotencyKey');
   if (guard) return guard;

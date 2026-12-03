@@ -3,13 +3,13 @@
     "landedCosts": "Landkosten"
   },
   "landedCosts": {
+    "fromBill": { "name": "Einstandskosten erfassen", "context": "Diese Rechnung als Bezugskosten verteilen" },
     "title": "Landkosten",
     "create": "Neuer Beleg",
     "needsPermission": "Benötigt die Landkosten-Berechtigung.",
     "empty": "Noch keine Landkosten-Belege.",
     "confirm": "Zuteilung bestätigen",
     "reverse": "Stornieren",
-    "reverseReason": "Storniert über die Landkosten-Ansicht",
     "journal": "Buchung",
     "close": "Schliessen",
     "itemIdTooltip": "Artikel-ID: {id}",
@@ -27,16 +27,36 @@
     },
     "reverseDialog": {
       "title": "Zuteilung stornieren",
-      "body": "Damit entsteht eine Stornobuchung und die aktivierten Kosten werden aus dem Lagerwert der Artikel entfernt. Die ursprüngliche Buchung bleibt im Journal."
+      "body": "Damit entsteht eine Stornobuchung und die aktivierten Kosten werden aus dem Lagerwert der Artikel entfernt. Die ursprüngliche Buchung bleibt im Journal.",
+      "reason": "Grund (freiwillig)"
     },
     "form": {
       "receipt": "Wareneingang",
       "component": "Kostenart",
-      "amount": "Betrag (CHF)",
+      "amount": "Betrag ({currency})",
       "method": "Verteilmethode",
       "inventoryAccount": "Vorratskonto",
       "clearingAccount": "Verrechnungskonto",
-      "submit": "Beleg erstellen"
+      "submit": "Beleg erstellen",
+      "fromBill": "Aus Rechnung",
+      "deductiblePercent": "Abziehbar %",
+      "deductibleInfo": "Abziehbare Einfuhrsteuer ist Vorsteuer und gehört nie in den Bestand. Bei effektiver Abrechnung zählt hier nur der nicht abziehbare Teil einer Vorsteuerkürzung.",
+      "costLine": "Kostenzeile {n}",
+      "addCostLine": "Kostenzeile",
+      "currency": "Währung",
+      "fxRate": "Kurs",
+      "receiptLines": "Empfangene Positionen",
+      "pickLine": "{receipt} {item} auswählen",
+      "weightOf": "Gewicht von {receipt} {item} in kg",
+      "volumeOf": "Volumen von {receipt} {item} in Litern",
+      "pickAll": "Alle freien Positionen",
+      "varianceAccount": "Abweichungskonto",
+      "varianceInfo": "Für den Teil, der nicht in den Bestand kann (bereits verkaufte Ware, Standardkosten). Leer: das Konto aus den Einstellungen.",
+      "shareFor": "Anteil für {item}",
+      "estimate": "Schätzung",
+      "estimateActual": "Effektive Kosten",
+      "estimateNew": "Geschätzte Kosten",
+      "estimateClears": "Bereinigt {number}"
     },
     "component": {
       "freight": "Fracht",
@@ -44,7 +64,8 @@
       "insurance": "Versicherung",
       "handling": "Handling",
       "brokerage": "Speditionsgebühr",
-      "other": "Übriges"
+      "other": "Übriges",
+      "import_vat": "Einfuhrsteuer (nicht abziehbar)"
     },
     "method": {
       "by_value": "Nach Wert",
@@ -57,7 +78,8 @@
     "status": {
       "draft": "Entwurf",
       "allocated": "Zugeteilt",
-      "reversed": "Storniert"
+      "reversed": "Storniert",
+      "cancelled": "Verworfen"
     },
     "col": {
       "number": "Nummer",
@@ -68,7 +90,13 @@
       "item": "Artikel",
       "baseValue": "Basiswert",
       "allocated": "Zugeteilt",
-      "unitImpact": "Pro Einheit"
+      "unitImpact": "Pro Einheit",
+      "share": "Anteil %",
+      "receipt": "Wareneingang",
+      "qty": "Menge",
+      "heldBy": "Verteilt mit",
+      "weightKg": "Gewicht (kg)",
+      "volumeL": "Volumen (l)"
     },
     "errors": {
       "already_allocated": "Eine dieser Wareneingangszeilen ist bereits einem anderen Beleg zugeteilt.",
@@ -77,10 +105,34 @@
       "period_locked": "Die Buchungsperiode ist gesperrt.",
       "invalid_reference": "Eine referenzierte Wareneingangszeile oder ein Konto wurde nicht gefunden.",
       "invalid_amount": "Der Betrag muss eine positive Zahl sein.",
-      "allocation_residual": "Die Zuteilung hat nicht das gesamte Total verteilt."
+      "allocation_residual": "Die Zuteilung hat nicht das gesamte Total verteilt.",
+      "needs_fx_rate": "Für Landkosten in Fremdwährung braucht es einen Kurs.",
+      "import_vat_not_capitalisable": "Abziehbare Einfuhrsteuer ist Vorsteuer und gehört nicht in den Bestand. Erfasse nur den nicht abziehbaren Teil (Abziehbar % unter 100).",
+      "missing_measure": "Nicht jede gewählte Position hat ein Gewicht oder Volumen. Gib es an oder wähle eine andere Verteilmethode.",
+      "variance_account_required": "Ein Teil der Ware ist schon weg. Wähle ein Abweichungskonto oder lege eines in den Einstellungen fest.",
+      "landed_cost_variance_not_permitted": "Dieser Beleg erlaubt keine Abweichung, ein Teil der Ware ist aber schon weg.",
+      "manual_shares_required": "Gib für jede Position einen Anteil ein.",
+      "manual_shares_must_sum_to_one": "Die Anteile müssen zusammen 100 % ergeben.",
+      "invalid_manual_share": "Ein Anteil ist ungültig.",
+      "posting_verification_failed": "Die Buchung entsprach nicht der Verteilung und wurde nicht gespeichert.",
+      "landed_cost_estimates_off": "Geschätzte Landkosten sind in den Einstellungen ausgeschaltet.",
+      "not_found": "Der Beleg wurde nicht gefunden.",
+      "invalid_input": "Eine Eingabe ist ungültig.",
+      "line_already_billed": "Eine Position ist schon verrechnet.",
+      "has_landed_cost": "Auf diesem Wareneingang stehen Landkosten. Storniere zuerst den Landkosten-Beleg."
     },
     "moreActions": "Weitere Aktionen für Beleg {number}",
-    "search": "Nebenkosten suchen"
+    "search": "Nebenkosten suchen",
+    "discard": "Verwerfen",
+    "discardDialog": {
+      "title": "Entwurf verwerfen",
+      "body": "Der Entwurf wird verworfen. Gebucht war noch nichts, die Wareneingänge sind wieder frei."
+    },
+    "evv": {
+      "label": "Veranlagungsverfügung",
+      "save": "Veranlagungsverfügung ablegen"
+    },
+    "clearSearch": "Suche leeren"
   },
   "help": {
     "LandedCosts": {
@@ -88,6 +140,19 @@
       "body": "Fracht, Zoll und Abwicklung, die zu einem gebuchten Wareneingang gehören, sammelst du hier in einem Landkosten-Beleg.\n\nDie Vorschau zeigt, wie sich die Kosten auf die empfangenen Positionen verteilen, bevor etwas geschrieben wird. Beim Bestätigen fliessen die Beträge in den Lagerwert der Artikel, und es entsteht eine ausgeglichene Buchung.\n\nAufgehoben wird eine Bestätigung durch eine Rückbuchung, nie durch Umschreiben.",
       "concepts": [],
       "docsPath": "introduction"
+    }
+  },
+  "attention": {
+    "queue": {
+      "landedCostEvv": "Veranlagungsverfügungen"
+    },
+    "queueLabel": {
+      "landed_cost_evv": "Veranlagungsverfügungen"
+    },
+    "item": {
+      "landedCostEvvMissing": {
+        "title": "{number}: Veranlagungsverfügung fehlt"
+      }
     }
   }
 }

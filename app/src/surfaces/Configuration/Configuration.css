@@ -1,0 +1,85 @@
+/* G23, Konfiguration: one surface layer, plain rows, table rules only (DESIGN.md: no boxes, one accent). */
+.configuration,
+.configuration__block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+}
+
+.configuration__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+.configuration__title {
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+  font-weight: 600;
+  margin: 0;
+}
+
+.configuration__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.configuration__row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--t-space-2);
+  padding: var(--t-space-1) 0;
+  border-top: 1px solid var(--t-border);
+}
+
+.configuration__layer {
+  flex: 0 0 7rem;
+  color: var(--t-text-dim);
+}
+
+.configuration__path {
+  flex: 0 0 auto;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+}
+
+.configuration__words {
+  flex: 1 1 auto;
+  color: var(--t-text);
+}
+
+.configuration__marks {
+  display: inline-flex;
+  gap: var(--t-space-1);
+}
+
+.configuration__mark {
+  font-size: var(--t-font-sm);
+  color: var(--t-text-dim);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-full);
+  padding: 0 var(--t-space-1);
+}
+
+.configuration__empty {
+  color: var(--t-text-dim);
+  margin: 0;
+}
+
+.configuration__foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--t-space-1);
+  border-top: 1px solid var(--t-border);
+  padding-top: var(--t-space-2);
+}
+
+@media (max-width: 640px) {
+  .configuration__row {
+    flex-wrap: wrap;
+  }
+  .configuration__layer {
+    flex-basis: 100%;
+  }
+}

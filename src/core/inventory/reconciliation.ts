@@ -46,6 +46,7 @@ import { reverseOwnedEntry, INVENTORY_VALUATION_REVERSAL_OWNER } from '../ledger
 import { inventoryValuationPreview, resolveMethodAt } from './valuationPolicy.js';
 import { normaliseMethod, VALUATION_METHODS } from './valuation.js';
 import type { ValuationMethod } from './valuation.js';
+import { getSetting } from '../settings/index.js';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const PERIOD_RE = /^\d{4}-\d{2}$/;
@@ -110,6 +111,13 @@ const LINE_COLUMNS = `id, run_id, item_id, item_name, location_id, lot_id, seria
 
 // --- small helpers ------------------------------------------------------------------------------
 
+/** The inventory control account number, the setting `inventory.control_account` (default 1200). */
+export const INVENTORY_CONTROL_ACCOUNT_SETTING = 'inventory.control_account';
+function inventoryControlAccountNumber(ctx: WorkspaceContext): string {
+  const n = getSetting<string>(ctx, INVENTORY_CONTROL_ACCOUNT_SETTING);
+  return typeof n === 'string' && n.trim().length > 0 ? n.trim() : DEFAULT_INVENTORY_ACCOUNT;
+}
+
 function accountIdByNumber(ctx: WorkspaceContext, number: string): string | undefined {
   const row = ctx.store.db
     .prepare('SELECT id FROM account WHERE workspace_id = ? AND number = ?')
@@ -139,6 +147,30 @@ function glBalanceAt(ctx: WorkspaceContext, accountId: string, asOf: string): nu
     )
     .get(ctx.workspaceId, accountId, asOf) as { net: number };
   return row.net;
+}
+
+/**
+ * Round 4 (Lager, 25.11.2026): the figure the books hold for inventory as of `asOf`, the one D01's
+ * `stock_valuation_report` names `postedValueMinor`. The last POSTED run with a cut-off on or before `asOf` (the
+ * `valuation_status` query) gives its total and method; without one, J06's own first-run baseline applies: the
+ * control account's GL balance through `glBalanceAt`, the function `baselineForAccount` uses, so a book whose
+ * stock arrived as an A04 opening balance is not reported as wholly unposted. §H-TENANT on every query.
+ */
+export function postedInventoryBaseline(
+  ctx: WorkspaceContext,
+  asOf: string,
+): { valueRappen: number; method: string | null; source: 'run' | 'gl' } {
+  const run = ctx.store.db
+    .prepare(
+      `SELECT total_value_rappen, method FROM inventory_valuation_run
+        WHERE workspace_id = ? AND status = 'posted' AND as_of <= ?
+        ORDER BY as_of DESC, posted_at DESC, created_at DESC, id DESC LIMIT 1`,
+    )
+    .get(ctx.workspaceId, asOf) as { total_value_rappen: number; method: string } | undefined;
+  if (run !== undefined) return { valueRappen: run.total_value_rappen, method: run.method, source: 'run' };
+  const accounts = resolveControlAccounts(ctx, {});
+  const valueRappen = accounts.ok ? glBalanceAt(ctx, accounts.value.inventoryAccountId, asOf) : 0;
+  return { valueRappen, method: null, source: 'gl' };
 }
 
 /**
@@ -194,7 +226,8 @@ function resolveControlAccounts(
     if (!accountExists(ctx, input.inventoryAccountId)) return err('invalid_reference', { field: 'inventoryAccountId' });
     inventoryAccountId = input.inventoryAccountId;
   } else {
-    inventoryAccountId = accountIdByNumber(ctx, DEFAULT_INVENTORY_ACCOUNT);
+    // D172 (round 5): the workspace setting names the control account; 1200 is its default.
+    inventoryAccountId = accountIdByNumber(ctx, inventoryControlAccountNumber(ctx));
   }
   let changeAccountId: string | undefined;
   if (typeof input.changeAccountId === 'string' && input.changeAccountId.length > 0) {
@@ -204,7 +237,7 @@ function resolveControlAccounts(
     changeAccountId = accountIdByNumber(ctx, DEFAULT_CHANGE_ACCOUNT);
   }
   if (inventoryAccountId === undefined || changeAccountId === undefined) {
-    return err('needs_inventory_accounts', { accounts: [DEFAULT_INVENTORY_ACCOUNT, DEFAULT_CHANGE_ACCOUNT] });
+    return err('needs_inventory_accounts', { accounts: [inventoryControlAccountNumber(ctx), DEFAULT_CHANGE_ACCOUNT], setting: INVENTORY_CONTROL_ACCOUNT_SETTING });
   }
   return { ok: true, value: { inventoryAccountId, changeAccountId } };
 }

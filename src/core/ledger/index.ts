@@ -42,12 +42,15 @@ export {
   prevalidateOpeningBalances,
   resolveAccountReference,
   getOpeningBalances,
+  previewOpeningBalances,
   OPENING_CONTRA_ACCOUNT_NUMBER,
   OPENING_KEY_PREFIX,
 } from './openingBalances.js';
-export type { OpeningLineInput, SetOpeningBalancesInput } from './openingBalances.js';
+export type { OpeningLineInput, SetOpeningBalancesInput, PreviewOpeningBalancesInput } from './openingBalances.js';
 export { importMigration, prevalidateImportMigration, parseSwissAmount } from './importMigration.js';
 export type { ImportMapping, ImportMigrationInput } from './importMigration.js';
+export { readOpeningImportFile } from './openingImportFile.js';
+export type { ReadOpeningImportFileInput } from './openingImportFile.js';
 
 import type { SqliteStore } from '../store/sqlite-store.js';
 import type { IdGen } from '../ids.js';

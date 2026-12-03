@@ -1,0 +1,115 @@
+{
+  "kassensturz": {
+    "title": "Kassensturz",
+    "count": "Kasse zählen",
+    "countContext": "Noten und Münzen zählen",
+    "open": "Offen",
+    "closedDays": "Abgeschlossen",
+    "empty": "Noch kein Kassensturz.",
+    "notes": "Noten",
+    "coins": "Münzen",
+    "pieces": "Anzahl {face}",
+    "total": "Total",
+    "counted": "Gezählt",
+    "expected": "Soll",
+    "blind": "Erscheint nach dem Zählen",
+    "difference": "Differenz",
+    "reason": "Begründung",
+    "day": "Tag",
+    "save": "Speichern",
+    "saveContext": "Kassensturz speichern",
+    "cancel": "Abbrechen",
+    "closeDay": "Tag abschliessen",
+    "closeDayContext": "Danach bucht nichts mehr auf diesen Tag",
+    "reopen": "Wieder öffnen",
+    "reopenContext": "Nur mit Begründung",
+    "reopenConfirm": "Öffnen",
+    "confirm": "Bestätigen",
+    "confirmContext": "Zweite Person bestätigt",
+    "confirmed": "Bestätigt",
+    "zPdf": "Z-Bericht als PDF",
+    "zCsv": "Z-Bericht als CSV",
+    "zContext": "Z-Bericht Nr. {n}",
+    "zNumber": "Z {n}",
+    "entry": "Buchung",
+    "corrects": "Korrigiert einen früheren Kassensturz",
+    "reopened": "Wieder geöffnet: {reason}",
+    "error": {
+      "cash_day_closed": "Der Kassentag {closedDays} ist abgeschlossen: ein Kassensturz oder eine Stornierung davor würde seinen Z-Bericht verändern.",
+      "day_already_closed": "Dieser Tag ist schon abgeschlossen; neu abschliessen lässt er sich erst nach dem Wiederöffnen.",
+      "count_required": "Zähle die Kasse zuerst.",
+      "count_not_confirmed": "Eine zweite Person muss den Kassensturz bestätigen.",
+      "count_inline_not_allowed": "Zuerst zählen, dann abschliessen.",
+      "reason_required": "Bitte eine Begründung angeben.",
+      "same_person": "Eine andere Person muss bestätigen.",
+      "day_close_off": "Der Tagesabschluss ist ausgeschaltet. Wer Einstellungen verwaltet, schaltet ihn unter «Tagesabschluss» ein.",
+      "reopen_disabled": "Ein abgeschlossener Tag bleibt zu.",
+      "human_only": "Zählen und abschliessen tust du selbst.",
+      "later_count_exists": "Ein späterer Kassensturz vom {laterDay} steht noch: dieser würde dasselbe Geld ein zweites Mal korrigieren. Die späteren Kassenstürze werden storniert (den neusten zuerst), dann zählst du diesen Tag neu.",
+      "override_reason_required": "Ein Kassensturz vor einem späteren braucht eine Begründung. Trag sie im Feld dafür ein.",
+      "later_count_other_period": "Der spätere Kassensturz vom {laterDay} liegt in einem anderen Geschäftsjahr oder einer abgeschlossenen Periode. Die späteren Kassenstürze werden storniert (den neusten zuerst), dann zählst du diesen Tag neu.",
+      "already_reversed": "Dieser Kassensturz ist schon storniert.",
+      "count_required_carrier": "Der letzte Kassensturz dieses Tages bucht keine eigene Differenz: sein Geld trägt der Kassensturz vom {carrierDay}. Ein Z-Bericht hielte diese Differenz ungebucht fest. Dieser Kassensturz wird storniert (er bucht nichts); soll seine Differenz gebucht werden, auch die späteren, und der Tag wird neu gezählt.",
+      "count_required_unbooked": "Der letzte Kassensturz dieses Tages bucht keine eigene Differenz, und kein späterer trägt sein Geld. Ein Z-Bericht hielte sie ungebucht fest. Dieser Kassensturz wird storniert (er bucht nichts), dann wird der Tag neu gezählt.",
+      "later_day_sealed": "Der spätere Kassensturz vom {laterDay} steht auf dem abgeschlossenen Tag {reopenDays}. Dieser Kassensturz würde nichts buchen, und sein Tag liesse sich nie abschliessen.",
+      "dependent_counts_stand": "Nachgetragene Kassenstürze ohne eigene Buchung hängen an diesem: {dependentDays}. Zuerst werden diese storniert (sie buchen nichts), dann dieser, und diese Tage werden neu gezählt.",
+      "period_locked": "Die Periode {period} ist gesperrt.",
+      "day_not_closed": "Dieser Tag ist offen: es gibt nichts wieder zu öffnen.",
+      "count_required_inline": "Dieser Kassensturz läge vor dem späteren vom {carrierDay} und buchte keine eigene Differenz; ein Z-Bericht hielte sie ungebucht fest. Zuerst werden die späteren Kassenstürze storniert, dann zählst du diesen Tag neu und schliesst ihn ab.",
+      "generic": "Das ging nicht: {code}"
+    },
+    "emptyHint": "Jede Zählung der Kasse steht hier.",
+    "col": {
+      "day": "Datum",
+      "state": "Zustand",
+      "z": "Z-Bericht"
+    },
+    "state": {
+      "closed": "Abgeschlossen",
+      "counted": "Gezählt",
+      "confirm": "Bestätigung offen",
+      "reversed": "Storniert"
+    },
+    "stays": "Bleibt in der Kasse",
+    "toSafe": "In den Tresor",
+    "countedAction": "gezählt um {time}",
+    "countedActionNoTime": "gezählt",
+    "diffReason": "Grund der Differenz",
+    "correct": "Korrektur speichern",
+    "overrideReason": "Begründung für den früheren Tag",
+    "overrideReasonHint": "Nur nötig, wenn ein späterer Kassensturz schon steht. Er bucht dann keine Differenz.",
+    "reverse": "Kassensturz stornieren",
+    "reverseAsk": "Kassensturz vom {day} stornieren? Die Differenz von {amount} wird am {day} storniert.",
+    "reverseAskZero": "Kassensturz vom {day} stornieren? Er hat keine Differenz gebucht.",
+    "reversedNotice": "Kassensturz vom {day} storniert.",
+    "rowActions": "Aktionen für den Kassensturz vom {day}",
+    "remedy": {
+      "reverse": "Kassensturz vom {day} stornieren",
+      "reopen": "Tag {day} wieder öffnen"
+    },
+    "next": {
+      "reverse": "Nächster Schritt: storniere den Kassensturz vom {day} der Kasse {kasse}.",
+      "reopen": "Nächster Schritt: öffne den Kassentag {day} der Kasse {kasse} mit einer Begründung wieder.",
+      "dayReopen": "Das geht erst, wenn jemand, der Einstellungen verwaltet, «Abgeschlossenen Tag öffnen» von «Nie» auf «Nur mit Grund» stellt.",
+      "periodLocked": "Das geht erst, wenn eine Person mit dem Recht, Perioden zu verwalten (meist der Inhaber), die Periode entsperrt.",
+      "rights": "Das darf nur, wer das Recht «{right}» hat. Wer Zugriffe verwaltet, kann es vergeben."
+    },
+    "right": {
+      "count": "Kasse zählen",
+      "close": "Kassentag abschliessen"
+    }
+  },
+  "attention": {
+    "queue": {
+      "cashCountDue": "Kassensturz"
+    },
+    "queueLabel": {
+      "cash_count_due": "Kassensturz"
+    },
+    "item": {
+      "cashCountDue": {
+        "title": "{register}: Kasse zählen (seit {since})"
+      }
+    }
+  }
+}

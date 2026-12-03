@@ -1,0 +1,58 @@
+/* D234 W3: the Wiederkehrend page, layout A. Design tokens only (brand/DESIGN.md). */
+
+.wiederkehrend {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-1);
+}
+
+/* The monthly total beside the title: quiet label, tabular money. */
+.wiederkehrend__monthly {
+  color: var(--t-text-dim);
+  white-space: nowrap;
+}
+
+.wiederkehrend__monthlyValue {
+  color: var(--t-text);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The «Offen» line above the tabs: one quiet row that filters both lists when pressed. */
+.wiederkehrend__open {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  align-self: flex-start;
+  padding: var(--t-space-0-5) var(--t-space-1);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg-elev);
+  color: var(--t-text);
+  cursor: pointer;
+}
+
+.wiederkehrend__open[aria-pressed='true'] {
+  background: var(--t-accent-soft);
+}
+
+.wiederkehrend__openDetail {
+  color: var(--t-text-dim);
+}
+
+.wiederkehrend__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-0-5);
+}
+
+.wiederkehrend__chip[aria-pressed='true'] {
+  background: var(--t-accent-soft);
+}
+
+/* The embedded Serien tab: its actions as a toolbar over the list. */
+.recurring__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--t-space-0-5);
+}

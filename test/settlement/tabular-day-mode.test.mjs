@@ -22,7 +22,8 @@ import {
   prevalidateImportSettlement,
 } from '../../dist/core/settlement/index.js';
 import { APPROVAL_CONFIRMS_FIELD, APPROVAL_CONFIRM_NOT_SET } from '../../dist/core/agent/index.js';
-import { secondWorkspace, assertClaimInvariantHolds } from '../banking/bank-inbox-support.mjs';
+import { assertClaimInvariantHolds } from '../banking/bank-inbox-support.mjs';
+import { secondWorkspace } from './support.mjs';
 import { writeXlsx } from '../migration/zipWrite.mjs';
 import { settlementWorld, setTemplate, must, refused, rows, balanceOf, SYSTEM, PROCESSOR } from './support.mjs';
 

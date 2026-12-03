@@ -14,8 +14,10 @@
   margin-top: var(--t-space-2);
   padding: calc(var(--t-space-2) - 1px);
   border: 1px solid transparent;
-  border-radius: var(--t-radius-md);
+  /* D214 round 2: the band is a card on the Übersicht, so it takes the card finish. */
+  border-radius: var(--t-radius-card);
   background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-card);
   color: var(--t-text);
   font-variant-numeric: tabular-nums;
 }
@@ -182,7 +184,7 @@ a.bank-band__facet:hover {
 /* A facet at zero is still shown, and dimmed, and is no door. */
 .bank-band__facet.is-zero,
 .bank-band__facet.is-zero .bank-band__facet-icon {
-  color: var(--t-text-faint);
+  color: var(--t-text-dim);
 }
 
 /* --- right: the bank's mark per channel, the refresh button --------------------------------------- */

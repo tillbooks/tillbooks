@@ -14,7 +14,7 @@
     "demoBusy": "Demo wird erstellt",
     "pathChoice": {
       "fresh": "Neu einrichten",
-      "freshBody": "Deine eigene Buchhaltung Schritt für Schritt aufsetzen: Firma, Geschäftsjahr, MWST und dein Zahlungsprofil.",
+      "freshBody": "Deine eigene Buchhaltung einrichten: was steht, was offen ist und was jeder Schritt möglich macht.",
       "import": "Aus bexio oder CSV übernehmen",
       "importBody": "Deine bestehende Buchhaltung mit der Datenübernahme migrieren: Exportdateien rein, Probelauf, Eröffnungsprüfung, dann produktiv gehen.",
       "importNeedsWorkspace": "Eine Übernahme braucht zuerst den Arbeitsbereich: in der Einrichtung anlegen, danach übernimmt die Datenübernahme.",

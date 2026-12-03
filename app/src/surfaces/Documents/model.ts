@@ -43,6 +43,10 @@ export interface DocumentLine {
    *  Studio never writes it: the derivation is the one writer, and the editor's credit-note mode
    *  renders lines read-only precisely so no save can touch it. */
   creditedLinePosition?: number | null;
+  /** C02 US-C02.11 (S5a): an optional quote position; it counts in no total and in no VAT figure. */
+  optional?: boolean;
+  /** D00 S1: when the engine filled the line from its item (`fillFromItem: true`); sent back on every save. */
+  filledFromItemAt?: string | null;
 }
 
 /**

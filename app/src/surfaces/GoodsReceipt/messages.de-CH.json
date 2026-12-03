@@ -9,7 +9,9 @@
     "detailLabel": "Wareneingang im Detail",
     "search": "Beleg, Bestellung oder Lieferant suchen",
     "emptyFiltered": "Keine Wareneingänge für diesen Filter.",
-    "filter": { "clear": "Filter zurücksetzen" },
+    "filter": {
+      "clear": "Filter zurücksetzen"
+    },
     "expandLabel": "Details zu {number}",
     "new": "Neuer Wareneingang",
     "addLine": "Position hinzufügen",
@@ -26,8 +28,11 @@
     "reversed": "storniert",
     "holdTitle": "Zurückgestellt zur Prüfung",
     "trailTitle": "Verlauf",
+    "ownFields": "Eigene Felder",
     "dateIsFixed": "Das Eingangsdatum steht beim Öffnen fest: jede Lagerbewegung trägt es, und eine gesperrte Periode verweigert die Buchung.",
-    "error": { "transport": "Die Wareneingänge liessen sich nicht laden. Bitte nochmals versuchen." },
+    "error": {
+      "transport": "Die Wareneingänge liessen sich nicht laden. Bitte nochmals versuchen."
+    },
     "empty": {
       "title": "Noch keine Wareneingänge",
       "hint": "Sende zuerst eine Bestellung, dann erfasst du hier, was davon geliefert wird."
@@ -37,7 +42,12 @@
       "line": "{qty} mehr als die Bestellung offen hatte"
     },
     "overReceiptHint": "Eine Mehrlieferung wird hier angenommen und festgehalten statt abgewiesen: die Ware liegt so oder so im Lager. Wenn du sie blockieren willst, setzt du in den Einstellungen eine harte Obergrenze.",
-    "field": { "receivedAt": "Eingegangen am" },
+    "field": {
+      "receivedAt": "Eingegangen am",
+      "deliveryNote": "Lieferschein",
+      "carrier": "Transporteur",
+      "tracking": "Sendungsnummer"
+    },
     "col": {
       "receipt": "Wareneingang",
       "status": "Status",
@@ -46,7 +56,10 @@
       "unitCost": "Stückkosten",
       "inspection": "Prüfung",
       "movement": "Lagerbewegung",
-      "note": "Hinweis"
+      "note": "Hinweis",
+      "location": "Lagerort",
+      "actions": "Aktionen",
+      "pick": "Auswahl"
     },
     "status": {
       "draft": "Entwurf",
@@ -68,7 +81,9 @@
       "rejected": "Abgelehnt",
       "reversed": "Storniert",
       "cancelled": "Verworfen",
-      "over_receipt": "Mehrlieferung angenommen"
+      "over_receipt": "Mehrlieferung angenommen",
+      "cost_override": "Stückwert übersteuert",
+      "rest_closed": "Rest gestrichen"
     },
     "form": {
       "createTitle": "Wareneingang eröffnen",
@@ -90,7 +105,15 @@
       "serialReturnHint": "Seriennummern, die aktuell an keinem Lagerort liegen: was schon im Regal steht, lassen wir weg, sonst zählst du ein Stück doppelt.",
       "optional": "optional",
       "reverseReason": "Grund für die Stornierung",
-      "rejectReason": "Grund für die Ablehnung"
+      "rejectReason": "Grund für die Ablehnung",
+      "deliveryNote": "Lieferscheinnummer",
+      "location": "Lagerort",
+      "defaultLocation": "Standard-Lagerort",
+      "carrier": "Transporteur",
+      "tracking": "Sendungsnummer",
+      "lineEditTitle": "Position ändern",
+      "postReason": "Notiz zur Buchung",
+      "morePos": "Weitere Bestellungen dieser Lieferung"
     },
     "errors": {
       "nothing_open": "Auf dieser Bestellung ist nichts mehr offen.",
@@ -106,8 +129,53 @@
       "serial_required": "Dieser Artikel ist seriengeführt: wähle eine Seriennummer für die Position, oder erfasse sie ab Lieferschein.",
       "tracking_not_applicable": "Dieser Artikel ist weder chargen- noch seriengeführt, er kann darum keine tragen.",
       "lot_number_taken": "Diese Chargennummer gibt es für diesen Artikel schon. Nimm sie stattdessen aus der Liste.",
-      "serial_number_taken": "Diese Seriennummer gibt es für diesen Artikel schon."
-    }
+      "serial_number_taken": "Diese Seriennummer gibt es für diesen Artikel schon.",
+      "cost_override_required": "Der Stückwert weicht von der Bestellung ab. Übernimm den Wert der Bestellung oder übersteuere ihn ausdrücklich.",
+      "rest_has_held_lines": "Solange Positionen zur Prüfung zurückgestellt sind, lässt sich der Rest nicht streichen. Gib sie zuerst frei oder lehne sie ab.",
+      "needs_fx_rate": "Für das Eingangsdatum fehlt ein Wechselkurs. Erfasse den Kurs dieses Tages unter Kurse.",
+      "not_found": "Diesen Wareneingang oder diese Position gibt es nicht (mehr).",
+      "invalid_input": "Eine Angabe fehlt oder passt nicht. Prüf die Felder.",
+      "invalid_reference": "Ein gewählter Eintrag (Bestellposition, Lagerort, Charge oder Seriennummer) gehört nicht zu diesem Mandanten oder existiert nicht.",
+      "lot_item_mismatch": "Diese Charge gehört zu einem anderen Artikel.",
+      "serial_item_mismatch": "Diese Seriennummer gehört zu einem anderen Artikel.",
+      "location_archived": "Dieser Lagerort ist archiviert und nimmt keine Ware mehr an.",
+      "human_only": "Diese Einstellung ändert nur eine Person."
+    },
+    "billing": {
+      "unbilled": "Nicht verrechnet",
+      "partial": "Teilweise verrechnet",
+      "billed": "Verrechnet"
+    },
+    "confirm": {
+      "postTitle": "{number} buchen?",
+      "reverseTitle": "{number} stornieren?",
+      "post": "Ja, buchen",
+      "reverse": "Ja, stornieren",
+      "restLabel": "Noch offen: {qty}",
+      "restKeep": "Rest offen lassen",
+      "restClose": "Rest streichen"
+    },
+    "editLine": "Position ändern",
+    "removeLine": "Position entfernen",
+    "pickLine": "{line} auswählen",
+    "overReceiptSetting": "Einstellung",
+    "savedView": "Ansicht",
+    "savedViewDefault": "Alle Wareneingänge",
+    "savedViewPersonal": "Meine Ansichten",
+    "savedViewShared": "Geteilte Ansichten",
+    "list": {
+      "columns": "Angaben",
+      "lineCount": "{n} Pos.",
+      "column": {
+        "order": "Bestellung",
+        "supplier": "Lieferant",
+        "receivedAt": "Eingangsdatum",
+        "deliveryNote": "Lieferschein",
+        "value": "Wert",
+        "lines": "Positionen"
+      }
+    },
+    "toOrders": "Zu den Bestellungen"
   },
   "help": {
     "GoodsReceipt": {

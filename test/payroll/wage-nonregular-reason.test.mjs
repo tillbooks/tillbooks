@@ -53,7 +53,7 @@ for (const mode of ['default']) {
         const res = must(post(t.ctx, `${kind}-${String(blank)}`, extra), `${mode}/${kind} without a reason`);
         must(preview(t.ctx, extra), `${mode}/${kind} preview`);
         assert.equal(res.runKindReason, undefined, 'no reason echoed when none was given');
-        assert.equal(description(t, res.postedEntryId), 'Lohn', 'what was posted, with no empty reason note');
+        assert.equal(description(t, res.postedEntryId), 'Lohn', 'what was posted, with no empty reason note (Q01 lo-use-line-text: the line texts ride the entry)');
         const rows = audits(t, AUDIT[kind]);
         assert.equal(rows.length, auditBefore + 1, `${mode}/${kind}: one audit row for the run`);
         const row = t.store.db.prepare('SELECT actor, at FROM audit_log WHERE workspace_id = ? AND entity_kind = ? AND entity_id = ?').get(t.workspaceId, AUDIT[kind], res.wageJournalPostId);

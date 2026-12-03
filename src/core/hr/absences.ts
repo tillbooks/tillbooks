@@ -14,6 +14,7 @@ import type { Result } from '../result.js';
 import { requireString, requireDate, optionalText } from '../ledger/inputGuards.js';
 import { applySavedView } from '../customization/views.js';
 import { isAbsenceKind } from './enums.js';
+import { getSetting } from '../settings/settings.js';
 import { holds, ownEmployeeId } from './reads.js';
 import type { AbsenceRow } from './reads.js';
 
@@ -21,10 +22,18 @@ export interface AbsenceRecordInput {
   employeeId: string;
   kind: string;
   fromDate: string;
-  toDate: string;
+  /** sp-abs-open-end (D240): absent for an absence with no end yet (a long sickness); `hr_absence_end` closes it. */
+  toDate?: string;
+  /** sp-abs-halfday (D240): a half day, `am` or `pm`, on a single date. */
+  halfDay?: 'am' | 'pm';
+  /** sp-abs-hours (D240, `hr.absence_hours` off): the hours of a partial day, up to 24. */
+  hours?: number;
   notes?: string;
   idempotencyKey: string;
 }
+
+/** The stored end of an absence that has none yet; the echo shows it as `toDate: null, openEnd: true`. */
+export const OPEN_END = '9999-12-31';
 
 function employeeExists(ctx: WorkspaceContext, employeeId: string): boolean {
   const row = ctx.store.db
@@ -53,12 +62,25 @@ export function recordAbsence(ctx: WorkspaceContext, input: AbsenceRecordInput):
   const guard =
     requireString(input.employeeId, 'employeeId') ??
     requireDate(input.fromDate, 'fromDate') ??
-    requireDate(input.toDate, 'toDate') ??
+    (input.toDate !== undefined ? requireDate(input.toDate, 'toDate') : null) ??
     optionalText(input.notes, 'notes') ??
     requireString(input.idempotencyKey, 'idempotencyKey');
   if (guard) return guard;
   if (!isAbsenceKind(input.kind)) return err('invalid_kind', { field: 'kind', value: input.kind });
-  if (input.fromDate > input.toDate) return err('invalid_dates', { fromDate: input.fromDate, toDate: input.toDate });
+  const openEnd = input.toDate === undefined;
+  const toDate = openEnd ? OPEN_END : (input.toDate as string);
+  if (input.fromDate > toDate) return err('invalid_dates', { fromDate: input.fromDate, toDate });
+  if (input.halfDay !== undefined) {
+    if (input.halfDay !== 'am' && input.halfDay !== 'pm') return err('invalid_input', { field: 'halfDay', value: input.halfDay });
+    if (openEnd || toDate !== input.fromDate) return err('invalid_dates', { field: 'halfDay', hint: 'a half day is one date: fromDate equals toDate' });
+  }
+  let hoursMilli: number | null = null;
+  if (input.hours !== undefined) {
+    if (getSetting<string>(ctx, 'hr.absence_hours') !== 'on') return err('setting_off', { key: 'hr.absence_hours' });
+    if (typeof input.hours !== 'number' || !Number.isFinite(input.hours) || input.hours <= 0 || input.hours > 24) return err('invalid_input', { field: 'hours', value: input.hours });
+    if (openEnd || toDate !== input.fromDate) return err('invalid_dates', { field: 'hours', hint: 'hours are for one date' });
+    hoursMilli = Math.round(input.hours * 1000);
+  }
   // §H-TENANT: an unknown or foreign employee gets the same answer.
   if (!employeeExists(ctx, input.employeeId)) return err('not_found', { employeeId: input.employeeId });
 
@@ -72,19 +94,22 @@ export function recordAbsence(ctx: WorkspaceContext, input: AbsenceRecordInput):
     return err('idempotency_key_conflict', { idempotencyKey: input.idempotencyKey, absenceId: holder.id });
   }
 
-  const overlap = overlaps(ctx, input.employeeId, input.fromDate, input.toDate);
+  const overlap = overlaps(ctx, input.employeeId, input.fromDate, toDate);
+  // sp-emp-ended (D240): an absence after the person's exit date warns (it is recorded all the same).
+  const exit = (ctx.store.db.prepare('SELECT ends_on FROM employee WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, input.employeeId) as { ends_on: string | null }).ends_on;
+  const warnings = exit !== null && input.fromDate > exit ? [{ code: 'after_exit', endsOn: exit }] : [];
   return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'hr_absence_record', () => {
     const id = ctx.ids.next('abs');
     const now = ctx.clock.now();
     ctx.store.db
       .prepare(
         `INSERT INTO absence (id, workspace_id, employee_id, kind, from_date, to_date, status, notes,
-                              idempotency_key, created_by, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'recorded', ?, ?, ?, ?)`,
+                              idempotency_key, created_by, created_at, half_day, open_end, hours_milli)
+         VALUES (?, ?, ?, ?, ?, ?, 'recorded', ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(id, ctx.workspaceId, input.employeeId, input.kind, input.fromDate, input.toDate, input.notes ?? null, input.idempotencyKey, ctx.actor, now);
+      .run(id, ctx.workspaceId, input.employeeId, input.kind, input.fromDate, toDate, input.notes ?? null, input.idempotencyKey, ctx.actor, now, input.halfDay ?? null, openEnd ? 1 : 0, hoursMilli);
     ctx.audit.record({ entityKind: 'absence', entityId: id, action: 'create', actor: ctx.actor, at: now });
-    return ok({ absenceId: id, overlap, absence: absenceEcho(readAbsence(ctx, id) as AbsenceRow) });
+    return ok({ absenceId: id, overlap, ...(warnings.length > 0 ? { warnings } : {}), absence: absenceEcho(readAbsence(ctx, id) as AbsenceRow) });
   });
 }
 
@@ -105,10 +130,40 @@ function absenceEcho(row: AbsenceRow): Record<string, unknown> {
     employeeId: row.employee_id,
     kind: row.kind,
     fromDate: row.from_date,
-    toDate: row.to_date,
+    toDate: row.open_end === 1 ? null : row.to_date,
+    openEnd: row.open_end === 1,
+    halfDay: row.half_day ?? null,
+    hours: row.hours_milli === null || row.hours_milli === undefined ? null : row.hours_milli / 1000,
     status: row.status,
     notes: row.notes,
   };
+}
+
+export interface AbsenceEndInput {
+  absenceId: string;
+  toDate: string;
+  idempotencyKey: string;
+}
+
+/** sp-abs-open-end (D240): an absence recorded with no end gets its last day, once. */
+export function endAbsence(ctx: WorkspaceContext, input: AbsenceEndInput): Result {
+  const capable = ctx.capabilities.assert('hr.manage');
+  if (!capable.ok) return capable;
+  const guard = requireString(input.absenceId, 'absenceId') ?? requireDate(input.toDate, 'toDate') ?? requireString(input.idempotencyKey, 'idempotencyKey');
+  if (guard) return guard;
+  const scopedKey = JSON.stringify(['hr_absence_end', input.absenceId, input.idempotencyKey]);
+  const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, scopedKey, 'hr_absence_end');
+  if (replayed !== undefined) return replayed;
+  const row = readAbsence(ctx, input.absenceId);
+  if (row === undefined) return err('not_found', { absenceId: input.absenceId });
+  if (row.status !== 'recorded' || row.open_end !== 1) return err('invalid_transition', { absenceId: row.id, reason: row.open_end === 1 ? row.status : 'has_end' });
+  if (input.toDate < row.from_date) return err('invalid_dates', { fromDate: row.from_date, toDate: input.toDate });
+  return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'hr_absence_end', () => {
+    const now = ctx.clock.now();
+    ctx.store.db.prepare("UPDATE absence SET to_date = ?, open_end = 0 WHERE workspace_id = ? AND id = ? AND open_end = 1").run(input.toDate, ctx.workspaceId, row.id);
+    ctx.audit.record({ entityKind: 'absence', entityId: row.id, action: 'end', actor: ctx.actor, at: now });
+    return ok({ absenceId: row.id, absence: absenceEcho(readAbsence(ctx, row.id) as AbsenceRow) });
+  });
 }
 
 export function cancelAbsence(ctx: WorkspaceContext, input: AbsenceCancelInput): Result {
@@ -127,7 +182,7 @@ export function cancelAbsence(ctx: WorkspaceContext, input: AbsenceCancelInput):
 
   return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'hr_absence_cancel', () => {
     const now = ctx.clock.now();
-    ctx.store.db.prepare("UPDATE absence SET status = 'cancelled' WHERE workspace_id = ? AND id = ?").run(ctx.workspaceId, row.id);
+    ctx.store.db.prepare("UPDATE absence SET status = 'cancelled', cancelled_at = ? WHERE workspace_id = ? AND id = ?").run(now, ctx.workspaceId, row.id);
     ctx.audit.record({ entityKind: 'absence', entityId: row.id, action: 'cancel', actor: ctx.actor, at: now });
     return ok({ absenceId: row.id, absence: absenceEcho({ ...row, status: 'cancelled' }) });
   });

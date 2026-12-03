@@ -24,22 +24,65 @@
       "name": "Name",
       "firstName": "Vorname",
       "lastName": "Nachname",
-      "pct": "Beschäftigungsgrad",
-      "startsOn": "Eintrittsdatum",
+      "pct": "Pensum",
+      "startsOn": "Eintritt",
       "ahv": "AHV-Nr.",
-      "ahv_restricted": "AHV-Nr. (zugriffsbeschränkt)"
+      "ahv_restricted": "AHV-Nr. (zugriffsbeschränkt)",
+      "endsOn": "Austritt",
+      "archived": "Archiviert",
+      "contact": "Kontakt",
+      "contactMissing": "Kein Kontakt",
+      "approver": "Genehmigt durch",
+      "owed": "Steht noch zu",
+      "archivedFacet": "Archivierte",
+      "archivedShow": "Archivierte zeigen",
+      "contactCreate": "Neuen Kontakt aus dem Namen anlegen",
+      "contactNone": "Kein passender Kontakt",
+      "search": "Person suchen",
+      "open": "{name} bearbeiten",
+      "restore": "Wiederherstellen",
+      "archive": "Archivieren",
+      "actions": "Aktionen für {name}",
+      "edit": "Person bearbeiten",
+      "login": "Login",
+      "loginNone": "Kein Login",
+      "approverAny": "Alle mit Genehmigungsrecht",
+      "save": "Speichern"
     },
     "absence": {
       "kind": {
         "vacation": "Ferien",
         "sick": "Krankheit",
-        "other": "Andere"
+        "other": "Andere",
+        "accident": "Unfall",
+        "military_civil_service": "Militär, Zivildienst",
+        "maternity": "Mutterschaft",
+        "paternity": "Vaterschaft",
+        "child_care": "Betreuung eines Kindes",
+        "adoption": "Adoption",
+        "relative_care": "Angehörigenbetreuung",
+        "training": "Weiterbildung",
+        "compensation": "Kompensation"
       },
       "col": {
         "kind": "Art",
         "period": "Zeitraum"
       },
-      "cancelled": "Storniert"
+      "cancelled": "Storniert",
+      "half": {
+        "full": "Ganzer Tag",
+        "am": "Vormittag",
+        "pm": "Nachmittag",
+        "label": "Tagesteil"
+      },
+      "openEnd": "ab {from}, offen",
+      "add": "Abwesenheit erfassen",
+      "from": "Von",
+      "to": "Bis",
+      "cancel": "Stornieren",
+      "actions": "Aktionen für die Abwesenheit von {name} ab {date}",
+      "search": "Person",
+      "open": "offen"
     },
     "claim": {
       "title": "Abrechnung",
@@ -61,15 +104,45 @@
       "self_approval": "Eigene Spesen können nicht selbst genehmigt werden.",
       "period_locked": "Die Periode ist gesperrt; die Rückerstattung kann nicht gebucht werden.",
       "invalid_transition": "Diese Abrechnung ist nicht im passenden Status dafür.",
-      "receipt_required": "Für Positionen über CHF 50 ist ein Beleg erforderlich.",
+      "receipt_required": "Für Positionen über {amount} ist ein Beleg erforderlich.",
       "empty_claim": "Vor dem Einreichen mindestens eine Position erfassen.",
       "needs_employee_contact": "Verknüpfe zuerst einen Kontakt (Lieferantenrolle) mit der Person.",
       "reason_required": "Für eine Ablehnung oder Stornierung ist ein Grund erforderlich.",
       "claim_reimbursed": "Diese Abrechnung ist bereits ausbezahlt. Du musst zuerst die Auszahlung stornieren (unter Zahlungen), dann die Abrechnung.",
-      "already_reversed": "Diese Abrechnung ist bereits storniert."
+      "already_reversed": "Diese Abrechnung ist bereits storniert.",
+      "needs_employee_link": "Dein Login ist mit keiner Person verknüpft. Bitte die Personalverwaltung, dich unter Mitarbeitende zu verknüpfen.",
+      "payee_changed": "Der Kontakt der Person hat sich seit der Genehmigung geändert.",
+      "invalid_ahv": "Die AHV-Nummer ist ungültig. Sie hat 13 Ziffern, beginnt mit 756 und endet mit einer Prüfziffer.",
+      "claimant_unlinked": "Die Person hat kein Login, TILL kann nicht prüfen, ob du die Person dieser Abrechnung bist.",
+      "agent_cannot_approve": "Der Agent erfasst Spesen, genehmigen kann nur eine Person.",
+      "needs_bank_account": "Wähle das Bankkonto, von dem bezahlt wird.",
+      "nothing_to_reimburse": "Diese Abrechnung schuldet der Person nichts.",
+      "nothing_to_post": "Alle Positionen gehören in die Lohnabrechnung, es gibt nichts zu buchen.",
+      "invalid_category": "Diese Kategorie gibt es nicht oder sie ist ausgeschaltet.",
+      "unit_line_no_vat": "Kilometer und Mahlzeitenpauschalen tragen keine MWST.",
+      "own_note_over_limit": "Für diesen Betrag reicht ein Eigenbeleg nicht, es braucht einen Beleg.",
+      "claim_currency_is_base": "Eine Abrechnung steht in der Buchwährung. Erfasse eine fremde Quittung als Position in ihrer Währung.",
+      "negative_claim": "Das Total der Abrechnung ist negativ.",
+      "needs_account": "Für diese Buchung fehlt ein Konto im Kontenplan.",
+      "invalid_reference": "Ein verknüpfter Datensatz (Projekt, Kostenstelle oder Beleg) passt nicht.",
+      "setting_off": "Das ist in den Einstellungen ausgeschaltet.",
+      "not_found": "Diesen Eintrag gibt es nicht mehr.",
+      "needs_reason": "Gib einen Grund an.",
+      "employee_has_open_claim": "Eine eingereichte Abrechnung dieser Person wartet auf einen Entscheid. Genehmige, lehne ab oder gib sie zurück, dann änderst du das Login.",
+      "needs_single_confirm": "Die Person hat kein Login. Genehmige diese Abrechnung einzeln."
     },
     "hintTitle": {
       "readonly": "Nur lesen"
+    },
+    "add": {
+      "claims": "Spesen",
+      "employees": "Person",
+      "absences": "Abwesenheit"
+    },
+    "person": {
+      "open": "{n} offen",
+      "meta": "{pct} % · seit {since}",
+      "record": "Stammdaten"
     }
   },
   "spesen": {
@@ -86,7 +159,13 @@
       "approve": "Genehmigen & buchen",
       "reject": "Ablehnen",
       "reimburse": "Rückerstattung vorbereiten",
-      "reverse": "Stornieren"
+      "reverse": "Stornieren",
+      "submit": "Spesen einreichen",
+      "duplicate": "Kopieren",
+      "cancel": "Verwerfen",
+      "return": "Zurückgeben",
+      "new": "Neue Abrechnung",
+      "export": "Als CSV exportieren"
     },
     "reverseDialog": {
       "title": "Spesenabrechnung «{title}» stornieren?",
@@ -95,7 +174,176 @@
       "cancel": "Abbrechen",
       "confirm": "Abrechnung stornieren"
     },
-    "rowActions": "Aktionen für Spesen {title}"
+    "rowActions": "Aktionen für Spesen {title}",
+    "approveDialog": {
+      "title": "Spesenabrechnung «{title}» genehmigen und buchen?",
+      "cancel": "Abbrechen",
+      "confirm": "Genehmigen & buchen",
+      "notClaimant": "Ich bin nicht die Person dieser Abrechnung",
+      "selfApproval": "Ich genehmige meine eigene Abrechnung, niemand sonst kann es",
+      "reason": "Grund (optional)",
+      "date": "Buchung vom {date}",
+      "payable": "gegen {account}",
+      "warnings": "Hinweise",
+      "payroll": "Für die Lohnabrechnung"
+    },
+    "payDialog": {
+      "title": "Spesenabrechnung «{title}» zurückerstatten",
+      "confirm": "Rückerstattung buchen",
+      "account": "Bankkonto",
+      "accountChoose": "Bankkonto wählen",
+      "payeeConfirm": "Neuen Kontakt als Empfänger bestätigen",
+      "summary": "{amount} am {date} an {payee}"
+    },
+    "warning": {
+      "vat_dropped_no_receipt": "Ohne Beleg keine Vorsteuer, der Code wurde entfernt",
+      "vat_without_receipt": "Vorsteuer ohne Beleg",
+      "future_date": "Datum in der Zukunft",
+      "too_old": "Älter als erlaubt",
+      "over_amount": "Über dem Höchstbetrag",
+      "over_category_cap": "Über dem Höchstbetrag der Kategorie",
+      "needs_text": "Beschreibung fehlt",
+      "needs_guests": "Gäste fehlen",
+      "needs_receipt": "Beleg fehlt",
+      "vat_receipt_company": "Über CHF 400: Beleg muss die Firma nennen",
+      "foreign_vat": "Ausländische MWST ist keine Vorsteuer",
+      "over_unit_rate": "Über dem Ansatz der Kategorie",
+      "duplicate_amount": "Gleicher Betrag am gleichen Tag",
+      "after_exit": "Nach dem Austritt",
+      "salary_not_expense": "Gehört in die Lohnabrechnung",
+      "receipt_missing": "Eine Position hat keinen Beleg"
+    },
+    "line": {
+      "add": "Position hinzufügen",
+      "edit": "Bearbeiten",
+      "date": "Datum",
+      "category": "Kategorie",
+      "categoryChoose": "Kategorie wählen",
+      "km": "Kilometer",
+      "meals": "Mahlzeiten",
+      "unitPrice": "{price} pro Einheit",
+      "amount": "Betrag ({currency})",
+      "tax": "MWST",
+      "taxNone": "Ohne MWST",
+      "merchant": "Händler",
+      "description": "Beschreibung",
+      "project": "Projekt",
+      "projectNone": "Kein Projekt",
+      "attach": "Beleg anhängen",
+      "ownNote": "Eigenbeleg",
+      "receipt": "Beleg",
+      "save": "Speichern",
+      "ownNoteShort": "Eigenbeleg",
+      "receiptMissing": "Beleg fehlt",
+      "warnings": "Hinweise",
+      "empty": "Noch keine Positionen.",
+      "caption": "Positionen von {title}",
+      "split": "Aufteilen",
+      "delete": "Entfernen",
+      "actions": "Aktionen für die Position vom {date}",
+      "splitAmount": "Abzuspaltender Betrag ({currency})",
+      "text": "Text",
+      "amountHead": "Betrag",
+      "rate": "Kurs {rate}",
+      "taxShortNone": "ohne",
+      "inputVat": "Vorsteuer",
+      "costCenter": "Kostenstelle",
+      "receiptAttached": "Beleg angehängt",
+      "receiptNone": "Kein Beleg",
+      "ownNoteOf": "Eigenbeleg: {note}",
+      "billable": "verrechenbar {project}",
+      "total": "Total {n} Positionen"
+    },
+    "history": {
+      "title": "Verlauf",
+      "action": {
+        "create": "Erstellt",
+        "update": "Geändert",
+        "submit": "Eingereicht",
+        "approve": "Genehmigt und gebucht",
+        "reject": "Abgelehnt",
+        "return": "Zurückgegeben",
+        "cancel": "Verworfen",
+        "reimburse": "Zurückerstattet",
+        "reverse": "Storniert",
+        "reverse_reimbursement": "Rückerstattung storniert",
+        "duplicate": "Kopiert",
+        "line_delete": "Position entfernt",
+        "line_split": "Position aufgeteilt",
+        "line_upsert": "Position erfasst"
+      }
+    },
+    "col": {
+      "person": "Person",
+      "period": "Monat",
+      "lines": "Positionen",
+      "entry": "Buchung",
+      "entryOpen": "Öffnen",
+      "no": "Nr.",
+      "warned": "{n} Zeilen mit Hinweis",
+      "submitted": "Eingereicht"
+    },
+    "filter": {
+      "amount": "Betrag",
+      "band": {
+        "upTo100": "bis 100",
+        "from100To500": "100 bis 500",
+        "over500": "über 500"
+      },
+      "clear": "Filter zurücksetzen"
+    },
+    "search": "Titel oder Person",
+    "rowOpen": "Abrechnung {title} öffnen",
+    "bulk": {
+      "label": "Ausgewählte Abrechnungen",
+      "count": "{n} ausgewählt",
+      "approve": "Genehmigen & buchen",
+      "clear": "Auswahl aufheben",
+      "select": "{title} auswählen",
+      "selectAll": "Alle auswählen",
+      "title": "{n} Abrechnungen genehmigen und buchen?"
+    },
+    "rejectDialog": {
+      "title": "Spesenabrechnung «{title}» ablehnen?",
+      "body": "Die Abrechnung wird endgültig abgelehnt. Für eine korrigierte erfasst du eine Kopie.",
+      "confirm": "Ablehnen"
+    },
+    "returnDialog": {
+      "title": "Spesenabrechnung «{title}» zurückgeben?",
+      "body": "Die Abrechnung geht als Entwurf an die Person zurück, damit sie sie korrigiert.",
+      "confirm": "Zurückgeben"
+    },
+    "cancelDialog": {
+      "title": "Entwurf «{title}» verwerfen?",
+      "body": "Der Entwurf wird verworfen und bleibt als Eintrag sichtbar.",
+      "confirm": "Verwerfen"
+    },
+    "create": {
+      "save": "Erstellen",
+      "personChoose": "Person wählen"
+    },
+    "note": {
+      "returned": "Zurückgegeben: {reason}",
+      "rejected": "Abgelehnt: {reason}",
+      "advance": "Vorschuss {amount} verrechnet"
+    },
+    "booking": {
+      "posted": "Buchung öffnen",
+      "reversal": "Storno öffnen"
+    },
+    "view": {
+      "label": "Ansicht",
+      "open": "Offen",
+      "all": "Alle",
+      "mine": "Meine",
+      "empty": "Nichts offen.",
+      "showAll": "Alle zeigen"
+    },
+    "owed": {
+      "onAccount": "Offen auf {account}",
+      "label": "Steht noch zu"
+    },
+    "searchTitle": "Titel"
   },
   "payroll": {
     "oss": {
@@ -107,7 +355,8 @@
       "first": "Erstexport, vollständiger Bestand.",
       "mutations": "Änderungen seit letzter Übergabe: {count}",
       "withAhv": "AHV-Nummern enthalten",
-      "noAhv": "Ohne AHV-Nummern erstellt (Berechtigung fehlt)"
+      "noAhv": "Ohne AHV-Nummern erstellt (Berechtigung fehlt)",
+      "done": "Übergabe erstellt"
     },
     "import": {
       "title": "Lohnbuchung",
@@ -161,6 +410,7 @@
       "load": "Der Verlauf konnte nicht geladen werden.",
       "month_already_posted": "Für diesen Monat ist bereits ein Lohnjournal gebucht. Storniere es zuerst unten im Verlauf und buche danach das korrigierte.",
       "no_employees": "Noch keine Mitarbeitenden.",
+      "needs_ahv_number": "Eine Person in der Übergabe hat keine AHV-Nummer. Trag sie bei der Person ein oder lass die Übergabe ohne Nummer in den Einstellungen zu.",
       "unbalanced": "Soll und Haben weichen voneinander ab.",
       "period_locked": "Die Periode ist gesperrt; die Lohnbuchung kann nicht gebucht werden.",
       "unknown_account": "Eine Zeile nennt ein Konto, das nicht im Kontenplan ist.",
@@ -178,14 +428,242 @@
       "thirteenth": "13. Monatslohn",
       "correction": "Korrektur",
       "reasonOptional": "Grund für diesen Lohnlauf (optional)"
+    },
+    "map": {
+      "title": "Spalten zuordnen",
+      "saved": "Gespeicherte Zuordnung",
+      "none": "Keine",
+      "apply": "Vorschau",
+      "cancel": "Abbrechen",
+      "missing": "Es fehlt: {columns}",
+      "save": "Zuordnung speichern",
+      "name": "Name des Lohnprogramms",
+      "saveCta": "Speichern",
+      "col": {
+        "account_number": "Konto",
+        "debit_rappen": "Soll (Rappen)",
+        "credit_rappen": "Haben (Rappen)",
+        "cost_center": "Kostenstelle",
+        "description": "Text",
+        "date": "Datum",
+        "project": "Projekt",
+        "wage_month": "Lohnmonat"
+      },
+      "err": {
+        "mapping_name_taken": "Eine Zuordnung mit diesem Namen gibt es schon.",
+        "invalid_input": "Die Zuordnung ist unvollständig.",
+        "forbidden": "Das darfst du nicht.",
+        "permission_denied": "Das darfst du nicht."
+      }
+    },
+    "reports": {
+      "title": "Lohnjahr",
+      "year": "Jahr",
+      "month": "Monat",
+      "runs": "Lohnläufe",
+      "noRun": "Keine Lohnbuchung",
+      "reversed": "{count} storniert",
+      "cost": "Lohnaufwand",
+      "people": "Personen",
+      "fte": "Vollzeitstellen",
+      "empty": "Keine Lohnbuchungen in diesem Jahr.",
+      "loadFailed": "Das Lohnjahr konnte nicht geladen werden.",
+      "recon": "AHV-Abgleich",
+      "booked": "Gebuchter Lohn",
+      "declared": "Gemeldete AHV-Lohnsumme",
+      "difference": "Abgleich",
+      "notDeclared": "Noch nicht erfasst",
+      "match": "Stimmt überein",
+      "diff": "Differenz {amount}",
+      "declareLabel": "AHV-Lohnsumme {year} (CHF)",
+      "declare": "Erfassen",
+      "close": "Schliessen",
+      "check2270": "Konto 2270",
+      "check2270Balanced": "Ausgeglichen",
+      "check2270Empty": "Keine Buchung",
+      "check2270Missing": "Schlussabrechnung fehlt: {insurers}",
+      "insurer": {
+        "ak": "Ausgleichskasse",
+        "fak": "Familienausgleichskasse",
+        "uvg": "Unfallversicherung",
+        "uvgz": "UVG-Zusatzversicherung",
+        "bvg": "Pensionskasse",
+        "ktg": "Krankentaggeldversicherung"
+      },
+      "err": {
+        "invalid_input": "Der Betrag ist ungültig.",
+        "forbidden": "Das darfst du nicht.",
+        "permission_denied": "Das darfst du nicht."
+      }
+    },
+    "page": {
+      "import": "Lohndatei",
+      "rowLabel": "Lohnmonat {month}",
+      "strip": "Lohnmonate {year}",
+      "tab": {
+        "month": "Lohnmonate",
+        "settle": "Abrechnungen",
+        "people": "Lohnstammdaten",
+        "year": "Lohnjahr"
+      },
+      "col": {
+        "month": "Lohnmonat",
+        "kind": "Art",
+        "state": "Zustand",
+        "cost": "Lohnaufwand",
+        "paid": "Ausbezahlt"
+      },
+      "state": {
+        "booked": "Gebucht, Zahlung offen",
+        "paid": "Bezahlt",
+        "reversed": "Storniert",
+        "none": "Noch nichts gebucht"
+      },
+      "step": {
+        "handoff": "1 Übergabe",
+        "file": "2 Lohndatei",
+        "book": "3 Buchung {date}, {kind}",
+        "net": "4 Nettolöhne",
+        "done": "erledigt",
+        "open": "offen"
+      },
+      "handoff": {
+        "none": "Vor dieser Buchung keine Übergabe"
+      },
+      "file": {
+        "one": "Lohndatei des Lohnbüros",
+        "lines": "Lohndatei mit {count} Zeilen"
+      },
+      "book": {
+        "entry": "Buchung {entry}"
+      },
+      "empty": {
+        "title": "Noch kein Lohnmonat gebucht",
+        "hint": "Lade die Lohndatei deines Lohnbüros hoch."
+      },
+      "month": {
+        "empty": "Für {month} ist noch nichts gebucht"
+      },
+      "kpi": {
+        "label": "Lohnjahr {year}",
+        "cost": "Lohnaufwand {year}",
+        "paid": "Nettolöhne bezahlt",
+        "open": "Monate nicht gebucht"
+      }
     }
   },
   "help": {
     "Hr": {
       "title": "Personal",
-      "body": "Personal bündelt drei Abläufe: Mitarbeitende, Abwesenheiten und Spesen. Personendaten sind besonders geschützt: Die AHV-Nummer wird maskiert angezeigt, und wer keine Personalrechte hat, sieht nur die eigenen Einträge. Eine Spese kann nie von der Person freigegeben werden, die sie eingereicht hat. Die Lohnabrechnung selbst findet ausserhalb von TILL statt; hier entsteht die Übergabe dafür.",
+      "body": "Personal bündelt Mitarbeitende, Abwesenheiten, Spesen und den Lohn. Eine Abrechnung öffnet sich unter ihrer Zeile, mit Zeilen, Vorsteuer, Hinweisen, Verlauf und den Entscheiden; Genehmigen und Zurückzahlen zeigen zuerst die Buchung. Mit dem Zahnrad zeigst du die Seite als Reiter oder pro Person. Personendaten sind besonders geschützt: Die AHV-Nummer wird maskiert angezeigt, und wer keine Personalrechte hat, sieht nur die eigenen Einträge. Eine Spese kann nie von der Person freigegeben werden, die sie eingereicht hat.",
       "concepts": [],
       "docsPath": "introduction"
+    },
+    "Payroll": {
+      "title": "Lohn",
+      "body": "TILL rechnet keinen Lohn. Dein Lohnbüro liefert die Lohndatei, TILL bucht sie als eine ausgeglichene Buchung, zahlt die Nettolöhne mit einer Zahlungsdatei und stimmt das Jahr mit der gemeldeten AHV-Lohnsumme ab. Jeder Lohnmonat zeigt seine Schritte: Übergabe, Lohndatei, Buchung und Nettolöhne. Wie die Seite aussieht, wählst du im Zahnrad unter «Seite zeigen als». Löhne und AHV-Nummern siehst du nur mit dem passenden Recht.",
+      "concepts": [],
+      "docsPath": "introduction"
+    }
+  },
+  "netpay": {
+    "title": "Nettolöhne",
+    "locked": "Nur mit Lohnrecht",
+    "oss": "TILL schreibt eine Zahlungsdatei pro Lauf und bucht die Zahlung. Du lädst die Datei im E-Banking hoch; TILL sendet nichts.",
+    "month": "Lohnmonat",
+    "bank": "Belastungskonto",
+    "bankNone": "Kein Bankkonto",
+    "read": "Nettolohnliste einlesen",
+    "pay": "Zahlen",
+    "done": "Zahlungsdatei erstellt",
+    "download": "pain.001 herunterladen",
+    "ibanWarning": "Abweichende IBAN: es gilt die erfasste",
+    "spesenLeftOpen": "{count} Spesenabrechnungen bleiben offen",
+    "previewCaption": "Überweisungen {month}",
+    "runCaption": "Lauf {month}",
+    "offset": "davon Vorschuss verrechnet {amount}",
+    "runs": "Auszahlungsläufe",
+    "empty": "Noch kein Auszahlungslauf",
+    "openRun": "Lauf {month} öffnen",
+    "col": {
+      "payee": "Empfänger",
+      "kind": "Art",
+      "iban": "IBAN",
+      "amount": "Betrag",
+      "month": "Monat",
+      "date": "Zahltag",
+      "count": "Zahlungen",
+      "total": "Total",
+      "status": "Status"
+    },
+    "kind": {
+      "net": "Nettolohn",
+      "split": "Zweitkonto",
+      "garnish": "Lohnpfändung",
+      "spesen": "Spesen"
+    },
+    "status": {
+      "standing": "Gebucht",
+      "reversed": "Storniert"
+    },
+    "err": {
+      "load": "Die Auszahlungsläufe konnten nicht geladen werden.",
+      "net_pay_off": "Das Zahlen der Nettolöhne ist ausgeschaltet.",
+      "needs_employee_iban": "Für mindestens eine Person fehlt die IBAN.",
+      "iban_mismatch": "Eine IBAN in der Liste weicht von der erfassten ab.",
+      "control_total_mismatch": "Das Total der Liste stimmt nicht.",
+      "month_already_paid": "Für diesen Monat steht schon ein Lauf.",
+      "unknown_employee": "Eine Zeile nennt keine bekannte Person."
+    }
+  },
+  "settle": {
+    "title": "Abrechnungen",
+    "new": "Abrechnung buchen",
+    "empty": "Noch keine Abrechnung gebucht.",
+    "loadFailed": "Die Abrechnungen konnten nicht geladen werden.",
+    "close": "Schliessen",
+    "preview": "Vorschau",
+    "book": "Buchen",
+    "legs": "Buchung",
+    "entry": "Buchung",
+    "direction": "Richtung",
+    "payable": "Nachzahlung",
+    "refund": "Rückerstattung",
+    "col": {
+      "date": "Datum",
+      "kind": "Art",
+      "insurer": "Versicherer",
+      "period": "Periode",
+      "account": "Konto",
+      "debit": "Soll",
+      "credit": "Haben"
+    },
+    "kind": {
+      "insurer_bill": "Rechnung",
+      "insurer_final": "Schlussabrechnung",
+      "qst_remittance": "Quellensteuer-Abrechnung",
+      "qst_correction": "Quellensteuer-Korrektur",
+      "eo_refund": "EO-Rückerstattung",
+      "kae_refund": "Kurzarbeitsentschädigung"
+    },
+    "amount": {
+      "contributionsMinor": "Beiträge (CHF)",
+      "allowancesMinor": "Kinderzulagen (CHF)",
+      "adminCostMinor": "Verwaltungskosten (CHF)",
+      "finalTotalMinor": "Total Schlussabrechnung (CHF)",
+      "akontoBilledMinor": "Akonto verrechnet (CHF)",
+      "taxMinor": "Quellensteuer (CHF)",
+      "commissionMinor": "Bezugsprovision (CHF)",
+      "amountMinor": "Betrag (CHF)"
+    },
+    "err": {
+      "invalid_input": "Eine Angabe fehlt oder ist ungültig.",
+      "statement_mismatch": "Der Betrag passt nicht zur Abrechnung.",
+      "nothing_to_post": "Die Schlussabrechnung entspricht dem Akonto.",
+      "feature_off": "Diese Art ist in den Einstellungen aus.",
+      "needs_commission": "Gib die Bezugsprovision an.",
+      "account_not_found": "Ein Konto fehlt im Kontenplan.",
+      "permission_denied": "Das darfst du nicht."
     }
   }
 }

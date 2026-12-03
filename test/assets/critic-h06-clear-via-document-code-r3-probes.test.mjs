@@ -22,7 +22,8 @@ const Y = (y) => [`${y}-01-01`, `${y}-12-31`];
 function world() {
   const t = setup({ realPeriods: true });
   t.at2 = (iso) => t.at(`${iso}T00:00:00.000Z`, { realPeriods: true });
-  for (const [number, name, type] of [['1539', 'WB Fahrzeuge', 'asset'], ['8510', 'Ausserordentlicher Ertrag', 'income']]) {
+  // 1539 Wertberichtigung Fahrzeuge is in the KMU seed since D241 (an-ch-accounts).
+  for (const [number, name, type] of [['8510', 'Ausserordentlicher Ertrag', 'income']]) {
     assert.equal(createAccount(t.ctx, { number, name, type, idempotencyKey: `acc-${number}` }).ok, true);
   }
   let n = 0;

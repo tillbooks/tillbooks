@@ -3,7 +3,7 @@
  * one first reproduced a defect (F1 to F4), and each now asserts the fix on the same repro.
  */
 import { describe, it, expect, vi } from 'vitest';
-import { fireEvent, render, screen, within, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 
@@ -111,7 +111,9 @@ describe('PROBE 1 (F2): a lost vat_preview never reaches the Total or the issue 
     await userEvent.click(screen.getByLabelText('Einzelpreis 1'));
     await userEvent.paste('150');
     await waitFor(() => expect(previews).toBe(1));
-    await new Promise((r) => setTimeout(r, 30));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
 
     // No summary, and the Total states no figure that lacks the tax.
     expect(screen.queryByLabelText('MWST-Übersicht')).not.toBeInTheDocument();
@@ -145,7 +147,9 @@ describe('PROBE 1 (F2): a lost vat_preview never reaches the Total or the issue 
     await waitFor(() => expect(screen.getByLabelText('MWST 1')).toHaveTextContent(/UST81$/));
     await userEvent.click(screen.getByLabelText('Einzelpreis 1'));
     await userEvent.paste('150');
-    await new Promise((r) => setTimeout(r, 30));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
     await userEvent.click(screen.getByRole('button', { name: 'Ausstellen' }));
     expect(await screen.findByText('Für Position 1 lässt sich die MWST nicht berechnen.')).toBeInTheDocument();
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
@@ -177,7 +181,9 @@ describe('PROBE 2 (F4): a line switched to "Keine MWST" drops its tax at once, e
     // Line 2 becomes "Keine MWST" while line 1's re-preview is slow.
     hold = true;
     await pickTaxCode(screen.getByLabelText('MWST 2'), '');
-    await new Promise((r) => setTimeout(r, 30));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
     const current = screen.getByLabelText('MWST-Übersicht');
     expect(within(current).queryByText('CHF 20.25')).not.toBeInTheDocument();
     expect(within(current).getAllByText('CHF 8.10').length).toBeGreaterThan(0);

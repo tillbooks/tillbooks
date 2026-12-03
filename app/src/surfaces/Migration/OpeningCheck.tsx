@@ -59,6 +59,8 @@ const KIND_KEY: Record<string, string> = {
   row_count: 'rowCount',
   document_integrity: 'documentIntegrity',
   source_as_at: 'sourceAsAt',
+  stock_control: 'stockControl',
+  asset_control: 'assetControl',
 };
 
 const STATUS_KEY: Record<string, string> = {
@@ -86,6 +88,8 @@ const MONEY_KINDS = new Set([
   'ap_control',
   'bank_control',
   'vat_balance_at_cutover',
+  'stock_control',
+  'asset_control',
 ]);
 
 type PanelState =

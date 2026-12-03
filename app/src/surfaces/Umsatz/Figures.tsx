@@ -199,15 +199,15 @@ export function Breakdowns({ summary }: { summary: TurnoverSummary }) {
     <div className="umsatz-breakdowns">
       <section className="umsatz-breakdown umsatz-breakdown--months" aria-label={t('umsatz.figures.byMonth')}>
         <h2 className="umsatz-subhead">{t('umsatz.figures.byMonth')}</h2>
-        <RankBars rows={months} currency={CURRENCY} label={t('umsatz.figures.byMonth')} />
+        <RankBars rows={months} currency={CURRENCY} label={t('umsatz.figures.byMonth')} tone="in" />
       </section>
       <section className="umsatz-breakdown" aria-label={t('umsatz.figures.bySource')}>
         <h2 className="umsatz-subhead">{t('umsatz.figures.bySource')}</h2>
-        {sources.length === 0 ? <p className="umsatz-none">{t('umsatz.figures.none')}</p> : <RankBars rows={sources} currency={CURRENCY} label={t('umsatz.figures.bySource')} />}
+        {sources.length === 0 ? <p className="umsatz-none">{t('umsatz.figures.none')}</p> : <RankBars rows={sources} currency={CURRENCY} label={t('umsatz.figures.bySource')} tone="in" />}
       </section>
       <section className="umsatz-breakdown" aria-label={t('umsatz.figures.byCustomer')}>
         <h2 className="umsatz-subhead">{t('umsatz.figures.byCustomer')}</h2>
-        {customers.length === 0 ? <p className="umsatz-none">{t('umsatz.figures.none')}</p> : <RankBars rows={customers} currency={CURRENCY} label={t('umsatz.figures.byCustomer')} />}
+        {customers.length === 0 ? <p className="umsatz-none">{t('umsatz.figures.none')}</p> : <RankBars rows={customers} currency={CURRENCY} label={t('umsatz.figures.byCustomer')} tone="in" />}
       </section>
     </div>
   );

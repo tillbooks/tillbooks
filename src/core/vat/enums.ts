@@ -95,6 +95,11 @@ export const DEFAULT_TAX_CODES: readonly SeedTaxCode[] = [
   { code: 'VST-I38', kind: 'input', rateBp: 380, formLine: '405', label: 'Vorsteuer Investitionen und übriger Betriebsaufwand 3.8% (Beherbergung)' },
   { code: 'VST-I', kind: 'input', rateBp: 0, formLine: '405', label: 'Vorsteuer Investitionen und übriger Betriebsaufwand' },
   { code: 'EXPORT0', kind: 'zero', rateBp: 0, formLine: '220', label: 'Export, echt befreit (Art. 23)' },
+  // D232 S3a (A11 US-A11.12): a supply whose place is abroad (MWSTG Art. 7 and 8). Declared in Ziffer 200
+  // and deducted in 221, with the input deduction kept. A supply abroad that would be exempt in Switzerland
+  // without an option goes to 230 (`AUSGENOMMEN`) instead (MWST-Info 15 Ziff. 1.3). Store generation 20
+  // seeds it into existing books.
+  { code: 'AUSLAND0', kind: 'zero', rateBp: 0, formLine: '221', label: 'Leistungen im Ausland (Art. 7 und 8)' },
   { code: 'AUSGENOMMEN', kind: 'exempt', rateBp: 0, formLine: '230', label: 'Von der Steuer ausgenommen (Art. 21)' },
   { code: 'BEZUG', kind: 'reverse_charge', rateBp: 810, formLine: '383', label: 'Bezugsteuer (Art. 45)' },
   { code: 'IMPORT', kind: 'import', rateBp: 0, formLine: '400', label: 'Einfuhrsteuer (Art. 50)' },

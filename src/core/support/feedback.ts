@@ -24,6 +24,7 @@ import { appendEntry, clearJournal, readJournal, JOURNAL_CAP } from './diagnosti
 import { redactEntry } from './redact.js';
 import type { DiagnosticEntry, RawDiagnostic } from './redact.js';
 import {
+  buildIssueUrl,
   buildMailto,
   kindFromTitle,
   renderReport,
@@ -116,6 +117,9 @@ interface Rendered {
   readonly mailto: string;
   readonly mailtoBody: string;
   readonly truncated: boolean;
+  /** D217: the prefilled GitHub issue, the Studio's default hand-off. Carries the words only (§4). */
+  readonly issueUrl: string;
+  readonly issueTruncated: boolean;
   readonly diagnosticsIncluded: boolean;
 }
 
@@ -132,11 +136,14 @@ function render(deps: SupportDeps, input: FeedbackInput): Result {
   const message = valid.message as string;
   const report = renderReport({ kind, subject, message, at, env: deps.env, diagnostics: entries });
   const mail = buildMailto(`[${kind}] ${subject}`, message);
+  const issue = buildIssueUrl({ kind, subject, message, env: deps.env });
   const out: Rendered = {
     report,
     mailto: mail.mailto,
     mailtoBody: mail.mailtoBody,
     truncated: mail.truncated,
+    issueUrl: issue.issueUrl,
+    issueTruncated: issue.truncated,
     diagnosticsIncluded: entries !== undefined,
   };
   return ok({ ...out, at });
@@ -187,6 +194,8 @@ export function prepareFeedback(deps: SupportDeps, input: FeedbackInput): Result
         mailto: rendered.mailto,
         mailtoBody: rendered.mailtoBody,
         truncated: rendered.truncated,
+        issueUrl: rendered.issueUrl,
+        issueTruncated: rendered.issueTruncated,
         diagnosticsIncluded: rendered.diagnosticsIncluded,
         state: 'prepared',
       });
@@ -200,6 +209,8 @@ export function prepareFeedback(deps: SupportDeps, input: FeedbackInput): Result
     mailto: rendered.mailto,
     mailtoBody: rendered.mailtoBody,
     truncated: rendered.truncated,
+    issueUrl: rendered.issueUrl,
+    issueTruncated: rendered.issueTruncated,
     diagnosticsIncluded: rendered.diagnosticsIncluded,
     state: 'prepared',
   });

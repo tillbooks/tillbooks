@@ -225,6 +225,69 @@ describe('AssetCategories, archive', () => {
   });
 });
 
+describe('AssetCategories, D241 rate, property kind, Saldo rate and ESTV class', () => {
+  function mountWith(canned: Canned, asked: Array<{ action: string; input: Record<string, unknown> }>) {
+    render(
+      <TillClientProvider client={new TillClient(fakeTransport(canned, asked))}>
+        <I18nProvider>
+          <WorkspaceProvider initialId="ws_test">
+            <MemoryRouter>
+              <AssetCategories />
+            </MemoryRouter>
+          </WorkspaceProvider>
+        </I18nProvider>
+      </TillClientProvider>,
+    );
+  }
+
+  it('an edit shows the stored rate and facts as percent, a declining category without a rate cannot be saved, and the patch sends bp', async () => {
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    mountWith(
+      {
+        ...baseCanned(),
+        asset_category_list: ok({
+          categories: [CATEGORY({ depreciationMethod: 'declining_balance', decliningRateBp: 4000, vatPropertyKind: 'movable', saldoRateBp: 210, estvClass: 'Fahrzeuge', taxMaxRateBp: 4000 })],
+        }),
+        asset_category_update: ok({ category: CATEGORY() }),
+      },
+      asked,
+    );
+    const user = userEvent.setup();
+    const row = await screen.findByText('MACH');
+    // the list shows the rate
+    expect(within(row.closest('tr') as HTMLElement).getByText('40 %')).toBeInTheDocument();
+    await user.click(row);
+    const rate = screen.getByLabelText(de.assets.form.field.decliningRate);
+    expect(rate).toHaveValue(40);
+    expect(screen.getByLabelText(de.assets.categories.field.saldoRate)).toHaveValue(2.1);
+    expect(screen.getByLabelText(de.assets.categories.field.estvClass)).toHaveValue('Fahrzeuge');
+    await user.clear(rate);
+    expect(screen.getByText(de.assets.categories.save)).toBeDisabled();
+    await user.type(rate, '30');
+    await pickOption(user, de.assets.form.field.propertyKind, 'immovable');
+    await user.click(screen.getByText(de.assets.categories.save));
+    await waitFor(() => expect(asked.some((a) => a.action === 'asset_category_update')).toBe(true));
+    const patch = asked.find((a) => a.action === 'asset_category_update')?.input.patch as Record<string, unknown>;
+    expect(patch).toMatchObject({ decliningRateBp: 3000, vatPropertyKind: 'immovable', saldoRateBp: 210, estvClass: 'Fahrzeuge', taxMaxRateBp: 4000 });
+  });
+
+  it('a create names only the facts that are set', async () => {
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    mountWith({ ...baseCanned(), asset_category_list: ok({ categories: [] }), asset_category_create: ok({ category: CATEGORY() }) }, asked);
+    const user = userEvent.setup();
+    await user.click(await screen.findByText(de.assets.categories.empty.cta));
+    await user.type(screen.getByLabelText(de.assets.categories.field.code), 'BUERO');
+    await user.type(screen.getByLabelText(de.assets.categories.field.name), 'Büromaschinen');
+    await user.type(screen.getByLabelText(de.assets.categories.field.saldoRate), '6.2');
+    await user.click(screen.getByText(de.assets.categories.save));
+    await waitFor(() => expect(asked.some((a) => a.action === 'asset_category_create')).toBe(true));
+    const call = asked.find((a) => a.action === 'asset_category_create')?.input ?? {};
+    expect(call.saldoRateBp).toBe(620);
+    expect('decliningRateBp' in call).toBe(false);
+    expect('vatPropertyKind' in call).toBe(false);
+  });
+});
+
 describe('AssetCategories, the permission gate', () => {
   it('disables the New button for a role without manage_master_data', async () => {
     withCapabilities({ ...baseCanned(), whoami: whoamiWith(['read_master_data']) });

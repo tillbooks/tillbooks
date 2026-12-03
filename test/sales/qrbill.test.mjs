@@ -12,8 +12,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  encodeSwissQrPayload,
-  buildQrBillPayload,
+  buildQrBillPayload as buildQrBillPayloadS1a,
   validateQrBill,
   buildQrrReference,
   isValidQrrReference,
@@ -27,6 +26,13 @@ import {
   isQrCurrency,
   SWISS_QR_IG_VERSION,
 } from '../../dist/core/sales/index.js';
+
+// Verkauf S1a (D232): the payload builder takes the workspace it judges against (guard 2); a fresh store holds no
+// frozen invoice, so the encoding under test is unchanged.
+import { SqliteStore as S1aStore } from '../../dist/core/store/sqlite-store.js';
+const S1A_GUARD = { workspaceId: 'ws_s1a_none', store: new S1aStore() };
+const encodeSwissQrPayload = (input) => buildQrBillPayloadS1a(S1A_GUARD, input).swissQrPayload;
+const buildQrBillPayload = (input) => buildQrBillPayloadS1a(S1A_GUARD, input);
 
 // The SIX Table 4 worked example, field by field.
 const SIX_EXAMPLE_INPUT = {

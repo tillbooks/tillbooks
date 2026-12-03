@@ -1,0 +1,34 @@
+/* A55 Einkauf -> Rücksendungen. Tokens only (brand/DESIGN.md): spacing and colour come from the shared scale. */
+.srt-detail {
+  display: grid;
+  gap: var(--t-space-2);
+  padding: var(--t-space-1) 0;
+}
+
+.srt-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-1);
+}
+
+.srt-figures {
+  display: grid;
+  grid-template-columns: max-content max-content;
+  gap: var(--t-space-0-5) var(--t-space-2);
+  margin: 0;
+}
+
+.srt-figures dd {
+  margin: 0;
+}
+
+.srt-credits {
+  margin: 0;
+  padding-left: var(--t-space-2);
+  color: var(--t-text-dim);
+}
+
+.srt-muted {
+  margin: 0;
+  color: var(--t-text-dim);
+}

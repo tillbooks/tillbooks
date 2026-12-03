@@ -40,7 +40,6 @@
       "source": "Quelle",
       "detail": "Detail",
       "amount": "Betrag",
-      "minutes": "{minutes} Min.",
       "timeEntry": "Zeiteintrag",
       "invoiceLine": "Rechnungsposition",
       "creditNoteLine": "Gutschriftsposition",

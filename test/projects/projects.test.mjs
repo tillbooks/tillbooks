@@ -139,7 +139,13 @@ test('B00: every (from, to) status pair answers exactly what the transition tabl
       }
       const res = w.call('project_set_status', { projectId: p.id, status: to, idempotencyKey: 'tm-x' });
       const legal = PROJECT_TRANSITIONS.some((t) => t.from === from && t.to === to);
-      if (legal) {
+      if (legal && from === 'closed' && to === 'active') {
+        // D239 pj-perm-reopen: the one legal pair set_status no longer performs; project_reopen does.
+        assert.equal(res.error, 'reopen_is_its_own_verb', JSON.stringify(res));
+        const reopened = w.call('project_reopen', { projectId: p.id, reason: 'Matrix', idempotencyKey: 'tm-ro' });
+        assert.equal(reopened.ok, true, JSON.stringify(reopened));
+        assert.equal(reopened.project.status, 'active');
+      } else if (legal) {
         assert.equal(res.ok, true, `${from}→${to} should be legal: ${JSON.stringify(res)}`);
         assert.equal(res.project.status, to);
       } else {
@@ -157,7 +163,8 @@ test('B00: reopening a closed project writes the audit trail', () => {
   const p = mkProject(w, 'reopen');
   w.call('project_set_status', { projectId: p.id, status: 'active', idempotencyKey: 'ro-1' });
   w.call('project_set_status', { projectId: p.id, status: 'closed', idempotencyKey: 'ro-2' });
-  const reopened = w.call('project_set_status', { projectId: p.id, status: 'active', idempotencyKey: 'ro-3' });
+  // D239 pj-perm-reopen: the reopen is its own verb with a reason.
+  const reopened = w.call('project_reopen', { projectId: p.id, reason: 'Nachtrag', idempotencyKey: 'ro-3' });
   assert.equal(reopened.ok, true, JSON.stringify(reopened));
 
   const log = w.call('get_audit_log', { entityKind: 'project' });

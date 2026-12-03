@@ -566,11 +566,11 @@ test('settings_history: newest first, by key or area, paged, tenant-bound, refus
   w.deps.store.close();
 });
 
-test('settings_list carries the ten areas, the presentation per setting and which areas the agent may change', () => {
+test('settings_list carries the eleven areas (D257 added Bereiche), the presentation per setting and which areas the agent may change', () => {
   const w = world('list');
   personSet(w, 'agent.settings_sections', 'bank,darstellung');
   const r = rest(asStudio(w.deps), 'settings_list', { workspaceId: w.ws });
-  assert.deepEqual(r.areas.map((a) => a.id), ['firma', 'buchhaltung', 'bank', 'mwst', 'belege', 'verkauf', 'agent', 'darstellung', 'zugriff', 'daten']);
+  assert.deepEqual(r.areas.map((a) => a.id), ['firma', 'bereiche', 'buchhaltung', 'bank', 'mwst', 'belege', 'verkauf', 'agent', 'darstellung', 'zugriff', 'daten']);
   assert.deepEqual(r.areas.filter((a) => a.agentMayChange).map((a) => a.id), ['bank', 'darstellung']);
   const fx = r.settings.find((s) => s.key === BANK_OPEN);
   assert.equal(fx.section, 'bank');

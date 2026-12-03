@@ -27,7 +27,10 @@ test('F1a: an inserting write with no workspaceId returns invalid_input (no thro
 
 // F1b: a null idempotencyKey is treated as absent, not a thrown TypeError.
 test('F1b: create_workspace with idempotencyKey:null does not throw', () => {
-  const deps = freshDeps();
+  // A person's call (D213, R12: an agent seat must pass a real key, so a null one is refused for it).
+  const deps = { ...freshDeps(), actor: 'studio' };
+  const refused = handleRest('create_workspace', { name: 'Acme', idempotencyKey: null }, { ...deps, actor: 'agent' });
+  assert.equal(refused.body.reason, 'required_for_agents');
   const res = handleRest('create_workspace', { name: 'Acme', idempotencyKey: null }, deps);
   assert.equal(res.status, 200);
   assert.equal(res.body.ok, true);

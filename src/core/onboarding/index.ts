@@ -17,3 +17,14 @@ export type {
   DiscardDemoWorkspaceOk,
 } from './demo.js';
 export { ONBOARDING_SCHEMA_SQL } from './schema.js';
+export { setupStatus, SETUP_SHOW_VALUES } from './setupStatus.js';
+export type {
+  SetupStatusInput,
+  SetupStatusOk,
+  SetupStepStatus,
+  SetupStepState,
+  SetupOutcomeStatus,
+  SetupQuestionStatus,
+  SetupAskedTask,
+  SetupProposal,
+} from './setupStatus.js';

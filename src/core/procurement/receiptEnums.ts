@@ -57,6 +57,10 @@ export const RECEIPT_EVENT_TYPES = [
   // RECORDED, so the moment it was accepted, by whom and by how much is an append-only row rather
   // than a boolean somebody has to notice.
   'over_receipt',
+  // D236 (ek-gr-cost-override): a line whose unit cost was set by the per-call override, not the order.
+  'cost_override',
+  // D236 (ek-gr-short): the post also closed the order's open rest (`po_close_short`).
+  'rest_closed',
 ] as const;
 export type ReceiptEventType = (typeof RECEIPT_EVENT_TYPES)[number];
 
@@ -67,3 +71,15 @@ export type ReceiptEventType = (typeof RECEIPT_EVENT_TYPES)[number];
  * the Studio all name it.
  */
 export const RECEIPT_SOURCE_DOCUMENT_TYPE = 'goods_receipt';
+
+/** D236 (ek-gr-over): the over-receipt posture, the values of `goods_receipts.over_receipt`. */
+export const OVER_RECEIPT_MODES = ['accept_flag', 'refuse', 'cap'] as const;
+export type OverReceiptMode = (typeof OVER_RECEIPT_MODES)[number];
+
+/** D236 (ek-gr-billed): how much of a receipt a supplier bill has consumed, derived per receipt. */
+export const RECEIPT_BILLING_STATUSES = ['none', 'unbilled', 'partial', 'billed'] as const;
+export type ReceiptBillingStatus = (typeof RECEIPT_BILLING_STATUSES)[number];
+
+/** D236 (ek-gr-short): what a post does with the order quantity a short delivery leaves open. */
+export const RECEIPT_REST_CHOICES = ['keep', 'close'] as const;
+export type ReceiptRestChoice = (typeof RECEIPT_REST_CHOICES)[number];

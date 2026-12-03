@@ -277,7 +277,7 @@ test('create_vendor_bill and record_expense link to the bill; book_bank_line ask
     const deps = localDeps(h.home);
     const { workspaceId, accId } = mintWorkspace(deps);
     const vendor = human(deps, 'create_contact', { workspaceId, partyRole: 'vendor', name: 'Muster Papeterie AG', idempotencyKey: 'v' });
-    const bill = human(deps, 'record_expense', {
+    const bill = human(deps, 'record_expense', { taxCode: 'none',
       workspaceId,
       vendorId: vendor.contact.id,
       billDate: '2026-06-10',
@@ -288,7 +288,7 @@ test('create_vendor_bill and record_expense link to the bill; book_bank_line ask
     });
     assert.equal(bill.ok, true, JSON.stringify(bill));
     assert.equal(filesOn(deps, workspaceId, 'vendor_bill', bill.vendorBillId).length, 1);
-    const draft = human(deps, 'create_vendor_bill', {
+    const draft = human(deps, 'create_vendor_bill', { taxCode: 'none',
       workspaceId,
       vendorId: vendor.contact.id,
       billDate: '2026-06-11',
@@ -786,7 +786,7 @@ test('critic F1: a booking that takes a Beleg ohne Buchung closes the capture, a
     const commit = human(deps, 'capture_commit', {
       workspaceId,
       captureId: cap.captureId,
-      target: { kind: 'vendor_bill', vendorId: vendor.contact.id, expenseAccountId: accId('6500') },
+      target: { taxCode: 'none', kind: 'vendor_bill', billDate: '2026-06-10', vendorId: vendor.contact.id, expenseAccountId: accId('6500') },
       corrections: [{ key: 'amount', value: { minor: 8450, currency: 'CHF' } }],
       idempotencyKey: 'commit',
     });
@@ -813,7 +813,7 @@ test('critic F1: keep leaves the capture waiting; capture_commit refuses a docum
     const commitInput = {
       workspaceId,
       captureId: cap.captureId,
-      target: { kind: 'vendor_bill', vendorId: vendor.contact.id, expenseAccountId: accId('6500') },
+      target: { taxCode: 'none', kind: 'vendor_bill', billDate: '2026-06-10', vendorId: vendor.contact.id, expenseAccountId: accId('6500') },
       corrections: [{ key: 'amount', value: { minor: 8450, currency: 'CHF' } }],
       idempotencyKey: 'commit',
     };
@@ -952,7 +952,7 @@ test('R1: capture_document of a booked receipt queues it and names the holders; 
     const vendor = human(deps, 'create_contact', { workspaceId, partyRole: 'vendor', name: 'Muster Papeterie AG', idempotencyKey: 'v' });
     const commit = human(deps, 'capture_commit', {
       workspaceId, captureId: cap.captureId,
-      target: { kind: 'vendor_bill', vendorId: vendor.contact.id, expenseAccountId: accId('6500') },
+      target: { taxCode: 'none', kind: 'vendor_bill', billDate: '2026-06-10', vendorId: vendor.contact.id, expenseAccountId: accId('6500') },
       corrections: [{ key: 'amount', value: { minor: 8450, currency: 'CHF' } }], idempotencyKey: 'commit',
     });
     assert.equal(commit.error, 'receipt_already_booked', JSON.stringify(commit));

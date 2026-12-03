@@ -151,6 +151,88 @@ export function buildMailto(subject: string, body: string, max = MAILTO_MAX): Ma
 }
 
 /**
+ * D217, the GitHub hand-off. Fixed for the reason the recipient is fixed (§6b): a configurable
+ * repository turns the report button into an exfiltration control. It is the PUBLIC release repo,
+ * whose `.github/ISSUE_TEMPLATE/` forms the field ids below are keyed on.
+ */
+export const FEEDBACK_REPO = 'https://github.com/tillbooks/tillbooks';
+
+/**
+ * The whole issue URL budget. GitHub answers 414 a little above 8 KB of request line, so 8000 keeps
+ * the prefilled form opening for umlaut-dense text, where each `ü` costs six characters.
+ */
+export const ISSUE_URL_MAX = 8000;
+
+/** Which issue form each kind opens, and the textarea the person's words go into. */
+export const ISSUE_TEMPLATE: Record<FeedbackKind, { readonly template: string; readonly field: string }> = {
+  bug: { template: 'bug_report.yml', field: 'what-happened' },
+  idea: { template: 'feature_request.yml', field: 'problem' },
+  question: { template: 'question.yml', field: 'question' },
+};
+
+/** The title prefix each form already carries, so a prefilled title reads like a hand-typed one. */
+const ISSUE_TITLE_PREFIX: Record<FeedbackKind, string> = {
+  bug: '[bug]',
+  idea: '[feature]',
+  question: '[question]',
+};
+
+export interface IssueInput {
+  readonly kind: FeedbackKind;
+  readonly subject: string;
+  readonly message: string;
+  readonly env: ReportEnvironment;
+}
+
+export interface IssueResult {
+  readonly issueUrl: string;
+  /** True when the user's text did not fit. Never silent, the same rule as the mailto. */
+  readonly truncated: boolean;
+}
+
+function issueQuery(params: ReadonlyArray<readonly [string, string | undefined]>): string {
+  return params
+    .filter(([, v]) => v !== undefined && v !== '' && v !== 'unknown')
+    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v as string)}`)
+    .join('&');
+}
+
+/**
+ * Build the prefilled `issues/new` URL. Like the mailto, it carries the person's own words and
+ * nothing else of the report: diagnostics never travel in a URL (§4), and an issue is public, so the
+ * person adds them by pasting Copy report into the form, where they read them first. A bug also
+ * carries the version and platform, which the form asks for and which are not the person's data.
+ */
+export function buildIssueUrl(input: IssueInput, max = ISSUE_URL_MAX): IssueResult {
+  const { template, field } = ISSUE_TEMPLATE[input.kind];
+  const facts: ReadonlyArray<readonly [string, string | undefined]> =
+    input.kind === 'bug'
+      ? [
+          ['version', input.env.version],
+          ['os', input.env.platform],
+          ['node', input.env.runtime.startsWith('node ') ? input.env.runtime.slice(5) : undefined],
+        ]
+      : [];
+  const url = (text: string): string =>
+    `${FEEDBACK_REPO}/issues/new?${issueQuery([
+      ['template', template],
+      ['title', `${ISSUE_TITLE_PREFIX[input.kind]} ${input.subject}`],
+      [field, text],
+      ...facts,
+    ])}`;
+  const body = input.message;
+  if (url(body).length <= max) return { issueUrl: url(body), truncated: false };
+  let lo = 0;
+  let hi = body.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (url(body.slice(0, mid) + TRUNCATION_MARKER).length <= max) lo = mid;
+    else hi = mid - 1;
+  }
+  return { issueUrl: url(body.slice(0, lo) + TRUNCATION_MARKER), truncated: true };
+}
+
+/**
  * Recover the enum member from a rendered title.
  *
  * Found by running the Studio rather than by testing it: `listFeedback` parses `- Kind:` back out of

@@ -18,6 +18,7 @@ const QUEUE: Readonly<Record<string, { area: string; kind: string }>> = {
   bank_keys_review: { area: 'bank', kind: 'do' },
   bank_activation: { area: 'bank', kind: 'do' },
   autopilot: { area: 'bank', kind: 'note' },
+  settlement_payout_open: { area: 'bank', kind: 'do' },
 };
 
 const AREAS = ['bank', 'accounting', 'sales', 'system'];
@@ -112,7 +113,7 @@ export function draftedBankLine(actionId: string, text: string, amountMinor: num
     actor: 'agent',
     dialCapability: 'post',
     actionTool: 'book_bank_line',
-    payload: { bankTxnId: `btx_${actionId}`, text, target: { kind: 'accounts', legs: [{ accountId: 'acc_51', amountMinor }] }, idempotencyKey: `k_${actionId}` },
+    payload: { bankTxnId: `btx_${actionId}`, text, target: { kind: 'accounts', legs: [{ accountId: 'acc_57', amountMinor }] }, idempotencyKey: `k_${actionId}` },
     status: 'pending',
     createdAt: '2026-10-21T07:00:00.000Z',
   };

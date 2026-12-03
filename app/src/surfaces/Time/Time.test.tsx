@@ -166,8 +166,9 @@ describe('Zeit, the sheet', () => {
   it('renders a row with duration, the snapshotted rate, and status as glyph AND label', async () => {
     renderTime(baseCanned());
     expect((await screen.findAllByText(/P-0001 Website Relaunch/)).length).toBeGreaterThan(0);
-    // The duration renders in the row AND in the totals strip, both derived from the same payload.
-    expect(screen.getAllByText('1:00').length).toBeGreaterThan(1);
+    // The duration renders in the row AND in the sums beside the title (B19), both from the same payload.
+    expect(screen.getAllByText('1:00').length).toBeGreaterThan(0);
+    expect(screen.getByText(/^1:00 h/)).toBeInTheDocument();
     expect(screen.getAllByText("CHF 150.00").length).toBeGreaterThan(0);
     expect(screen.getAllByText(de.time.status.open).length).toBeGreaterThan(0);
   });
@@ -208,8 +209,8 @@ describe('Zeit, the sheet', () => {
   it('shows the honest no-rate hint when no card exists, never a silent zero', async () => {
     renderTime({ ...baseCanned(), rate_card_list: ok({ rateCards: [] }) });
     expect(await screen.findByText(new RegExp(de.time.error.no_rate_defined))).toBeInTheDocument();
-    // The rate-card list is a second read that can settle after the hint under load, so it is awaited too.
-    expect(await screen.findByText(de.time.rates.empty)).toBeInTheDocument();
+    // The Tarife live on the settings screen now (UI pass 25.11.2026): the hint links there.
+    expect(screen.getByRole('link', { name: de.time.rates.title })).toHaveAttribute('href', '/settings/verkauf');
   });
 
   it('surfaces a transport failure with a retry that recovers the sheet, never a dead end', async () => {
@@ -270,8 +271,7 @@ describe('Zeit, the gates (a real CapabilitiesProvider, the fail-open default me
     withCapabilities({ ...baseCanned(), whoami: whoamiWith(['time.read', 'read_master_data']) });
     await screen.findAllByText(/P-0001/);
     expect(screen.queryByRole('button', { name: de.time.timer.start })).not.toBeInTheDocument();
+    // The Tarife moved to the settings screen (RateCards.test.tsx holds their gate).
     expect(screen.queryByRole('button', { name: de.time.rates.add })).not.toBeInTheDocument();
-    // The register itself stays readable: the Tarife table renders for read_master_data.
-    expect(screen.getByText(de.time.rates.title)).toBeInTheDocument();
   });
 });

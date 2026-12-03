@@ -2,12 +2,71 @@
   "groupOverview": {
     "search": "In {area} suchen",
     "searchPlaceholder": "Seite suchen",
-    "overview": "Bereichsübersicht"
+    "overview": "Bereichsübersicht",
+    "figures": "Mit Kennzahl",
+    "pages": "Weitere Seiten",
+    "settings": "Kennzahlen und Menü",
+    "nothingLocked": "Nichts gesperrt",
+    "nothingLogged": "Nichts erfasst",
+    "sub": {
+      "open": "offen",
+      "to_deliver": "zu liefern",
+      "drafts": "Entwürfe",
+      "ready": "bereit",
+      "awaiting_approval": "zur Freigabe",
+      "exceptions": "Abweichungen",
+      "to_review": "zu prüfen",
+      "payable": "zahlbar",
+      "unmatched": "nicht zugeordnet",
+      "flagged": "markiert",
+      "locked_through": "gesperrt",
+      "due": "fällig",
+      "since_jan": "seit Januar",
+      "reconciled": "abgestimmt",
+      "drift": "Differenz",
+      "never_posted": "nie gebucht",
+      "proposals": "Vorschläge",
+      "this_month": "diesen Monat",
+      "gap": "Lücke",
+      "overdue": "überfällig",
+      "filed": "eingereicht",
+      "unfiled": "offen",
+      "critical": "kritisch",
+      "difference": "Differenz",
+      "billable": "verrechenbar"
+    },
+    "subValue": {
+      "proposals": "{value} mit Vorschlag",
+      "this_month": "Monat {value}",
+      "gap": "Lücken im Kontoauszug: {value}",
+      "open": "{value} offen",
+      "overdue": "{value} überfällig",
+      "flagged": "{value} markiert",
+      "filed": "{value} eingereicht",
+      "unfiled": "{value} nicht eingereicht",
+      "critical": "{value} kritisch",
+      "difference": "Konten mit Differenz: {value}",
+      "billable": "verrechenbar, {value}"
+    },
+    "edit": {
+      "customize": "Kacheln anordnen",
+      "done": "Anordnen beenden",
+      "more": "Mehr zu {area}",
+      "moreTip": "Zurück zur Reihenfolge des Menüs",
+      "reset": "Zurücksetzen",
+      "resetDone": "Reihenfolge des Menüs wiederhergestellt.",
+      "large": "{name}: gross",
+      "small": "{name}: klein",
+      "announce": {
+        "large": "{name} jetzt gross.",
+        "small": "{name} jetzt klein."
+      }
+    }
   },
   "help": {
     "GroupOverview": {
       "title": "Bereichsübersicht",
-      "body": "Die Bereichsübersicht zeigt alle Seiten eines Menübereichs als Kacheln. Ein Klick auf eine Kachel öffnet die Seite, und von dort führt dich der Pfeil über dem Titel zurück hierher. Die Suche oben findet eine Seite, sobald du zu tippen beginnst. Welche Seiten ein Bereich zeigt und in welcher Reihenfolge, stellst du unter Menü anpassen ein: Die Übersicht folgt deinem Menü.",
+      "body": "Die Bereichsübersicht zeigt alle Seiten eines Menübereichs als Kacheln. Eine Seite mit einer Kennzahl erscheint als grosse Kachel mit ihrem Wert, die übrigen Seiten stehen als schmale Kacheln darunter. Ein Klick auf eine Kachel öffnet die Seite, und von dort führt dich der Pfeil über dem Titel zurück hierher. Die Suche oben findet eine Seite, sobald du zu tippen beginnst. Mit Anpassen (dem Symbol mit den zwei Reglern) verschiebst du Kacheln, blendest sie aus oder zeigst sie gross oder klein; Zurücksetzen stellt die Reihenfolge deines Menüs wieder her. Ob die Kennzahlen erscheinen, stellst du unter Meine Einstellungen ein.",
       "concepts": [],
       "docsPath": "introduction"
     }

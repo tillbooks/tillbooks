@@ -107,14 +107,14 @@ export function stockActions(h: StockActionHelpers): readonly ActionDef[] {
     ctxAction(
       'stock_valuation_report',
       'read',
-      'The valuation read model (P5): per-item quantity, unit cost and value at asOf by method, the value already posted to the ledger and the unposted delta, the OR 960c lower-of-cost-or-market flag, a Stetigkeit warning when the method differs from the last run, and the linked committed Inventur (OR 958c Abs. 2 Bestandesnachweis) when one exists at asOf.',
-      ctxSchema({ method: STR, asOf: STR }, ['method', 'asOf']),
+      'The valuation read model (P5): per-item quantity, unit cost and value at asOf, the value already posted to the ledger (the last POSTED inventory_valuation_post run with a cut-off on or before asOf, else the inventory control account\'s GL balance, the baseline J06 posts against) and the unposted delta, the OR 960c lower-of-cost-or-market flag, a Stetigkeit warning when a named method differs from that posted run\'s method, and the linked committed Inventur (OR 958c Abs. 2 Bestandesnachweis) when one exists at asOf. Valued by the same calculator as inventory_valuation_preview and inventory_valuation_post (J03: per-location FIFO, periodic weighted average): without method each item under its own valuation method, the figure the books get; with method (fifo|weighted_avg) a what-if under that method.',
+      ctxSchema({ method: STR, asOf: STR }, ['asOf']),
       (ctx, input) => valuationReport(ctx, as(input)),
     ),
     ctxAction(
       'stock_stocktake_open',
       'write:final:internal',
-      'Open an Inventur (physical stocktake): snapshots book qty per item x location as of frozenAt (the balance-sheet date) into a session, optionally scoped to one location. The frozen book qty is the on-hand read model captured at that instant.',
+      'Open an Inventur (physical stocktake): snapshots book qty per item x location as of frozenAt (the balance-sheet date) into a session, optionally scoped to one location. The frozen book qty is the on-hand read model captured at that instant. Archived locations are skipped. A lot or serial item is left out and listed in skippedItems (lot_required, serial_required) with the warning stocktake_items_skipped: count it in inventory_stocktake_create, which counts per lot and serial.',
       ctxSchema({ frozenAt: STR, locationId: STR, idempotencyKey: STR }, ['frozenAt', 'idempotencyKey']),
       (ctx, input) => stocktakeOpen(ctx, as(input)),
     ),

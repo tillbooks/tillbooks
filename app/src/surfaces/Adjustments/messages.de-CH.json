@@ -27,6 +27,7 @@
     "form": {
       "title": "Neue Korrektur",
       "choose": "Auswählen...",
+      "lot": "Charge",
       "item": "Artikel",
       "location": "Lagerort",
       "qty": "Mengenänderung",

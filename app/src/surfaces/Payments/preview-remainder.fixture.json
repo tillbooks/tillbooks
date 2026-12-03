@@ -44,6 +44,7 @@
   "istVat": null,
   "fx": null,
   "writeOffThresholdMinor": 100,
+  "anzahlungVat": null,
   "balanced": true,
   "error": null,
   "ok": true,

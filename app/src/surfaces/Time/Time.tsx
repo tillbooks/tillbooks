@@ -12,6 +12,16 @@
  *
  * The `no_rate_defined` refusal renders as the honest empty-state hint "Bitte zuerst einen Tarif
  * hinterlegen" pointing at the Tarife card below, never as a silent 0-rate entry (US-B01.5).
+ *
+ * D239 (area 09, layout A: a list with a row detail): the Stop pill names only the person's own timer
+ * (pj-te-timer-other); every write runs once per click (`writeOnce.ts`, pj-te-double); Einreichen submits the
+ * person's own period (pj-appr-own); a refusal that asks for a reason (a locked period, a paused project) offers
+ * one inline and repeats the write with it; a forgotten timer asks for its real end (pj-te-timer-long); the
+ * entry form is the G23 `time_entry` form (`EntryForm.tsx`); the sheet filters by project, person, status and
+ * days (pj-list-time) and, when the setting is on, acts on a selection (pj-list-bulk); the Woche view is the grid
+ * (pj-te-week); the row detail carries why and the history (`EntryDetail.tsx`); CSV in and out (pj-io-*). The
+ * Tarife form names a client, a person or an activity by name (pj-rate-ref) and sets the cost rate, the currency
+ * and, when day rates are on, the unit (pj-rate-cost-ui, pj-rate-day).
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
@@ -19,8 +29,8 @@ import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { CAP, useCapabilities } from '../../lib/capabilities';
 import { useWorkspaceId } from '../../app/workspace';
-import { useT, formatDate, formatMoney } from '../../i18n';
-import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, Skeleton, useSkeletonHold, refusalText } from '../../components/states';
+import { useT, useI18n, formatMoney } from '../../i18n';
+import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, useSkeletonHold, refusalText } from '../../components/states';
 import { Status, type StatusKind } from '../../components/Status';
 import { formatCalendar } from '../../lib/format';
 import { LockGlyph } from '../../components/states/glyphs';
@@ -28,22 +38,37 @@ import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { DataTable, type DataTableColumn } from '../../components/DataTable';
 import { Select } from '../../components/Select';
+import { Segmented } from '../../components/Segmented';
+import { IconButton } from '../../components/IconButton';
+import { OverflowMenu, type OverflowMenuItem } from '../../components/OverflowMenu';
 import { ActorLabel } from '../../lib/useMemberNames';
 import { useSeatLabel } from './seatLabels';
 import {
-  RATE_CARD_SCOPES,
+  TIME_STATUSES,
   formatMinutes,
   parseEntries,
   parseRateCards,
   type RateCard,
   type TimeEntry,
 } from './model';
+import { EntryForm, type Ref } from './EntryForm';
+import { EntryDetail } from './EntryDetail';
+import { ImportPanel } from './ImportPanel';
+import { WeekGrid, addDays, mondayOf } from './WeekGrid';
+import { useTimeSettings } from './timeSettings';
+import { useWriteOnce } from './writeOnce';
 import { Unbilled } from './Unbilled';
 import { Retainers } from './Retainers';
+import { HoursBoard } from './HoursBoard';
+import { Link, useSearchParams } from 'react-router-dom';
+import { Tabs } from '../../components/Tabs';
+import { PageViewMenu } from '../../components/PageViewMenu';
+import { usePref } from '../../lib/prefs';
+import { DateField } from '../../components/DateField';
+import { FilterBar } from '../../components/FilterBar';
+import { usePhone } from '../Projects/usePhone';
+import { RETAINER_LIST_COLUMNS } from '../../../../src/core/customization/prefDefs/recurring.js';
 import './Time.css';
-
-/** A fresh key per write, so a retry after a transport failure is a retry and not a second write. */
-const newKey = () => crypto.randomUUID();
 
 interface ProjectRef {
   id: string;
@@ -57,6 +82,15 @@ function parseProjects(body: unknown): ProjectRef[] {
   return raw
     .filter((p): p is { id: string; code?: string; name?: string } => p !== null && typeof p === 'object' && typeof (p as { id?: unknown }).id === 'string')
     .map((p) => ({ id: p.id, code: typeof p.code === 'string' ? p.code : '', name: typeof p.name === 'string' ? p.name : '' }));
+}
+
+function parseRefs(body: unknown, key: string, keep: (row: Record<string, unknown>) => boolean = () => true): Ref[] {
+  const raw = (body as Record<string, unknown>)?.[key];
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((r): r is Record<string, unknown> => r !== null && typeof r === 'object' && typeof (r as { id?: unknown }).id === 'string')
+    .filter(keep)
+    .map((r) => ({ id: r.id as string, label: typeof r.name === 'string' ? r.name : (r.id as string) }));
 }
 
 interface SavedView {
@@ -73,16 +107,6 @@ function parseViews(body: unknown): SavedView[] {
     .filter((v) => v.id !== '');
 }
 
-interface LogDraft {
-  projectId: string;
-  date: string;
-  minutes: string;
-  billable: boolean;
-  notes: string;
-}
-
-const EMPTY_LOG: LogDraft = { projectId: '', date: '', minutes: '', billable: true, notes: '' };
-
 /**
  * An entry's state as the one `Status` word (K-22): open has nothing to act on yet, submitted waits
  * for approval, approved and billed are done, a locked period is out of play. An icon-set glyph
@@ -96,14 +120,88 @@ const TIME_STATUS_KIND: Record<TimeEntry['status'], StatusKind> = {
   billed: 'success',
 };
 
-interface RateDraft {
-  scope: string;
-  scopeRef: string;
-  rate: string;
-  validFrom: string;
+/** A refused write that a reason (or a real end) may carry through: the write to repeat with it. */
+interface Pending {
+  slot: string;
+  action: string;
+  input: Record<string, unknown>;
+  error: Err;
 }
 
-const EMPTY_RATE: RateDraft = { scope: 'default', scopeRef: '', rate: '', validFrom: '' };
+interface Filters {
+  projectId: string;
+  userId: string;
+  status: string;
+  from: string;
+  to: string;
+}
+
+const NO_FILTERS: Filters = { projectId: '', userId: '', status: '', from: '', to: '' };
+
+/** The current period in the unit the workspace submits by (pj-appr-week). */
+function currentPeriod(unit: 'month' | 'week'): string {
+  const today = new Date().toISOString().slice(0, 10);
+  if (unit === 'month') return today.slice(0, 7);
+  const d = new Date(`${today}T12:00:00.000Z`);
+  const dow = d.getUTCDay() === 0 ? 7 : d.getUTCDay();
+  const thursday = new Date(d.getTime() + (4 - dow) * 86400000);
+  const year = thursday.getUTCFullYear();
+  const week = Math.floor((thursday.getTime() - Date.UTC(year, 0, 1, 12)) / (7 * 86400000)) + 1;
+  return `${year}-W${String(week).padStart(2, '0')}`;
+}
+
+/**
+ * The periods a person submits, newest first: the current one and the eleven before it, `YYYY-MM` or `YYYY-Www`.
+ * A select of named periods instead of a native month or week input (house rule, STOP 3 B6).
+ */
+function recentPeriods(unit: 'month' | 'week'): string[] {
+  const out: string[] = [];
+  const today = new Date(`${new Date().toISOString().slice(0, 10)}T12:00:00.000Z`);
+  if (unit === 'month') {
+    for (let i = 0; i < 12; i += 1) {
+      const d = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - i, 1, 12));
+      out.push(d.toISOString().slice(0, 7));
+    }
+    return out;
+  }
+  for (let i = 0; i < 12; i += 1) {
+    const d = new Date(today.getTime() - i * 7 * 86400000);
+    const dow = d.getUTCDay() === 0 ? 7 : d.getUTCDay();
+    const thursday = new Date(d.getTime() + (4 - dow) * 86400000);
+    const year = thursday.getUTCFullYear();
+    const week = Math.floor((thursday.getTime() - Date.UTC(year, 0, 1, 12)) / (7 * 86400000)) + 1;
+    out.push(`${year}-W${String(week).padStart(2, '0')}`);
+  }
+  return out;
+}
+
+/** A period in words: "November 2026" or "KW 48 2026". */
+function periodLabelIn(locale: string, period: string, weekWord: string): string {
+  const week = /^(\d{4})-W(\d{2})$/.exec(period);
+  if (week !== null) return `${weekWord} ${Number(week[2])} ${week[1]}`;
+  const d = new Date(`${period}-01T12:00:00.000Z`);
+  return Number.isNaN(d.getTime()) ? period : new Intl.DateTimeFormat(locale, { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(d);
+}
+
+/** Whether an entry's work day falls in a period (`YYYY-MM` or `YYYY-Www`). */
+function inPeriod(entry: TimeEntry, period: string): boolean {
+  if (/^\d{4}-\d{2}$/.test(period)) return entry.workDay.startsWith(period);
+  const m = /^(\d{4})-W(\d{2})$/.exec(period);
+  if (m === null) return false;
+  const jan4 = new Date(Date.UTC(Number(m[1]), 0, 4, 12));
+  const dow = jan4.getUTCDay() === 0 ? 7 : jan4.getUTCDay();
+  const monday = new Date(jan4.getTime() - (dow - 1) * 86400000 + (Number(m[2]) - 1) * 7 * 86400000).toISOString().slice(0, 10);
+  return mondayOf(entry.workDay) === monday;
+}
+
+function download(name: string, text: string): void {
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(url);
+}
 
 export function Time() {
   const t = useT();
@@ -112,36 +210,74 @@ export function Time() {
   const { can, whoami } = useCapabilities();
   // K-38: a seat is named through the shared rule, never printed as "user_1".
   const seatLabel = useSeatLabel();
+  const { settings, groups } = useTimeSettings(workspaceId);
+  const { keyFor, once, saving } = useWriteOnce();
 
   const [entries, setEntries] = useState<TimeEntry[]>([]);
   const [totalMinutes, setTotalMinutes] = useState(0);
   const [billableMinor, setBillableMinor] = useState(0);
+  const [ratesHidden, setRatesHidden] = useState(false);
   const [cards, setCards] = useState<RateCard[]>([]);
   const [projects, setProjects] = useState<ProjectRef[]>([]);
+  const [activities, setActivities] = useState<Ref[]>([]);
+  const [contacts, setContacts] = useState<Ref[]>([]);
+  const [members, setMembers] = useState<Ref[]>([]);
   const [views, setViews] = useState<SavedView[]>([]);
   const [viewId, setViewId] = useState('');
+  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const [loading, setLoading] = useState(true);
   // K-34: the table's own skeleton, never before 200ms and never for less than 300ms once shown.
   const showSkeleton = useSkeletonHold(loading);
   const [failed, setFailed] = useState(false);
   const [denied, setDenied] = useState(false);
   const [writeError, setWriteError] = useState<Err | null>(null);
+  const [pending, setPending] = useState<Pending | null>(null);
+  const [reason, setReason] = useState('');
+  const [realEnd, setRealEnd] = useState('');
   const [timerProjectId, setTimerProjectId] = useState('');
   const [logging, setLogging] = useState(false);
-  const [logDraft, setLogDraft] = useState<LogDraft>(EMPTY_LOG);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [editMinutes, setEditMinutes] = useState('');
-  const [editNotes, setEditNotes] = useState('');
-  const [period, setPeriod] = useState(() => new Date().toISOString().slice(0, 7));
-  const [rateDraft, setRateDraft] = useState<RateDraft>(EMPTY_RATE);
-  const [endingCardId, setEndingCardId] = useState<string | null>(null);
-  const [endDate, setEndDate] = useState('');
+  const [detailId, setDetailId] = useState<string | null>(null);
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const [moveTo, setMoveTo] = useState('');
+  const [mode, setMode] = useState<'list' | 'week' | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [period, setPeriod] = useState(() => currentPeriod('month'));
+  const [approvePerson, setApprovePerson] = useState('');
+  const [search, setSearch] = useState('');
+  const [datesShown, setDatesShown] = useState(false);
+  const [filtersShown, setFiltersShown] = useState(false);
+  const [billSummary, setBillSummary] = useState<string | null>(null);
+
+  // UI pass 25.11.2026 (pick A): Zeit, Nicht verrechnet and Mandate are tabs of one page, no longer one long scroll.
+  const [params, setParams] = useSearchParams();
+  const tab = params.get('tab') === 'bill' ? 'bill' : params.get('tab') === 'ret' ? 'ret' : 'time';
+  const setTab = (id: string) => {
+    const next = new URLSearchParams(params);
+    if (id === 'time') next.delete('tab');
+    else next.set('tab', id);
+    setParams(next, { replace: true });
+  };
+  const [layout] = usePref<string>('projects.page_layout');
+  const [personView] = usePref<string>('time.capture_view_person');
+  const [capacityShown] = usePref<string>('time.week_capacity');
+  const [mandateColumns] = usePref<string[]>('retainers.columns');
+  const [weeklyCapacity, setWeeklyCapacity] = useState<number | null>(null);
+  const flow = layout === 'flow';
+  const phone = usePhone();
+  const { locale } = useI18n();
+  const periodLabel = (p: string) => periodLabelIn(locale, p, t('time.period.week'));
 
   const canWrite = can(CAP.timeWrite);
   const canApprove = can(CAP.timeApprove);
-  const canRates = can(CAP.manageMasterData);
+  const view = mode ?? (personView === 'list' || personView === 'week' ? personView : settings.captureView);
 
   const me = whoami?.userId ?? whoami?.actor ?? 'studio';
+
+  // The period follows the workspace's unit once the settings are read.
+  useEffect(() => {
+    setPeriod(currentPeriod(settings.periodUnit));
+  }, [settings.periodUnit]);
 
   const load = useCallback(async () => {
     if (workspaceId === null) {
@@ -151,11 +287,20 @@ export function Time() {
     setLoading(true);
     setFailed(false);
     setDenied(false);
-    const [listed, rateCards, projectList, savedViews] = await Promise.all([
-      client.call('time_list', { workspaceId, ...(viewId === '' ? {} : { savedViewId: viewId }) }),
+    const filter: Record<string, unknown> = {};
+    if (filters.projectId !== '') filter.projectId = filters.projectId;
+    if (filters.userId !== '') filter.userId = filters.userId;
+    if (filters.status !== '') filter.status = filters.status;
+    if (filters.from !== '') filter.from = filters.from;
+    if (filters.to !== '') filter.to = filters.to;
+    const [listed, rateCards, projectList, savedViews, items, contactList, memberList] = await Promise.all([
+      client.call('time_list', { workspaceId, ...filter, ...(viewId === '' ? {} : { savedViewId: viewId }) }),
       client.call('rate_card_list', { workspaceId }),
       client.call('project_list', { workspaceId }),
       client.call('list_saved_views', { workspaceId, entityKind: 'time_entry' }),
+      client.call('list_items', { workspaceId }),
+      client.call('list_contacts', { workspaceId }),
+      client.call('list_members', { workspaceId }),
     ]);
     if (isErr(listed.body)) {
       if (listed.body.error === 'permission_denied' || listed.status === 403) setDenied(true);
@@ -172,31 +317,64 @@ export function Time() {
     setEntries(parsed.entries);
     setTotalMinutes(parsed.totalMinutes);
     setBillableMinor(parsed.billableMinor);
+    setRatesHidden(parsed.ratesHidden);
     // Sections degrade honestly: a refused register read leaves its section empty, the sheet intact.
     if (!isErr(rateCards.body)) setCards(parseRateCards(rateCards.body));
     if (!isErr(projectList.body)) setProjects(parseProjects(projectList.body));
     if (!isErr(savedViews.body)) setViews(parseViews(savedViews.body));
+    // pj-task-activity (e1): an activity is a service item; a product is never one.
+    if (!isErr(items.body)) setActivities(parseRefs(items.body, 'items', (r) => r.kind !== 'product' && r.status !== 'archived'));
+    if (!isErr(contactList.body)) setContacts(parseRefs(contactList.body, 'contacts'));
+    if (!isErr(memberList.body)) {
+      const raw = (memberList.body as unknown as { members?: { userId?: string | null; actorId?: string | null }[] }).members ?? [];
+      setMembers(
+        raw
+          .map((m) => m.userId ?? m.actorId ?? '')
+          .filter((id) => id !== '')
+          .map((id) => ({ id, label: id })),
+      );
+    }
     setLoading(false);
-  }, [client, workspaceId, viewId]);
+    // T10: my weekly capacity beside the week grid; a refused or absent read leaves the bar off.
+    const capacity = await client.call('costing_capacity_list', { workspaceId });
+    if (!isErr(capacity.body)) {
+      const c = capacity.body as unknown as { defaultWeeklyMinutes?: number; people?: { userId: string; weeklyMinutes: number }[] };
+      const mine = c.people?.find((x) => x.userId === (whoami?.userId ?? whoami?.actor));
+      setWeeklyCapacity(mine?.weeklyMinutes ?? (typeof c.defaultWeeklyMinutes === 'number' ? c.defaultWeeklyMinutes : null));
+    }
+  }, [client, workspaceId, viewId, filters, whoami]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  /** Run a write, surface the engine's own refusal, and re-read on success. */
+  /**
+   * Run a write ONCE per slot (pj-te-double), surface the engine's own refusal, and re-read on success. A refusal
+   * that a reason or a real end can carry through (`needs`) is kept as `pending`, so the person answers it inline.
+   */
   const write = useCallback(
-    async (action: string, input: Record<string, unknown>): Promise<Record<string, unknown> | null> => {
+    async (slot: string, action: string, input: Record<string, unknown>): Promise<Record<string, unknown> | null> => {
       if (workspaceId === null) return null;
       setWriteError(null);
-      const response = await client.call(action, { workspaceId, ...input });
-      if (isErr(response.body)) {
-        setWriteError(response.body);
-        return null;
-      }
-      await load();
-      return response.body as unknown as Record<string, unknown>;
+      return once(slot, async (idempotencyKey) => {
+        const response = await client.call(action, { workspaceId, ...input, idempotencyKey });
+        if (isErr(response.body)) {
+          const refusal = response.body;
+          if ((refusal as { needs?: unknown }).needs !== undefined) {
+            setPending({ slot, action, input, error: refusal });
+            setReason('');
+            setRealEnd('');
+          } else {
+            setWriteError(refusal);
+          }
+          return { landed: false, value: null };
+        }
+        setPending(null);
+        await load();
+        return { landed: true, value: response.body as unknown as Record<string, unknown> };
+      });
     },
-    [client, workspaceId, load],
+    [client, workspaceId, load, once],
   );
 
   const projectLabel = useMemo(() => {
@@ -206,107 +384,108 @@ export function Time() {
       return p === undefined ? id : `${p.code} ${p.name}`.trim();
     };
   }, [projects]);
+  const projectRefs = useMemo<Ref[]>(() => projects.map((p) => ({ id: p.id, label: `${p.code} ${p.name}`.trim() })), [projects]);
+  const personLabel = useCallback((id: string) => seatLabel(id).label, [seatLabel]);
 
-  const running = entries.find((e) => e.endedAt === null && e.userId === me) ?? entries.find((e) => e.endedAt === null);
+  // pj-te-timer-other: the pill is the person's OWN running timer, never a colleague's.
+  const running = entries.find((e) => e.endedAt === null && e.userId === me);
   const noCards = cards.length === 0;
+  const runningMinutes = running === undefined ? 0 : Math.round((Date.now() - Date.parse(running.startedAt)) / 60000);
+  const runningLong = running !== undefined && settings.timerMaxMinutes > 0 && runningMinutes > settings.timerMaxMinutes;
 
   const startTimer = useCallback(async () => {
     if (timerProjectId === '') return;
-    await write('time_start', { userId: me, projectId: timerProjectId, idempotencyKey: newKey() });
+    await write('start', 'time_start', { userId: me, projectId: timerProjectId });
   }, [write, me, timerProjectId]);
 
-  const logTime = useCallback(async () => {
-    const minutes = Number(logDraft.minutes);
-    const body = await write('time_log', {
-      userId: me,
-      projectId: logDraft.projectId,
-      startedAt: logDraft.date,
-      minutes: Number.isFinite(minutes) ? Math.trunc(minutes) : logDraft.minutes,
-      billable: logDraft.billable,
-      ...(logDraft.notes === '' ? {} : { notes: logDraft.notes }),
-      idempotencyKey: newKey(),
-    });
-    if (body !== null) {
-      setLogging(false);
-      setLogDraft(EMPTY_LOG);
-    }
-  }, [write, me, logDraft]);
-
-  const saveEdit = useCallback(
-    async (entryId: string) => {
-      const minutes = Number(editMinutes);
-      const body = await write('time_update', {
-        entryId,
-        patch: {
-          ...(editMinutes === '' ? {} : { minutes: Number.isFinite(minutes) ? Math.trunc(minutes) : editMinutes }),
-          notes: editNotes === '' ? null : editNotes,
-        },
-        idempotencyKey: newKey(),
-      });
-      if (body !== null) setEditingId(null);
+  const logTime = useCallback(
+    async (payload: Record<string, unknown>) => {
+      const body = await write('log', 'time_log', { userId: me, ...payload });
+      if (body !== null) setLogging(false);
     },
-    [write, editMinutes, editNotes],
+    [write, me],
   );
 
-  const approveSubmitted = useCallback(async () => {
-    const submitted = entries.filter((e) => e.status === 'submitted' && e.startedAt.startsWith(period)).map((e) => e.id);
-    if (submitted.length === 0) return;
-    await write('time_approve', { entryIds: submitted, idempotencyKey: newKey() });
-  }, [write, entries, period]);
-
-  const upsertRate = useCallback(async () => {
-    const rate = Math.round(Number(rateDraft.rate) * 100);
-    const body = await write('rate_card_upsert', {
-      scope: rateDraft.scope,
-      ...(rateDraft.scope === 'default' || rateDraft.scopeRef === '' ? {} : { scopeRef: rateDraft.scopeRef }),
-      rateMinor: Number.isFinite(rate) ? rate : rateDraft.rate,
-      validFrom: rateDraft.validFrom,
-      idempotencyKey: newKey(),
-    });
-    if (body !== null) setRateDraft(EMPTY_RATE);
-  }, [write, rateDraft]);
-
-  const errorMessage = (error: Err): string => {
-    const known = [
-      'timer_already_running',
-      'timer_not_running',
-      'entry_locked',
-      'invalid_minutes',
-      'no_rate_defined',
-      'nothing_to_submit',
-      'nothing_to_lock',
-      'rate_card_overlap',
-      'invalid_rate_card',
-      'rate_card_already_ended',
-      'invalid_transition',
-      'project_not_found',
-    ];
-    return refusalText(t, error, { own: 'time.error', known, keys: { permission_denied: 'time.error.permissionDenied.write' } });
-  };
-
-  // The timesheet columns for the shared DataTable (D118 B2). Duration and rate are numeric, so they
-  // right-align with tabular figures; the status is the Status word (K-22). Every row verb (Stoppen,
-  // Bearbeiten, Löschen) sits behind the row's ONE overflow (K-21): the sheet used to carry up to
-  // three buttons on every line, 128 on one screen.
-  const timesheetColumns: DataTableColumn<TimeEntry>[] = [
-    { key: 'date', header: t('time.col.date'), render: (entry) => formatCalendar(entry.startedAt) },
-    {
-      key: 'project',
-      header: t('time.col.project'),
-      render: (entry) => (
-        <>
-          {projectLabel(entry.projectId)}
-          {entry.notes !== null && <span className="time-notes"> · {entry.notes}</span>}
-        </>
-      ),
+  const saveEdit = useCallback(
+    async (entryId: string, payload: Record<string, unknown>) => {
+      const body = await write(`edit:${entryId}`, 'time_update', { entryId, patch: payload });
+      if (body !== null) setEditingId(null);
     },
+    [write],
+  );
+
+  const inThisPeriod = entries.filter((e) => inPeriod(e, period));
+  const submittedInPeriod = inThisPeriod.filter((e) => e.status === 'submitted');
+  const submittedPeople = [...new Set(submittedInPeriod.map((e) => e.userId))];
+
+  const approveSubmitted = useCallback(async () => {
+    if (approvePerson !== '') {
+      await write(`approve:${period}:${approvePerson}`, 'time_approve', { userId: approvePerson, period });
+      return;
+    }
+    const ids = submittedInPeriod.map((e) => e.id);
+    if (ids.length === 0) return;
+    await write(`approve:${period}`, 'time_approve', { entryIds: ids });
+  }, [write, submittedInPeriod, period, approvePerson]);
+
+  const known = [
+    'timer_already_running', 'timer_not_running', 'entry_locked', 'invalid_minutes', 'no_rate_defined', 'nothing_to_submit',
+    'nothing_to_lock', 'rate_card_overlap', 'invalid_rate_card', 'rate_card_already_ended', 'invalid_transition', 'project_not_found',
+    'period_locked', 'project_not_open', 'timer_too_long', 'not_your_entry', 'self_approval', 'day_limit_exceeded', 'entries_overlap',
+    'activity_required', 'note_required', 'item_not_service', 'item_not_found', 'contact_not_found', 'reopen_disabled', 'nothing_to_approve',
+  ];
+  const errorMessage = (error: Err): string =>
+    refusalText(t, error, {
+      own: 'time.error',
+      known,
+      keys: { permission_denied: 'time.error.permissionDenied.write' },
+      params: { minutes: String((error as { elapsedMinutes?: unknown }).elapsedMinutes ?? '') },
+    });
+
+  // pj-rate-visible: a seat the setting hides prices from reads hours only, so the price columns go.
+  const timesheetColumns: DataTableColumn<TimeEntry>[] = [
+    { key: 'date', header: t('time.col.date'), render: (entry) => formatCalendar(entry.workDay) },
     {
       key: 'user',
       header: t('time.col.user'),
       render: (entry) => {
         const actor = seatLabel(entry.userId);
-        return <ActorLabel actor={actor} tooltip={t('time.actorTooltip', { id: actor.id })} />;
+        return (
+          <span className="time-cell time-cell--person">
+            <ActorLabel actor={actor} tooltip={t('time.actorTooltip', { id: actor.id })} />
+          </span>
+        );
       },
+    },
+    {
+      key: 'project',
+      header: t('time.col.project'),
+      render: (entry) => (
+        <span className="time-cell time-cell--project" title={projectLabel(entry.projectId)}>
+          {projectLabel(entry.projectId)}
+        </span>
+      ),
+    },
+    ...(activities.length > 0 && entries.some((e) => e.itemId != null)
+      ? [
+          {
+            key: 'activity',
+            header: t('time.field.activity'),
+            render: (entry: TimeEntry) => <span className="time-cell">{activities.find((a) => a.id === entry.itemId)?.label ?? ''}</span>,
+          },
+        ]
+      : []),
+    {
+      key: 'notes',
+      header: t('time.col.notes'),
+      // Class j: Notiz is the sheet's one text column; every figure, date and status keeps its content width. Its
+      // minimum is 8ch, so at 1512 the Wert, Status and the row's menu stay inside the frame (measured).
+      fill: '8ch',
+      render: (entry) => (
+        <span className="time-cell time-cell--notes" title={entry.notes ?? undefined}>
+          {entry.notes ?? ''}
+        </span>
+      ),
     },
     {
       key: 'duration',
@@ -315,11 +494,22 @@ export function Time() {
       render: (entry) => (entry.minutes === null ? t('time.timer.badge') : formatMinutes(entry.minutes)),
     },
     {
-      key: 'rate',
-      header: t('time.col.rate'),
+      // The minutes the entry bills (its split and rounding), beside what was worked (round 2 #19).
+      key: 'billed',
+      header: t('time.col.billed'),
       numeric: true,
-      render: (entry) => formatMoney(entry.rateMinor, entry.rateCurrency),
+      render: (entry) => (entry.billedMinutes === null ? '' : formatMinutes(entry.billedMinutes)),
     },
+    ...(ratesHidden
+      ? []
+      : [
+          {
+            key: 'value',
+            header: t('time.col.value'),
+            numeric: true,
+            render: (entry: TimeEntry) => (entry.valueMinor === null ? '' : formatMoney(entry.valueMinor, entry.rateCurrency)),
+          },
+        ]),
     {
       key: 'status',
       header: t('time.col.status'),
@@ -331,19 +521,15 @@ export function Time() {
   const entryActions = (entry: TimeEntry) => {
     const editable = entry.status === 'open' || entry.status === 'submitted';
     return [
-      ...(entry.endedAt === null
-        ? [{ key: 'stop', label: t('time.timer.stop'), onSelect: () => void write('time_stop', { entryId: entry.id, idempotencyKey: newKey() }) }]
+      ...(entry.endedAt === null && entry.userId === me
+        ? [{ key: 'stop', label: t('time.timer.stop'), onSelect: () => void write(`stop:${entry.id}`, 'time_stop', { entryId: entry.id }) }]
         : []),
       ...(editable && entry.endedAt !== null
         ? [
             {
               key: 'edit',
               label: t('time.action.edit'),
-              onSelect: () => {
-                setEditingId(entry.id);
-                setEditMinutes(entry.minutes === null ? '' : String(entry.minutes));
-                setEditNotes(entry.notes ?? '');
-              },
+              onSelect: () => setEditingId(entry.id),
             },
           ]
         : []),
@@ -353,87 +539,72 @@ export function Time() {
               key: 'delete',
               label: t('time.action.delete'),
               danger: true,
-              onSelect: () => void write('time_delete', { entryId: entry.id, idempotencyKey: newKey() }),
+              onSelect: () => void write(`delete:${entry.id}`, 'time_delete', { entryId: entry.id }),
             },
           ]
         : []),
     ];
   };
+  const q = search.trim().toLowerCase();
+  const shown = q === ''
+    ? entries
+    : entries.filter((e) =>
+        [e.notes ?? '', projectLabel(e.projectId), e.externalRef ?? ''].some((x) => x.toLowerCase().includes(q)),
+      );
   const editing = editingId === null ? undefined : entries.find((entry) => entry.id === editingId);
-
-  // The Tarife (rate cards) columns for the shared DataTable. The rate is numeric; the actions column
-  // hosts the Beenden control and its inline end-date form.
-  const rateColumns: DataTableColumn<RateCard>[] = [
-    { key: 'scope', header: t('time.rates.col.scope'), render: (card) => t(`time.rates.scope.${card.scope}`) },
-    {
-      key: 'ref',
-      header: t('time.rates.col.ref'),
-      render: (card) => (card.scope === 'project' ? projectLabel(card.scopeRef ?? '') : card.scopeRef ?? '–'),
-    },
-    {
-      key: 'rate',
-      header: t('time.rates.col.rate'),
-      numeric: true,
-      render: (card) => formatMoney(card.rateMinor, card.currency),
-    },
-    {
-      key: 'validity',
-      header: t('time.rates.col.validity'),
-      render: (card) => (
-        <>
-          {formatDate(card.validFrom)}
-          {card.validTo !== null && ` – ${formatDate(card.validTo)}`}
-        </>
-      ),
-    },
-    {
-      key: 'actions',
-      header: t('time.col.actions'),
-      headerHidden: true,
-      align: 'end',
-      render: (card) => (
-        <span className="time-actions">
-          {canRates && card.validTo === null && (
-            <button
-              type="button"
-              className="btn btn--secondary btn--sm"
-              onClick={() => {
-                setEndingCardId(endingCardId === card.id ? null : card.id);
-                setEndDate('');
-              }}
-            >
-              {t('time.rates.action.end')}
-            </button>
-          )}
-          {endingCardId === card.id && (
-            <form
-              className="time-editor"
-              aria-label={t('time.rates.action.end')}
-              onSubmit={(e) => {
-                e.preventDefault();
-                void write('rate_card_end', { rateCardId: card.id, validTo: endDate, idempotencyKey: newKey() }).then((body) => {
-                  if (body !== null) setEndingCardId(null);
-                });
-              }}
-            >
-              <label className="time-field">
-                <span>{t('time.rates.field.validTo')}</span>
-                <input className="field" type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} required />
-              </label>
-              <button type="submit" className="btn btn--secondary btn--sm">
-                {t('time.rates.action.end')}
-              </button>
-            </form>
-          )}
-        </span>
-      ),
-    },
-  ];
+  const detail = detailId === null ? undefined : entries.find((entry) => entry.id === detailId);
 
   if (workspaceId === null) return <NoWorkspaceState />;
   if (denied) return <PermissionDenied body={t('time.error.permissionDenied.read')} />;
 
-  const submittedInPeriod = entries.filter((e) => e.status === 'submitted' && e.startedAt.startsWith(period)).length;
+  const exportCsv = () => {
+    void client.call('time_export', { workspaceId, ...(filters.projectId === '' ? {} : { projectId: filters.projectId }) }).then(({ body }) => {
+      if (!isErr(body)) download('zeit.csv', (body as unknown as { csv: string }).csv);
+    });
+  };
+  const bulkOn = settings.bulkActions && canWrite;
+  const selectedRows = entries.filter((e) => selected.has(e.id));
+  const bulk = async (kind: 'approve' | 'billable' | 'notBillable' | 'move') => {
+    if (kind === 'approve') {
+      const ids = selectedRows.filter((e) => e.status === 'submitted').map((e) => e.id);
+      if (ids.length > 0) await write(`bulk-approve:${ids.join('+')}`, 'time_approve', { entryIds: ids });
+    } else {
+      for (const e of selectedRows.filter((x) => (x.status === 'open' || x.status === 'submitted') && x.endedAt !== null)) {
+        const patch = kind === 'move' ? { projectId: moveTo } : { billable: kind === 'billable' };
+        await write(`bulk-${kind}:${e.id}`, 'time_update', { entryId: e.id, patch });
+      }
+    }
+    setSelected(new Set());
+  };
+
+  // The phone header's one menu (R3): the person to approve, the period's acts, then filter, export and import.
+  const phoneMenu: OverflowMenuItem[] = [
+    ...(canApprove && submittedPeople.length > 1
+      ? [{ value: '', label: t('time.field.personAll') }, ...submittedPeople.map((id) => ({ value: id, label: personLabel(id) }))].map((o) => ({
+          key: `person:${o.value}`,
+          label: o.label,
+          group: t('time.action.approvePerson'),
+          checked: approvePerson === o.value,
+          onSelect: () => setApprovePerson(o.value),
+        }))
+      : []),
+    ...(canWrite ? [{ key: 'submit', label: t('time.action.submit'), disabled: saving, onSelect: () => void write(`submit:${period}`, 'time_submit', { period, userId: me }) }] : []),
+    ...(canApprove ? [{ key: 'approve', label: t('time.action.approve'), disabled: submittedInPeriod.length === 0 || saving, onSelect: () => void approveSubmitted() }] : []),
+    ...(canApprove ? [{ key: 'lock', label: t('time.action.lock'), disabled: saving, onSelect: () => void write(`lock:${period}`, 'time_lock', { period }) }] : []),
+    ...(flow ? [{ key: 'filter', label: t('time.filters.toggle'), onSelect: () => setFiltersShown(!filtersShown) }] : []),
+    { key: 'export', label: t('time.action.export'), onSelect: exportCsv },
+    ...(canWrite ? [{ key: 'import', label: t('time.action.import'), onSelect: () => setImporting(true) }] : []),
+    // A saved view is never lost on the phone: the views ride in the same menu as a choice.
+    ...(views.length > 0
+      ? [{ id: '', name: t('time.view.all') }, ...views].map((v) => ({
+          key: `view:${v.id}`,
+          label: v.name,
+          group: t('time.view.label'),
+          checked: viewId === v.id,
+          onSelect: () => setViewId(v.id),
+        }))
+      : []),
+  ];
 
   return (
     <section className="time" aria-labelledby="time-title">
@@ -441,40 +612,185 @@ export function Time() {
         title={t('time.route.title')}
         titleId="time-title"
         help={<SurfaceHelp surface="Time" />}
-        actions={
-          views.length > 0 ? (
-            <div className="time-view-picker">
-              <span>{t('time.view.label')}</span>
-              <Select
-                value={viewId}
-                onChange={(val) => setViewId(val)}
-                options={[
-                  { value: '', label: t('time.view.all') },
-                  ...views.map((view) => ({ value: view.id, label: view.name })),
-                ]}
-                ariaLabel={t('time.view.label')}
-              />
-            </div>
+        titleAside={
+          tab === 'bill' ? (
+            billSummary !== null ? <span className="time-head-sum t-num">{billSummary}</span> : undefined
+          ) : tab === 'time' && !loading && entries.length > 0 ? (
+            <span className="time-head-sum t-num">
+              {t('time.totals.head', { minutes: formatMinutes(totalMinutes) })}
+              {!ratesHidden && <> · {t('time.totals.billable')} <span className="t-money">{formatMoney(billableMinor, 'CHF')}</span></>}
+            </span>
           ) : undefined
         }
+        actions={
+          <div className="time-view-picker">
+            {tab === 'time' && phone && (
+              // Class d (R3): the phone header keeps the period and ONE menu; the desktop header below is unchanged.
+              <>
+                {(canWrite || canApprove) && (
+                  <Select
+                    value={period}
+                    onChange={(val) => setPeriod(val)}
+                    options={recentPeriods(settings.periodUnit).map((p) => ({ value: p, label: periodLabel(p) }))}
+                    ariaLabel={t('time.period.label')}
+                  />
+                )}
+                <OverflowMenu label={t('time.action.menu', { period: periodLabel(period) })} items={phoneMenu} portal />
+              </>
+            )}
+            {tab === 'time' && !phone && (
+              <>
+            {(canWrite || canApprove) && (
+              // One period control for the page: the period and its acts in the header, never a bar under the sheet (N4).
+              <span className="time-period" role="group" aria-label={t('time.period.label')}>
+                <Select
+                  value={period}
+                  onChange={(val) => setPeriod(val)}
+                  options={recentPeriods(settings.periodUnit).map((p) => ({ value: p, label: periodLabel(p) }))}
+                  ariaLabel={t('time.period.label')}
+                />
+                {canApprove && submittedPeople.length > 1 && (
+                  <Select
+                    value={approvePerson}
+                    onChange={(val) => setApprovePerson(val)}
+                    options={[{ value: '', label: t('time.field.personAll') }, ...submittedPeople.map((id) => ({ value: id, label: personLabel(id) }))]}
+                    ariaLabel={t('time.action.approvePerson')}
+                  />
+                )}
+                {canWrite && (
+                  <IconButton icon="share" name={t('time.action.submit')} context={periodLabel(period)} small disabled={saving} onClick={() => void write(`submit:${period}`, 'time_submit', { period, userId: me })} />
+                )}
+                {canApprove && (
+                  <IconButton icon="approve" name={t('time.action.approve')} context={periodLabel(period)} small disabled={submittedInPeriod.length === 0 || saving} onClick={() => void approveSubmitted()} />
+                )}
+                {canApprove && (
+                  // The vocabulary has no lock glyph for an IconButton: the padlock keeps its word (icon guard).
+                  <button
+                    type="button"
+                    className="btn btn--ghost btn--sm"
+                    disabled={saving}
+                    onClick={() => void write(`lock:${period}`, 'time_lock', { period })}
+                  >
+                    <LockGlyph size={14} /> {t('time.action.lock')}
+                  </button>
+                )}
+              </span>
+            )}
+            {flow && <IconButton icon="filter" name={t('time.filters.toggle')} context={t('time.tableCaption')} small aria-expanded={filtersShown} onClick={() => setFiltersShown(!filtersShown)} />}
+            <IconButton icon="download" name={t('time.action.export')} context={t('time.tableCaption')} small onClick={exportCsv} />
+            {canWrite && <IconButton icon="import" name={t('time.action.import')} context={t('time.import.title')} small onClick={() => setImporting(true)} />}
+            {views.length > 0 && (
+              <>
+                <span>{t('time.view.label')}</span>
+                <Select
+                  value={viewId}
+                  onChange={(val) => setViewId(val)}
+                  options={[{ value: '', label: t('time.view.all') }, ...views.map((v) => ({ value: v.id, label: v.name }))]}
+                  ariaLabel={t('time.view.label')}
+                />
+              </>
+            )}
+              </>
+            )}
+            <PageViewMenu
+              keys={['projects.page_layout', ...(tab === 'time' ? ['time.capture_view_person', 'time.week_capacity', 'time.board_lane_value'] : tab === 'bill' ? ['billing.page_group'] : [])]}
+              allHref="/my-settings?area=time"
+            />
+          </div>
+        }
       />
+
+      <Tabs
+        label={t('time.tabs.label')}
+        activeId={tab}
+        onChange={setTab}
+        tabs={[
+          { id: 'time', label: t('time.tabs.time') },
+          { id: 'bill', label: t('time.tabs.bill') },
+          { id: 'ret', label: t('time.tabs.ret') },
+        ]}
+      >
+      {tab === 'bill' ? (
+        <Unbilled embedded onSummary={setBillSummary} />
+      ) : tab === 'ret' ? (
+        <Retainers embedded visibleColumns={Array.isArray(mandateColumns) ? mandateColumns.filter((c) => (RETAINER_LIST_COLUMNS as readonly string[]).includes(c)) : [...RETAINER_LIST_COLUMNS]} />
+      ) : (
+      <>
 
       {writeError !== null && <ErrorBanner message={errorMessage(writeError)} />}
       {failed && <ErrorBanner context="read" message={t('time.error.transport')} onRetry={() => void load()} />}
 
+      {pending !== null && (
+        // A refusal that asks for something the person can give: a reason (a locked period, a paused project) or
+        // the real end of a forgotten timer. Answering repeats the same write with it.
+        <form
+          className="time-editor time-pending"
+          aria-label={errorMessage(pending.error)}
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (pending.error.error === 'timer_too_long') {
+              if (realEnd === '') return;
+              void write(pending.slot, pending.action, { ...pending.input, endedAt: new Date(realEnd).toISOString() });
+              return;
+            }
+            if (reason.trim() === '') return;
+            void write(pending.slot, pending.action, { ...pending.input, overrideReason: reason });
+          }}
+        >
+          <p role="alert">{errorMessage(pending.error)}</p>
+          {pending.error.error === 'timer_too_long' ? (
+            <>
+              <label className="time-field">
+                <span>{t('time.timer.realEnd')}</span>
+                <input className="field" type="datetime-local" value={realEnd} onChange={(e) => setRealEnd(e.target.value)} required />
+              </label>
+              <button type="submit" className="btn btn--secondary btn--sm" disabled={saving}>
+                {t('time.timer.stopAt')}
+              </button>
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                disabled={saving}
+                onClick={() => void write(pending.slot, pending.action, { ...pending.input, keepElapsed: true })}
+              >
+                {t('time.timer.keep')}
+              </button>
+            </>
+          ) : (
+            <>
+              <label className="time-field">
+                <span>{t('time.field.reason')}</span>
+                <input className="field" type="text" value={reason} onChange={(e) => setReason(e.target.value)} required />
+              </label>
+              <button type="submit" className="btn btn--secondary btn--sm" disabled={saving || reason.trim() === ''}>
+                {t('time.override.confirm')}
+              </button>
+            </>
+          )}
+          <button type="button" className="btn btn--ghost btn--sm" onClick={() => setPending(null)}>
+            {t('time.editor.discard')}
+          </button>
+        </form>
+      )}
+
       {canWrite && (
-        <div className="time-capture">
+        <div className="time-capture" role="group" aria-label={t('time.capture.label')}>
           {running !== undefined ? (
             <div className="time-timer time-timer--running">
               <Status
                 className="time-timer-label"
-                kind="pending"
-                label={t('time.timer.running', { project: projectLabel(running.projectId) })}
+                kind={runningLong ? 'warn' : 'pending'}
+                label={
+                  runningLong
+                    ? `${t('time.timer.running', { project: projectLabel(running.projectId) })} · ${t('time.timer.long', { hours: String(Math.floor(settings.timerMaxMinutes / 60)) })}`
+                    : t('time.timer.running', { project: projectLabel(running.projectId) })
+                }
               />
               <button
                 type="button"
-                className="btn btn--primary btn--sm"
-                onClick={() => void write('time_stop', { entryId: running.id, idempotencyKey: newKey() })}
+                className="btn btn--secondary btn--sm"
+                disabled={saving}
+                onClick={() => void write(`stop:${running.id}`, 'time_stop', { entryId: running.id })}
               >
                 {t('time.timer.stop')}
               </button>
@@ -488,8 +804,7 @@ export function Time() {
                 void startTimer();
               }}
             >
-              <div className="time-field">
-                <span>{t('time.field.project')}</span>
+              <div className="time-timer-project">
                 <Select
                   value={timerProjectId}
                   onChange={(val) => setTimerProjectId(val)}
@@ -500,87 +815,120 @@ export function Time() {
                   ariaLabel={t('time.field.project')}
                 />
               </div>
-              <button type="submit" className="btn btn--primary btn--sm" disabled={timerProjectId === ''}>
+              <button type="submit" className="btn btn--secondary btn--sm" disabled={timerProjectId === '' || saving}>
                 {t('time.timer.start')}
               </button>
-              <button type="button" className="btn btn--secondary btn--sm" onClick={() => setLogging(!logging)}>
-                {t('time.action.log')}
-              </button>
+              <IconButton icon="add" name={t('time.action.log')} context={t('time.tableCaption')} small aria-expanded={logging} onClick={() => setLogging(!logging)} />
             </form>
           )}
 
           {logging && (
-            <form
-              className="time-editor"
-              aria-label={t('time.action.log')}
-              onSubmit={(e) => {
-                e.preventDefault();
-                void logTime();
-              }}
-            >
-              <div className="time-field">
-                <span>{t('time.field.project')}</span>
-                <Select
-                  value={logDraft.projectId}
-                  onChange={(val) => setLogDraft({ ...logDraft, projectId: val })}
-                  options={[
-                    { value: '', label: t('time.field.projectPlaceholder') },
-                    ...projects.map((p) => ({ value: p.id, label: `${p.code} ${p.name}` })),
-                  ]}
-                  ariaLabel={t('time.field.project')}
-                />
-              </div>
-              <label className="time-field">
-                <span>{t('time.field.date')}</span>
-                <input
-                  className="field"
-                  type="date"
-                  value={logDraft.date}
-                  onChange={(e) => setLogDraft({ ...logDraft, date: e.target.value })}
-                  required
-                />
-              </label>
-              <label className="time-field">
-                <span>{t('time.field.minutes')}</span>
-                <input
-                  className="field"
-                  type="number"
-                  min={1}
-                  max={1440}
-                  value={logDraft.minutes}
-                  onChange={(e) => setLogDraft({ ...logDraft, minutes: e.target.value })}
-                  required
-                />
-              </label>
-              <label className="time-field time-field--check">
-                <input
-                  type="checkbox"
-                  checked={logDraft.billable}
-                  onChange={(e) => setLogDraft({ ...logDraft, billable: e.target.checked })}
-                />
-                <span>{t('time.field.billable')}</span>
-              </label>
-              <label className="time-field">
-                <span>{t('time.field.notes')}</span>
-                <input className="field" type="text" value={logDraft.notes} onChange={(e) => setLogDraft({ ...logDraft, notes: e.target.value })} />
-              </label>
-              <div className="time-editor-actions">
-                <button type="submit" className="btn btn--secondary btn--sm">
-                  {t('time.editor.save')}
-                </button>
-                <button type="button" className="btn btn--secondary btn--sm" onClick={() => setLogging(false)}>
-                  {t('time.editor.discard')}
-                </button>
-              </div>
-            </form>
+            <EntryForm
+              workspaceId={workspaceId}
+              mode="log"
+              projects={projectRefs}
+              activities={activities}
+              contacts={contacts}
+              groups={groups}
+              saving={saving}
+              onSubmit={(payload) => void logTime(payload)}
+              onCancel={() => setLogging(false)}
+            />
           )}
         </div>
       )}
 
       {canWrite && noCards && !loading && (
         <p className="time-hint" role="note">
-          {t('time.error.no_rate_defined')} <a className="link-inline" href="#time-rates">{t('time.rates.title')}</a>
+          {t('time.error.no_rate_defined')} <Link className="link-inline" to="/settings/verkauf">{t('time.rates.title')}</Link>
         </p>
+      )}
+
+      {/* pj-list-time: project, person, status and days. The project, person and status sit under the filter glyph
+          (chips while set), the days behind their own glyph, so the phone sees one row before the first entry (B20).
+          In the flow the lanes are the status, and the whole row waits behind the header's filter glyph (#39). */}
+      {(!flow || filtersShown) && (
+        <FilterBar
+          searchValue={search}
+          onSearchChange={setSearch}
+          searchLabel={t('time.search.label')}
+          searchPlaceholder={t('time.search.placeholder')}
+          active={search.trim() !== '' || filters.projectId !== '' || filters.userId !== '' || filters.status !== '' || filters.from !== '' || filters.to !== ''}
+          onClear={() => {
+            setSearch('');
+            setFilters(NO_FILTERS);
+          }}
+          clearLabel={t('time.filters.clear')}
+          facetsAsIcon
+          facets={[
+            {
+              key: 'project',
+              label: t('time.field.project'),
+              options: projectRefs.map((p) => ({ value: p.id, label: p.label })),
+              value: filters.projectId === '' ? null : filters.projectId,
+              onChange: (value) => setFilters({ ...filters, projectId: value ?? '' }),
+            },
+            {
+              key: 'person',
+              label: t('time.field.person'),
+              options: members.map((m) => ({ value: m.id, label: personLabel(m.id) })),
+              value: filters.userId === '' ? null : filters.userId,
+              onChange: (value) => setFilters({ ...filters, userId: value ?? '' }),
+            },
+            ...(flow
+              ? []
+              : [
+                  {
+                    key: 'status',
+                    label: t('time.field.status'),
+                    options: TIME_STATUSES.map((st) => ({ value: st, label: t(`time.status.${st}`) })),
+                    value: filters.status === '' ? null : filters.status,
+                    onChange: (value: string | null) => setFilters({ ...filters, status: value ?? '' }),
+                  },
+                ]),
+          ]}
+        >
+          {!flow && (
+            <Segmented
+              value={view}
+              onChange={(v) => setMode(v as 'list' | 'week')}
+              options={[
+                { value: 'list', label: t('time.viewMode.list') },
+                { value: 'week', label: t('time.viewMode.week') },
+              ]}
+              label={t('time.viewMode.label')}
+            />
+          )}
+          <IconButton
+            icon="history"
+            name={t('time.filters.days')}
+            context={t('time.tableCaption')}
+            small
+            aria-expanded={datesShown || filters.from !== '' || filters.to !== ''}
+            onClick={() => setDatesShown(!datesShown)}
+          />
+          {(datesShown || filters.from !== '' || filters.to !== '') && (
+            <span className="time-days" role="group" aria-label={t('time.filters.days')}>
+              <span title={t('time.field.filterFrom')}>
+                <DateField
+                  value={filters.from === '' ? null : filters.from}
+                  onChange={(iso) => setFilters({ ...filters, from: iso ?? '' })}
+                  ariaLabel={t('time.field.filterFrom')}
+                  max={filters.to === '' ? null : filters.to}
+                />
+              </span>
+              <span title={t('time.field.filterTo')}>
+                <DateField
+                  value={filters.to === '' ? null : filters.to}
+                  onChange={(iso) => setFilters({ ...filters, to: iso ?? '' })}
+                  ariaLabel={t('time.field.filterTo')}
+                  min={filters.from === '' ? null : filters.from}
+                  invalid={filters.from !== '' && filters.to !== '' && filters.from > filters.to}
+                />
+              </span>
+            </span>
+          )}
+        </FilterBar>
       )}
 
       {showSkeleton ? (
@@ -595,6 +943,16 @@ export function Time() {
           hint={t('time.empty.noProjects.body')}
           action={{ label: t('time.empty.noProjects.cta'), to: '/projects' }}
         />
+      ) : view === 'week' ? (
+        <WeekGrid
+          entries={entries}
+          me={me}
+          projects={projectRefs}
+          canWrite={canWrite}
+          saving={saving}
+          initialMonday={mondayOf(new Date().toISOString().slice(0, 10))}
+          onLog={(projectId, day, minutes) => void write(`week:${projectId}:${day}`, 'time_log', { userId: me, projectId, startedAt: day, minutes })}
+        />
       ) : entries.length === 0 ? (
         // K-33: the first entry is one step away, so the empty sheet offers it.
         <EmptyState
@@ -604,188 +962,157 @@ export function Time() {
         />
       ) : (
         <>
-          <div className="time-totals" role="status">
-            <span>
-              {t('time.totals.minutes')}: <b>{formatMinutes(totalMinutes)}</b>
-            </span>
-            <span>
-              {t('time.totals.billable')}: <b className="t-money">{formatMoney(billableMinor, 'CHF')}</b>
-            </span>
-          </div>
+          {bulkOn && selected.size > 0 && (
+            <div className="time-bulk" role="toolbar" aria-label={t('time.bulk.count', { count: String(selected.size) })}>
+              <span>{t('time.bulk.count', { count: String(selected.size) })}</span>
+              {canApprove && (
+                <button type="button" className="btn btn--secondary btn--sm" disabled={saving} onClick={() => void bulk('approve')}>
+                  {t('time.bulk.approve')}
+                </button>
+              )}
+              <button type="button" className="btn btn--secondary btn--sm" disabled={saving} onClick={() => void bulk('billable')}>
+                {t('time.bulk.billable')}
+              </button>
+              <button type="button" className="btn btn--secondary btn--sm" disabled={saving} onClick={() => void bulk('notBillable')}>
+                {t('time.bulk.notBillable')}
+              </button>
+              <Select
+                value={moveTo}
+                onChange={(val) => setMoveTo(val)}
+                options={[{ value: '', label: t('time.bulk.move') }, ...projectRefs.map((p) => ({ value: p.id, label: p.label }))]}
+                ariaLabel={t('time.bulk.move')}
+              />
+              <button type="button" className="btn btn--secondary btn--sm" disabled={saving || moveTo === ''} onClick={() => void bulk('move')}>
+                {t('time.bulk.move')}
+              </button>
+            </div>
+          )}
+          {flow ? (
+            <HoursBoard
+              entries={shown}
+              projectCode={(id) => projects.find((p) => p.id === id)?.code ?? id}
+              personLabel={personLabel}
+              columns={timesheetColumns}
+              acts={{
+                ...(canWrite ? { open: { label: t('time.board.act.open'), onClick: () => void write(`submit:${period}`, 'time_submit', { period, userId: me }), disabled: saving } } : {}),
+                ...(canApprove ? { submitted: { label: t('time.board.act.submitted'), onClick: () => void approveSubmitted(), disabled: submittedInPeriod.length === 0 || saving } } : {}),
+                approved: { label: t('time.board.act.approved'), onClick: () => setTab('bill') },
+                draft: { label: t('time.board.act.draft'), onClick: () => setTab('bill') },
+                billed: { label: t('time.board.act.billed'), onClick: exportCsv },
+              }}
+            />
+          ) : phone ? (
+            <ul className="pz-rows" aria-label={t('time.tableCaption')}>
+              {shown.map((entry) => (
+                <li key={entry.id} className="pz-row">
+                  <button type="button" className="pz-row__button" onClick={() => setDetailId(entry.id)}>
+                    <span className="pz-row__title">{projectLabel(entry.projectId)}</span>
+                    <span className="pz-row__figure t-num">{entry.minutes === null ? t('time.timer.badge') : formatMinutes(entry.minutes)}</span>
+                    <span className="pz-row__meta">
+                      {[formatCalendar(entry.workDay), seatLabel(entry.userId).label, t(`time.status.${entry.status}`)].join(' · ')}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : (
           <DataTable
             columns={timesheetColumns}
-            rows={entries}
+            rows={shown}
             rowKey={(entry) => entry.id}
             caption={t('time.tableCaption')}
             rowActions={canWrite ? entryActions : undefined}
-            rowActionsLabel={(entry) => t('time.rowActions', { date: formatCalendar(entry.startedAt), project: projectLabel(entry.projectId) })}
-            isRowCurrent={(entry) => entry.id === editingId}
+            rowActionsLabel={(entry) => t('time.rowActions', { date: formatCalendar(entry.workDay), project: projectLabel(entry.projectId) })}
+            isRowCurrent={(entry) => entry.id === editingId || entry.id === detailId}
+            onRowClick={(entry) => setDetailId(entry.id)}
+            rowLabel={(entry) => `${t('time.action.detail')}: ${formatCalendar(entry.workDay)}, ${projectLabel(entry.projectId)}`}
+            {...(bulkOn
+              ? {
+                  selection: {
+                    isSelected: (row: TimeEntry) => selected.has(row.id),
+                    onToggle: (row: TimeEntry) => {
+                      const next = new Set(selected);
+                      if (next.has(row.id)) next.delete(row.id);
+                      else next.add(row.id);
+                      setSelected(next);
+                    },
+                    label: (row: TimeEntry) => t('time.bulk.select', { date: formatCalendar(row.workDay), project: projectLabel(row.projectId) }),
+                    allLabel: t('time.bulk.selectAll'),
+                    onToggleAll: (next: boolean) => setSelected(next ? new Set(entries.map((e) => e.id)) : new Set()),
+                  },
+                }
+              : {})}
           />
+          )}
 
           {/* The one entry being edited, opened from its row's overflow: the form stands under the
               sheet rather than inside a cell, so the row keeps its height (K-20). */}
           {editing !== undefined && (
-            <form
-              className="time-editor"
-              aria-label={t('time.editor.label')}
-              onSubmit={(e) => {
-                e.preventDefault();
-                void saveEdit(editing.id);
-              }}
-            >
-              <label className="time-field">
-                <span>{t('time.field.minutes')}</span>
-                <input className="field" type="number" min={1} max={1440} value={editMinutes} onChange={(e) => setEditMinutes(e.target.value)} />
-              </label>
-              <label className="time-field">
-                <span>{t('time.field.notes')}</span>
-                <input className="field" type="text" value={editNotes} onChange={(e) => setEditNotes(e.target.value)} />
-              </label>
-              <div className="time-editor-actions">
-                <button type="submit" className="btn btn--secondary btn--sm">
-                  {t('time.editor.save')}
-                </button>
-                <button type="button" className="btn btn--ghost btn--sm" onClick={() => setEditingId(null)}>
-                  {t('time.editor.discard')}
-                </button>
-              </div>
-            </form>
+            <EntryForm
+              key={editing.id}
+              workspaceId={workspaceId}
+              mode="edit"
+              entry={editing}
+              projects={projectRefs}
+              activities={activities}
+              contacts={contacts}
+              groups={groups}
+              saving={saving}
+              onSubmit={(payload) => void saveEdit(editing.id, payload)}
+              onCancel={() => setEditingId(null)}
+            />
           )}
 
-          {(canWrite || canApprove) && (
-            <div className="time-period" aria-label={t('time.period.label')}>
-              <label className="time-field">
-                <span>{t('time.period.label')}</span>
-                <input className="field" type="month" value={period} onChange={(e) => setPeriod(e.target.value)} />
-              </label>
-              {canWrite && (
-                <button
-                  type="button"
-                  className="btn btn--secondary btn--sm"
-                  onClick={() => void write('time_submit', { period, idempotencyKey: newKey() })}
-                >
-                  {t('time.action.submit')}
-                </button>
-              )}
-              {canApprove && (
-                <button
-                  type="button"
-                  className="btn btn--secondary btn--sm"
-                  disabled={submittedInPeriod === 0}
-                  onClick={() => void approveSubmitted()}
-                >
-                  {t('time.action.approve')}
-                </button>
-              )}
-              {canApprove && (
-                <button
-                  type="button"
-                  className="btn btn--secondary btn--sm"
-                  onClick={() => void write('time_lock', { period, idempotencyKey: newKey() })}
-                >
-                  <LockGlyph size={14} /> {t('time.action.lock')}
-                </button>
-              )}
-            </div>
-          )}
         </>
       )}
 
-      <section id="time-rates" className="time-rates" aria-labelledby="time-rates-title">
-        <h2 id="time-rates-title" className="time-rates-title">
-          {t('time.rates.title')}
-        </h2>
-        {showSkeleton ? (
-          <Skeleton rows={2} height={36} />
-        ) : cards.length === 0 ? (
-          <p className="time-rates-empty">{t('time.rates.empty')}</p>
-        ) : (
-          <DataTable columns={rateColumns} rows={cards} rowKey={(card) => card.id} caption={t('time.rates.tableCaption')} />
-        )}
+      {view === 'week' && capacityShown !== 'off' && weeklyCapacity !== null && weeklyCapacity > 0 && !showSkeleton && (
+        <CapacityBar
+          minutes={entries
+            .filter((e) => e.userId === me && e.workDay >= mondayOf(new Date().toISOString().slice(0, 10)) && e.workDay < addDays(mondayOf(new Date().toISOString().slice(0, 10)), 7))
+            .reduce((sum, e) => sum + (e.minutes ?? 0), 0)}
+          capacity={weeklyCapacity}
+          label={t('time.capacity.label')}
+        />
+      )}
 
-        {canRates && (
-          <form
-            className="time-editor time-rates-form"
-            aria-label={cards.length === 0 ? t('time.rates.addDefault') : t('time.rates.add')}
-            onSubmit={(e) => {
-              e.preventDefault();
-              void upsertRate();
-            }}
-          >
-            <label className="time-field">
-              <span>{t('time.rates.col.scope')}</span>
-              <Select
-                value={rateDraft.scope}
-                onChange={(val) => setRateDraft({ ...rateDraft, scope: val })}
-                options={RATE_CARD_SCOPES.map((scope) => ({
-                  value: scope,
-                  label: t(`time.rates.scope.${scope}`),
-                }))}
-                ariaLabel={t('time.rates.col.scope')}
-              />
-            </label>
-            {rateDraft.scope !== 'default' && (
-              <label className="time-field">
-                <span>{t('time.rates.col.ref')}</span>
-                {rateDraft.scope === 'project' ? (
-                  <Select
-                    value={rateDraft.scopeRef}
-                    onChange={(val) => setRateDraft({ ...rateDraft, scopeRef: val })}
-                    options={[
-                      { value: '', label: t('time.field.projectPlaceholder') },
-                      ...projects.map((p) => ({ value: p.id, label: `${p.code} ${p.name}` })),
-                    ]}
-                    ariaLabel={t('time.rates.col.ref')}
-                  />
-                ) : (
-                  <input
-                    className="field"
-                    type="text"
-                    value={rateDraft.scopeRef}
-                    onChange={(e) => setRateDraft({ ...rateDraft, scopeRef: e.target.value })}
-                    required
-                  />
-                )}
-              </label>
-            )}
-            <label className="time-field">
-              <span>{t('time.rates.field.rate')}</span>
-              <input
-                className="field"
-                type="number"
-                min="0.05"
-                step="0.05"
-                value={rateDraft.rate}
-                onChange={(e) => setRateDraft({ ...rateDraft, rate: e.target.value })}
-                required
-              />
-            </label>
-            <label className="time-field">
-              <span>{t('time.rates.field.validFrom')}</span>
-              <input
-                className="field"
-                type="date"
-                value={rateDraft.validFrom}
-                onChange={(e) => setRateDraft({ ...rateDraft, validFrom: e.target.value })}
-                required
-              />
-            </label>
-            <button type="submit" className="btn btn--secondary btn--sm">
-              {cards.length === 0 ? t('time.rates.addDefault') : t('time.rates.add')}
-            </button>
-          </form>
-        )}
-      </section>
+      {detail !== undefined && (
+        <EntryDetail
+          workspaceId={workspaceId}
+          entry={detail}
+          projectLabel={projectLabel}
+          personLabel={personLabel}
+          canApprove={canApprove}
+          reopenAllowed={settings.reopenApproval}
+          saving={saving}
+          onReturn={(verb, why) => void write(`${verb}:${detail.id}`, verb, { entryIds: [detail.id], reason: why })}
+          onClose={() => setDetailId(null)}
+        />
+      )}
 
-      {/* B02: the Unverrechnet panel and the WIP card, a disjoint component mounted here (spec §6:
-          billing selection is a time decision, so it lives on the time route). */}
-      <Unbilled />
+      {importing && (
+        <ImportPanel workspaceId={workspaceId} me={me} keyFor={keyFor} saving={saving} onImported={() => void load()} onClose={() => setImporting(false)} />
+      )}
 
-      {/* B04: the Mandate tab (retainers), a disjoint component mounted here (spec §6: a retainer's
-          drawdown is a time decision, so it lives on the time route beside billing). */}
-      <Retainers />
-
+      </>
+      )}
+      </Tabs>
     </section>
   );
 }
+/** T10: my week hours against my weekly capacity, a bar and the two figures (H:MM). */
+function CapacityBar({ minutes, capacity, label }: { minutes: number; capacity: number; label: string }) {
+  const share = Math.min(1, minutes / capacity);
+  return (
+    <div className="time-capacity" role="img" aria-label={`${label}: ${formatMinutes(minutes)} / ${formatMinutes(capacity)}`}>
+      <span className="time-capacity-bar" aria-hidden="true">
+        <span className={`time-capacity-fill${minutes > capacity ? ' time-capacity-fill--over' : ''}`} style={{ transform: `scaleX(${share})` }} />
+      </span>
+      <span className="t-num">
+        {formatMinutes(minutes)} / {formatMinutes(capacity)}
+      </span>
+    </div>
+  );
+}
+
 export default Time;

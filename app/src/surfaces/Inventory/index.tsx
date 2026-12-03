@@ -1,4 +1,5 @@
 import './Inventory.css';
-import { Inventory } from './Inventory';
+import './Lager.css';
+import Lager from './Lager';
 
-export default Inventory;
+export default Lager;

@@ -46,7 +46,9 @@ const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 /** A period `YYYY-MM`. */
 const PERIOD = /^\d{4}-\d{2}$/;
 
-type Role = 'cost' | 'accumulated_depreciation';
+// D241 an-use-recon-direct: 'direct' is one account carrying cost AND accumulated depreciation (OR 960a
+// Abs. 3, the direct method), reconciled net.
+type Role = 'cost' | 'accumulated_depreciation' | 'direct';
 
 interface AccountMeta {
   id: string;
@@ -72,6 +74,9 @@ interface ReconAccount {
   status: 'balanced' | 'drift';
   /** The contributing assets and their individual balances, for the drill-down (US-H07.2). */
   assets: ReconAsset[];
+  /** D241 an-rec-drift-fix: on a drift, the posted entries on this account that no asset movement
+   * names (a manual booking straight onto the control account), the usual cause of the difference. */
+  driftEntries: { entryId: string; date: string; accountId: string; amountRappen: number; description: string | null }[];
 }
 
 /** The last day of a `YYYY-MM` period as `YYYY-MM-DD` (inclusive cut-off, §4). */
@@ -134,7 +139,7 @@ function controlAccounts(ctx: WorkspaceContext, column: string): string[] {
  */
 function glBalance(ctx: WorkspaceContext, accountId: string, cutOff: string, role: Role): number {
   const expr =
-    role === 'cost' ? 'l.base_debit_minor - l.base_credit_minor' : 'l.base_credit_minor - l.base_debit_minor';
+    role === 'accumulated_depreciation' ? 'l.base_credit_minor - l.base_debit_minor' : 'l.base_debit_minor - l.base_credit_minor';
   const row = ctx.store.db
     .prepare(
       `SELECT COALESCE(SUM(${expr}), 0) AS bal
@@ -153,6 +158,26 @@ function glBalance(ctx: WorkspaceContext, accountId: string, cutOff: string, rol
  * drill-down shows only what still sits on the account.
  */
 function subLedgerAssets(ctx: WorkspaceContext, accountId: string, cutOff: string, role: Role): ReconAsset[] {
+  if (role === 'direct') {
+    // Net per asset: its cost movements where the account is its cost account, minus its accumulated
+    // movements where the account is its accumulated account (both, for a direct-method asset).
+    const rows = ctx.store.db
+      .prepare(
+        `SELECT a.id AS asset_id, a.number AS asset_number, a.name AS name,
+                COALESCE(SUM(CASE WHEN a.gl_asset_account_id = ? THEN t.delta_cost_rappen ELSE 0 END), 0)
+              - COALESCE(SUM(CASE WHEN a.gl_accum_depr_account_id = ? THEN t.delta_accum_depr_rappen ELSE 0 END), 0) AS amount
+           FROM asset a
+           LEFT JOIN asset_transaction t
+             ON t.workspace_id = a.workspace_id AND t.asset_id = a.id AND t.date <= ?
+          WHERE a.workspace_id = ? AND (a.gl_asset_account_id = ? OR a.gl_accum_depr_account_id = ?)
+          GROUP BY a.id, a.number, a.name
+          ORDER BY a.number`,
+      )
+      .all(accountId, accountId, cutOff, ctx.workspaceId, accountId, accountId) as { asset_id: string; asset_number: string; name: string; amount: number }[];
+    return rows
+      .map((r) => ({ assetId: r.asset_id, assetNumber: r.asset_number, name: r.name, amountRappen: r.amount }))
+      .filter((r) => r.amountRappen !== 0);
+  }
   const column = role === 'cost' ? 'gl_asset_account_id' : 'gl_accum_depr_account_id';
   const deltaCol = role === 'cost' ? 'delta_cost_rappen' : 'delta_accum_depr_rappen';
   const rows = ctx.store.db
@@ -178,6 +203,32 @@ function subLedgerAssets(ctx: WorkspaceContext, accountId: string, cutOff: strin
 }
 
 /** Build the reconciliation for every control account of a role. */
+/** an-use-recon-direct: the accounts that are a cost account AND an accumulated account (direct method). */
+function directAccounts(ctx: WorkspaceContext): Set<string> {
+  const cost = new Set(controlAccounts(ctx, 'gl_asset_account_id'));
+  return new Set(controlAccounts(ctx, 'gl_accum_depr_account_id').filter((a) => cost.has(a)));
+}
+
+/** an-rec-drift-fix: posted entries on the account up to the cut-off that no asset movement names. */
+function unexplainedEntries(ctx: WorkspaceContext, accountId: string, cutOff: string, role: Role): ReconAccount['driftEntries'] {
+  const expr =
+    role === 'accumulated_depreciation' ? 'l.base_credit_minor - l.base_debit_minor' : 'l.base_debit_minor - l.base_credit_minor';
+  const rows = ctx.store.db
+    .prepare(
+      `SELECT e.id AS entry_id, e.date AS date, e.description AS description, SUM(${expr}) AS amount
+         FROM journal_line l
+         JOIN journal_entry e ON e.id = l.entry_id
+        WHERE e.status = 'posted' AND e.workspace_id = ? AND l.account_id = ? AND e.date <= ?
+          AND NOT EXISTS (SELECT 1 FROM asset_transaction t WHERE t.workspace_id = e.workspace_id AND t.journal_entry_id = e.id)
+        GROUP BY e.id, e.date, e.description
+        HAVING amount != 0
+        ORDER BY e.date, e.id
+        LIMIT 50`,
+    )
+    .all(ctx.workspaceId, accountId, cutOff) as { entry_id: string; date: string; description: string | null; amount: number }[];
+  return rows.map((r) => ({ entryId: r.entry_id, date: r.date, accountId, amountRappen: r.amount, description: r.description }));
+}
+
 function reconcileRole(
   ctx: WorkspaceContext,
   column: string,
@@ -186,7 +237,9 @@ function reconcileRole(
   filter: Set<string> | null,
 ): ReconAccount[] {
   const out: ReconAccount[] = [];
-  for (const accountId of controlAccounts(ctx, column)) {
+  const direct = directAccounts(ctx);
+  const ids = role === 'direct' ? [...direct] : controlAccounts(ctx, column).filter((a) => !direct.has(a));
+  for (const accountId of ids) {
     if (filter !== null && !filter.has(accountId)) continue;
     const meta = accountMeta(ctx, accountId);
     const assets = subLedgerAssets(ctx, accountId, cutOff, role);
@@ -203,6 +256,7 @@ function reconcileRole(
       deltaRappen: delta,
       status: delta === 0 ? 'balanced' : 'drift',
       assets,
+      driftEntries: delta === 0 ? [] : unexplainedEntries(ctx, accountId, cutOff, role),
     });
   }
   return out;
@@ -236,6 +290,7 @@ export function assetReconciliationReport(ctx: WorkspaceContext, input: Reconcil
   const accounts = [
     ...reconcileRole(ctx, 'gl_asset_account_id', 'cost', cutOff, filter),
     ...reconcileRole(ctx, 'gl_accum_depr_account_id', 'accumulated_depreciation', cutOff, filter),
+    ...reconcileRole(ctx, 'gl_asset_account_id', 'direct', cutOff, filter),
   ].sort((a, b) => a.accountNumber.localeCompare(b.accountNumber) || a.role.localeCompare(b.role));
 
   const driftCount = accounts.filter((a) => a.status === 'drift').length;
@@ -286,6 +341,7 @@ export function assetReconciliationCheck(ctx: WorkspaceContext, input: Reconcili
         subLedgerRappen: a.subLedgerRappen,
         glBalanceRappen: a.glBalanceRappen,
         deltaRappen: a.deltaRappen,
+        driftEntries: a.driftEntries,
       })),
     });
   }

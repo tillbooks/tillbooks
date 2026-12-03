@@ -603,7 +603,9 @@ describe('D175: the "Buchungsregeln" sheet (story 5, 8)', () => {
   it('empty: the quiet header link opens the sheet, which says how a rule is made', async () => {
     renderBank(recording(happy({ list_bank_standards: ok({ standards: [] }) })).transport);
     await findRow(/Seeblick Akademie AG/);
-    await userEvent.click(await screen.findByRole('button', { name: 'Buchungsregeln' }));
+    // D216 B1: the rules live in the title's ⋯ menu.
+    await userEvent.click(await screen.findByRole('button', { name: 'Weitere Aktionen für die Bank' }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Buchungsregeln' }));
     const sheet = await screen.findByRole('dialog', { name: 'Buchungsregeln' });
     expect(await within(sheet).findByText('Noch keine Buchungsregel. Speichere eine mit ☆, wenn du eine Zeile buchst.')).toBeInTheDocument();
     expect(within(sheet).getByText('Eine Buchungsregel schlägt nur vor. Gebucht wird erst auf deinen Klick.')).toBeInTheDocument();
@@ -621,7 +623,9 @@ describe('D175: the "Buchungsregeln" sheet (story 5, 8)', () => {
       return base(action, input);
     });
     renderBank(transport);
-    await userEvent.click(await screen.findByRole('button', { name: 'Buchungsregeln (1)' }));
+    // D216 B1: the rules live in the title's ⋯ menu.
+    await userEvent.click(await screen.findByRole('button', { name: 'Weitere Aktionen für die Bank' }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Buchungsregeln (1)' }));
     await transport.started('list_bank_standards', 2);
     const sheet = await screen.findByRole('dialog', { name: 'Buchungsregeln' });
     expect(within(sheet).getAllByRole('status').some((s) => s.getAttribute('aria-busy') === 'true')).toBe(true);
@@ -630,7 +634,9 @@ describe('D175: the "Buchungsregeln" sheet (story 5, 8)', () => {
 
   it('lists each rule with its match and route in words; a quiet rule says why, with Bearbeiten', async () => {
     renderBank(recording(happy({ list_bank_standards: ok({ standards: [RULE_ASK, RULE_SHOP, RULE_QUIET] }) })).transport);
-    await userEvent.click(await screen.findByRole('button', { name: 'Buchungsregeln (3)' }));
+    // D216 B1: the rules live in the title's ⋯ menu.
+    await userEvent.click(await screen.findByRole('button', { name: 'Weitere Aktionen für die Bank' }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Buchungsregeln (3)' }));
     const sheet = await screen.findByRole('dialog', { name: 'Buchungsregeln' });
     const kurse = (await within(sheet).findByText('Seeblick Kurse')).closest('li') as HTMLElement;
     expect(kurse).toHaveTextContent('Seeblick Akademie AG, Geld rein, Text enthält «KURSE»');
@@ -651,7 +657,9 @@ describe('D175: the "Buchungsregeln" sheet (story 5, 8)', () => {
   it('Bearbeiten reuses the form and supersedes the rule through set_bank_standard', async () => {
     const { transport, calls } = recording(happy({ list_bank_standards: ok({ standards: [RULE_ASK] }), set_bank_standard: ok({ standard: { id: 'br_10' }, supersededId: 'br_1', unchanged: false }) }));
     renderBank(transport);
-    await userEvent.click(await screen.findByRole('button', { name: 'Buchungsregeln (1)' }));
+    // D216 B1: the rules live in the title's ⋯ menu.
+    await userEvent.click(await screen.findByRole('button', { name: 'Weitere Aktionen für die Bank' }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Buchungsregeln (1)' }));
     const sheet = await screen.findByRole('dialog', { name: 'Buchungsregeln' });
     const item = (await within(sheet).findByText('Seeblick Kurse')).closest('li') as HTMLElement;
     await userEvent.click(within(item).getByRole('button', { name: 'Bearbeiten' }));
@@ -692,7 +700,9 @@ describe('D175: the "Buchungsregeln" sheet (story 5, 8)', () => {
       }),
     );
     renderBank(transport);
-    await userEvent.click(await screen.findByRole('button', { name: 'Buchungsregeln (1)' }));
+    // D216 B1: the rules live in the title's ⋯ menu.
+    await userEvent.click(await screen.findByRole('button', { name: 'Weitere Aktionen für die Bank' }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Buchungsregeln (1)' }));
     const sheet = await screen.findByRole('dialog', { name: 'Buchungsregeln' });
     const item = (await within(sheet).findByText('Seeblick Kurse')).closest('li') as HTMLElement;
     await userEvent.click(within(item).getByRole('button', { name: 'Bearbeiten' }));
@@ -715,7 +725,9 @@ describe('D175: the "Buchungsregeln" sheet (story 5, 8)', () => {
       }),
     );
     renderBank(transport);
-    await userEvent.click(await screen.findByRole('button', { name: 'Buchungsregeln (1)' }));
+    // D216 B1: the rules live in the title's ⋯ menu.
+    await userEvent.click(await screen.findByRole('button', { name: 'Weitere Aktionen für die Bank' }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Buchungsregeln (1)' }));
     const sheet = await screen.findByRole('dialog', { name: 'Buchungsregeln' });
     const item = (await within(sheet).findByText('Hafenbüro GmbH')).closest('li') as HTMLElement;
     await userEvent.click(within(item).getByRole('button', { name: 'Bearbeiten' }));
@@ -729,7 +741,9 @@ describe('D175: the "Buchungsregeln" sheet (story 5, 8)', () => {
   it('Entfernen sits under Mehr, behind a confirm, and calls clear_bank_standard', async () => {
     const { transport, calls } = recording(happy({ list_bank_standards: ok({ standards: [RULE_ASK] }), clear_bank_standard: ok({ cleared: true }) }));
     renderBank(transport);
-    await userEvent.click(await screen.findByRole('button', { name: 'Buchungsregeln (1)' }));
+    // D216 B1: the rules live in the title's ⋯ menu.
+    await userEvent.click(await screen.findByRole('button', { name: 'Weitere Aktionen für die Bank' }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Buchungsregeln (1)' }));
     const sheet = await screen.findByRole('dialog', { name: 'Buchungsregeln' });
     await within(sheet).findByText('Seeblick Kurse');
     await userEvent.click(within(sheet).getByRole('button', { name: 'Weitere Aktionen für «Seeblick Kurse»' }));

@@ -30,6 +30,7 @@ import { hardDeleteWorkspace } from '../../dist/core/migration/testmandant.js';
 import { envCreate, envCopy } from '../../dist/core/landscape/index.js';
 import { createWorkspace } from '../../dist/core/setup/workspace.js';
 import { manualPost } from '../api/support.mjs';
+import { withMaskedCopiesOn } from '../landscape/masked-copies-support.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const clock = { now: () => '2026-10-13T10:00:00.000Z' };
@@ -192,7 +193,7 @@ function seedLitestreamBook(seq) {
   };
 }
 function landscapeDeps(dir, seeders) {
-  return {
+  return withMaskedCopiesOn({
     supportDir: dir,
     environmentsRoot: join(dir, 'environments'),
     mainDbPath: join(dir, 'main', 'till.db'),
@@ -201,7 +202,7 @@ function landscapeDeps(dir, seeders) {
     seeders,
     ids: systemIdGen,
     clock: { now: () => '2026-10-13T00:00:00.000Z' },
-  };
+  });
 }
 
 for (const sanitize of ['raw', 'pseudonymize', 'structure_synthetic']) {

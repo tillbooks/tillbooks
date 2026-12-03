@@ -144,9 +144,9 @@ describe('IconRail: the Pendenzen icon carries the live waiting-work count (coll
     expect(await axe(container)).toHaveNoViolations();
   });
 
-  it('caps the figure at 99+', async () => {
-    renderIconRail('/journal', { workspaceId: 'ws_icon', transport: summary(250) });
-    expect(await screen.findByRole('button', { name: 'Pendenzen, 99+ offen' })).toHaveTextContent('99+');
+  it('shows a three-digit figure in full and caps it at 999+ (D222)', async () => {
+    renderIconRail('/journal', { workspaceId: 'ws_icon', transport: summary(1250) });
+    expect(await screen.findByRole('button', { name: 'Pendenzen, 999+ offen' })).toHaveTextContent('999+');
   });
 
   it('shows nothing for a true zero and for a denied actor: the plain name, no figure', async () => {

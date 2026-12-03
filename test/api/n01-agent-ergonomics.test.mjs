@@ -219,7 +219,7 @@ test('US-N01.1: the annotated verbs take numbers: book_bank_line legs, set_bank_
   const leg = w.deps.store.db.prepare('SELECT account_id FROM journal_line WHERE entry_id = ? AND debit_minor > 0').get(booked.entryId).account_id;
   assert.equal(leg, w.accId('6500'));
   const vendor = getAction('create_contact').run(asStudio(w.deps), { workspaceId: w.ws, partyRole: 'vendor', name: 'Papeterie Muster', idempotencyKey: 'v-vendor' });
-  const expense = rest(asStudio(w.deps), 'record_expense', { workspaceId: w.ws, vendorId: vendor.contact.id, billDate: '2026-03-05', amountMinor: 1000, expenseAccountId: '6500', idempotencyKey: 'v-exp' });
+  const expense = rest(asStudio(w.deps), 'record_expense', { taxCode: 'none', workspaceId: w.ws, vendorId: vendor.contact.id, billDate: '2026-03-05', amountMinor: 1000, expenseAccountId: '6500', idempotencyKey: 'v-exp' });
   assert.equal(expense.ok, true, JSON.stringify(expense));
   const bill = w.deps.store.db.prepare('SELECT expense_account_id AS a FROM vendor_bill WHERE id = ?').get(expense.vendorBillId);
   assert.equal(bill.a, w.accId('6500'));
@@ -339,7 +339,7 @@ test('US-N01.3: an invalid agent record_expense is refused with the verb\'s own 
   }
   assert.equal(drafts(w.deps, w.ws, 'record_expense'), 0);
   assert.equal(count(w.deps.store.db, 'SELECT COUNT(*) AS n FROM vendor_bill WHERE workspace_id = ?', w.ws), 0);
-  const ok = rest(asAgent(w.deps), 'record_expense', { ...base, expenseAccountId: '6500', idempotencyKey: 'rx-ok' });
+  const ok = rest(asAgent(w.deps), 'record_expense', { taxCode: 'none', ...base, expenseAccountId: '6500', idempotencyKey: 'rx-ok' });
   assert.equal(ok.drafted, true, JSON.stringify(ok));
   w.deps.store.close();
 });
@@ -712,13 +712,13 @@ test('pre-existing (critic): record_expense posts a foreign bill at the fxRate i
   const w = world('fx');
   const vendor = getAction('create_contact').run(asStudio(w.deps), { workspaceId: w.ws, partyRole: 'vendor', name: 'Fournisseur Muster SA', idempotencyKey: 'fx-v' });
   const base = { workspaceId: w.ws, vendorId: vendor.contact.id, billDate: '2026-03-05', amountMinor: 10000, currency: 'EUR', expenseAccountId: '6500' };
-  const posted = rest(asStudio(w.deps), 'record_expense', { ...base, fxRate: '0.95', idempotencyKey: 'fx-1' });
+  const posted = rest(asStudio(w.deps), 'record_expense', { taxCode: 'none', ...base, fxRate: '0.95', idempotencyKey: 'fx-1' });
   assert.equal(posted.ok, true, JSON.stringify(posted));
   const rate = w.deps.store.db.prepare('SELECT fx_rate FROM vendor_bill WHERE id = ?').get(posted.vendorBillId).fx_rate;
   assert.equal(Number(rate), 0.95);
   const lineRate = w.deps.store.db.prepare("SELECT l.fx_rate FROM journal_line l JOIN vendor_bill b ON b.entry_id = l.entry_id WHERE b.id = ? LIMIT 1").get(posted.vendorBillId).fx_rate;
   assert.equal(Number(lineRate), 0.95);
-  const bad = rest(asStudio(w.deps), 'record_expense', { ...base, fxRate: 'about one', idempotencyKey: 'fx-2' });
+  const bad = rest(asStudio(w.deps), 'record_expense', { taxCode: 'none', ...base, fxRate: 'about one', idempotencyKey: 'fx-2' });
   assert.equal(bad.error, 'invalid_input');
   assert.equal(bad.field, 'fxRate');
   w.deps.store.close();

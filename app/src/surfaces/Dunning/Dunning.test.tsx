@@ -43,6 +43,7 @@ const LEVELS = [1, 2, 3].map((level) => ({
   level,
   daysOverdue: level * 10,
   minIntervalDays: 10,
+  deadlineDays: 10,
   feeMinor: 0,
   bookFee: false,
   feeIncomeAccountId: null,
@@ -1191,6 +1192,19 @@ describe('Dunning: reversing a run\'s Mahngebühr (D169)', () => {
     renderDunning(feeRun('issued', { debtors: [{ ...GROUP, letterDate: '2026-07-16' }] }), { held: ALL });
     const plain = await screen.findByTestId('dunning-current');
     expect(within(plain).queryByText(/datiert/)).not.toBeInTheDocument();
+  });
+
+  it('C00 x D233: an erased debtor has frozen blocks that read as withheld, never as the addresses of today', async () => {
+    renderDunning(feeRun('issued', {
+      debtors: [{ ...GROUP, snapshot: null, snapshotRefused: { error: 'permission_denied', reason: 'contact_erased', capability: 'export' } }],
+    }), { held: ALL });
+    const current = await screen.findByTestId('dunning-current');
+    expect(within(current).getByText(/nach Anonymisierung gesperrt/)).toBeInTheDocument();
+    expect(within(current).queryByText(/Adressen Stand heute/)).not.toBeInTheDocument();
+    cleanup();
+    renderDunning(feeRun('issued', { debtors: [{ ...GROUP, snapshot: null }] }), { held: ALL });
+    const live = await screen.findByTestId('dunning-current');
+    expect(within(live).getByText(/Adressen Stand heute/)).toBeInTheDocument();
   });
 
   it('D174: a letter re-issued without the reversed fee says so and is not held', async () => {

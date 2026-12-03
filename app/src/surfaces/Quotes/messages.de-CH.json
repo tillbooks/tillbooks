@@ -19,9 +19,10 @@
       "revise": "Revidieren",
       "convert_order": "In Auftrag umwandeln",
       "convert_invoice": "In Rechnung umwandeln",
-      "to_sales_order": "Auftrag erstellen",
       "addLine": "Position hinzufügen",
-      "removeLine": "Position entfernen"
+      "removeLine": "Position entfernen",
+      "edit": "Bearbeiten",
+      "duplicate": "Duplizieren"
     },
     "field": {
       "contact": "Kundin/Kunde",
@@ -32,7 +33,20 @@
       "number": "Nummer",
       "versions": "Versionen",
       "lineDesc": "Bezeichnung",
-      "linePrice": "Einzelpreis"
+      "linePrice": "Einzelpreis",
+      "currency": "Währung",
+      "intro": "Einleitung",
+      "outro": "Schlusstext",
+      "lines": "Positionen",
+      "item": "Artikel",
+      "noItem": "Ohne Artikel",
+      "lineQty": "Menge",
+      "lineTax": "MWST-Code",
+      "optional": "Option",
+      "optionalHint": "Zählt nicht im Total; die Kundin oder der Kunde wählt sie bei der Annahme.",
+      "optionsTotal": "Optionen",
+      "gross": "Total inkl. MWST",
+      "acceptedTotal": "Angenommen"
     },
     "status": {
       "draft": "Entwurf",
@@ -77,12 +91,22 @@
       "permissionDenied": {
         "read": "Für Offerten fehlt dir die Berechtigung.",
         "write": "Für diese Änderung fehlt dir die Berechtigung."
-      }
+      },
+      "already_converted": "Diese Offerte wurde bereits umgewandelt. Dupliziere sie für einen neuen Entwurf mit denselben Positionen.",
+      "unknown_position": "Diese Position gibt es auf der Offerte nicht.",
+      "option_not_picked": "Diese Option wurde bei der Annahme nicht gewählt.",
+      "invalid_input": "Eine Eingabe ist ungültig."
     },
     "unknownContact": "Unbekannter Kontakt",
     "rowOpen": "Offerte {row} öffnen",
     "rowOpenDraft": "Offertentwurf öffnen",
-    "search": "Offerten suchen"
+    "search": "Offerten suchen",
+    "accept": {
+      "pick": "Gewählte Optionen"
+    },
+    "convert": {
+      "positions": "Positionen umwandeln"
+    }
   },
   "help": {
     "Quotes": {

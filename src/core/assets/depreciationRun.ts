@@ -44,8 +44,10 @@ import { postEntryInternalChecked } from '../ledger/innerPosting.js';
 import { reverseOwnedEntry, DEPRECIATION_RUN_REVERSAL_OWNER } from '../ledger/reverseEntry.js';
 import { rawReversedEvent } from './reversal.js';
 import { getEntry } from '../ledger/reads.js';
-import { calculateDepreciation, isPeriod, daysInPeriod } from './depreciation/engine.js';
-import type { AssetSnapshot, CalcContext } from './depreciation/types.js';
+import { daysInPeriod } from './depreciation/engine.js';
+import { parseRunPeriod, periodEndOf, planSpan, spanOptions, startMonth } from './depreciationSpan.js';
+import type { PeriodRange } from './depreciationSpan.js';
+import { getSetting } from '../settings/settings.js';
 
 /** The run granularity (§H-ENUM, spec §3). */
 const GRANULARITIES: ReadonlySet<string> = new Set(['detailed', 'summarised']);
@@ -77,6 +79,9 @@ interface AssetRow {
   declining_rate_bp: number | null;
   total_estimated_units: number | null;
   default_cost_center_id?: string | null;
+  // D241 (anSchema.ts), nullable.
+  depreciation_start_date?: string | null;
+  cost_center_id?: string | null;
 }
 
 interface RunRow {
@@ -115,6 +120,9 @@ interface LineRow {
   last_period_before: string | null;
   units_produced: number | null;
   created_at: string;
+  // D241: the first month the line charges and how many months (NULL on a pre-D241 line: one month).
+  from_period?: string | null;
+  months?: number | null;
   /** Joined from `asset` by readLines, not a column on the line table. */
   asset_number?: string;
 }
@@ -156,6 +164,9 @@ function mapLine(row: LineRow) {
     costCenterId: row.cost_center_id,
     // The production figure behind a units_of_production amount, NULL for every other method.
     unitsProduced: typeof row.units_produced === 'number' ? row.units_produced : null,
+    // D241: the months this line charges (a catch-up or a quarterly/yearly run spans several).
+    fromPeriod: typeof row.from_period === 'string' ? row.from_period : null,
+    months: typeof row.months === 'number' ? row.months : 1,
   };
 }
 
@@ -185,28 +196,37 @@ function readLines(ctx: WorkspaceContext, runId: string): LineRow[] {
     .all(ctx.workspaceId, runId) as LineRow[];
 }
 
+/** Why a draft line no longer describes its asset, in the order the post checks them. */
+export type DraftStaleReason = 'asset_missing' | 'asset_terminal' | 'accumulated_moved' | 'valuation_moved';
+
+/**
+ * Is this draft line stale, and why? THE one condition (critic round 1, 26.11.2026): the post refuses `stale_draft`
+ * with the reason it returns, and the read reports the same reason on the draft, so the run screen and the post can
+ * never disagree about one draft. The amounts were fixed at draft time (§4, US-H04.6); a stale draft is never
+ * recomputed, the user recreates it.
+ *  - asset_missing: the asset row is gone.
+ *  - asset_terminal: it was disposed or archived since.
+ *  - accumulated_moved: its accumulated depreciation moved (another run posted, a correction).
+ *  - valuation_moved: its net book value moved. `nbv_after + amount` is the value the draft was computed against, so
+ *    this catches any movement in VALUE, whichever path caused it (H02's `asset_add_capitalisation` raises cost and
+ *    NBV and leaves accumulated depreciation alone; a post computed against the old cost would have written an NBV
+ *    the GL contradicts and opened an OP11 hole the size of the capitalisation).
+ */
+export function draftLineStaleness(
+  line: { accumulated_before_rappen: number; nbv_after_rappen: number; amount_rappen: number },
+  asset: { status: string; accumulated_depr_rappen: number; net_book_value_rappen: number } | undefined,
+): DraftStaleReason | null {
+  if (asset === undefined) return 'asset_missing';
+  if (asset.status === 'disposed' || asset.status === 'archived') return 'asset_terminal';
+  if (asset.accumulated_depr_rappen !== line.accumulated_before_rappen) return 'accumulated_moved';
+  if (asset.net_book_value_rappen !== line.nbv_after_rappen + line.amount_rappen) return 'valuation_moved';
+  return null;
+}
+
 function readAsset(ctx: WorkspaceContext, id: string): AssetRow | undefined {
   return ctx.store.db
     .prepare('SELECT * FROM asset WHERE workspace_id = ? AND id = ?')
     .get(ctx.workspaceId, id) as AssetRow | undefined;
-}
-
-function toSnapshot(row: AssetRow): AssetSnapshot {
-  return {
-    id: row.id,
-    workspaceId: row.workspace_id,
-    status: row.status,
-    acquisitionDate: row.acquisition_date,
-    acquisitionCostRappen: row.acquisition_cost_rappen,
-    residualValueRappen: row.residual_value_rappen,
-    usefulLifeMonths: row.useful_life_months,
-    depreciationMethod: row.depreciation_method,
-    decliningRateBp: typeof row.declining_rate_bp === 'number' ? row.declining_rate_bp : null,
-    totalEstimatedUnits: typeof row.total_estimated_units === 'number' ? row.total_estimated_units : null,
-    accumulatedDeprRappen: row.accumulated_depr_rappen,
-    netBookValueRappen: row.net_book_value_rappen,
-    lastDepreciationPeriod: row.last_depreciation_period,
-  };
 }
 
 /** The last day of a period as an ISO date, the default posting date (§4). `2026-07` -> `2026-07-31`. */
@@ -241,7 +261,7 @@ function latestAcquisitionDate(ctx: WorkspaceContext, assetIds: string[]): strin
  */
 function eligibleAssets(
   ctx: WorkspaceContext,
-  period: string,
+  range: PeriodRange,
   filter: { assetIds?: string[]; costCenterId?: string; categoryId?: string },
 ): { rows: AssetRow[]; skipped: SkippedAsset[] } | { error: Result } {
   const named = filter.assetIds !== undefined;
@@ -274,11 +294,13 @@ function eligibleAssets(
     // D170: a cost event whose entry a raw Storno took out (a book from before the undo verb) would be
     // depreciated on a cost the GL no longer carries; asset_transaction_reverse closes it first.
     if (rawReversedEvent(ctx, a.id, ['acquisition', 'opening', 'additional_capitalisation']) !== null) return 'asset_posting_reversed';
-    if (a.last_depreciation_period !== null && period <= a.last_depreciation_period) return 'period_already_processed';
+    if (a.last_depreciation_period !== null && range.end <= a.last_depreciation_period) return 'period_already_processed';
+    // an-use-before-acquisition (Fix): never a month before the depreciation start.
+    if (a.last_depreciation_period === null && startMonth(a, spanOptions(ctx).proRata) > range.end) return 'not_yet_in_service';
     if (filter.categoryId !== undefined && a.category_id !== filter.categoryId) return 'filtered_out';
     // Cost-centre filter: an asset's cost centre is its category's default (there is no per-asset cost
     // centre column), so a run restricted to a cost centre keeps only assets whose category books there.
-    if (filter.costCenterId !== undefined && costCenterFor(ctx, a.category_id) !== filter.costCenterId) return 'filtered_out';
+    if (filter.costCenterId !== undefined && costCenterFor(ctx, a) !== filter.costCenterId) return 'filtered_out';
     return null;
   };
 
@@ -303,10 +325,12 @@ function eligibleAssets(
 
 /** The cost centre a line posts against: the asset's category default when one exists, else none. Read
  * defensively because `default_cost_center_id` lives on the category, not the asset. */
-function costCenterFor(ctx: WorkspaceContext, categoryId: string): string | null {
+function costCenterFor(ctx: WorkspaceContext, asset: AssetRow): string | null {
+  // an-stamm-cost-center: the asset's own cost centre wins over its category's default.
+  if (typeof asset.cost_center_id === 'string' && asset.cost_center_id.length > 0) return asset.cost_center_id;
   const row = ctx.store.db
     .prepare('SELECT default_cost_center_id FROM asset_category WHERE workspace_id = ? AND id = ?')
-    .get(ctx.workspaceId, categoryId) as { default_cost_center_id: string | null } | undefined;
+    .get(ctx.workspaceId, asset.category_id) as { default_cost_center_id: string | null } | undefined;
   const cc = row?.default_cost_center_id;
   return typeof cc === 'string' && cc.length > 0 ? cc : null;
 }
@@ -387,13 +411,16 @@ export function assetDepreciationRunCreate(ctx: WorkspaceContext, input: RunCrea
   const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, input.idempotencyKey, 'asset_depreciation_run_create');
   if (replayed !== undefined) return replayed;
 
-  if (!isPeriod(input.period)) return err('invalid_period', { period: input.period });
-  const period = input.period as string;
+  // D241 an-run-yearly: a month, a quarter (`YYYY-Qn`) or a year (`YYYY`).
+  const range = parseRunPeriod(input.period);
+  if (range === undefined) return err('invalid_period', { period: input.period, allowed: ['YYYY-MM', 'YYYY-Qn', 'YYYY'] });
+  const period = range.label;
 
+  // an-run-granularity: the workspace default when the call names none.
   const granularity =
     typeof input.postingGranularity === 'string' && input.postingGranularity.length > 0
       ? input.postingGranularity
-      : 'detailed';
+      : (getSetting<string>(ctx, 'assets.run_granularity') === 'summarised' ? 'summarised' : 'detailed');
   if (!GRANULARITIES.has(granularity)) {
     return err('invalid_input', { field: 'postingGranularity', allowed: [...GRANULARITIES] });
   }
@@ -437,10 +464,12 @@ export function assetDepreciationRunCreate(ctx: WorkspaceContext, input: RunCrea
 
   // §H-PERIOD, checked BEFORE the write opens so a locked period rejects with nothing half-done. A
   // period is checked at its last day, the same date the post will book at by default.
-  const periodOpen = ctx.periods.assertOpen(endOfPeriod(period));
+  const periodOpen = ctx.periods.assertOpen(endOfPeriod(range.end));
   if (!periodOpen.ok) return periodOpen;
 
-  const elig = eligibleAssets(ctx, period, filter);
+  const elig = eligibleAssets(ctx, range, filter);
+  const opts = spanOptions(ctx);
+  const gapRule = getSetting<string>(ctx, 'assets.period_gap') === 'reject' ? 'reject' : 'warn';
   if ('error' in elig) return elig.error;
 
   // Calculate each eligible asset's amount verbatim from the H03 engine; keep only amount > 0. An
@@ -455,15 +484,19 @@ export function assetDepreciationRunCreate(ctx: WorkspaceContext, input: RunCrea
     nbvAfter: number;
     isFinal: boolean;
     unitsProduced: number | null;
+    fromPeriod: string | null;
+    months: number;
+    monthAmounts: Record<string, number>;
   }[] = [];
+  // an-ch-nachholung: the months a line catches up, named before anything posts.
+  const warnings: { code: 'period_gap'; assetId: string; assetNumber: string; months: string[]; priorYear: boolean }[] = [];
   // Seeded with the assets the SELECTION filtered out (explicit lists only, see eligibleAssets), then
   // extended with the ones the engine returned nothing for. Both are answers the caller must get.
   const skipped: SkippedAsset[] = [...elig.skipped];
   for (const asset of elig.rows) {
     const units = unitsByAsset[asset.id];
-    const calcCtx: CalcContext = { period };
-    if (units !== undefined) calcCtx.unitsProduced = units;
-    const res = calculateDepreciation(toSnapshot(asset), calcCtx);
+    const plan = planSpan(ctx, asset, range, opts, units);
+    const res = { amountRappen: plan.amountRappen, reason: plan.reason, projectedNbvAfterRappen: plan.nbvAfterRappen, isFinal: plan.isFinal };
     if (res.amountRappen <= 0) {
       // The engine says `missing_production_data` for TWO different absences, and pointing an
       // operator at the figure they just supplied is no answer. If the master carries no
@@ -491,8 +524,22 @@ export function assetDepreciationRunCreate(ctx: WorkspaceContext, input: RunCrea
       skipped.push({ assetId: asset.id, assetNumber: asset.number, reason });
       continue;
     }
+    if (plan.gapMonths.length > 0) {
+      warnings.push({
+        code: 'period_gap',
+        assetId: asset.id,
+        assetNumber: asset.number,
+        months: plan.gapMonths,
+        // ESTV Merkblatt A 1995: omitted depreciation of an EARLIER year is caught up for tax only after
+        // years of poor business. Flagged so the person sees it is a prior-year Nachholung.
+        priorYear: plan.gapMonths.some((m) => m.slice(0, 4) < range.start.slice(0, 4)),
+      });
+    }
     planned.push({
       asset,
+      fromPeriod: plan.fromPeriod,
+      months: plan.months,
+      monthAmounts: plan.monthAmounts,
       amount: res.amountRappen,
       accumBefore: asset.accumulated_depr_rappen,
       accumAfter: asset.accumulated_depr_rappen + res.amountRappen,
@@ -500,6 +547,10 @@ export function assetDepreciationRunCreate(ctx: WorkspaceContext, input: RunCrea
       isFinal: res.isFinal,
       unitsProduced: asset.depreciation_method === 'units_of_production' && units !== undefined ? units : null,
     });
+  }
+  // `assets.period_gap = reject` (a20 alternative): refuse until the missing period is run first.
+  if (gapRule === 'reject' && warnings.length > 0) {
+    return err('period_gap', { period, gaps: warnings.map((w) => ({ assetId: w.assetId, assetNumber: w.assetNumber, months: w.months })) });
   }
 
   // NOTHING TO CHARGE: answer, and persist NOTHING.
@@ -533,6 +584,7 @@ export function assetDepreciationRunCreate(ctx: WorkspaceContext, input: RunCrea
         lines: [],
         empty: true,
         skipped,
+        warnings,
         ...(postedRunForPeriod !== undefined ? { alreadyPostedRunId: postedRunForPeriod } : {}),
       }),
     );
@@ -574,8 +626,9 @@ export function assetDepreciationRunCreate(ctx: WorkspaceContext, input: RunCrea
         `INSERT INTO asset_depreciation_run (
            id, workspace_id, period, status, posting_granularity, selection_hash,
            total_amount_rappen, asset_count, journal_entry_id, reversing_journal_entry_id,
-           calculated_at, posted_at, reversed_at, created_by, idempotency_key, created_at, updated_at
-         ) VALUES (?, ?, ?, 'draft', ?, ?, ?, ?, NULL, NULL, ?, NULL, NULL, ?, ?, ?, ?)`,
+           calculated_at, posted_at, reversed_at, created_by, idempotency_key, created_at, updated_at,
+           period_start, period_end
+         ) VALUES (?, ?, ?, 'draft', ?, ?, ?, ?, NULL, NULL, ?, NULL, NULL, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         runId,
@@ -590,16 +643,19 @@ export function assetDepreciationRunCreate(ctx: WorkspaceContext, input: RunCrea
         input.idempotencyKey,
         now,
         now,
+        range.start,
+        range.end,
       );
     for (const p of planned) {
-      const cc = costCenterFor(ctx, p.asset.category_id);
+      const cc = costCenterFor(ctx, p.asset);
       ctx.store.db
         .prepare(
           `INSERT INTO asset_depreciation_line (
              id, workspace_id, run_id, asset_id, amount_rappen, accumulated_before_rappen,
              accumulated_after_rappen, nbv_after_rappen, is_final, gl_depr_expense_account_id,
-             gl_accum_depr_account_id, cost_center_id, last_period_before, units_produced, created_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             gl_accum_depr_account_id, cost_center_id, last_period_before, units_produced, created_at,
+             from_period, months, month_amounts
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           ctx.ids.next('adline'),
@@ -617,6 +673,9 @@ export function assetDepreciationRunCreate(ctx: WorkspaceContext, input: RunCrea
           p.asset.last_depreciation_period,
           p.unitsProduced,
           now,
+          p.fromPeriod,
+          p.months,
+          JSON.stringify(p.monthAmounts),
         );
     }
     return ok({
@@ -628,6 +687,8 @@ export function assetDepreciationRunCreate(ctx: WorkspaceContext, input: RunCrea
       // Every asset that produced no line, with its reason. Never omitted, so a caller that ignores
       // it is choosing to, rather than never being told.
       skipped,
+      // D241: the catch-up months each line covers (an-ch-nachholung), named before the post.
+      warnings,
     });
   };
 
@@ -666,7 +727,8 @@ export function assetDepreciationRunPost(ctx: WorkspaceContext, input: RunPostIn
   if (lines.length === 0) return err('empty_run', { runId: input.runId });
 
   const explicitDate = typeof input.postingDate === 'string' && input.postingDate.length > 0;
-  const postingDate = explicitDate ? (input.postingDate as string).trim() : endOfPeriod(runRow.period);
+  const runRange = parseRunPeriod(runRow.period) ?? { label: runRow.period, kind: 'month' as const, start: runRow.period, end: runRow.period };
+  const postingDate = explicitDate ? (input.postingDate as string).trim() : endOfPeriod(runRange.end);
   if (!ISO_DATE.test(postingDate)) return err('invalid_input', { field: 'postingDate' });
 
   // CHRONOLOGY. A shape check alone let a 2026-02 run book at 2019-01-01, ahead of the acquisition, so
@@ -674,7 +736,7 @@ export function assetDepreciationRunPost(ctx: WorkspaceContext, input: RunPostIn
   // deliberate late close), never earlier than the period it charges, and an EXPLICIT date may not
   // predate the acquisition of any asset in the run either. The default (the last day of the period) is
   // left alone: it is derived, so it can never be the operator's mistake.
-  if (postingDate < startOfPeriod(runRow.period)) {
+  if (postingDate < startOfPeriod(runRange.start)) {
     return err('invalid_input', { field: 'postingDate', reason: 'before_period', period: runRow.period });
   }
   if (explicitDate) {
@@ -690,7 +752,7 @@ export function assetDepreciationRunPost(ctx: WorkspaceContext, input: RunPostIn
   // all record `runRow.period`, so checking only the posting date would let a posting date in an open
   // year slip a charge into a legally sealed one and break the OP11 sub-ledger-to-GL reconciliation
   // (US-H04.4: a hard-locked target period refuses both create and post, and writes nothing).
-  const runPeriodOpen = ctx.periods.assertOpen(endOfPeriod(runRow.period));
+  const runPeriodOpen = ctx.periods.assertOpen(endOfPeriod(runRange.end));
   if (!runPeriodOpen.ok) return runPeriodOpen;
   const periodOpen = ctx.periods.assertOpen(postingDate);
   if (!periodOpen.ok) return periodOpen;
@@ -702,27 +764,8 @@ export function assetDepreciationRunPost(ctx: WorkspaceContext, input: RunPostIn
       // eligible, the draft no longer describes reality and MUST NOT post. Recompute would silently
       // change filed figures; instead we refuse and the user recreates.
       for (const line of lines) {
-        const asset = readAsset(ctx, line.asset_id);
-        if (asset === undefined) throw new RunAbort(err('stale_draft', { runId: runRow.id, assetId: line.asset_id, reason: 'asset_missing' }));
-        if (asset.status === 'disposed' || asset.status === 'archived') {
-          throw new RunAbort(err('stale_draft', { runId: runRow.id, assetId: line.asset_id, reason: 'asset_terminal' }));
-        }
-        if (asset.accumulated_depr_rappen !== line.accumulated_before_rappen) {
-          throw new RunAbort(err('stale_draft', { runId: runRow.id, assetId: line.asset_id, reason: 'accumulated_moved' }));
-        }
-        // VALUATION, not just accumulated depreciation. `nbv_after + amount` is the net book value the
-        // draft was computed against, so this catches any movement in the asset's VALUE, whichever path
-        // caused it. H02's `asset_add_capitalisation` is the shipped one: it raises acquisition cost AND
-        // net book value and leaves accumulated depreciation alone, so it sailed through the check above,
-        // and the post then wrote `net_book_value_rappen` from a figure computed against the pre-
-        // capitalisation cost. The register carried an NBV the GL contradicted (§4's own identity,
-        // `net_book_value == acquisition_cost - accumulated`, broken), the OP11 reconciliation opened a
-        // hole the size of the capitalisation, and it compounded: the next draft read the corrupt NBV,
-        // and on declining balance the CHARGE itself was then wrong. Written as a valuation check rather
-        // than a cost check on purpose, so a future path that moves value some other way trips it too.
-        if (asset.net_book_value_rappen !== line.nbv_after_rappen + line.amount_rappen) {
-          throw new RunAbort(err('stale_draft', { runId: runRow.id, assetId: line.asset_id, reason: 'valuation_moved' }));
-        }
+        const reason = draftLineStaleness(line, readAsset(ctx, line.asset_id));
+        if (reason !== null) throw new RunAbort(err('stale_draft', { runId: runRow.id, assetId: line.asset_id, reason }));
       }
 
       // Build the balanced journal. Detailed: Dr expense / Cr accum per line. Summarised: collapse
@@ -790,7 +833,7 @@ export function assetDepreciationRunPost(ctx: WorkspaceContext, input: RunPostIn
                     last_depreciation_period = ?, status = ?, updated_at = ?
                WHERE workspace_id = ? AND id = ?`,
           )
-          .run(line.accumulated_after_rappen, line.nbv_after_rappen, runRow.period, newStatus, now, ctx.workspaceId, line.asset_id);
+          .run(line.accumulated_after_rappen, line.nbv_after_rappen, runRange.end, newStatus, now, ctx.workspaceId, line.asset_id);
 
         ctx.audit.record({ entityKind: 'asset_transaction', entityId: txnId, action: 'post', actor: ctx.actor, at: now });
       }
@@ -804,6 +847,7 @@ export function assetDepreciationRunPost(ctx: WorkspaceContext, input: RunPostIn
         .run(entryId, now, now, ctx.workspaceId, runRow.id);
 
       return ok({
+        postedRunId: runRow.id, // D241 an-api-events: set on a fresh post only, so a re-post emits no `asset_depreciation_run.posted`.
         run: mapRun(readRun(ctx, runRow.id) as RunRow),
         journalEntryId: entryId,
         lines: readLines(ctx, runRow.id).map(mapLine),
@@ -875,12 +919,14 @@ export function assetDepreciationRunReverse(ctx: WorkspaceContext, input: RunRev
   if (runRow.status === 'draft') return err('run_not_posted', { runId: input.runId });
   if (runRow.status === 'reversed') return err('already_reversed', { runId: input.runId });
 
+  const runEnd = periodEndOf(runRow.period);
+  const runStart = parseRunPeriod(runRow.period)?.start ?? runRow.period;
   const reverseDate =
-    typeof input.reverseDate === 'string' && input.reverseDate.length > 0 ? input.reverseDate.trim() : endOfPeriod(runRow.period);
+    typeof input.reverseDate === 'string' && input.reverseDate.length > 0 ? input.reverseDate.trim() : endOfPeriod(runEnd);
   if (!ISO_DATE.test(reverseDate)) return err('invalid_input', { field: 'reverseDate' });
   // The same chronology floor: a reversal is booked forward (in the period the error was found), never
   // before the charge it reverses.
-  if (reverseDate < startOfPeriod(runRow.period)) {
+  if (reverseDate < startOfPeriod(runStart)) {
     return err('invalid_input', { field: 'reverseDate', reason: 'before_period', period: runRow.period });
   }
 
@@ -909,7 +955,7 @@ export function assetDepreciationRunReverse(ctx: WorkspaceContext, input: RunRev
   for (const line of lines) {
     const asset = readAsset(ctx, line.asset_id);
     if (asset === undefined) return err('not_found', { assetId: line.asset_id });
-    if (asset.last_depreciation_period !== null && asset.last_depreciation_period > runRow.period) {
+    if (asset.last_depreciation_period !== null && asset.last_depreciation_period > runEnd) {
       return err('later_run_exists', {
         runId: runRow.id,
         period: runRow.period,
@@ -945,7 +991,7 @@ export function assetDepreciationRunReverse(ctx: WorkspaceContext, input: RunRev
         const newStatus =
           asset.status === 'fully_depreciated' && newNbv > asset.residual_value_rappen ? 'active' : asset.status;
         const newLastPeriod =
-          asset.last_depreciation_period === runRow.period ? line.last_period_before : asset.last_depreciation_period;
+          asset.last_depreciation_period === runEnd ? line.last_period_before : asset.last_depreciation_period;
 
         // The compensating sub-ledger event mirrors the reversing journal, so the register stays
         // reconciled to the GL (OP11): accumulated depreciation moves back by the same amount.
@@ -998,13 +1044,41 @@ export function assetDepreciationRunReverse(ctx: WorkspaceContext, input: RunRev
 
 // --- Reads -----------------------------------------------------------------------------------------
 
-export function assetDepreciationRunGet(ctx: WorkspaceContext, input: { runId?: string }): Result {
+/**
+ * The read of one run. A DRAFT is `stale` when any of its lines is (`draftLineStaleness`, the post's own condition):
+ * `staleReason` is the FIRST stale line's reason in register order, which is exactly the reason the post refuses
+ * with (it checks the same lines in the same order and stops at the first), and `staleAssetIds` lists EVERY asset
+ * whose line is stale, whatever its reason. A posted or reversed run is never stale.
+ */
+export type RunGetOk = {
+  run: ReturnType<typeof mapRun>;
+  lines: ReturnType<typeof mapLine>[];
+  stale: boolean;
+  staleReason: DraftStaleReason | null;
+  staleAssetIds: string[];
+};
+
+export function assetDepreciationRunGet(ctx: WorkspaceContext, input: { runId?: string }): Result<RunGetOk> {
   if (typeof input.runId !== 'string' || input.runId.length === 0) {
     return err('invalid_input', { field: 'runId' });
   }
   const runRow = readRun(ctx, input.runId);
   if (runRow === undefined) return err('not_found', { runId: input.runId });
-  return ok({ run: mapRun(runRow), lines: readLines(ctx, runRow.id).map(mapLine) });
+  const lineRows = readLines(ctx, runRow.id);
+  const staleLines =
+    runRow.status === 'draft'
+      ? lineRows.flatMap((l) => {
+          const reason = draftLineStaleness(l, readAsset(ctx, l.asset_id));
+          return reason === null ? [] : [{ assetId: l.asset_id, reason }];
+        })
+      : [];
+  return ok<RunGetOk>({
+    run: mapRun(runRow),
+    lines: lineRows.map(mapLine),
+    stale: staleLines.length > 0,
+    staleReason: staleLines[0]?.reason ?? null,
+    staleAssetIds: staleLines.map((l) => l.assetId),
+  });
 }
 
 export interface RunListInput {

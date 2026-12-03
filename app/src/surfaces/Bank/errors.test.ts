@@ -22,6 +22,8 @@ const err = (error: string, extra: Record<string, unknown> = {}): Err => ({ ok: 
 
 /** Every code the inbox maps, with the facts the engine attaches to it. */
 const MAPPED: [string, Record<string, unknown>][] = [
+  ['fee_above_threshold', { feeMinor: 2_500, thresholdMinor: 1_000 }],
+  ['invalid_input', { field: 'target.remainder', reason: 'statement_charges_not_deducted' }],
   ['period_locked', { period: '2026-07', kind: 'soft', reason: null }],
   ['line_not_open', { state: 'booked' }],
   ['amount_mismatch', { lineAmountMinor: -4_200, entryAmountMinor: -4_250 }],

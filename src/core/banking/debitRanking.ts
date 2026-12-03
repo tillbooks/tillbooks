@@ -8,6 +8,7 @@
 import type { WorkspaceContext } from '../context.js';
 import type { QrMatchConfidence } from './qrMatch.js';
 import { settledOnVendorBill } from '../purchase/reads.js';
+import { resolveContactRef } from '../sales/contact.js';
 import type { BankTxnRow } from './bankLines.js';
 import { readBankTxnDetail } from './bankLines.js';
 
@@ -105,7 +106,9 @@ function openVendorBills(ctx: WorkspaceContext, currency: string): OpenBill[] {
       id: r.id,
       dueDate: r.due_date,
       openMinor: r.payable_minor - settledOnVendorBill(ctx, r.id),
-      contactId: r.contact_id,
+      // K1 (code critic finding 4): a posted bill keeps naming a merged-away vendor; the ranker scores
+      // the line against the SURVIVOR's name, the party the payment will name.
+      contactId: resolveContactRef(ctx, r.contact_id)?.id ?? r.contact_id,
       vendorReference: r.vendor_reference,
     }))
     .filter((r) => r.openMinor > 0);

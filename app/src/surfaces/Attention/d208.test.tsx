@@ -14,6 +14,8 @@
  * SYNTHETIC BY CONSTRUCTION: invented counterparties and amounts; the accounts are the pinned
  * `list_accounts` recording.
  */
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, it, expect, beforeEach } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -27,6 +29,11 @@ import { resetPrefsModuleForTests } from '../../lib/prefs';
 import listAccountsFixture from '../Accounts/list-accounts.fixture.json';
 import { Attention } from './index';
 import { bankVorschlag, draftedBankLine, groupedOf } from './testing';
+import { prefsStore as compactPrefs } from '../Bank/test-prefs';
+import { PrefsProvider } from '../../lib/prefs';
+
+/** D215 point 8: this suite pins D208's compact line, now the setting value `attention.open_line = compact`. */
+const COMPACT_LINE = { 'attention.open_line': 'compact' } as const;
 
 type Handler = (input: Record<string, unknown>) => RestResponse | Promise<RestResponse>;
 type Canned = Record<string, RestResponse | Handler>;
@@ -52,12 +59,14 @@ function renderHub(canned: Canned) {
     <TillClientProvider client={new TillClient(transport)}>
       <I18nProvider>
         <WorkspaceProvider initialId="ws_test">
+          <PrefsProvider store={compactPrefs(COMPACT_LINE)}>
           <MemoryRouter initialEntries={['/attention']}>
             <Routes>
               <Route path="/attention" element={<Attention />} />
               <Route path="*" element={<Where />} />
             </Routes>
           </MemoryRouter>
+          </PrefsProvider>
         </WorkspaceProvider>
       </I18nProvider>
     </TillClientProvider>,
@@ -107,6 +116,46 @@ beforeEach(() => {
   resetPrefsModuleForTests();
 });
 
+describe('the row keeps the counterparty readable (column priority, 19.11.2026)', () => {
+  // Measured on 1.0.0-beta.6: at 620 and 800 px the fixed date, amount and action columns plus an account that
+  // never shrank left the name zero pixels wide. The browser flow `verify-pendenzen-row-priority` measures the
+  // widths; these pins hold the structure and the rules that make it so.
+  const css = readFileSync(resolve(process.cwd(), 'src/surfaces/Attention/PendenzLine.css'), 'utf8');
+  const rule = (selector: string, within = css): string => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?:^|\\n)\\s*${escaped}\\s*\\{([^}]*)\\}`).exec(within)?.[1] ?? '';
+  };
+
+  it('the name comes first, then ONE second group: the booking text, then the account', async () => {
+    renderHub(world());
+    await screen.findByText('Papeterie Sonnhalde GmbH');
+    await settle();
+    const text = lineEl().querySelector('.pl-text') as HTMLElement;
+    expect([...text.children].map((c) => c.className)).toEqual(['pl-name', 'pl-sub']);
+    const sub = text.querySelector('.pl-sub') as HTMLElement;
+    expect([...sub.children].map((c) => c.className)).toEqual(['pl-dim', 'pl-account']);
+  });
+
+  it('the name and the booking text never shrink; the account is what yields', () => {
+    expect(rule('.pl-name')).toMatch(/flex:\s*0 0 auto/);
+    expect(rule('.pl-name')).toMatch(/max-width:\s*100%/);
+    expect(rule('.pl-dim')).toMatch(/flex:\s*0 0 auto/);
+    expect(rule('.pl-account')).toMatch(/flex:\s*0 1 auto/);
+    expect(rule('.pl-account')).toMatch(/min-width:\s*0/);
+    expect(rule('.pl-account-text')).toMatch(/text-overflow:\s*ellipsis/);
+  });
+
+  it('a narrow ROW (its own width, not the viewport) wraps to two lines and hides nothing', () => {
+    expect(rule('.pl')).toMatch(/container:\s*pl-row\s*\/\s*inline-size/);
+    const narrow = /@container pl-row \(max-width: [\d.]+rem\) \{([\s\S]*?)\n\}/.exec(css)?.[1] ?? '';
+    expect(narrow).toMatch(/'name amount'\s*'sub date'/);
+    expect(rule('.pl-text', narrow)).toMatch(/display:\s*contents/);
+    // Nothing in the row is hidden at any width: no display none, and no viewport media query left to do it.
+    expect(css).not.toMatch(/\.pl-(?:name|dim|sub|account|date)[^{]*\{[^}]*display:\s*none/);
+    expect(css).not.toMatch(/@media \(max-width/);
+  });
+});
+
 describe('D208: the calm row', () => {
   it('one line: counterparty, booking text dim, account, date, the minus in the danger ink; no certainty dots, no lead glyph', async () => {
     renderHub(world());
@@ -115,13 +164,13 @@ describe('D208: the calm row', () => {
     const line = lineEl();
     expect(line.querySelector('.pl-dim')?.textContent).toBe('Lastschrift PAPETERIE SONNHALDE 12.11');
     expect(line.querySelector('.pl-account-text')?.textContent).toContain('6570');
-    expect(line.querySelector('.pl-amount')?.textContent).toBe('CHF -48.70');
-    expect(line.querySelector('.pl-sign--out')?.textContent).toBe('-');
+    expect(line.querySelector('.pl-amount')?.textContent).toBe('CHF −48.70');
+    expect(line.querySelector('.pl-sign--out')?.textContent).toBe('−');
     expect(line.querySelector('.vrow-cert, .att-kind')).toBeNull();
   });
 
   it('incoming money carries a small plus in the success ink, the figure in ink', async () => {
-    const IN = { ...OUT_LINE, lineFacts: { ...OUT_LINE.lineFacts, amountMinor: 12000 }, payload: { ...(OUT.payload as Record<string, unknown>), target: { kind: 'accounts', legs: [{ accountId: 'acc_30', amountMinor: 12000 }] } } };
+    const IN = { ...OUT_LINE, lineFacts: { ...OUT_LINE.lineFacts, amountMinor: 12000 }, payload: { ...(OUT.payload as Record<string, unknown>), target: { kind: 'accounts', legs: [{ accountId: 'acc_32', amountMinor: 12000 }] } } };
     renderHub(world({ list_drafted_actions: ok({ actions: [IN] }), attention_list: ok(groupedOf([{ ...OUT_ROW, amountMinor: 12000 }], { grouping: 'by_kind' })) }));
     await screen.findByText('Papeterie Sonnhalde GmbH');
     await settle();
@@ -133,7 +182,7 @@ describe('D208: the calm row', () => {
     renderHub(
       world({
         list_bank_inbox: ok({ lines: [{ bankTxnId: 'btx_a1', ruleIds: ['std_3'], receiptCount: 1, standardId: 'std_3', proposal: { reasonCode: 'standard' } }] }),
-        list_bank_standards: ok({ standards: [{ id: 'std_3', label: 'Papeterie', counterpartyLabel: 'Papeterie Sonnhalde GmbH', setAt: '2026-10-01T08:00:00.000Z', legs: [{ accountId: 'acc_51', taxCode: null }], note: null }] }),
+        list_bank_standards: ok({ standards: [{ id: 'std_3', label: 'Papeterie', counterpartyLabel: 'Papeterie Sonnhalde GmbH', setAt: '2026-10-01T08:00:00.000Z', legs: [{ accountId: 'acc_57', taxCode: null }], note: null }] }),
       }),
     );
     await screen.findByText('Papeterie Sonnhalde GmbH');
@@ -144,7 +193,7 @@ describe('D208: the calm row', () => {
   });
 
   it('the missing Beleg on a line that claims Vorsteuer is the paperclip alone; none under attention.row_hints = none', async () => {
-    const coded = { ...OUT_LINE, payload: { ...(OUT.payload as Record<string, unknown>), target: { kind: 'accounts', legs: [{ accountId: 'acc_51', amountMinor: -4870, taxCode: 'VST-M' }] } } };
+    const coded = { ...OUT_LINE, payload: { ...(OUT.payload as Record<string, unknown>), target: { kind: 'accounts', legs: [{ accountId: 'acc_57', amountMinor: -4870, taxCode: 'VST-M' }] } } };
     renderHub(world({ list_drafted_actions: ok({ actions: [coded] }) }));
     await screen.findByText('Papeterie Sonnhalde GmbH');
     const clip = await within(lineEl()).findByRole('button', { name: 'Anhängen' });
@@ -153,7 +202,7 @@ describe('D208: the calm row', () => {
   });
 
   it('attention.row_hints = none: no hint', async () => {
-    const coded = { ...OUT_LINE, payload: { ...(OUT.payload as Record<string, unknown>), target: { kind: 'accounts', legs: [{ accountId: 'acc_51', amountMinor: -4870, taxCode: 'VST-M' }] } } };
+    const coded = { ...OUT_LINE, payload: { ...(OUT.payload as Record<string, unknown>), target: { kind: 'accounts', legs: [{ accountId: 'acc_57', amountMinor: -4870, taxCode: 'VST-M' }] } } };
     renderHub(world({ list_drafted_actions: ok({ actions: [coded] }), settings_get: (input) => ok({ setting: { key: input.key, value: input.key === 'attention.row_hints' ? 'none' : 'never' } }) }));
     await screen.findByText('Papeterie Sonnhalde GmbH');
     await settle();
@@ -189,7 +238,7 @@ describe('D208: the open line', () => {
       workspaceId: 'ws_test',
       bankTxnId: 'btx_a1',
       text: 'Büromaterial Sonnhalde',
-      target: { kind: 'accounts', legs: [{ accountId: 'acc_51', amountMinor: -4870 }] },
+      target: { kind: 'accounts', legs: [{ accountId: 'acc_57', amountMinor: -4870 }] },
     });
     expect(String(booked[0]?.input.idempotencyKey)).toMatch(/^d208-line:a1:/);
     expect(calls.some((c) => c.action === 'approve_drafted_action')).toBe(false);
@@ -209,7 +258,7 @@ describe('D208: the open line', () => {
     expect(writes[1]?.input).toMatchObject({
       fromBankTxnId: 'btx_a1',
       expectSlotStandardId: null,
-      legs: [{ accountId: 'acc_51', taxCode: null, amount: { kind: 'rest' } }],
+      legs: [{ accountId: 'acc_57', taxCode: null, amount: { kind: 'rest' } }],
     });
     expect(writes[1]?.input).not.toHaveProperty('note');
     // Critic D208: the unedited text is the line's own remittance; it never becomes the rule's description.
@@ -253,7 +302,7 @@ describe('D208: the star says before the click which rule it replaces', () => {
     });
 
   it('a different rule in the slot: the row star names it, open or closed, with no extra text on the line', async () => {
-    renderHub(slotWorld([{ accountId: 'acc_50', taxCode: null }]));
+    renderHub(slotWorld([{ accountId: 'acc_56', taxCode: null }]));
     await screen.findByText('Papeterie Sonnhalde GmbH');
     const rowStar = await within(lineEl()).findByRole('button', { name: 'Freigeben, ersetzt Regel «Papeterie alt»' });
     expect(rowStar.closest('.tooltip-wrap')?.querySelector('[role="tooltip"] .tooltip-name')?.textContent).toBe('Freigeben, ersetzt Regel «Papeterie alt»');
@@ -269,7 +318,7 @@ describe('D208: the star says before the click which rule it replaces', () => {
   });
 
   it('the same booking in the slot: the plain names', async () => {
-    renderHub(slotWorld([{ accountId: 'acc_51', taxCode: null }]));
+    renderHub(slotWorld([{ accountId: 'acc_57', taxCode: null }]));
     await screen.findByText('Papeterie Sonnhalde GmbH');
     expect(await within(lineEl()).findByRole('button', { name: 'Freigeben und als Regel speichern' })).toBeInTheDocument();
     fireEvent.click(lineEl().querySelector('button.pl-main') as HTMLElement);
@@ -291,7 +340,7 @@ const OLD = {
   note: 'Alte Notiz.',
   viaAccountId: null,
   followUpStandardId: null,
-  legs: [{ accountId: 'acc_50', taxCode: null, amount: { kind: 'rest' } }],
+  legs: [{ accountId: 'acc_56', taxCode: null, amount: { kind: 'rest' } }],
 };
 /** The list read (open, limit 200) and the click-time read (`bankTxnId`) answer differently. */
 const inbox = (listed: string[] | null, now: string[]) => (input: Record<string, unknown>) =>
@@ -335,7 +384,7 @@ describe('critic D208 MEDIUM-1: the star never replaces a rule the person was no
     rowStar('Freigeben, ersetzt Regel «Papeterie alt»');
     await waitFor(() => expect(writesOf(calls).map((c) => c.action)).toEqual(['approve_drafted_action', 'set_bank_standard']));
     expect(screen.queryByRole('group', { name: 'Freigeben und künftig automatisch' })).toBeNull();
-    expect(writesOf(calls)[1]?.input).toMatchObject({ expectSlotStandardId: 'std_9', label: 'Papeterie alt', note: null, legs: [{ accountId: 'acc_51', taxCode: null, amount: { kind: 'rest' } }] });
+    expect(writesOf(calls)[1]?.input).toMatchObject({ expectSlotStandardId: 'std_9', label: 'Papeterie alt', note: null, legs: [{ accountId: 'acc_57', taxCode: null, amount: { kind: 'rest' } }] });
   });
 
   it('repro 3: a slot rule with the same booking is kept: its own recipe, name, Durchlaufkonto and next step go back, so the star alone is no new version', async () => {
@@ -343,7 +392,7 @@ describe('critic D208 MEDIUM-1: the star never replaces a rule the person was no
       ...OLD,
       viaAccountId: 'acc_via',
       followUpStandardId: 'std_v',
-      legs: [{ accountId: 'acc_51', taxCode: null, amount: { kind: 'rest' }, description: 'Büromaterial', accountNumber: '6570', accountName: 'Informatik' }],
+      legs: [{ accountId: 'acc_57', taxCode: null, amount: { kind: 'rest' }, description: 'Büromaterial', accountNumber: '6570', accountName: 'Informatik' }],
     };
     const { calls } = renderHub(
       world({
@@ -359,7 +408,7 @@ describe('critic D208 MEDIUM-1: the star never replaces a rule the person was no
     expect(writesOf(calls)[1]?.input).toEqual({
       workspaceId: 'ws_test',
       fromBankTxnId: 'btx_a1',
-      legs: [{ accountId: 'acc_51', taxCode: null, amount: { kind: 'rest' }, description: 'Büromaterial' }],
+      legs: [{ accountId: 'acc_57', taxCode: null, amount: { kind: 'rest' }, description: 'Büromaterial' }],
       label: 'Papeterie alt',
       followUpStandardId: 'std_v',
       viaAccountId: 'acc_via',
@@ -380,7 +429,7 @@ describe('critic D208: Regel anpassen changes only what the person changed', () 
     note: 'Immer 6570.',
     viaAccountId: null,
     followUpStandardId: 'std_v',
-    legs: [{ accountId: 'acc_51', taxCode: null, amount: { kind: 'rest' }, description: 'Büromaterial' }],
+    legs: [{ accountId: 'acc_57', taxCode: null, amount: { kind: 'rest' }, description: 'Büromaterial' }],
   };
   const ruleWorld = (over: Canned = {}) =>
     world({
@@ -400,7 +449,7 @@ describe('critic D208: Regel anpassen changes only what the person changed', () 
     expect(writesOf(calls)[1]?.input).toEqual({
       workspaceId: 'ws_test',
       standardId: 'std_3',
-      legs: [{ accountId: 'acc_51', taxCode: null, amount: { kind: 'rest' }, description: 'Büromaterial' }],
+      legs: [{ accountId: 'acc_57', taxCode: null, amount: { kind: 'rest' }, description: 'Büromaterial' }],
       label: 'Papeterie',
       followUpStandardId: 'std_v',
       matchText: 'rechnung',
@@ -425,7 +474,7 @@ describe('critic D208: Regel anpassen changes only what the person changed', () 
     rowStar('Regel anpassen');
     await waitFor(() => expect(writesOf(calls)).toHaveLength(2));
     expect(writesOf(calls)[0]?.input).toMatchObject({ text: 'Papeterie' });
-    expect(writesOf(calls)[1]?.input).toMatchObject({ standardId: 'std_3', legs: [{ accountId: 'acc_51', amount: { kind: 'rest' }, description: 'Papeterie' }] });
+    expect(writesOf(calls)[1]?.input).toMatchObject({ standardId: 'std_3', legs: [{ accountId: 'acc_57', amount: { kind: 'rest' }, description: 'Papeterie' }] });
   });
 });
 
@@ -504,7 +553,7 @@ describe('critic D208: the open line\'s small things', () => {
   });
 
   it('6: a text rule that proposed the line is the one the star adapts (never a shadowed rule without text)', async () => {
-    const TEXT_RULE = { ...OLD, id: 'std_t', label: 'Papeterie Rechnungen', matchText: 'rechnung', legs: [{ accountId: 'acc_50', taxCode: null, amount: { kind: 'rest' } }] };
+    const TEXT_RULE = { ...OLD, id: 'std_t', label: 'Papeterie Rechnungen', matchText: 'rechnung', legs: [{ accountId: 'acc_56', taxCode: null, amount: { kind: 'rest' } }] };
     renderHub(
       world({
         list_bank_inbox: ok({ lines: [{ bankTxnId: 'btx_a1', ruleIds: ['std_t'], receiptCount: 1, standardId: 'std_t', proposal: { reasonCode: 'standard' } }] }),
@@ -517,7 +566,7 @@ describe('critic D208: the open line\'s small things', () => {
   });
 
   it('D210 critic r1 MEDIUM-1: the open row star adapts THAT text rule (its id in the write), never a new rule without text', async () => {
-    const TEXT_RULE = { ...OLD, id: 'std_t', label: 'Papeterie Rechnungen', matchText: 'rechnung', legs: [{ accountId: 'acc_50', taxCode: null, amount: { kind: 'rest' } }] };
+    const TEXT_RULE = { ...OLD, id: 'std_t', label: 'Papeterie Rechnungen', matchText: 'rechnung', legs: [{ accountId: 'acc_56', taxCode: null, amount: { kind: 'rest' } }] };
     const { calls } = renderHub(
       world({
         list_bank_inbox: ok({ lines: [{ bankTxnId: 'btx_a1', ruleIds: ['std_t'], receiptCount: 1, standardId: 'std_t', proposal: { reasonCode: 'standard' } }] }),
@@ -571,8 +620,8 @@ describe('critic D208 round 2', () => {
     await pickAccount(open, '6500 Verwaltungs- und Bürokosten');
     fireEvent.click(within(lineEl().querySelector('.pl-acts') as HTMLElement).getByRole('button', { name: 'Freigeben und als Regel speichern' }));
     await waitFor(() => expect(writesOf(calls).map((c) => c.action)).toEqual(['book_bank_line', 'set_bank_standard']));
-    expect(writesOf(calls)[0]?.input).toMatchObject({ target: { kind: 'accounts', legs: [{ accountId: 'acc_50' }] } });
-    expect(writesOf(calls)[1]?.input).toMatchObject({ fromBankTxnId: 'btx_a1', legs: [{ accountId: 'acc_50', amount: { kind: 'rest' } }] });
+    expect(writesOf(calls)[0]?.input).toMatchObject({ target: { kind: 'accounts', legs: [{ accountId: 'acc_56' }] } });
+    expect(writesOf(calls)[1]?.input).toMatchObject({ fromBankTxnId: 'btx_a1', legs: [{ accountId: 'acc_56', amount: { kind: 'rest' } }] });
   });
 
   it('LOW-B: an edit after the confirm was asked drops it; nothing is committed with the old values', async () => {
@@ -590,13 +639,15 @@ describe('critic D208 round 2', () => {
       id: 'std_3',
       label: 'Papeterie',
       counterpartyLabel: 'Papeterie Sonnhalde GmbH',
-      matchText: null,
+      // D215 critic M1: a draft without the rule's Durchlaufkonto is no longer credited to it (sourceOf matches the
+      // Durchlaufkonto), so the rule this line adapts is the text rule that proposed it (textRuleOf), as in round 2.
+      matchText: 'Rechnung',
       setAt: '2026-10-01T08:00:00.000Z',
       outcome: 'legs',
       note: null,
       viaAccountId: 'acc_via',
       followUpStandardId: null,
-      legs: [{ accountId: 'acc_51', taxCode: null, amount: { kind: 'rest' } }],
+      legs: [{ accountId: 'acc_57', taxCode: null, amount: { kind: 'rest' } }],
     };
     const { calls } = renderHub(
       world({
@@ -609,14 +660,14 @@ describe('critic D208 round 2', () => {
     await pickAccount(open, '6500 Verwaltungs- und Bürokosten');
     rowStar('Regel anpassen');
     await waitFor(() => expect(writesOf(calls)).toHaveLength(2));
-    expect(writesOf(calls)[1]?.input).toMatchObject({ standardId: 'std_3', label: 'Papeterie', legs: [{ accountId: 'acc_50' }] });
+    expect(writesOf(calls)[1]?.input).toMatchObject({ standardId: 'std_3', label: 'Papeterie', legs: [{ accountId: 'acc_56' }] });
     expect(writesOf(calls)[1]?.input).not.toHaveProperty('viaAccountId');
   });
 });
 
 describe('critic D208 round 3', () => {
   it('LOW: with edits in an open line that offers no star, the row star is disabled and sends nothing', async () => {
-    const via = { ...OUT_LINE, payload: { ...(OUT.payload as Record<string, unknown>), target: { kind: 'accounts', viaAccountId: 'acc_via', legs: [{ accountId: 'acc_51', amountMinor: -4870 }] } } };
+    const via = { ...OUT_LINE, payload: { ...(OUT.payload as Record<string, unknown>), target: { kind: 'accounts', viaAccountId: 'acc_via', legs: [{ accountId: 'acc_57', amountMinor: -4870 }] } } };
     const { calls } = renderHub(world({ list_drafted_actions: ok({ actions: [via] }) }));
     const open = await openLine();
     expect(within(open).queryByRole('button', { name: 'Als Regel speichern' })).toBeNull();
@@ -634,7 +685,7 @@ describe('D210: the ways on live in the account list', () => {
   const IN = {
     ...OUT_LINE,
     lineFacts: { ...OUT_LINE.lineFacts, amountMinor: 1512 },
-    payload: { ...(OUT.payload as Record<string, unknown>), target: { kind: 'accounts', legs: [{ accountId: 'acc_30', amountMinor: 1512 }] } },
+    payload: { ...(OUT.payload as Record<string, unknown>), target: { kind: 'accounts', legs: [{ accountId: 'acc_32', amountMinor: 1512 }] } },
   };
   const inWorld = (over: Canned = {}) =>
     world({ list_drafted_actions: ok({ actions: [IN] }), attention_list: ok(groupedOf([{ ...OUT_ROW, amountMinor: 1512 }], { grouping: 'by_kind' })), ...over });
@@ -689,5 +740,67 @@ describe('D210: the ways on live in the account list', () => {
       expect(screen.getByTestId('where')).toHaveTextContent('/bank?line=btx_a1');
       expect(writesOf(calls)).toHaveLength(0);
     }
+  });
+});
+
+describe('D216 critic W8 HIGH: the compact line says whether its legs changed (money path: the exact request)', () => {
+  /** The engine says what approving posts (W8), so a text-only edit may approve the Vorschlag with that text. */
+  const POSTS = { ...OUT_LINE, postsText: 'Papeterie Sonnhalde GmbH, Rechnung 4711' };
+  const postsWorld = () => world({ list_drafted_actions: ok({ actions: [POSTS] }) });
+  const pickIn = async (open: HTMLElement, name: string, value: string) => {
+    fireEvent.click(within(open).getByRole('combobox', { name }));
+    const option = await waitFor(() => {
+      const o = document.querySelector<HTMLElement>(`[role="option"][data-value="${value}"]`);
+      if (o === null) throw new Error(`no option ${value}`);
+      return o;
+    });
+    fireEvent.click(option);
+    await settle();
+  };
+  const retype = async (open: HTMLElement, value: string) => {
+    const text = within(open).getByRole('textbox', { name: 'Buchungstext' });
+    await userEvent.clear(text);
+    await userEvent.type(text, value);
+  };
+  const book = () => fireEvent.click(within(acts()).getByRole('button', { name: 'Buchen' }));
+
+  it('account and text edited: book_bank_line with the person\'s account and text, never approve_drafted_action', async () => {
+    const { calls } = renderHub(postsWorld());
+    const open = await openLine();
+    await settle();
+    await pickIn(open, 'Konto', 'acc_56');
+    await retype(open, 'Büromaterial November');
+    book();
+    await waitFor(() => expect(writesOf(calls)).toHaveLength(1));
+    const [booked] = writesOf(calls);
+    expect(booked?.action).toBe('book_bank_line');
+    expect(booked?.input).toMatchObject({ workspaceId: 'ws_test', bankTxnId: 'btx_a1', text: 'Büromaterial November', target: { kind: 'accounts', legs: [{ accountId: 'acc_56', amountMinor: -4870 }] } });
+    expect((booked?.input.target as { legs: Record<string, unknown>[] }).legs[0]).not.toHaveProperty('taxCode');
+    expect(calls.some((c) => c.action === 'approve_drafted_action')).toBe(false);
+  });
+
+  it('code and text edited: book_bank_line with the draft\'s account, the person\'s code and text', async () => {
+    const { calls } = renderHub(postsWorld());
+    const open = await openLine();
+    await settle();
+    await pickIn(open, 'MWST-Code', 'VST-M');
+    await retype(open, 'Büromaterial November');
+    book();
+    await waitFor(() => expect(writesOf(calls)).toHaveLength(1));
+    expect(writesOf(calls)[0]).toMatchObject({
+      action: 'book_bank_line',
+      input: { bankTxnId: 'btx_a1', text: 'Büromaterial November', target: { kind: 'accounts', legs: [{ accountId: 'acc_57', taxCode: 'VST-M' }] } },
+    });
+    expect(calls.some((c) => c.action === 'approve_drafted_action')).toBe(false);
+  });
+
+  it('the text alone edited: approve_drafted_action with that text (the W8 shortcut still holds)', async () => {
+    const { calls } = renderHub(postsWorld());
+    const open = await openLine();
+    await settle();
+    await retype(open, 'Büromaterial November');
+    book();
+    await waitFor(() => expect(writesOf(calls)).toHaveLength(1));
+    expect(writesOf(calls)).toEqual([{ action: 'approve_drafted_action', input: { workspaceId: 'ws_test', actionId: 'a1', text: 'Büromaterial November' } }]);
   });
 });

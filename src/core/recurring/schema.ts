@@ -75,7 +75,7 @@ CREATE TABLE IF NOT EXISTS recurring_run_log (
   -- The period being billed (an occurrence date), which is also the Leistungsdatum the tick stamps.
   period_key    TEXT NOT NULL,
   document_id   TEXT REFERENCES document(id) ON DELETE SET NULL,
-  -- drafted | issued | discarded | skipped_locked | failed (enums.ts is the enum).
+  -- drafted | issued | discarded | skipped_locked | failed | skipped (enums.ts is the enum).
   outcome       TEXT NOT NULL,
   -- The invoked verb's own rejection code, verbatim, or NULL. Never a stack trace.
   error         TEXT,
@@ -94,4 +94,50 @@ WHERE outcome IN ('drafted', 'issued', 'discarded');
 
 CREATE INDEX IF NOT EXISTS recurring_run_log_by_schedule
 ON recurring_run_log (workspace_id, schedule_id, ran_at);
+
+-- D234 W2 (US-A12.18, US-A12.19): the settled set gains \`skipped\`. A NEW index name, so an existing book gains it
+-- on open with no schema generation (every row it covers is already unique under the index above, which no
+-- \`skipped\` row existed for). The index above stays: it is a subset of this one and nothing reads it by name.
+CREATE UNIQUE INDEX IF NOT EXISTS recurring_run_log_settled_once
+ON recurring_run_log (schedule_id, period_key)
+WHERE outcome IN ('drafted', 'issued', 'discarded', 'skipped');
 `;
+
+/**
+ * D234 slice W2: the columns A12 adds after its tables first shipped, spread into the store's \`ADDITIVE_COLUMNS\`.
+ * Every one is nullable and NULL reads as today's behaviour, so a Serie written before reads as it did.
+ *
+ *  - \`billing_timing\` (US-A12.7): \`advance\` | \`arrears\`; NULL is advance.
+ *  - \`interval_count\`, \`monthly_rule\` (US-A12.17): NULL is 1 and \`day\`.
+ *  - \`pending_change\` (US-A12.21): ONE change from a date, JSON {effectiveFrom, lines?, dueDays?, notes?, name?, autoIssue?}.
+ *  - \`resume_on\` (US-A12.18): the day a paused Serie resumes by itself.
+ *  - \`skip_through\` (US-A12.18): JSON {through, reason}: a resume chose to skip every period due on or before \`through\`.
+ *  - \`skip_requests\` (US-A12.19): JSON [{period, reason, by, at}]: single periods a person chose not to bill.
+ *  - \`next_only\` (US-A12.10): JSON lines the next billed period carries once.
+ *  - \`indexation\`, \`index_proposal\` (US-A12.22): the yearly price clause, and the adjustment waiting to be confirmed.
+ *  - \`recurring_run_log.note\`: JSON facts about one run (a skip's reason, the one-off lines consumed, the item prices
+ *    used, an unpaid invoice that flagged it, a resume that billed because nobody was there to ask).
+ *
+ * The tick in \`recurring.ts\` is the one reader that decides with them (D234: every way a period settles is decided
+ * in the tick, in one place).
+ */
+export const RECURRING_ADDITIVE_COLUMNS: readonly { table: string; column: string; ddl: string }[] = [
+  { table: 'recurring_schedule', column: 'billing_timing', ddl: 'billing_timing TEXT' },
+  { table: 'recurring_schedule', column: 'interval_count', ddl: 'interval_count INTEGER' },
+  { table: 'recurring_schedule', column: 'monthly_rule', ddl: 'monthly_rule TEXT' },
+  { table: 'recurring_schedule', column: 'pending_change', ddl: 'pending_change TEXT' },
+  { table: 'recurring_schedule', column: 'resume_on', ddl: 'resume_on TEXT' },
+  { table: 'recurring_schedule', column: 'skip_through', ddl: 'skip_through TEXT' },
+  { table: 'recurring_schedule', column: 'skip_requests', ddl: 'skip_requests TEXT' },
+  { table: 'recurring_schedule', column: 'next_only', ddl: 'next_only TEXT' },
+  { table: 'recurring_schedule', column: 'indexation', ddl: 'indexation TEXT' },
+  { table: 'recurring_schedule', column: 'index_proposal', ddl: 'index_proposal TEXT' },
+  { table: 'recurring_run_log', column: 'note', ddl: 'note TEXT' },
+  // D234 W4 (US-A12.24): the contract terms, shown and reminded, never enforced; and why a Serie ended.
+  { table: 'recurring_schedule', column: 'notice_days', ddl: 'notice_days INTEGER' },
+  { table: 'recurring_schedule', column: 'minimum_term_end', ddl: 'minimum_term_end TEXT' },
+  { table: 'recurring_schedule', column: 'renewal_months', ddl: 'renewal_months INTEGER' },
+  { table: 'recurring_schedule', column: 'end_reason', ddl: 'end_reason TEXT' },
+  // D234 W5 (US-A12.38, row cyc-prebill): how many periods one invoice bills ahead; NULL is 1 (today's behaviour).
+  { table: 'recurring_schedule', column: 'prebill_periods', ddl: 'prebill_periods INTEGER' },
+];

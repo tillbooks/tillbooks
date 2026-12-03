@@ -56,7 +56,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS inventory_valuation_run_key
 CREATE INDEX IF NOT EXISTS inventory_valuation_run_lookup
   ON inventory_valuation_run (workspace_id, as_of, status);
 
--- J06: one frozen valuation line per (item, location) of a run. qty is integer thousandths of the
+-- J06: one frozen valuation line per (item, location) of a run. qty is integer whole units of the
 -- base unit (the movement-ledger convention); every *_rappen is integer Rappen. control_account_id is
 -- the resolved GL inventory control account this line's value lands under. No mutable field exists
 -- after the row is written: the snapshot is the evidence.

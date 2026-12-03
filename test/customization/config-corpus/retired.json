@@ -1,0 +1,9 @@
+{
+  "format": "till.config",
+  "formatVersion": 1,
+  "meta": { "id": "retired", "label": { "en": "An older build's package (corpus)", "de-CH": "Paket eines älteren Builds (Korpus)" } },
+  "layers": {
+    "settings": { "payroll.nonregular_reason": "required", "secrets.allow_env": "on", "ledger.belegnummer_prefix": "TB-" },
+    "forms": { "item": { "order": ["prices", "units", "basics", "tax", "accounting"] } }
+  }
+}

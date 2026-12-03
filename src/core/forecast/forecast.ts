@@ -28,6 +28,7 @@ import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { weightedMinor } from '../deals/deals.js';
+import { lostReasonList } from '../deals/dealsW3.js';
 import type { DealRow } from '../deals/deals.js';
 import { computeIncomeStatement } from '../reports/statements.js';
 
@@ -87,8 +88,46 @@ interface StageRowLite {
   sort: number;
 }
 
+/**
+ * D235 W5 (C01 US-C01.15, pipe-weighted): a deal's forecast weight. A pipeline set to `weighted = false` counts its
+ * deals at their full base value; every other deal is C01's round-once weighted value.
+ */
+function weightOf(ctx: WorkspaceContext): (deal: DealRow) => number {
+  const unweighted = new Set(
+    (ctx.store.db.prepare('SELECT id FROM pipeline WHERE workspace_id = ? AND weighted = 0').all(ctx.workspaceId) as { id: string }[]).map((r) => r.id),
+  );
+  return (deal) => (unweighted.has(deal.pipeline_id) ? deal.value_base_minor : weightedMinor(deal.value_base_minor, deal.probability));
+}
+
+/**
+ * D235 W5 (C03 US-C03.9, fc-date-field): the day a deal is placed by. `expected_close` (default, today's), `closed_at`
+ * (C01 US-C01.9) or the key of a confirmed G00 date field on `deal`. A deal the field leaves empty lands in the first
+ * period, as an undated close does. An unknown or non-date field answers `invalid_input`.
+ */
+function dealDayOf(ctx: WorkspaceContext, dateField: string | undefined): Result | ((deal: DealRow) => string | null) {
+  if (dateField === undefined || dateField === 'expected_close') return (deal) => deal.expected_close_on;
+  if (dateField === 'closed_at') return (deal) => (deal.closed_at === null || deal.closed_at === undefined ? null : deal.closed_at.slice(0, 10));
+  if (typeof dateField !== 'string') return err('invalid_input', { field: 'dateField' });
+  const def = ctx.store.db
+    .prepare(`SELECT id FROM custom_field_def WHERE workspace_id = ? AND entity_kind = 'deal' AND key = ? AND archived = 0 AND draft = 0 AND type = 'date'`)
+    .get(ctx.workspaceId, dateField) as { id: string } | undefined;
+  if (def === undefined) return err('invalid_input', { field: 'dateField', reason: 'expected_close, closed_at or a date field on deal', dateField });
+  const value = ctx.store.db.prepare('SELECT value FROM custom_field_value WHERE workspace_id = ? AND field_def_id = ? AND entity_id = ?');
+  return (deal) => {
+    const row = value.get(ctx.workspaceId, def.id, deal.id) as { value: string } | undefined;
+    if (row === undefined) return null;
+    try {
+      const parsed: unknown = JSON.parse(row.value);
+      return typeof parsed === 'string' && /^\d{4}-\d{2}-\d{2}/.test(parsed) ? parsed.slice(0, 10) : null;
+    } catch {
+      return null;
+    }
+  };
+}
+
 function openDeals(ctx: WorkspaceContext, pipelineId?: string): DealRow[] {
-  const clauses = ['workspace_id = ?', `status = 'open'`];
+  // D235 W3 (C01 US-C01.11): an archived deal has left the forecast.
+  const clauses = ['workspace_id = ?', `status = 'open'`, 'archived_at IS NULL'];
   const params: string[] = [ctx.workspaceId];
   if (pipelineId !== undefined) {
     clauses.push('pipeline_id = ?');
@@ -215,8 +254,9 @@ export function weightedPipeline(ctx: WorkspaceContext, input: WeightedPipelineI
   const buckets = new Map<string, PipelineBucket>();
   let totalValueBaseMinor = 0;
   let totalWeightedMinor = 0;
+  const weight = weightOf(ctx);
   for (const deal of deals) {
-    const weighted = weightedMinor(deal.value_base_minor, deal.probability);
+    const weighted = weight(deal);
     // Totals count the DEAL once, whatever the grouping (§7 invariance).
     totalValueBaseMinor += deal.value_base_minor;
     totalWeightedMinor += weighted;
@@ -252,14 +292,21 @@ export interface SalesKpisInput {
   pipelineId?: string;
   from: string;
   to: string;
+  /** D235 W3 (C03 US-C03.10, lost-report): `lost_reason` adds the lost deals counted and valued by reason. */
+  groupBy?: string;
 }
 
+/** The bucket a lost reason outside the workspace list lands in (free text), and the one for no reason. */
+export const LOST_REASON_OTHER = 'Anderer Grund';
+export const LOST_REASON_NONE = 'Ohne Grund';
+
 /**
- * The close timestamp of a won/lost deal: the OP5 timeline note `markDeal` appended (matched by
- * `deal_id` + body prefix, the only durable record of WHEN), with `updated_at` as the fallback for
- * a row whose note is missing. C03 adds no column for it (US-C03.2).
+ * The close timestamp of a won/lost deal: `deal.closed_at`, which `deals_mark` writes (D235 W3, C01 US-C01.9;
+ * generation 24 filled it for older deals). Only a row without it falls back to the OP5 timeline note `markDeal`
+ * appended, then to `updated_at`, so a later edit never moves a close date.
  */
-function closedAtOf(ctx: WorkspaceContext, dealId: string, status: 'won' | 'lost', updatedAt: string): string {
+function closedAtOf(ctx: WorkspaceContext, dealId: string, status: 'won' | 'lost', updatedAt: string, closedAt?: string | null): string {
+  if (typeof closedAt === 'string' && closedAt !== '') return closedAt;
   const prefix = status === 'won' ? 'Deal gewonnen:%' : 'Deal verloren:%';
   const row = ctx.store.db
     .prepare(
@@ -284,6 +331,11 @@ export function salesKpis(ctx: WorkspaceContext, input: SalesKpisInput): Result 
   if (input.pipelineId !== undefined && !pipelineExists(ctx, input.pipelineId)) {
     return err('not_found', { pipelineId: input.pipelineId });
   }
+  if (input.groupBy !== undefined && input.groupBy !== 'lost_reason') {
+    return err('invalid_group_by', { groupBy: input.groupBy, allowed: ['lost_reason'] });
+  }
+  const reasonList = input.groupBy === 'lost_reason' ? lostReasonList(ctx) : [];
+  const byReason = new Map<string, { reason: string; count: number; valueBaseMinor: number }>();
 
   const clauses = ['workspace_id = ?', `status IN ('won', 'lost')`];
   const params: string[] = [ctx.workspaceId];
@@ -301,7 +353,7 @@ export function salesKpis(ctx: WorkspaceContext, input: SalesKpisInput): Result 
   let cycleMsTotal = 0;
   for (const deal of closed) {
     const status = deal.status as 'won' | 'lost';
-    const closedAt = closedAtOf(ctx, deal.id, status, deal.updated_at);
+    const closedAt = closedAtOf(ctx, deal.id, status, deal.updated_at, deal.closed_at);
     const closedDay = closedAt.slice(0, 10);
     if (closedDay < input.from || closedDay > input.to) continue;
     if (status === 'won') {
@@ -310,6 +362,13 @@ export function salesKpis(ctx: WorkspaceContext, input: SalesKpisInput): Result 
       cycleMsTotal += Math.max(0, Date.parse(closedAt) - Date.parse(deal.created_at));
     } else {
       lostCount += 1;
+      if (input.groupBy === 'lost_reason') {
+        const reason = deal.lost_reason === null ? LOST_REASON_NONE : reasonList.includes(deal.lost_reason) ? deal.lost_reason : LOST_REASON_OTHER;
+        const row = byReason.get(reason) ?? { reason, count: 0, valueBaseMinor: 0 };
+        row.count += 1;
+        row.valueBaseMinor += deal.value_base_minor;
+        byReason.set(reason, row);
+      }
     }
   }
 
@@ -321,7 +380,83 @@ export function salesKpis(ctx: WorkspaceContext, input: SalesKpisInput): Result 
     wonCount,
     lostCount,
     sample,
+    ...(input.groupBy === 'lost_reason'
+      ? { lostReasons: [...byReason.values()].sort((a, b) => b.count - a.count || b.valueBaseMinor - a.valueBaseMinor || a.reason.localeCompare(b.reason)) }
+      : {}),
     baseCurrency: baseCurrency(ctx),
+  });
+}
+
+// --- stageConversion (D235 W3, C03 US-C03.10, fc-conversion) ---------------------------------------
+
+export interface StageConversionInput {
+  pipelineId?: string;
+  from: string;
+  to: string;
+}
+
+/**
+ * Per open stage of a pipeline, over the stage moves C01 recorded in the period (`deal_history`, field `stageId`):
+ * how many deals left the stage and how many of them went forward (to a later open stage or the won stage, never
+ * the lost one), as integer basis points; and the pipeline-to-close rate, the share of deals created in the period
+ * that are won now. `sample: 0` answers a null rate, never 0 %. Moves recorded before the history existed (D235 W3)
+ * are not counted.
+ */
+export function stageConversion(ctx: WorkspaceContext, input: StageConversionInput): Result {
+  if (typeof input.from !== 'string' || !ISO_DAY.test(input.from) || typeof input.to !== 'string' || !ISO_DAY.test(input.to)) {
+    return err('invalid_range', { from: input.from, to: input.to, reason: 'from/to must be YYYY-MM-DD' });
+  }
+  if (input.from > input.to) return err('invalid_range', { from: input.from, to: input.to });
+  const pipeline = (input.pipelineId !== undefined
+    ? ctx.store.db.prepare('SELECT id, name FROM pipeline WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, input.pipelineId)
+    : ctx.store.db.prepare('SELECT id, name FROM pipeline WHERE workspace_id = ? ORDER BY created_at LIMIT 1').get(ctx.workspaceId)) as { id: string; name: string } | undefined;
+  if (pipeline === undefined) {
+    if (input.pipelineId !== undefined) return err('not_found', { pipelineId: input.pipelineId });
+    return ok({ pipelineId: null, stages: [], createdCount: 0, wonCount: 0, pipelineToCloseBp: null });
+  }
+  const stages = ctx.store.db
+    .prepare('SELECT id, name, sort, outcome FROM pipeline_stage WHERE workspace_id = ? AND pipeline_id = ? ORDER BY sort')
+    .all(ctx.workspaceId, pipeline.id) as { id: string; name: string; sort: number; outcome: string | null }[];
+  const byId = new Map(stages.map((st) => [st.id, st]));
+  const moves = ctx.store.db
+    .prepare(
+      `SELECT h.deal_id, h.from_value, h.to_value FROM deal_history h
+         JOIN deal d ON d.workspace_id = h.workspace_id AND d.id = h.deal_id
+        WHERE h.workspace_id = ? AND d.pipeline_id = ? AND h.field = 'stageId'
+          AND substr(h.at, 1, 10) >= ? AND substr(h.at, 1, 10) <= ?
+        ORDER BY h.at, h.rowid`,
+    )
+    .all(ctx.workspaceId, pipeline.id, input.from, input.to) as { deal_id: string; from_value: string | null; to_value: string | null }[];
+  const left = new Map<string, Set<string>>();
+  const forward = new Map<string, Set<string>>();
+  for (const m of moves) {
+    const from = m.from_value === null ? undefined : byId.get(m.from_value);
+    const to = m.to_value === null ? undefined : byId.get(m.to_value);
+    if (from === undefined || to === undefined || from.outcome !== null) continue;
+    (left.get(from.id) ?? left.set(from.id, new Set()).get(from.id))?.add(m.deal_id);
+    const isForward = to.outcome === 'won' || (to.outcome === null && to.sort > from.sort);
+    if (isForward) (forward.get(from.id) ?? forward.set(from.id, new Set()).get(from.id))?.add(m.deal_id);
+  }
+  const rows = stages
+    .filter((st) => st.outcome === null)
+    .map((st) => {
+      const sample = left.get(st.id)?.size ?? 0;
+      const fwd = forward.get(st.id)?.size ?? 0;
+      return { stageId: st.id, name: st.name, sample, forwardCount: fwd, forwardRateBp: sample === 0 ? null : divideRoundHalfAway(fwd * 10_000, sample) };
+    });
+  const created = ctx.store.db
+    .prepare(
+      `SELECT COUNT(*) AS n, SUM(CASE WHEN status = 'won' THEN 1 ELSE 0 END) AS won FROM deal
+        WHERE workspace_id = ? AND pipeline_id = ? AND substr(created_at, 1, 10) >= ? AND substr(created_at, 1, 10) <= ?`,
+    )
+    .get(ctx.workspaceId, pipeline.id, input.from, input.to) as { n: number; won: number | null };
+  const wonCount = created.won ?? 0;
+  return ok({
+    pipelineId: pipeline.id,
+    stages: rows,
+    createdCount: created.n,
+    wonCount,
+    pipelineToCloseBp: created.n === 0 ? null : divideRoundHalfAway(wonCount * 10_000, created.n),
   });
 }
 
@@ -329,6 +464,8 @@ export function salesKpis(ctx: WorkspaceContext, input: SalesKpisInput): Result 
 
 export interface RevenueInput {
   horizonMonths: number;
+  /** D235 W5 (US-C03.9): `expected_close` (default), `closed_at`, or a date field key on `deal`. */
+  dateField?: string;
 }
 
 interface RevenuePeriod {
@@ -336,6 +473,8 @@ interface RevenuePeriod {
   weightedOpenMinor: number;
   wonUninvoicedMinor: number;
   openQuotesMinor: number;
+  /** D235 W3 (C03 US-C03.8, fc-orders): confirmed D03 orders' net value not yet on an issued invoice. */
+  ordersUninvoicedMinor: number;
   totalMinor: number;
 }
 
@@ -350,24 +489,72 @@ function linkedQuoteIds(ctx: WorkspaceContext, deal: DealRow): string[] {
   return [...ids];
 }
 
-/** True when an A11 invoice is reachable from `quoteId` over `source_document_id` (quote or quote→order). */
+/**
+ * True when an ISSUED A11 invoice is reachable from `quoteId`: over `source_document_id` (quote, or quote to A10
+ * order) or through a D03 sales order raised from the quote (its invoice carries no source; its lines link to the
+ * order lines in `so_line_invoice`, and the order names its quote). A draft or a cancelled invoice never counts (D235,
+ * US-C03.7: "invoiced" means an issued invoice, the same rule as D03 US-D03.9).
+ */
 function invoiceReachableFromQuote(ctx: WorkspaceContext, quoteId: string): boolean {
   const row = ctx.store.db
     .prepare(
       `SELECT COUNT(*) AS n FROM document inv
-        WHERE inv.workspace_id = ? AND inv.type = 'invoice'
+        WHERE inv.workspace_id = ? AND inv.type = 'invoice' AND inv.status NOT IN ('draft', 'cancelled')
           AND (inv.source_document_id = ?
                OR inv.source_document_id IN (
                     SELECT o.id FROM document o
-                     WHERE o.workspace_id = ? AND o.type = 'order' AND o.source_document_id = ?))`,
+                     WHERE o.workspace_id = ? AND o.type = 'order' AND o.source_document_id = ?)
+               OR inv.id IN (
+                    SELECT l.invoice_id FROM so_line_invoice l
+                      JOIN so_line sl ON sl.workspace_id = l.workspace_id AND sl.id = l.so_line_id
+                      JOIN sales_order so ON so.workspace_id = sl.workspace_id AND so.id = sl.sales_order_id
+                     WHERE l.workspace_id = ? AND so.quote_id = ?))`,
     )
-    .get(ctx.workspaceId, quoteId, ctx.workspaceId, quoteId) as { n: number };
+    .get(ctx.workspaceId, quoteId, ctx.workspaceId, quoteId, ctx.workspaceId, quoteId) as { n: number };
   return row.n > 0;
 }
 
 /** US-C03.3 (b): a won deal is "invoiced" once ANY linked quote reaches an invoice. */
 function dealInvoiced(ctx: WorkspaceContext, deal: DealRow): boolean {
   return linkedQuoteIds(ctx, deal).some((quoteId) => invoiceReachableFromQuote(ctx, quoteId));
+}
+
+/**
+ * D235 W3 (C03 US-C03.8): every confirmed, partly delivered or delivered D03 order with the net value, in the base
+ * currency, of what is ordered and neither struck (`closed_qty`, D03 US-D03.20) nor on an ISSUED invoice (a draft or
+ * a cancelled invoice never counts, the US-D03.9 rule). A foreign order line without a frozen base price answers the
+ * order as `needs_fx_rate`. A cancelled or fully invoiced order counts nothing.
+ */
+function ordersUninvoiced(ctx: WorkspaceContext, base: string): { id: string; quoteId: string | null; expectedOn: string | null; openMinor: number; reason: string | null }[] {
+  const orders = ctx.store.db
+    .prepare(
+      `SELECT id, quote_id, currency, expected_on FROM sales_order
+        WHERE workspace_id = ? AND status IN ('confirmed', 'partially_delivered', 'delivered') ORDER BY created_at`,
+    )
+    .all(ctx.workspaceId) as { id: string; quote_id: string | null; currency: string; expected_on: string | null }[];
+  const lines = ctx.store.db.prepare(
+    `SELECT sl.qty, sl.closed_qty, sl.unit_price_rappen, sl.unit_price_base_rappen,
+            COALESCE((SELECT SUM(l.qty) FROM so_line_invoice l
+                        JOIN document inv ON inv.workspace_id = l.workspace_id AND inv.id = l.invoice_id
+                       WHERE l.workspace_id = sl.workspace_id AND l.so_line_id = sl.id
+                         AND inv.status NOT IN ('draft', 'cancelled')), 0) AS issued_qty
+       FROM so_line sl WHERE sl.workspace_id = ? AND sl.sales_order_id = ?`,
+  );
+  return orders.map((o) => {
+    let openMinor = 0;
+    let reason: string | null = null;
+    for (const l of lines.all(ctx.workspaceId, o.id) as { qty: number; closed_qty: number; unit_price_rappen: number; unit_price_base_rappen: number | null; issued_qty: number }[]) {
+      const open = Math.max(0, l.qty - l.closed_qty - l.issued_qty);
+      if (open === 0) continue;
+      const price = o.currency === base ? l.unit_price_rappen : l.unit_price_base_rappen;
+      if (price === null) {
+        reason = 'needs_fx_rate';
+        break;
+      }
+      openMinor += divideRoundHalfAway(open * price, 1000);
+    }
+    return { id: o.id, quoteId: o.quote_id, expectedOn: o.expected_on, openMinor: reason === null ? openMinor : 0, reason };
+  });
 }
 
 interface QuoteRowLite {
@@ -388,6 +575,9 @@ export function revenue(ctx: WorkspaceContext, input: RevenueInput): Result {
   if (!Number.isInteger(input.horizonMonths) || input.horizonMonths < HORIZON_MIN || input.horizonMonths > HORIZON_MAX) {
     return err('invalid_horizon', { horizonMonths: input.horizonMonths, allowed: `${HORIZON_MIN}-${HORIZON_MAX}` });
   }
+  const dealDay = dealDayOf(ctx, input.dateField);
+  if (typeof dealDay !== 'function') return dealDay;
+  const weight = weightOf(ctx);
 
   const day = today(ctx);
   const firstMonth = monthOf(day);
@@ -397,7 +587,7 @@ export function revenue(ctx: WorkspaceContext, input: RevenueInput): Result {
   const periods = new Map<string, RevenuePeriod>(
     periodKeys.map((periodKey) => [
       periodKey,
-      { periodKey, weightedOpenMinor: 0, wonUninvoicedMinor: 0, openQuotesMinor: 0, totalMinor: 0 },
+      { periodKey, weightedOpenMinor: 0, wonUninvoicedMinor: 0, openQuotesMinor: 0, ordersUninvoicedMinor: 0, totalMinor: 0 },
     ]),
   );
   const bucketFor = (isoDay: string | null): RevenuePeriod | undefined => {
@@ -406,23 +596,42 @@ export function revenue(ctx: WorkspaceContext, input: RevenueInput): Result {
     return periods.get(month);
   };
 
-  const excluded: { quoteId: string; reason: string }[] = [];
+  const excluded: { quoteId?: string; salesOrderId?: string; reason: string }[] = [];
   const base = baseCurrency(ctx);
 
-  // (a) weighted open deals.
+  // (a) weighted open deals. D235 W5 (US-C03.9, fc-board): each placed deal is listed with its period, so the
+  // Studio's month board shows the cards the figures are made of.
+  const placed: { dealId: string; title: string; periodKey: string; weightedMinor: number; expectedCloseOn: string | null }[] = [];
   for (const deal of openDeals(ctx)) {
-    const bucket = bucketFor(deal.expected_close_on);
+    const bucket = bucketFor(dealDay(deal));
     if (bucket === undefined) continue; // expected close beyond the horizon: outside this window.
-    bucket.weightedOpenMinor += weightedMinor(deal.value_base_minor, deal.probability);
+    bucket.weightedOpenMinor += weight(deal);
+    placed.push({ dealId: deal.id, title: deal.title, periodKey: bucket.periodKey, weightedMinor: weight(deal), expectedCloseOn: deal.expected_close_on });
   }
 
-  // (b) won, not yet invoiced, at 100 %.
+  // (d) D235 W3 (US-C03.8): confirmed, partly delivered or delivered D03 orders at the net value of their open,
+  // uninvoiced quantity. Read first: a deal whose quote became such an order counts once, as the order.
+  const orders = ordersUninvoiced(ctx, base);
+  for (const order of orders) {
+    if (order.reason !== null) {
+      excluded.push({ salesOrderId: order.id, reason: order.reason });
+      continue;
+    }
+    if (order.openMinor === 0) continue;
+    const bucket = bucketFor(order.expectedOn);
+    if (bucket === undefined) continue;
+    bucket.ordersUninvoicedMinor += order.openMinor;
+  }
+  const quotesWithOrder = new Set(orders.map((o) => o.quoteId).filter((q): q is string => q !== null));
+
+  // (b) won, not yet invoiced, at 100 %. An archived deal has left the forecast (C01 US-C01.11).
   const wonDeals = ctx.store.db
-    .prepare(`SELECT * FROM deal WHERE workspace_id = ? AND status = 'won'`)
+    .prepare(`SELECT * FROM deal WHERE workspace_id = ? AND status = 'won' AND archived_at IS NULL`)
     .all(ctx.workspaceId) as DealRow[];
   for (const deal of wonDeals) {
     if (dealInvoiced(ctx, deal)) continue;
-    const bucket = bucketFor(deal.expected_close_on);
+    if (linkedQuoteIds(ctx, deal).some((q) => quotesWithOrder.has(q))) continue; // counted as its order (d)
+    const bucket = bucketFor(dealDay(deal));
     if (bucket === undefined) continue;
     bucket.wonUninvoicedMinor += deal.value_base_minor;
   }
@@ -450,18 +659,23 @@ export function revenue(ctx: WorkspaceContext, input: RevenueInput): Result {
 
   const rows = periodKeys.map((key) => {
     const p = periods.get(key) as RevenuePeriod;
-    p.totalMinor = p.weightedOpenMinor + p.wonUninvoicedMinor + p.openQuotesMinor;
+    p.totalMinor = p.weightedOpenMinor + p.wonUninvoicedMinor + p.openQuotesMinor + p.ordersUninvoicedMinor;
     return p;
   });
   return ok({
     horizonMonths: input.horizonMonths,
+    dateField: input.dateField ?? 'expected_close',
     rows,
     totalWeightedOpenMinor: rows.reduce((sum, r) => sum + r.weightedOpenMinor, 0),
     totalWonUninvoicedMinor: rows.reduce((sum, r) => sum + r.wonUninvoicedMinor, 0),
     totalOpenQuotesMinor: rows.reduce((sum, r) => sum + r.openQuotesMinor, 0),
+    totalOrdersUninvoicedMinor: rows.reduce((sum, r) => sum + r.ordersUninvoicedMinor, 0),
     totalMinor: rows.reduce((sum, r) => sum + r.totalMinor, 0),
     excluded,
     baseCurrency: base,
+    // The deal rows name deals (title, value, close day): only for a caller who also reads deals (`deals.read`, the
+    // deals_list gate). A read_books-only caller keeps the aggregate forecast and gets no deal row.
+    openDeals: ctx.capabilities.assert('deals.read').ok ? placed : [],
   });
 }
 
@@ -511,8 +725,35 @@ interface InvoiceRowLite {
   source_document_id: string | null;
 }
 
-/** True when an invoice's `source_document_id` chain reaches a quote a deal owns (either link side). */
+/** True when a quote is owned by a deal (either link side). */
+function quoteHasDeal(ctx: WorkspaceContext, quoteId: string): boolean {
+  const quote = ctx.store.db
+    .prepare(`SELECT deal_id FROM document WHERE workspace_id = ? AND id = ? AND type = 'quote'`)
+    .get(ctx.workspaceId, quoteId) as { deal_id: string | null } | undefined;
+  if (quote === undefined) return false;
+  if (quote.deal_id !== null) return true;
+  const owner = ctx.store.db
+    .prepare('SELECT COUNT(*) AS n FROM deal WHERE workspace_id = ? AND quote_id = ?')
+    .get(ctx.workspaceId, quoteId) as { n: number };
+  return owner.n > 0;
+}
+
+/**
+ * True when an invoice's `source_document_id` chain, or the D03 order it was raised from (D235, US-C03.7), reaches a
+ * quote a deal owns (either link side).
+ */
 function invoiceDealLinked(ctx: WorkspaceContext, invoice: InvoiceRowLite): boolean {
+  // The invoice D03 drafts carries no `source_document_id`: its lines link to the order lines (`so_line_invoice`)
+  // and the order names its quote. `invoiceReachableFromQuote` walks the same join from the quote side.
+  const viaOrder = ctx.store.db
+    .prepare(
+      `SELECT DISTINCT so.quote_id AS quote_id FROM so_line_invoice l
+         JOIN so_line sl ON sl.workspace_id = l.workspace_id AND sl.id = l.so_line_id
+         JOIN sales_order so ON so.workspace_id = sl.workspace_id AND so.id = sl.sales_order_id
+        WHERE l.workspace_id = ? AND l.invoice_id = ? AND so.quote_id IS NOT NULL`,
+    )
+    .all(ctx.workspaceId, invoice.id) as { quote_id: string }[];
+  if (viaOrder.some((r) => quoteHasDeal(ctx, r.quote_id))) return true;
   let sourceId = invoice.source_document_id;
   for (let hops = 0; sourceId !== null && hops < 5; hops += 1) {
     const doc = ctx.store.db
@@ -558,7 +799,7 @@ export function vsActual(ctx: WorkspaceContext, input: VsActualInput): Result {
   let wonNotInvoicedMinor = 0;
   let wonInPeriodCount = 0;
   for (const deal of wonDeals) {
-    const closedDay = closedAtOf(ctx, deal.id, 'won', deal.updated_at).slice(0, 10);
+    const closedDay = closedAtOf(ctx, deal.id, 'won', deal.updated_at, deal.closed_at).slice(0, 10);
     if (closedDay < window.start || closedDay > window.end) continue;
     wonInPeriodCount += 1;
     wonInPeriodMinor += deal.value_base_minor;

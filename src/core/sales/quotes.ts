@@ -32,6 +32,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
+import { needsTaxCode } from '../vat/needsTaxCode.js';
 import {
   createDocument,
   updateDocument,
@@ -39,9 +40,19 @@ import {
   convertDocument,
   getDocument,
   listDocuments,
+  countDocuments,
+  copyLine,
+  readDocumentLines,
+  positionList,
+  acceptedSelectionOf,
+  passWarnings,
 } from './document.js';
-import type { DocumentLineInput } from './document.js';
-import { resolvePrice } from './priceLists.js';
+import type { DocumentLineInput, DocumentLineCopySource } from './document.js';
+import { computeLineTax } from '../vat/applyVat.js';
+// D00 S1: the one line filler replaced C02's own `resolveLines` (legacy mode is that code, moved unchanged).
+import { fillLines, anyLineFills } from './lineFill.js';
+import type { FilledLine, LineFillInput, LineFillScope } from './lineFill.js';
+import { documentCurrencyFor } from './contact.js';
 import { logActivity } from './contactActivity.js';
 // G00's saved-view seam. A quote saved view is keyed to the `quote` entityKind, so `listQuotes`
 // resolves it HERE (against `quote`) rather than letting `listDocuments` resolve a `document` view.
@@ -61,15 +72,11 @@ export type QuoteConvertTarget = (typeof QUOTE_CONVERT_TARGETS)[number];
  */
 export const REVISABLE_QUOTE_STATES = ['sent', 'declined', 'expired'] as const;
 
-/** A line as the quote verbs accept it: A10's line plus the optional item link the resolver reads. */
-export interface QuoteLineInput {
-  itemId?: string | null;
-  description?: string | null;
-  quantityMilli?: number;
-  unitPriceMinor?: number;
-  taxCode?: string | null;
-  supplyDate?: string | null;
-}
+/**
+ * A line as the quote verbs accept it: A10's line plus the optional item link the resolver reads (and D00
+ * S1's keys), plus US-C02.11's `optional` (S5a): a position the customer may pick, never counted in the total.
+ */
+export type QuoteLineInput = LineFillInput & { optional?: boolean };
 
 // --- Helpers -----------------------------------------------------------------------------------
 
@@ -105,6 +112,150 @@ function readQuoteColumns(ctx: WorkspaceContext, id: string): QuoteColumns | und
     .get(ctx.workspaceId, id) as QuoteColumns | undefined;
 }
 
+/**
+ * US-C02.6 / S5.13: an unknown or foreign contact answers ONE code, A10's `invalid_reference` (field
+ * `contactId`), checked before any price is resolved. Before S5a an item line priced through D00 answered
+ * the resolver's `contact_not_found` instead, so the code depended on the kind of line.
+ */
+function contactRefusal(ctx: WorkspaceContext, contactId: string | null | undefined): Result | null {
+  if (typeof contactId !== 'string') return null;
+  const row = ctx.store.db
+    .prepare('SELECT id FROM contact WHERE workspace_id = ? AND id = ?')
+    .get(ctx.workspaceId, contactId);
+  return row === undefined ? err('invalid_reference', { field: 'contactId', contactId }) : null;
+}
+
+// --- C02 S5.5 / S5.10: the figures a quote shows ------------------------------------------------
+
+/** The stored quote row the figures read: the frozen total, the dates, the picks. */
+interface QuoteFigureRow {
+  status: string;
+  total_minor: number;
+  issue_date: string | null;
+  supply_date: string | null;
+  accepted_selection: string | null;
+}
+
+/** What `quotes_get`, `quotes_list` and the portal show beside the stored total (S5.5, S5.9, S5.10). */
+export interface QuoteFigures {
+  /** The required lines' net: `total_minor`, frozen at issue (S5.4). */
+  offeredTotalMinor: number;
+  offeredVatMinor: number | null;
+  offeredGrossMinor: number | null;
+  /** The optional lines, apart: their net and VAT (US-C02.11). */
+  optionsTotalMinor: number;
+  optionsVatMinor: number | null;
+  /** The date a line without its own Leistungsdatum is priced at: the issue date, or today on a draft. */
+  vatBasisDate: string;
+  /** True on a draft: its figures are a preview at the clock day, never an offer (S5.10). */
+  vatPreview: boolean;
+  /** Present once the quote was accepted: the picks and the figures of exactly what convert produces. */
+  accepted?: {
+    pickedOptions: number[];
+    totalMinor: number;
+    vatMinor: number | null;
+    grossMinor: number | null;
+    /** The date of the `accepted` row in the status trail: the basis of the accepted figures. */
+    vatBasisDate: string;
+  };
+}
+
+/**
+ * S5.10, THE QUOTE'S VAT: the sum of per-line `computeLineTax`, rounded per line exactly as the
+ * invoice issue rounds, each line priced at its own Leistungsdatum, else the document's, else the
+ * fixed basis date (never the day it is read). `null` when a line's code does not resolve: the figure
+ * is unknown, not zero.
+ */
+function vatOf(
+  ctx: WorkspaceContext,
+  lines: { line_total_minor: number; tax_code: string | null; supply_date: string | null }[],
+  documentSupplyDate: string | null,
+  basisDate: string,
+): number | null {
+  let sum = 0;
+  for (const line of lines) {
+    const r = computeLineTax(ctx, {
+      amountMinor: line.line_total_minor,
+      amountIsGross: false,
+      taxCode: line.tax_code,
+      supplyDate: line.supply_date ?? documentSupplyDate ?? basisDate,
+    });
+    if (!r.ok) return null;
+    sum += (r as unknown as { taxMinor: number }).taxMinor;
+  }
+  return sum;
+}
+
+/** The figures of one quote (S5.5, S5.10), read from its frozen lines; never stored. §H-TENANT. */
+export function quoteFigures(ctx: WorkspaceContext, quoteId: string): QuoteFigures | undefined {
+  const row = ctx.store.db
+    .prepare(
+      "SELECT status, total_minor, issue_date, supply_date, accepted_selection FROM document WHERE workspace_id = ? AND id = ? AND type = 'quote'",
+    )
+    .get(ctx.workspaceId, quoteId) as QuoteFigureRow | undefined;
+  if (row === undefined) return undefined;
+  const lines = ctx.store.db
+    .prepare(
+      'SELECT position, line_total_minor, tax_code, supply_date, optional FROM document_line WHERE workspace_id = ? AND document_id = ? ORDER BY position',
+    )
+    .all(ctx.workspaceId, quoteId) as { position: number; line_total_minor: number; tax_code: string | null; supply_date: string | null; optional: number }[];
+  const required = lines.filter((l) => l.optional !== 1);
+  const options = lines.filter((l) => l.optional === 1);
+  const preview = row.issue_date === null;
+  const basis = row.issue_date ?? today(ctx);
+  const offeredVat = vatOf(ctx, required, row.supply_date, basis);
+  const figures: QuoteFigures = {
+    offeredTotalMinor: row.total_minor,
+    offeredVatMinor: offeredVat,
+    offeredGrossMinor: offeredVat === null ? null : row.total_minor + offeredVat,
+    optionsTotalMinor: options.reduce((sum, l) => sum + l.line_total_minor, 0),
+    optionsVatMinor: vatOf(ctx, options, row.supply_date, basis),
+    vatBasisDate: basis,
+    vatPreview: preview,
+  };
+  const acceptedAt = ctx.store.db
+    .prepare(
+      "SELECT at FROM document_status_history WHERE workspace_id = ? AND document_id = ? AND to_status = 'accepted' ORDER BY at DESC, rowid DESC LIMIT 1",
+    )
+    .get(ctx.workspaceId, quoteId) as { at: string } | undefined;
+  if (acceptedAt !== undefined) {
+    const picked = new Set(acceptedSelectionOf(row.accepted_selection).pickedOptions);
+    const chosen = lines.filter((l) => l.optional !== 1 || picked.has(l.position));
+    const acceptedBasis = acceptedAt.at.slice(0, 10);
+    const net = chosen.reduce((sum, l) => sum + l.line_total_minor, 0);
+    const vat = vatOf(ctx, chosen, row.supply_date, acceptedBasis);
+    figures.accepted = {
+      pickedOptions: [...picked].sort((a, b) => a - b),
+      totalMinor: net,
+      vatMinor: vat,
+      grossMinor: vat === null ? null : net + vat,
+      vatBasisDate: acceptedBasis,
+    };
+  }
+  return figures;
+}
+
+/**
+ * The picks of an acceptance (S5.5): positions of OPTIONAL lines of this quote. A position the quote
+ * does not have is `unknown_position`; a required position is `invalid_input` (it is always part of
+ * the quote, there is nothing to pick).
+ */
+function validatePicks(ctx: WorkspaceContext, quoteId: string, picked: unknown): Result {
+  if (picked === undefined || picked === null) return ok({ pickedOptions: [] });
+  const list = positionList('pickedOptions', picked);
+  if (!list.ok) return list;
+  const positions = (list as unknown as { positions: number[] }).positions;
+  const byPosition = new Map(readDocumentLines(ctx, quoteId).map((l) => [l.position, l]));
+  for (const p of positions) {
+    const line = byPosition.get(p);
+    if (line === undefined) return err('unknown_position', { quoteId, position: p });
+    if (line.optional !== 1) {
+      return err('invalid_input', { field: 'pickedOptions', position: p, reason: 'a required position is always part of the quote; only an option is picked' });
+    }
+  }
+  return ok({ pickedOptions: positions });
+}
+
 /** True if a `sent` quote's binding window has closed (derived on read, never mutating, spec §4). */
 function isExpiredOnRead(status: string, validUntil: string | null, day: string): boolean {
   return status === 'sent' && typeof validUntil === 'string' && validUntil < day;
@@ -123,6 +274,8 @@ function quoteViewOf(ctx: WorkspaceContext, id: string): Result {
   const document = (base as unknown as { document: Record<string, unknown> }).document;
   return ok({
     ...(base as unknown as Record<string, unknown>),
+    // S5.5 / S5.10: what the customer was offered and what he accepted, derived from the frozen lines.
+    figures: quoteFigures(ctx, id),
     document: {
       ...document,
       validUntil: cols.valid_until,
@@ -140,51 +293,25 @@ function quoteViewOf(ctx: WorkspaceContext, id: string): Result {
 }
 
 /**
- * Resolve each line's price and tax code EXACTLY ONCE and snapshot them as literals (P6/P2). An
- * explicit `unitPriceMinor` wins; otherwise an item line is priced through D00's resolver (contact
- * list -> segment list -> item base) and a free-text line without a price is refused. The tax code
- * is the explicit one, else the item's A05 default, else null (A11 resolves the amount at issue).
+ * Resolve each line's price and tax code EXACTLY ONCE and snapshot them as literals (P6/P2), through the one
+ * filler (`lineFill.ts`). Legacy mode (no `fillFromItem`) is C02's own former `resolveLines`, unchanged: an
+ * explicit `unitPriceMinor` wins, an item line is priced through D00's resolver (contact list -> segment list ->
+ * item base) at today for the contact the call passes, a free-text line without a price is refused, and the tax
+ * code is the explicit one, else the item's A05 default, else null. The one difference: a resolved price in
+ * another currency than the quote's is refused (`currency_mismatch`). `fillFromItem: true` is US-D00.7's fill.
  */
-function resolveLines(ctx: WorkspaceContext, lines: QuoteLineInput[], contactId: string | null): Result {
-  const at = today(ctx);
-  const resolved: DocumentLineInput[] = [];
-  for (const [index, line] of lines.entries()) {
-    const position = index + 1;
-    let unitPriceMinor = line.unitPriceMinor;
-    let taxCode: string | null | undefined = line.taxCode;
-
-    if (typeof line.itemId === 'string' && line.itemId.length > 0) {
-      if (unitPriceMinor === undefined) {
-        const priced = resolvePrice(ctx, { itemId: line.itemId, contactId, at });
-        if (!priced.ok) return priced;
-        unitPriceMinor = (priced as unknown as { priceMinor: number }).priceMinor;
-      }
-      if (taxCode === undefined) {
-        const item = ctx.store.db
-          .prepare('SELECT default_tax_code FROM item WHERE workspace_id = ? AND id = ?')
-          .get(ctx.workspaceId, line.itemId) as { default_tax_code: string | null } | undefined;
-        taxCode = item?.default_tax_code ?? null;
-      }
-    }
-
-    if (typeof unitPriceMinor !== 'number') {
-      return err('invalid_line', {
-        position,
-        field: 'unitPriceMinor',
-        reason: 'a free-text line needs a unit price; an item line is priced from D00',
-      });
-    }
-    const entry: DocumentLineInput = {
-      itemId: line.itemId ?? null,
-      description: line.description ?? null,
-      unitPriceMinor,
-      taxCode: taxCode ?? null,
-      supplyDate: line.supplyDate ?? null,
-    };
-    if (line.quantityMilli !== undefined) entry.quantityMilli = line.quantityMilli;
-    resolved.push(entry);
-  }
-  return ok({ lines: resolved });
+function resolveLines(ctx: WorkspaceContext, lines: QuoteLineInput[], scope: Omit<LineFillScope, 'verb'>): Result {
+  const res = fillLines(ctx, lines, { verb: 'quote', ...scope });
+  if (!res.ok) return res;
+  const filled = (res as unknown as { lines: FilledLine[] }).lines as DocumentLineInput[];
+  // US-C02.11 (S5a): the filler answers one line per input line, in order, and knows no options; the
+  // flag is the input's own, passed through as given (A10's `validateLines` checks it is a boolean).
+  return ok({
+    lines: filled.map((line, index) => {
+      const optional = lines[index]?.optional;
+      return optional === undefined ? line : { ...line, optional };
+    }),
+  });
 }
 
 /** Set the quote-owned columns on a freshly created/updated `document` row, within the ambient tx. */
@@ -288,7 +415,20 @@ export function createQuote(ctx: WorkspaceContext, input: CreateQuoteInput): Res
   if (typeof input.validUntil === 'string' && input.validUntil.length > 0 && input.validUntil < today(ctx)) {
     return err('validity_in_past', { validUntil: input.validUntil });
   }
-  const resolvedLines = resolveLines(ctx, input.lines ?? [], input.contactId ?? null);
+  const contactErr = contactRefusal(ctx, input.contactId);
+  if (contactErr) return contactErr;
+  if (anyLineFills(input.lines) && typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
+    const replay = ctx.store.recallIdempotent<Result>(ctx.workspaceId, input.idempotencyKey, 'quotes_create');
+    if (replay !== undefined) return replay;
+  }
+  const resolvedLines = resolveLines(ctx, input.lines ?? [], {
+    legacyContactId: input.contactId ?? null,
+    contactId: input.contactId ?? null,
+    // K2 integration critic 23.11.2026 (probes P1/P1b): the lines are priced in the currency the quote
+    // will carry, which createDocument resolves from the contact (US-C00.10), never the base currency.
+    currency: input.currency ?? documentCurrencyFor(ctx, input.contactId ?? null),
+    supplyDate: null,
+  });
   if (!resolvedLines.ok) return resolvedLines;
   const lines = (resolvedLines as unknown as { lines: DocumentLineInput[] }).lines;
 
@@ -334,14 +474,32 @@ export function updateQuote(ctx: WorkspaceContext, input: UpdateQuoteInput): Res
     return err('validity_in_past', { validUntil: patch.validUntil });
   }
 
-  // Re-resolve prices/tax on a line change so an edited draft re-snapshots exactly as create does.
+  const contactErr = contactRefusal(ctx, patch.contactId);
+  if (contactErr) return contactErr;
+
+  // Re-resolve prices/tax on a line change so an edited draft re-snapshots exactly as create does. The
+  // legacy pricing contact is D00 S1's decision (R8-B1, kept on the merge): the fill act reads the quote's own.
   let resolvedLines: DocumentLineInput[] | undefined;
   if (patch.lines !== undefined) {
-    const contactId = patch.contactId !== undefined ? patch.contactId : null;
-    const res = resolveLines(ctx, patch.lines, contactId ?? null);
+    if (anyLineFills(patch.lines) && typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
+      const replay = ctx.store.recallIdempotent<Result>(ctx.workspaceId, input.idempotencyKey, 'quotes_update');
+      if (replay !== undefined) return replay;
+    }
+    const stored = ctx.store.db
+      .prepare("SELECT contact_id, currency, supply_date FROM document WHERE workspace_id = ? AND id = ? AND type = 'quote'")
+      .get(ctx.workspaceId, input.quoteId) as { contact_id: string | null; currency: string; supply_date: string | null };
+    // Legacy mode keeps today's quirk on purpose (R8-B1): a patch that does not change the contact prices at
+    // no contact (`null`), so a call that exists today keeps its figures. The fill act reads the quote's own.
+    const res = resolveLines(ctx, patch.lines, {
+      legacyContactId: patch.contactId !== undefined ? (patch.contactId ?? null) : null,
+      contactId: patch.contactId !== undefined ? (patch.contactId ?? null) : stored.contact_id,
+      currency: patch.currency ?? stored.currency,
+      supplyDate: stored.supply_date ?? null,
+    });
     if (!res.ok) return res;
     resolvedLines = (res as unknown as { lines: DocumentLineInput[] }).lines;
   }
+  const freshFill = Array.isArray(patch.lines) ? patch.lines.map((l) => l?.fillFromItem === true) : undefined;
 
   const run = (): Result => {
     // A10 owns the draft-only guard and the lines/currency/contact patch; a non-draft quote is
@@ -353,7 +511,7 @@ export function updateQuote(ctx: WorkspaceContext, input: UpdateQuoteInput): Res
         ...(patch.currency !== undefined ? { currency: patch.currency } : {}),
         ...(resolvedLines !== undefined ? { lines: resolvedLines } : {}),
       },
-    });
+    }, freshFill !== undefined ? { freshFill } : undefined);
     if (!updated.ok) return updated;
     writeQuoteColumns(ctx, input.quoteId, {
       validUntil: patch.validUntil,
@@ -390,6 +548,13 @@ export function sendQuote(ctx: WorkspaceContext, input: SendQuoteInput): Result 
       .prepare('SELECT COUNT(*) AS n FROM document_line WHERE document_id = ?')
       .get(input.quoteId) as { n: number };
     if (lineCount.n === 0) return err('no_lines', { quoteId: input.quoteId });
+    // D235 W0 (C01 US-C01.6, the shared chokepoint): in a VAT-registered book a quote line without a VAT code
+    // never leaves, so a deal's seeded quote (or any free-text line) cannot reach the customer at 0 %.
+    const coded = ctx.store.db
+      .prepare('SELECT tax_code AS taxCode FROM document_line WHERE workspace_id = ? AND document_id = ? ORDER BY position')
+      .all(ctx.workspaceId, input.quoteId) as { taxCode: string | null }[];
+    const missingCode = needsTaxCode(ctx, coded, { quoteId: input.quoteId });
+    if (missingCode) return missingCode;
 
     // (a) issue: assigns the gap-free O-number; the no-op poster posts nothing.
     const issued = transitionDocument(ctx, { documentId: input.quoteId, to: 'issued' });
@@ -448,6 +613,8 @@ export interface AcceptQuoteInput {
   token?: string;
   actor?: string;
   acceptedBy?: string;
+  /** US-C02.11 (S5a): the positions of the optional lines the customer takes; stored once (S5.5). */
+  pickedOptions?: number[];
   idempotencyKey?: string;
 }
 
@@ -493,8 +660,20 @@ export function acceptQuote(ctx: WorkspaceContext, input: AcceptQuoteInput): Res
       return err('quote_expired', { quoteId, validUntil: cols.valid_until });
     }
 
+    // US-C02.11 / S5.5: the picks are validated against THIS quote's lines, server-side, on every face
+    // (the Studio, the agent, the portal token path).
+    const picks = validatePicks(ctx, quoteId, input.pickedOptions);
+    if (!picks.ok) return picks;
+    const pickedOptions = (picks as unknown as { pickedOptions: number[] }).pickedOptions;
+
     const accepted = transitionDocument(ctx, { documentId: quoteId, to: 'accepted' });
     if (!accepted.ok) return accepted;
+
+    // S5.5: the selection is stored ONCE, in the accept transaction; the `IS NULL` guard means no later
+    // write can move it. The offered total (`total_minor`) is never touched.
+    ctx.store.db
+      .prepare('UPDATE document SET accepted_selection = ? WHERE workspace_id = ? AND id = ? AND accepted_selection IS NULL')
+      .run(JSON.stringify({ pickedOptions }), ctx.workspaceId, quoteId);
 
     // Stamp who accepted and invalidate the token (single-use). The WHEN lives in A10's status trail.
     const acceptedBy = input.acceptedBy ?? input.actor ?? ctx.actor ?? null;
@@ -521,7 +700,7 @@ export function acceptQuote(ctx: WorkspaceContext, input: AcceptQuoteInput): Res
  */
 export function transitionDocumentVerb(
   ctx: WorkspaceContext,
-  input: { documentId: string; to: string; idempotencyKey?: string },
+  input: { documentId: string; to: string; idempotencyKey?: string; overrideReason?: string },
 ): Result {
   if (input.to === 'accepted' && typeof input.documentId === 'string' && readQuoteColumns(ctx, input.documentId) !== undefined) {
     const key =
@@ -605,26 +784,25 @@ export interface ReviseQuoteInput {
   idempotencyKey?: string;
 }
 
+/** The quote's number for a continuation reason, or its id while it is still an unnumbered draft. */
+function quoteNumberOf(ctx: WorkspaceContext, quoteId: string): string {
+  const row = ctx.store.db.prepare('SELECT number FROM document WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, quoteId) as
+    | { number: string | null }
+    | undefined;
+  return row?.number ?? quoteId;
+}
+
 export function reviseQuote(ctx: WorkspaceContext, input: ReviseQuoteInput): Result {
   const run = (): Result => {
     const cols = readQuoteColumns(ctx, input.quoteId);
     if (cols === undefined) return err('not_found', { quoteId: input.quoteId });
     const before = getDocument(ctx, { documentId: input.quoteId });
     if (!before.ok) return before;
-    interface ClonableLine {
-      itemId: string | null;
-      description: string | null;
-      quantityMilli: number;
-      unitPriceMinor: number;
-      taxCode: string | null;
-      supplyDate: string | null;
-    }
     const sourceView = before as unknown as {
       document: { status: string; contactId: string | null; currency: string; supplyDate?: string | null };
-      lines: ClonableLine[];
     };
     const source = sourceView.document;
-    const sourceLines = sourceView.lines;
+    const sourceLines: DocumentLineCopySource[] = readDocumentLines(ctx, input.quoteId);
 
     // A draft is edited in place, never versioned (US-C02.5 error case).
     if (source.status === 'draft') return err('edit_draft_instead', { quoteId: input.quoteId });
@@ -647,16 +825,9 @@ export function reviseQuote(ctx: WorkspaceContext, input: ReviseQuoteInput): Res
       });
     }
 
-    // Clone the FROZEN lines (byte-for-byte, no re-resolution) into a fresh draft. The tax trace of
-    // the retired version is preserved on the new draft exactly as A10's own convert clone does.
-    const cloned: DocumentLineInput[] = sourceLines.map((l) => ({
-      itemId: l.itemId,
-      description: l.description,
-      quantityMilli: l.quantityMilli,
-      unitPriceMinor: l.unitPriceMinor,
-      taxCode: l.taxCode,
-      supplyDate: l.supplyDate,
-    }));
+    // Clone the FROZEN lines (byte-for-byte, no re-resolution) into a fresh draft, through A10's one
+    // line copy (S5.7): a revision keeps the `optional` flags, never the picks (it is a new offer).
+    const cloned: DocumentLineInput[] = sourceLines.map((l) => copyLine(l, 'revise'));
     // D164: a revision keeps the document-level Leistungsdatum as well as each line's own date.
     const created = createDocument(ctx, {
       type: 'quote',
@@ -664,6 +835,9 @@ export function reviseQuote(ctx: WorkspaceContext, input: ReviseQuoteInput): Res
       lines: cloned,
       currency: source.currency,
       supplyDate: source.supplyDate ?? null,
+      // K2 integration critic 23.11.2026: a revision continues a quote already sent; an archived customer
+      // is recorded as an audited override, never a refusal (warn, don't block).
+      overrideReason: `Fortsetzung: neue Version von Offerte ${quoteNumberOf(ctx, input.quoteId)}`,
     });
     if (!created.ok) return created;
     const newId = documentIdOf(created);
@@ -683,7 +857,7 @@ export function reviseQuote(ctx: WorkspaceContext, input: ReviseQuoteInput): Res
 
     const view = quoteViewOf(ctx, newId);
     if (!view.ok) return view;
-    return ok({ ...(view as unknown as Record<string, unknown>), supersededId: input.quoteId });
+    return ok({ ...(view as unknown as Record<string, unknown>), supersededId: input.quoteId, ...passWarnings(created) });
   };
 
   return runTx(ctx, 'quotes_revise', input.idempotencyKey, run);
@@ -692,6 +866,8 @@ export function reviseQuote(ctx: WorkspaceContext, input: ReviseQuoteInput): Res
 export interface ConvertQuoteInput {
   quoteId: string;
   to: string;
+  /** US-C02.11: convert only these positions (required lines or picked options). */
+  positions?: number[];
   idempotencyKey?: string;
 }
 
@@ -705,6 +881,7 @@ export function convertQuote(ctx: WorkspaceContext, input: ConvertQuoteInput): R
   return convertDocument(ctx, {
     documentId: input.quoteId,
     toType: input.to,
+    ...(input.positions !== undefined ? { positions: input.positions } : {}),
     ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
   });
 }
@@ -761,4 +938,14 @@ export function listQuotes(ctx: WorkspaceContext, input: ListQuotesInput): Resul
     documents: enriched,
     total: enriched.length,
   });
+}
+
+/**
+ * D211: how many quotes `listQuotes({ status })` lists, as one COUNT over A10's own document WHERE. The
+ * list hides a superseded quote unless asked (the version-chain collapse), so a `superseded` count is
+ * zero by the same rule; every other status is the document count of type `quote`.
+ */
+export function countQuotes(ctx: WorkspaceContext, status: string): number {
+  if (status === 'superseded') return 0;
+  return countDocuments(ctx, { type: 'quote', status });
 }

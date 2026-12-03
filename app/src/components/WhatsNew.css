@@ -52,7 +52,8 @@
 
 .whatsnew-version-date {
   font-weight: 400;
-  color: var(--t-text-faint);
+  /* D216 X6: words take the support ink (4.5:1 in both themes); faint is for decorative glyphs only. */
+  color: var(--t-text-dim);
 }
 
 .whatsnew-items {
@@ -142,4 +143,104 @@
 .whatsnew-refusal {
   margin: var(--t-space-2) 0 0;
   color: var(--t-danger);
+}
+
+/* --- D216 X1 (`appearance.toast_place = bottom_center`): the notice covers nothing ------------------------------
+   One 40px line at the bottom centre of the content column; while it shows, the page keeps 72px of room at its
+   end (global.css, main:has(...)), so the last row is never under it. The version never breaks. On a phone it is
+   a bar across the width. `bottom_right` keeps the floating notice above. */
+.whatsnew-toast[data-place='bottom_center'] {
+  position: fixed;
+  right: auto;
+  /* The centre of the content column: the Shell publishes the rail's width on the frame (--rail-w). */
+  left: calc(var(--rail-w, 0px) + (100vw - var(--rail-w, 0px)) / 2);
+  transform: translateX(-50%);
+  bottom: var(--t-space-2);
+  width: max-content;
+  max-width: min(420px, calc(100vw - var(--rail-w, 0px) - 2 * var(--t-space-2)));
+  height: 40px;
+  margin: 0;
+  padding: 0 var(--t-space-0-5) 0 14px;
+  gap: var(--t-space-1);
+  border: 0;
+  border-radius: var(--t-radius-md);
+  box-shadow: var(--t-shadow-overlay), 0 0 0 1px var(--t-border);
+  white-space: nowrap;
+  font-size: var(--t-font-md);
+}
+
+.whatsnew-toast[data-place='bottom_center'] .whatsnew-toast-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--t-font-md);
+  font-weight: 400;
+}
+
+.whatsnew-toast-glyph {
+  flex: 0 0 auto;
+  color: var(--t-success);
+}
+
+@media (max-width: 40rem) {
+  .whatsnew-toast[data-place='bottom_center'] {
+    left: var(--t-space-2);
+    right: var(--t-space-2);
+    transform: none;
+    width: auto;
+    max-width: none;
+  }
+}
+
+/* --- D216 X1 (`appearance.toast_place = header`, the default): a chip in the page header row -----------------------
+   32px, as tall as the header's controls, beside the page's Mehr; the hairline and the card ground, no shadow (it
+   floats over nothing). Without a page header on screen it is the same line in the page's flow. On a phone it is the
+   line under the app bar, across the width, pushing the page down. */
+.whatsnew-toast[data-place='header'] {
+  position: static;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  height: 32px;
+  max-width: 100%;
+  margin: 0;
+  padding: 0 2px 0 var(--t-space-1);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-elev);
+  box-shadow: none;
+  white-space: nowrap;
+  font-size: var(--t-font-md);
+}
+
+.whatsnew-toast[data-place='header']:not([data-in-header]) {
+  display: flex;
+  width: fit-content;
+  margin: var(--t-space-2) auto 0;
+}
+
+.whatsnew-toast[data-place='header'] .whatsnew-toast-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--t-font-md);
+  font-weight: 400;
+  color: var(--t-text);
+}
+
+.whatsnew-toast[data-place='header'] .btn--icon.btn--sm {
+  width: 28px;
+  height: 28px;
+}
+
+@media (max-width: 40rem) {
+  .whatsnew-toast[data-place='header'] {
+    display: flex;
+    width: 100%;
+  }
+
+  .whatsnew-toast[data-place='header'] .whatsnew-toast-title {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
 }

@@ -56,8 +56,15 @@
       "task": "Aufgaben",
       "vendor_bill": "Lieferantenrechnungen",
       "sales_order": "Aufträge",
-      "po": "Bestellungen"
-    }
+      "po": "Bestellungen",
+      "bank_line": "Bankzeilen",
+      "journal_entry": "Buchungen",
+      "account": "Konten",
+      "bank_rule": "Buchungsregeln",
+      "settlement_event": "Abrechnungsereignisse",
+      "vorschlag": "Vorschläge"
+    },
+    "settings": "Einstellungen"
   },
   "help": {
     "Search": {

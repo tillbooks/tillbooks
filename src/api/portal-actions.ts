@@ -112,7 +112,11 @@ export function portalActions(h: PortalActionHelpers): readonly ActionDef[] {
       'portal_quote_accept',
       'write:final:statutory',
       'Nimm eine Offerte über das Portal an (US-F02.3): fence-checks the token (the quote must be in scope AND belong to the grant\'s contact) then DELEGATES to C02\'s real accept (the A10 sent -> accepted transition) with actor portal:<grantId>. F02 owns no quote state and hand-rolls no invoice. Idempotent via idempotencyKey: a same-key re-accept returns the original, never a second acceptance (no double-issue). C02\'s own errors (invalid_transition on a non-sent quote, quote_expired) surface unchanged. A refused accept writes zero rows. Token-authenticated, pre-workspace: no workspaceId.',
-      depsSchema({ token: STR, quoteId: STR, idempotencyKey: STR }, ['token', 'quoteId']),
+      depsSchema(
+        // C02 US-C02.11 (S5a): the positions of the options the customer takes, checked server-side.
+        { token: STR, quoteId: STR, pickedOptions: { type: 'array', items: { type: 'integer' } }, idempotencyKey: STR },
+        ['token', 'quoteId'],
+      ),
       (deps, input) => portalQuoteAccept(deps, as(input)),
     ),
   ];

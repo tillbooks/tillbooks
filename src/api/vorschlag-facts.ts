@@ -23,6 +23,7 @@ import type { Result } from '../core/result.js';
 import { isBatchable } from '../core/attention/vorschlaege.js';
 import { settingDef } from '../core/settings/registry.js';
 import { getSetting } from '../core/settings/settings.js';
+import { presentationOf } from '../core/settings/presentation.js';
 
 /** The verbs that decide ONE bank line named by `bankTxnId`, whose line facts the row carries. */
 export const LINE_FACT_VERBS: readonly string[] = ['book_bank_line', 'ignore_bank_line', 'confirm_match'];
@@ -60,6 +61,32 @@ export interface VorschlagSetting {
   value: unknown;
   /** The value in force now, or undefined when the caller may not read settings. */
   current?: unknown;
+  /** The proposed value in words, from the setting's named values (`presentationOf(key).valueLabels`); absent when it has none. */
+  valueLabel?: { en: string; 'de-CH': string };
+  /** The value in force now in words, the same way; absent when it is not read or has no name. */
+  currentLabel?: { en: string; 'de-CH': string };
+}
+
+/**
+ * A setting value in words from its named values, so a Vorschlag never shows a raw enum (`no`, `chf_eur`).
+ * A list value (a multi question, `a,b`) names each part. Null when any part has no name.
+ */
+export function namedSettingValue(key: string, value: unknown): { en: string; 'de-CH': string } | null {
+  if (typeof value !== 'string') return null;
+  const def = settingDef(key);
+  const labels = presentationOf(key, def?.label ?? { en: key, 'de-CH': key }).valueLabels;
+  if (labels === undefined) return null;
+  const parts = value === '' ? [] : value.split(',').map((p) => p.trim());
+  const named = parts.map((p) => labels[p]);
+  if (parts.length === 0 || named.some((n) => n === undefined)) return null;
+  const ok = named as { en: string; 'de-CH': string }[];
+  return { en: ok.map((n) => n.en).join(', '), 'de-CH': ok.map((n) => n['de-CH']).join(', ') };
+}
+
+/** The verb the row stores (and its approval runs): `calledAs.actionTool` when it is listed as another shape. */
+function storedVerbOf(row: Record<string, unknown>, listed: string): string {
+  const called = row.calledAs as { actionTool?: unknown } | undefined;
+  return called !== undefined && called !== null && typeof called.actionTool === 'string' ? called.actionTool : listed;
 }
 
 function payloadOf(row: Record<string, unknown>): Record<string, unknown> {
@@ -126,9 +153,13 @@ function settingOf(ctx: WorkspaceContext, payload: Record<string, unknown>): Vor
   if (key === null) return null;
   const def = settingDef(key);
   const out: VorschlagSetting = { key, label: def === undefined ? null : { en: def.label.en, 'de-CH': def.label['de-CH'] }, value: payload.value };
+  const valueLabel = namedSettingValue(key, payload.value);
+  if (valueLabel !== null) out.valueLabel = valueLabel;
   if (def !== undefined && ctx.capabilities.assert('read_master_data').ok) {
     try {
       out.current = getSetting(ctx, key);
+      const currentLabel = namedSettingValue(key, out.current);
+      if (currentLabel !== null) out.currentLabel = currentLabel;
     } catch {
       // A key the registry knows but cannot read is simply not said.
     }
@@ -165,7 +196,9 @@ export function withVorschlagFacts(ctx: WorkspaceContext, listed: Result): Resul
       const payload = payloadOf(row);
       const out: Record<string, unknown> = {
         ...row,
-        batchable: row.status === 'pending' && row.changedSinceProposal !== true && isBatchable(verb),
+        // Re-cut v3: judged on the STORED verb, as the batch gate (`approve_drafted_actions`) judges it; a wrapper
+        // listed as its bank-line decision (`calledAs`) is batchable only when the wrapper is.
+        batchable: row.status === 'pending' && row.changedSinceProposal !== true && isBatchable(storedVerbOf(row, verb)),
       };
       if (LINE_FACT_SET.has(verb)) out.lineFacts = mayReadBank ? lineFactsOf(ctx, payload.bankTxnId) : null;
       else if (verb === BANK_DETAIL_VERB) {

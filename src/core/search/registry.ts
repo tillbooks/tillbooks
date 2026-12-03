@@ -4,7 +4,8 @@
  * A curated, code-level enumeration (§H-ENUM, single source), NOT a per-workspace toggle: the spec's
  * §6b fixes the mechanism because the excluded rows (journal entries, accounts, bank transactions,
  * period locks, ...) are not human-named records, and a workspace opting one in would degrade every
- * search with ledger noise. The Studio mirrors `SEARCHABLE_KIND_IDS` and the mirror is guarded by
+ * search with ledger noise. D212 phase C (owner, 19.11.2026) reversed that for six records a person does look
+ * for by an amount, a date or a word (`SEARCHABLE_RECORD_KINDS` below, read by `records.ts`). The Studio mirrors `SEARCHABLE_KIND_IDS` and the mirror is guarded by
  * `test/style/studio-mirrors-engine-enums.test.mjs`, so the chips a person is offered are exactly
  * the kinds this file admits.
  *
@@ -143,5 +144,47 @@ export function searchableKindDef(kind: unknown): SearchableKindDef | undefined 
   return typeof kind === 'string' ? BY_KIND.get(kind) : undefined;
 }
 
-/** Every searchable kind id, for the Studio's scope chips and for a refusal that names the roster. */
-export const SEARCHABLE_KIND_IDS: readonly string[] = SEARCHABLE_ENTITY_KINDS.map((d) => d.kind);
+/**
+ * D212 phase C (D216 W2): the RECORDS a person looks for by what they remember of them: a bank line, a
+ * journal entry, an account, a Buchungsregel, a settlement event, a pending Vorschlag. The owner reversed
+ * §6b's exclusion on 19.11.2026 ("one search that works everywhere"): these are found by an amount ("129.90",
+ * "129,90", "1'290.00"), a date ("15.11.", "15.11.2026", "2026-11-15") or their words, every token of the
+ * query in any order (token-AND). A record kind is not a LIKE over named columns: its reader in `records.ts`
+ * builds each row's searchable text, amounts and dates, and `recordQuery.ts` matches them. The declarative
+ * facts stay here so the Studio mirror (`SEARCHABLE_KIND_IDS`) and the refusal name one roster.
+ *
+ * `readCapability` restates the capability of the kind's own list verb (`list_bank_inbox` and
+ * `list_bank_standards`: `read_sales`; `list_journal`, `list_accounts`, `list_drafted_actions`, the settlement
+ * reads: `read_books`), so a hit is exactly as hard to see as the row it points at. No row reads a
+ * correspondence table, and a Vorschlag of a correspondence verb (`mail_*`, `voice_*`, `draft_*`) is never
+ * searched (US-G07.6).
+ */
+export interface SearchableRecordKindDef {
+  readonly kind: string;
+  readonly readCapability: Capability;
+  readonly route: string;
+}
+
+export const SEARCHABLE_RECORD_KINDS: readonly SearchableRecordKindDef[] = [
+  { kind: 'bank_line', readCapability: 'read_sales', route: '/bank' },
+  { kind: 'journal_entry', readCapability: 'read_books', route: '/journal' },
+  { kind: 'account', readCapability: 'read_books', route: '/accounts' },
+  { kind: 'bank_rule', readCapability: 'read_sales', route: '/bank' },
+  { kind: 'settlement_event', readCapability: 'read_books', route: '/umsatz' },
+  { kind: 'vorschlag', readCapability: 'read_books', route: '/attention' },
+];
+
+const RECORD_BY_KIND: ReadonlyMap<string, SearchableRecordKindDef> = new Map(
+  SEARCHABLE_RECORD_KINDS.map((d) => [d.kind, d]),
+);
+
+/** The record-kind row for a kind, or undefined when it is not a searchable record kind. */
+export function searchableRecordKindDef(kind: unknown): SearchableRecordKindDef | undefined {
+  return typeof kind === 'string' ? RECORD_BY_KIND.get(kind) : undefined;
+}
+
+/** Every searchable kind id (the named kinds, then the records), for the Studio's scope chips and for a refusal that names the roster. */
+export const SEARCHABLE_KIND_IDS: readonly string[] = [
+  ...SEARCHABLE_ENTITY_KINDS.map((d) => d.kind),
+  ...SEARCHABLE_RECORD_KINDS.map((d) => d.kind),
+];

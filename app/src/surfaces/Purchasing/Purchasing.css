@@ -150,3 +150,30 @@
 .form-line > input.field[type='number'] { width: 6rem; }
 .form-line > input.field[type='text'] { width: 7rem; }
 .form-line > input.field[type='date'] { width: 9.5rem; }
+
+/* --- D236 Einkauf, slice PO: the order form, the detail facts, history, confirmation ------------------ */
+.po-form-row { display: flex; gap: var(--t-space-2); flex-wrap: wrap; align-items: flex-end; }
+.po-line-row { flex-wrap: wrap; }
+/* Layout only: a field's tabular figures come from `.t-num`, which the global restore rule lists. */
+.po-num { width: 7rem; text-align: right; }
+.po-more { display: flex; flex-direction: column; gap: var(--t-space-2); }
+.po-range { display: inline-flex; gap: var(--t-space-1); align-items: center; }
+.po-overdue { font-weight: 600; }
+.po-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+  gap: var(--t-space-1) var(--t-space-2);
+  margin: 0 0 var(--t-space-2);
+}
+.po-facts dt { color: var(--t-text-dim); font-size: var(--t-font-sm); }
+.po-facts dd { margin: 0; }
+.po-history { margin: 0; padding-left: var(--t-space-3); display: flex; flex-direction: column; gap: var(--t-space-1); }
+.po-dim { color: var(--t-text-dim); }
+.po-confirm,
+.po-cancel { display: flex; gap: var(--t-space-2); flex-wrap: wrap; align-items: flex-end; margin-top: var(--t-space-2); }
+.po-fields { display: flex; flex-direction: column; gap: var(--t-space-1); margin-top: var(--t-space-2); }
+
+/* D236 Einkauf (slice D): the column chips in the page gear (ek-list-columns), the bulk bar and its outcome (ek-list-bulk). */
+.po-bulk { display: flex; flex-wrap: wrap; align-items: center; gap: var(--t-space-2); margin-block: var(--t-space-2); }
+.po-bulk-outcome { list-style: none; margin: 0 0 var(--t-space-2); padding: 0; display: grid; gap: var(--t-space-1); }
+.po-bulk-outcome li { display: flex; align-items: center; gap: var(--t-space-2); }

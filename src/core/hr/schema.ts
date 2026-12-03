@@ -18,6 +18,71 @@
  * the §H-VAT-TRACE (code, base, tax) as VALUES resolved once by A05 at line time.
  */
 
+import { HR_PEOPLE_ADDITIVE_COLUMNS } from './peopleSchema.js';
+
+/** D240 (area 10): the additive columns of the CLAIM half (`expense_claim`, `expense_line`). */
+export const HR_CLAIM_ADDITIVE_COLUMNS: readonly { table: string; column: string; ddl: string }[] = [
+  // US-E02.7: the payee fixed at approval (sp-use-snap-payee), who approved and the reason a person gave when
+  // the claimant was unlinked or was themselves (e21, sp-rep-sole).
+  { table: 'expense_claim', column: 'payee_contact_id', ddl: 'payee_contact_id TEXT' },
+  { table: 'expense_claim', column: 'approved_by', ddl: 'approved_by TEXT' },
+  { table: 'expense_claim', column: 'approval_reason', ddl: 'approval_reason TEXT' },
+  { table: 'expense_claim', column: 'cancelled_at', ddl: 'cancelled_at TEXT' },
+  { table: 'expense_claim', column: 'rejected_at', ddl: 'rejected_at TEXT' },
+  { table: 'expense_claim', column: 'return_reason', ddl: 'return_reason TEXT' },
+  { table: 'expense_claim', column: 'returned_at', ddl: 'returned_at TEXT' },
+  { table: 'expense_claim', column: 'period', ddl: 'period TEXT' },
+  { table: 'expense_claim', column: 'number', ddl: 'number TEXT' },
+  { table: 'expense_claim', column: 'payout_mode', ddl: 'payout_mode TEXT' },
+  { table: 'expense_claim', column: 'advance_offset_minor', ddl: 'advance_offset_minor INTEGER' },
+  // US-E02.10 (sp-pay-owner-account, e19): the owner's claim credited to their current account, and why.
+  { table: 'expense_claim', column: 'settlement_entry_id', ddl: 'settlement_entry_id TEXT' },
+  { table: 'expense_claim', column: 'payout_reason', ddl: 'payout_reason TEXT' },
+  // Critic 25.11 P2 (sp-rep-four-eyes): the claimant's login, stamped at submit, so four-eyes never reads
+  // only the roster's live link (hr.manage may move it). Null on a claim submitted before it.
+  { table: 'expense_claim', column: 'claimant_actor', ddl: 'claimant_actor TEXT' },
+  // US-E02.8: the line's merchant, unit (km, meal), own note, invitation, card, class and warnings.
+  { table: 'expense_line', column: 'merchant', ddl: 'merchant TEXT' },
+  { table: 'expense_line', column: 'merchant_vat_no', ddl: 'merchant_vat_no TEXT' },
+  { table: 'expense_line', column: 'quantity_milli', ddl: 'quantity_milli INTEGER' },
+  { table: 'expense_line', column: 'unit_price_minor', ddl: 'unit_price_minor INTEGER' },
+  { table: 'expense_line', column: 'own_note', ddl: 'own_note TEXT' },
+  { table: 'expense_line', column: 'billable', ddl: 'billable INTEGER NOT NULL DEFAULT 0' },
+  { table: 'expense_line', column: 'paid_by', ddl: "paid_by TEXT NOT NULL DEFAULT 'employee'" },
+  { table: 'expense_line', column: 'guests', ddl: 'guests TEXT' },
+  { table: 'expense_line', column: 'venue', ddl: 'venue TEXT' },
+  { table: 'expense_line', column: 'purpose', ddl: 'purpose TEXT' },
+  { table: 'expense_line', column: 'lohnausweis_class', ddl: 'lohnausweis_class TEXT' },
+  { table: 'expense_line', column: 'tax_manual', ddl: 'tax_manual INTEGER NOT NULL DEFAULT 0' },
+  { table: 'expense_line', column: 'warnings_json', ddl: 'warnings_json TEXT' },
+  // Critic 25.11 P5 (sp-km-rate): why a line names a unit price other than its category's (the audited override).
+  { table: 'expense_line', column: 'unit_price_reason', ddl: 'unit_price_reason TEXT' },
+];
+
+/**
+ * D240: the E02 triggers and indexes that NAME an additive column, so they run after the columns exist
+ * (spread into the store's `ADDITIVE_INDEXES`, the `AUTOBOOK_ADDITIVE_DDL` precedent).
+ */
+export const HR_ADDITIVE_DDL: readonly { name: string; ddl: string }[] = [
+  // sp-pay-owner-account: the owner-account settlement a claim names is set once, like its posting.
+  {
+    name: 'expense_claim_settlement_entry_immutable',
+    ddl: `CREATE TRIGGER IF NOT EXISTS expense_claim_settlement_entry_immutable
+BEFORE UPDATE ON expense_claim
+WHEN OLD.settlement_entry_id IS NOT NULL
+ AND IFNULL(OLD.settlement_entry_id, '') <> IFNULL(NEW.settlement_entry_id, '')
+BEGIN
+  SELECT RAISE(ABORT, 'expense_claim_settlement_entry_immutable');
+END`,
+  },
+];
+
+/** Every E02 additive column, wired into the store's `ADDITIVE_COLUMNS`. */
+export const HR_ADDITIVE_COLUMNS: readonly { table: string; column: string; ddl: string }[] = [
+  ...HR_CLAIM_ADDITIVE_COLUMNS,
+  ...HR_PEOPLE_ADDITIVE_COLUMNS,
+];
+
 export const HR_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS employee (
   id              TEXT PRIMARY KEY,
@@ -168,10 +233,109 @@ BEGIN
   SELECT RAISE(ABORT, 'expense_line_frozen');
 END;
 
+-- D240 US-E02.8 (sp-cat-list): the category master. A book with no row uses the five built-in categories
+-- (enums.ts); a new book is seeded with the Swiss list. Never deleted: archived.
+CREATE TABLE IF NOT EXISTS expense_category (
+  id                TEXT NOT NULL,
+  workspace_id      TEXT NOT NULL REFERENCES workspace(id),
+  label             TEXT NOT NULL,
+  account_number    TEXT NOT NULL,
+  default_tax_code  TEXT,
+  unit              TEXT NOT NULL DEFAULT 'amount',
+  unit_price_minor  INTEGER,
+  cap_minor         INTEGER,
+  requires          TEXT,
+  lohnausweis_class TEXT NOT NULL DEFAULT '13.1.1',
+  archived          INTEGER NOT NULL DEFAULT 0,
+  sort              INTEGER NOT NULL DEFAULT 0,
+  created_at        TEXT NOT NULL,
+  updated_at        TEXT NOT NULL,
+  PRIMARY KEY (workspace_id, id)
+);
+-- A category a line names is never deleted (it is switched off, archived). One no line names yet may go:
+-- the G04 restore wipes a fresh workspace's seeded scaffold, the Swiss list included, before it loads.
+CREATE TRIGGER IF NOT EXISTS expense_category_no_delete
+BEFORE DELETE ON expense_category
+WHEN EXISTS (SELECT 1 FROM expense_line l WHERE l.workspace_id = OLD.workspace_id AND l.category = OLD.id)
+BEGIN
+  SELECT RAISE(ABORT, 'expense_category_immutable');
+END;
+
+-- D240 US-E02.11 (sp-use-billed-link): a billable line is billed at most once; a cancelled invoice releases it.
+CREATE TABLE IF NOT EXISTS expense_line_billing (
+  id              TEXT PRIMARY KEY,
+  workspace_id    TEXT NOT NULL REFERENCES workspace(id),
+  line_id         TEXT NOT NULL REFERENCES expense_line(id),
+  document_id     TEXT NOT NULL,
+  status          TEXT NOT NULL DEFAULT 'billed',
+  created_by      TEXT,
+  created_at      TEXT NOT NULL,
+  released_at     TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS expense_line_billed_once
+  ON expense_line_billing (workspace_id, line_id) WHERE status = 'billed';
+
 CREATE TRIGGER IF NOT EXISTS expense_line_no_delete_after_draft
 BEFORE DELETE ON expense_line
 WHEN (SELECT status FROM expense_claim WHERE id = OLD.claim_id) <> 'draft'
 BEGIN
   SELECT RAISE(ABORT, 'expense_line_frozen');
+END;
+`;
+
+/**
+ * D240 US-E02.10 (sp-pay-advance): advances and their offsets, append-only (`advances.ts`). New tables, so a
+ * fresh CREATE carries the full shape and no additive column is needed.
+ */
+export const HR_ADVANCE_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS expense_advance (
+  id               TEXT PRIMARY KEY,
+  workspace_id     TEXT NOT NULL REFERENCES workspace(id),
+  employee_id      TEXT NOT NULL REFERENCES employee(id),
+  amount_minor     INTEGER NOT NULL CHECK (amount_minor > 0),
+  payment_id       TEXT NOT NULL,
+  paid_on          TEXT NOT NULL,
+  note             TEXT,
+  idempotency_key  TEXT NOT NULL,
+  created_by       TEXT,
+  created_at       TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS expense_advance_idem ON expense_advance (workspace_id, idempotency_key);
+CREATE INDEX IF NOT EXISTS expense_advance_by_employee ON expense_advance (workspace_id, employee_id);
+
+CREATE TABLE IF NOT EXISTS expense_advance_offset (
+  id               TEXT PRIMARY KEY,
+  workspace_id     TEXT NOT NULL REFERENCES workspace(id),
+  advance_id       TEXT NOT NULL REFERENCES expense_advance(id),
+  claim_id         TEXT NOT NULL REFERENCES expense_claim(id),
+  amount_minor     INTEGER NOT NULL CHECK (amount_minor > 0),
+  created_at       TEXT NOT NULL,
+  released_at      TEXT
+);
+CREATE INDEX IF NOT EXISTS expense_advance_offset_by_advance ON expense_advance_offset (workspace_id, advance_id);
+CREATE INDEX IF NOT EXISTS expense_advance_offset_by_claim ON expense_advance_offset (workspace_id, claim_id);
+
+-- An advance and its offsets are evidence: never deleted, an advance never edited. An offset changes once,
+-- when a reversed reimbursement releases it.
+CREATE TRIGGER IF NOT EXISTS expense_advance_immutable
+BEFORE UPDATE ON expense_advance
+BEGIN
+  SELECT RAISE(ABORT, 'expense_advance_immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS expense_advance_no_delete
+BEFORE DELETE ON expense_advance
+BEGIN
+  SELECT RAISE(ABORT, 'expense_advance_immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS expense_advance_offset_no_delete
+BEFORE DELETE ON expense_advance_offset
+BEGIN
+  SELECT RAISE(ABORT, 'expense_advance_offset_immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS expense_advance_offset_release_once
+BEFORE UPDATE ON expense_advance_offset
+WHEN OLD.released_at IS NOT NULL OR NEW.amount_minor <> OLD.amount_minor OR NEW.advance_id <> OLD.advance_id OR NEW.claim_id <> OLD.claim_id
+BEGIN
+  SELECT RAISE(ABORT, 'expense_advance_offset_immutable');
 END;
 `;

@@ -4,7 +4,8 @@
  * WHAT A PERSON CAN DO. Reorder the headed groups; reorder the rows of a group, of a nested parent and
  * of the always-visible top block; move a page into another group or parent ("Verschieben nach…"), or a
  * nested parent into another group; hide any row or group; and "Zurücksetzen" back to the canonical
- * tree. Every change is written to `nav.menu_layout` at once (G00 §10, per person per workspace), so
+ * tree. The rows of an area the book switched off (D257, Einstellungen > Bereiche) are not listed: the person
+ * layer only hides more. Every change is written to `nav.menu_layout` at once (G00 §10, per person per workspace), so
  * "Fertig" only closes the mode. Hidden pages stay reachable through Suche and the palette, which
  * search the catalog, not this layout; the editor says so.
  *
@@ -231,7 +232,7 @@ function EditorRow({
 /** The editor itself, mounted in the Menü section while "Menü anpassen" is open. */
 export function MenuCustomiser() {
   const t = useT();
-  const { menu, setCustomising } = useRail();
+  const { menu, setCustomising, bookHidden } = useRail();
   const { layout, setLayout, resetLayout, isCustom, error } = menu;
   const [announcement, setAnnouncement] = useState('');
   const [moving, setMoving] = useState<string | null>(null);
@@ -272,7 +273,8 @@ export function MenuCustomiser() {
 
   const rowFor = (id: string, kind: RowProps['kind'], list: readonly string[], index: number, parentHidden: boolean): ReactNode => {
     const expandable = kind !== 'leaf';
-    const childIds = expandable ? (layout.containers[navIdOfKey(id)] ?? []) : [];
+    // D257: a row of an area the book switched off is not the person's to show, so the editor leaves it out.
+    const childIds = expandable ? (layout.containers[navIdOfKey(id)] ?? []).filter((c) => !bookHidden.has(c)) : [];
     const isOpen = open.has(id);
     return (
       <EditorRow
@@ -330,7 +332,7 @@ export function MenuCustomiser() {
     );
   };
 
-  const topIds = layout.containers[TOP_CONTAINER] ?? [];
+  const topIds = (layout.containers[TOP_CONTAINER] ?? []).filter((c) => !bookHidden.has(c));
   // A headed group's row key (THE ROW KEY, nav.ts): three groups share their navId with a page.
   const groupKeys = layout.groups.map(groupKey);
 

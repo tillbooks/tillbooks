@@ -48,3 +48,9 @@ export { SETTING_PRESENTATION, presentationOf } from './presentation.js';
 export type { SettingPresentation } from './presentation.js';
 export { SETTINGS_WRITE_VERBS, isPersonOnlySettingsRow, openPersonOnlyProposals, planAgentSettingsCall, refuseTooManyProposals } from './agentAccess.js';
 export type { AgentSettingsPlan } from './agentAccess.js';
+// G23 (D230): the continuous-update contract and the package's writer.
+export { RETIRED_SETTINGS, RETIRED_VALUES, SETTING_DEFAULT_CHANGES, assertRetirementLedgers, retiredSetting } from './registry.js';
+export type { RetiredSetting, RetiredValue, SettingDefaultChange } from './registry.js';
+export { settingRuleProblem, writeSettingFromPackage } from './settings.js';
+export { isMoneyPathSetting } from './moneyPath.js';
+export { pinPreviousDefault, renameSetting } from './pin.js';

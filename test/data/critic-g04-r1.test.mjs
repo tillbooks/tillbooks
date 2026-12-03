@@ -62,14 +62,14 @@ function worldWithGeneratedBatch() {
   for (const seed of ['a', 'b']) {
     const vendor = must(createContact(t.ctx, { partyRole: 'vendor', name: `Probe Lieferant ${seed} GmbH`, idempotencyKey: `v-${seed}` }), 'vendor').contact.id;
     const bill = must(
-      createVendorBill(t.ctx, { vendorId: vendor, billDate: '2026-03-01', vendorReference: `PR-${seed}-1`, amountMinor: 12345, expenseAccountId: t.acc('6500'), idempotencyKey: `b-${seed}` }),
+      createVendorBill(t.ctx, { taxCode: 'none', vendorId: vendor, billDate: '2026-03-01', vendorReference: `PR-${seed}-1`, amountMinor: 12345, expenseAccountId: t.acc('6500'), idempotencyKey: `b-${seed}` }),
       'create_vendor_bill',
     );
     must(postVendorBill(t.ctx, { vendorBillId: bill.vendorBillId, idempotencyKey: `p-${seed}` }), 'post_vendor_bill');
     must(setCreditorBankProfile(t.ctx, { vendorId: vendor, iban: PLAIN_IBAN, idempotencyKey: `cbp-${seed}` }), 'cbp');
     bills.push(bill.vendorBillId);
   }
-  const batch = must(createPaymentBatch(t.ctx, { bankAccountId, itemIds: bills, executionDate: '2026-03-20', idempotencyKey: 'batch' }), 'batch');
+  const batch = must(createPaymentBatch(t.ctx, { bankAccountId, itemIds: bills, executionDate: '2027-01-11', idempotencyKey: 'batch' }), 'batch');
   const gen = must(generatePain001(t.ctx, { batchId: batch.batchId, idempotencyKey: 'gen' }), 'generate_pain001');
   return { t, batchId: batch.batchId, xml: Buffer.from(gen.xmlBase64, 'base64').toString('utf8') };
 }

@@ -40,13 +40,36 @@ import { freshDeps, mintWorkspace } from '../api/support.mjs';
 
 /** Every row of every table, as a comparable string. Table list from `sqlite_master`, so a table a */
 /* future migration adds is covered without touching this harness. */
+/*
+ * The statements are prepared ONCE per connection and reused. Preparing them on every call left
+ * well over a million live better-sqlite3 statements (278 tables, two or three snapshots per gated
+ * verb), about 5 GB of native memory that V8 never collects because each JS handle is tiny. The
+ * tests finished in about 12 s, then the process spent its exit finalizing them, and under gate load
+ * that tail paged out to the ~300 s that cancelled the file. The table list is still re-read on every
+ * call, so a table that appears mid-test is still covered.
+ */
+const snapshotStatements = new WeakMap();
 function snapshot(store) {
-  const tables = store.db
-    .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
-    .all()
-    .map((r) => r.name);
+  let cache = snapshotStatements.get(store.db);
+  if (cache === undefined) {
+    cache = {
+      tables: store.db.prepare(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+      ),
+      rows: new Map(),
+    };
+    snapshotStatements.set(store.db, cache);
+  }
+  const tables = cache.tables.all().map((r) => r.name);
   const out = {};
-  for (const t of tables) out[t] = store.db.prepare(`SELECT * FROM "${t}" ORDER BY rowid`).all();
+  for (const t of tables) {
+    let rows = cache.rows.get(t);
+    if (rows === undefined) {
+      rows = store.db.prepare(`SELECT * FROM "${t}" ORDER BY rowid`);
+      cache.rows.set(t, rows);
+    }
+    out[t] = rows.all();
+  }
   return JSON.stringify(out);
 }
 
@@ -471,27 +494,42 @@ test('A24: a viewer READS the books, and the reads it is refused are named one b
           // read (`implementation_project_list`) stays on `read_master_data`, so a member composes the
           // cross-client roster; the DETAIL reads are the governing right. A policy someone made on
           // purpose, per the note above.
-          res.capability === 'manage_implementation',
+          res.capability === 'manage_implementation' ||
+          // Q02 (D242, decision l18): the per-person pay reads gate on `hr.payroll`, owner-only by default
+          // and NOT in the viewer anchor: a viewer of the books has no claim on a colleague's salary,
+          // IBAN or garnishment (revDSG Art. 6). A policy someone made on purpose, per the note above.
+          res.capability === 'hr.payroll',
         `${action.name} refused a viewer on ${res.capability}, which is not one of the deliberate exceptions`,
       );
     }
   }
   assert.deepEqual(denied.sort(), [
-    // B02's two reads, on `billing.read`, which no anchor grants (see the exception note above).
+    // B02's three reads, on `billing.read`, which no anchor grants (see the exception note above).
+    'billing_entry_trail',
     'billing_unbilled_preview',
     'billing_wip_report',
     // B03's four costing reads, on `costing.read`, which no anchor grants (see the exception note
     // above).
+    'costing_budget_alerts',
+    // D239: the cap check and the capacity list are on `time.read`, like B01's own reads below.
+    'costing_budget_cap_check',
     'costing_budget_vs_actual',
+    'costing_capacity_list',
     'costing_drilldown',
     'costing_pl_list',
     'costing_project_pl',
+    'costing_time_report',
+    // C01's field history (D235 W3), on `deals.read` like the board it reads with.
+    'deals_history',
     // C01's board read, on `deals.read`, which no anchor grants (see the exception note above).
     'deals_list',
     // E06's run list, on `mail.read` like the four E04 reads below: a draft run is correspondence
     // metadata plus the draft body read from the same store (see the mail.read exception note above).
     'draft_list',
-    // E02's two Spesen reads, on `hr.read`, which no anchor grants (see the exception note above).
+    // E02's Spesen reads, on `hr.read`, which no anchor grants (see the exception note above); D240 added the
+    // category list and the CSV export.
+    'expense_category_list',
+    'expense_claim_export',
     'expense_claim_get',
     'expense_claim_list',
     'export_journal',
@@ -507,8 +545,12 @@ test('A24: a viewer READS the books, and the reads it is refused are named one b
     // (`gl_archive_query`/`_account_history`/`_periods`) stay on `read_books` and a viewer keeps
     // them, because the archive IS the books, historical or not (G13 spec §0 correction 5).
     'gl_archive_preview',
+    // Q04 (D242): the holiday balance and the payroll profile, on `hr.read` like E02's personnel reads.
+    'holiday_balance',
     // E02's three personnel reads, on `hr.read`, which no anchor grants (see the exception note above).
     'hr_absence_list',
+    // D240: what each person is still owed, a personnel money read.
+    'hr_employee_balance',
     'hr_employee_get',
     'hr_employee_list',
     // G20, the two implementation-project DETAIL reads, on `manage_implementation`, which no anchor
@@ -525,6 +567,11 @@ test('A24: a viewer READS the books, and the reads it is refused are named one b
     // A34's payroll hand-off history read, on `hr.read` (the export/posting union is personnel-data,
     // the E02 reasoning), which no anchor grants (see the exception note above).
     'list_payroll_handoffs',
+    // Q05 (D242): the saved column mappings, on `hr.read` like the hand-off history.
+    'list_payroll_mappings',
+    // Q02's per-person pay reads, on `hr.payroll`, which no anchor grants (decision l18, revDSG Art. 6).
+    'list_payroll_net_pay_runs',
+    'list_payroll_slips',
     'list_roles',
     // E04's four mail reads, on `mail.read`, which no anchor grants (see the exception note above):
     // the mail index is Art. 321 correspondence, the strictest read domain in the product.
@@ -561,6 +608,11 @@ test('A24: a viewer READS the books, and the reads it is refused are named one b
     'migration_preview_step',
     'migration_readiness',
     'migration_suggest_map',
+    // Q02: a person's payout profile (IBAN, garnishment), on `hr.payroll`.
+    'payroll_payout_profile_get',
+    'payroll_profile_get',
+    // Q05 (D242): the payroll year (wage cost plus headcount), on `hr.read`.
+    'payroll_year',
     // G21: `preview_open_items` computes the open-items control tie-out, import-scoped work on
     // `manage_import` like the rest of the migration reads (spec §3), so a viewer is refused it.
     'preview_open_items',
@@ -595,7 +647,10 @@ test('A24: a viewer READS the books, and the reads it is refused are named one b
     // E03's two reads, on `tasks.read`, which no anchor grants (see the exception note above).
     'tasks_list',
     'tasks_reminders_due',
-    // B01's two reads, on `time.read`, which no anchor grants (see the exception note above).
+    // B01's reads, on `time.read`, which no anchor grants (see the exception note above).
+    'time_export',
+    'time_history',
+    'time_import_preview',
     'time_list',
     'time_resolve_rate',
     // E05's three voice reads, on `voice.read`, which no anchor grants (see the exception note
@@ -684,6 +739,14 @@ test('A24: a NON-MEMBER of a provisioned workspace reads nothing, which is the D
   //                     `omitted` when refused (`core/hausbuch/brief.ts`), and its counts are
   //                     attention_summary's own per-queue answer. A non-member gets its own whoami, no
   //                     header, every section omitted and `{ total: null, queues: {} }`: no row of the book.
+  //   area_figures      D211's area overview figures span several read domains per area (the F00
+  //                     argument per figure): each figure asserts its source's own read gate in the engine
+  //                     (`core/dashboards/areaFigures.ts`) and is ABSENT when refused, so a non-member
+  //                     holding no read domain gets `figures: []` and `failed: []`, no figure of the book.
+  //   explain_permission D213 (R10): the whoami argument for one call. It answers what the CALLER may do, and
+  //                     asserts membership first in the engine (`notOwnSeat`, as prefs does): a non-member is
+  //                     refused `permission_denied` with role null, which the loop below holds, before any
+  //                     route reads a setting, the dial or the member list.
   const exempt = reads
     .filter((a) => isUngated(CAPABILITY_FOR_ACTION[a.name]))
     .map((a) => a.name)
@@ -691,10 +754,12 @@ test('A24: a NON-MEMBER of a provisioned workspace reads nothing, which is the D
   assert.deepEqual(
     exempt,
     [
+      'area_figures',
       'attention_list',
       'attention_summary',
       'dashboard_overview',
       'dashboard_tile',
+      'explain_permission',
       'notifications_list',
       'notifications_list_preferences',
       'prefs_get',

@@ -19,9 +19,10 @@
       "revise": "Revise",
       "convert_order": "Convert to order",
       "convert_invoice": "Convert to invoice",
-      "to_sales_order": "Create sales order",
       "addLine": "Add line",
-      "removeLine": "Remove line"
+      "removeLine": "Remove line",
+      "edit": "Edit",
+      "duplicate": "Duplicate"
     },
     "field": {
       "contact": "Customer",
@@ -32,7 +33,20 @@
       "number": "Number",
       "versions": "Versions",
       "lineDesc": "Description",
-      "linePrice": "Unit price"
+      "linePrice": "Unit price",
+      "currency": "Currency",
+      "intro": "Introduction",
+      "outro": "Closing text",
+      "lines": "Positions",
+      "item": "Item",
+      "noItem": "No item",
+      "lineQty": "Quantity",
+      "lineTax": "VAT code",
+      "optional": "Option",
+      "optionalHint": "Not counted in the total; the customer picks it on acceptance.",
+      "optionsTotal": "Options",
+      "gross": "Total incl. VAT",
+      "acceptedTotal": "Accepted"
     },
     "status": {
       "draft": "Draft",
@@ -77,12 +91,22 @@
       "permissionDenied": {
         "read": "You do not have permission to view quotes.",
         "write": "You do not have permission to make this change."
-      }
+      },
+      "already_converted": "This quote was already converted. Duplicate it for a new draft with the same positions.",
+      "unknown_position": "The quote has no such position.",
+      "option_not_picked": "This option was not picked on acceptance.",
+      "invalid_input": "An entry is not valid."
     },
     "unknownContact": "Unknown contact",
     "rowOpen": "Open quote {row}",
     "rowOpenDraft": "Open quote draft",
-    "search": "Search quotes"
+    "search": "Search quotes",
+    "accept": {
+      "pick": "Options picked"
+    },
+    "convert": {
+      "positions": "Positions to convert"
+    }
   },
   "help": {
     "Quotes": {

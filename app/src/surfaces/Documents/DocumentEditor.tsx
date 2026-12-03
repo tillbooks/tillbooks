@@ -14,6 +14,8 @@
  * persists the draft (create then patch); issuing opens S4 and, on confirm, transitions to issued.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+// D250: the engine's own rule for the account in the invoice's currency (a dependency-free leaf, like qrRules).
+import { currencyAccountFor, type CurrencyAccountCandidate } from '../../../../src/core/sales/currencyAccount.js';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
@@ -24,6 +26,7 @@ import { useT, formatDate, formatMoney } from '../../i18n';
 import { ErrorBanner, Skeleton } from '../../components/states';
 import { OverflowMenu } from '../../components/OverflowMenu';
 import { Field } from '../../components/Field';
+import { DateField } from '../../components/DateField';
 import { Select } from '../../components/Select';
 import { CloseGlyph } from '../../components/icons';
 import { ActionFeedback } from '../../components/ActionFeedback';
@@ -37,7 +40,13 @@ import '../Vat/Vat.css';
 import { IssueDialog } from './IssueDialog';
 import { InvoiceTerms, QrReadinessPanel } from './InvoiceEditor';
 import { CurrencyPicker } from './CurrencyPicker';
-import type { FxState } from './currency';
+// D00 S1: the shared item picker on the description field, and the item form for "Artikel anlegen".
+import { ItemPicker, type PickerItem } from './ItemPicker';
+import { ItemEditor } from '../Items/ItemEditor';
+import type { Account as ItemAccount, Category as ItemCategory, VatCode as ItemVatCode } from '../Items/model';
+import { Tooltip } from '../../components/Tooltip';
+import { WarnTriangleGlyph } from '../../components/icons';
+import { mappedAccountProblem, type FxState, type MappedAccountProblem } from './currency';
 import { dueDateDerivation, qrGapLines, qrReadiness, type ContactAddress, type CreditorView, type InvoiceContact } from './invoice';
 import { initialQrFixValues, type QrFixCall, type QrFixNeeds } from './QrCompletion';
 import {
@@ -75,12 +84,49 @@ interface DraftLine {
    * The line's priced date is `supplyDateOf`, nowhere else.
    */
   supplyDate: string | null;
+  /**
+   * C02 US-C02.11 (S5a): an optional quote position, carried through unchanged so a draft quote saved
+   * from this editor keeps its options (this editor has no toggle; the quote form does).
+   */
+  optional?: boolean;
+  /** D232 S3a (A10 US-A10.14): the last day of the line's service period ("bis"), or null for a single date. */
+  supplyPeriodEnd: string | null;
+  /** D00 S1: the item this line was picked from, as stored (null: a typed line). */
+  itemId: string | null;
+  /** D00 S1: when the engine filled the line from its item; sent back unchanged on every save. */
+  filledFromItemAt: string | null;
+  /** D00 S1: picked and not yet filled: the next save sends `fillFromItem: true` for this line only. */
+  fillPending?: boolean;
+}
+
+/**
+ * The price field's text. A typed line at 0 shows an empty field (nothing stated yet); a line the engine filled
+ * from its item shows its figure, 0.00 included (S1 follow-up, critic advisory 8: a free item is a price).
+ */
+function priceText(unitPriceMinor: number, filledFromItemAt: string | null): string {
+  if (unitPriceMinor > 0 || (filledFromItemAt !== null && unitPriceMinor === 0)) return (unitPriceMinor / 100).toFixed(2);
+  return '';
 }
 
 let lineSeq = 0;
 function blankLine(taxCode = ''): DraftLine {
   lineSeq += 1;
-  return { key: `dl${lineSeq}`, description: '', quantity: '1', unitPrice: '', taxCode, taxDefaulted: true, supplyDate: null };
+  return { key: `dl${lineSeq}`, description: '', quantity: '1', unitPrice: '', taxCode, taxDefaulted: true, supplyDate: null, supplyPeriodEnd: null, itemId: null, filledFromItemAt: null };
+}
+
+/** The engine's line as the editor holds it (the fill's answer). */
+interface AnswerLine {
+  itemId?: string | null;
+  description: string | null;
+  quantityMilli: number;
+  unitPriceMinor: number;
+  taxCode: string | null;
+  supplyDate?: string | null;
+  /** D232 S3a (A10 US-A10.14): the end of the line's service period. */
+  supplyPeriodEnd?: string | null;
+  filledFromItemAt?: string | null;
+  /** C02 US-C02.11 (S5a): an optional quote position, carried through unchanged. */
+  optional?: boolean;
 }
 
 /**
@@ -171,6 +217,13 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
   const [dueDateTouched, setDueDateTouched] = useState(false);
   const [notes, setNotes] = useState('');
   const [lines, setLines] = useState<DraftLine[]>(() => [blankLine()]);
+  // D00 S1: the item catalog for the picker (null while unknown or unreadable), and the line an
+  // "Artikel anlegen" drawer will pick the new item into.
+  const [catalog, setCatalog] = useState<PickerItem[] | null>(null);
+  const [createFor, setCreateFor] = useState<string | null>(null);
+  const [itemForm, setItemForm] = useState<{ accounts: ItemAccount[]; categories: ItemCategory[] } | null>(null);
+  const lastAnswer = useRef<AnswerLine[] | null>(null);
+  const filling = useRef(false);
   // A13 §4b.1: the invoice this credit-note draft credits. When set, the lines are DERIVED and this
   // editor runs in its constrained mode: positions read-only, only notes/dueDate patchable, and the
   // engine refuses a line patch anyway (`credit_note_lines_derived`), so the mode mirrors the law
@@ -190,6 +243,15 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
   // than a boolean because the v2.4 cutover turns on the IBAN's KIND: a QR-IBAN carries CHF only
   // from 14.11.2026, a plain one still yields a SCOR bill in EUR.
   const [iban, setIban] = useState<string | null>(null);
+  // Verkauf S1a (D232, critic minor 9): the IBAN the issue writer will resolve for a currency the mapping
+  // `invoices.bank_account_by_currency` names (CHF=<id>,EUR=<id>); absent, the profile's creditor IBAN applies.
+  const [mappedIban, setMappedIban] = useState<Record<string, string>>({});
+  // D250 follow-up: a mapped account the engine would refuse (archived, wrong currency, IBAN outside CH/LI).
+  const [mappedProblems, setMappedProblems] = useState<Record<string, MappedAccountProblem>>({});
+  // D250: the book's active bank accounts and `invoices.currency_account_fallback`, so a EUR draft on a QR-IBAN
+  // profile is judged against the EUR account the issue writer will name, never warned about a bill it will make.
+  const [currencyAccounts, setCurrencyAccounts] = useState<CurrencyAccountCandidate[]>([]);
+  const [currencyFallback, setCurrencyFallback] = useState<unknown>('use');
   // P0.4e: the workspace's own creditor name and address, from the same profile read, so the issue
   // dialog knows whether the QR-bill would be refused `needs_creditor_address` and can ask for it.
   // Null until the read answers: an unknown creditor is never reported as a gap.
@@ -293,6 +355,10 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
         client.call('vat_codes', { workspaceId }).then(({ body }) => {
           if (live && !isErr(body)) setTaxCodes((body.taxCodes as VatCode[]) ?? []);
         }),
+        // D00 S1: the catalog for the line picker. Unreadable (no right, an older engine): a plain field.
+        client.call('list_items', { workspaceId }).then(({ body }) => {
+          if (live) setCatalog(isErr(body) ? null : ((body.items as PickerItem[]) ?? []));
+        }),
         // The profile answers `{ok, profile: {...}}`: the wrapper, not the profile itself. Reading
         // `body.creditorIban` here would be the third member of the assumed-shape bug family again.
         client.call('get_company_profile', { workspaceId }).then(({ body }) => {
@@ -328,6 +394,44 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
             if (id === undefined) setCurrency(base);
           }
         }),
+        client.call('settings_get', { workspaceId, key: 'invoices.bank_account_by_currency' }).then(async ({ body }) => {
+          if (!live || isErr(body)) return;
+          const value = (body.setting as { value?: unknown } | undefined)?.value;
+          const pairs = typeof value === 'string' ? value.split(',').map((p) => p.trim().split('=')).filter((p) => p.length === 2) : [];
+          const out: Record<string, string> = {};
+          const problems: Record<string, MappedAccountProblem> = {};
+          for (const [cur, accountId] of pairs) {
+            if (cur === undefined || accountId === undefined) continue;
+            const read = await client.call('get_bank_account', { workspaceId, bankAccountId: accountId.trim() });
+            const account = isErr(read.body)
+              ? undefined
+              : (read.body.bankAccount as { iban?: string; currency?: string; archived?: boolean } | undefined);
+            if (typeof account?.iban === 'string') {
+              const key = cur.trim().toUpperCase();
+              out[key] = account.iban;
+              // The engine refuses a mapped account it cannot use and never falls through (`chosenAccountProblem`).
+              const problem = mappedAccountProblem({ iban: account.iban, currency: account.currency, archived: account.archived }, key);
+              if (problem !== null) problems[key] = problem;
+            }
+          }
+          if (live) {
+            setMappedIban(out);
+            setMappedProblems(problems);
+          }
+        }),
+        client.call('list_bank_accounts', { workspaceId }).then(({ body }) => {
+          if (!live || isErr(body)) return;
+          const rows = (body.bankAccounts as { id?: unknown; iban?: unknown; currency?: unknown; archived?: unknown; isQrIban?: unknown }[] | undefined) ?? [];
+          setCurrencyAccounts(
+            rows
+              .filter((r) => typeof r.id === 'string' && typeof r.iban === 'string' && typeof r.currency === 'string')
+              .map((r) => ({ id: r.id as string, iban: r.iban as string, currency: r.currency as string, archived: r.archived === true, isQrIban: r.isQrIban === true })),
+          );
+        }),
+        client.call('settings_get', { workspaceId, key: 'invoices.currency_account_fallback' }).then(({ body }) => {
+          if (!live || isErr(body)) return;
+          setCurrencyFallback((body.setting as { value?: unknown } | undefined)?.value ?? 'use');
+        }),
       ];
       if (id !== undefined) {
         reads.push(
@@ -340,13 +444,7 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
             }
             const doc = body.document as DocumentDto;
             const docLines =
-              (body.lines as {
-                description: string | null;
-                quantityMilli: number;
-                unitPriceMinor: number;
-                taxCode: string | null;
-                supplyDate?: string | null;
-              }[]) ?? [];
+              (body.lines as AnswerLine[]) ?? [];
             // D164: the Datum is the document's own Leistungsdatum, when somebody stated one.
             const documentDate = typeof doc.supplyDate === 'string' && doc.supplyDate !== '' ? doc.supplyDate.slice(0, 10) : null;
             if (documentDate !== null) {
@@ -369,12 +467,18 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
                     key: `dl${lineSeq}`,
                     description: l.description ?? '',
                     quantity: String((l.quantityMilli ?? 1000) / 1000),
-                    unitPrice: l.unitPriceMinor > 0 ? (l.unitPriceMinor / 100).toFixed(2) : '',
+                    unitPrice: priceText(l.unitPriceMinor, l.filledFromItemAt ?? null),
                     taxCode: l.taxCode ?? '',
                     // A saved draft is a decided draft: its code-less line stays "Keine MWST".
                     taxDefaulted: false,
                     // Every stored line date is a statement by where it is stored (D164).
                     supplyDate: typeof l.supplyDate === 'string' && l.supplyDate !== '' ? l.supplyDate.slice(0, 10) : null,
+                    ...(l.optional === true ? { optional: true } : {}),
+                    supplyPeriodEnd:
+                      typeof l.supplyPeriodEnd === 'string' && l.supplyPeriodEnd !== '' ? l.supplyPeriodEnd.slice(0, 10) : null,
+                    // D00 S1: the item link and the fill stamp travel with the line, so a save keeps them.
+                    itemId: l.itemId ?? null,
+                    filledFromItemAt: l.filledFromItemAt ?? null,
                   };
                 }),
               );
@@ -573,7 +677,16 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
   // P0.4e: ONE readiness for the panel and the issue dialog, the creditor's own address included. The
   // dialog asks for a gap only while a payment part is possible at all (CHF/EUR, not the v2.4 CHF-only
   // case): typing an address cannot give an unsupported currency a QR-bill.
-  const readiness = qrReadiness({ contact: selectedContact, iban, currency, issueDate: date, creditor });
+  // D250 (critic minor 2): the payment part is judged by the day the engine stamps at issue, today. The Datum is the
+  // Leistungsdatum once stated, never the bill's own date, so a Datum before the v2.4 cutover must not predict a
+  // QR-IBAN bill the engine will not make.
+  const qrDay = todayIso();
+  const issueIban =
+    mappedIban[currency] ??
+    currencyAccountFor({ profileIban: iban, currency, issueDate: qrDay, accounts: currencyAccounts, fallback: currencyFallback })?.iban ??
+    iban;
+  const mappedProblem = mappedProblems[currency] ?? null;
+  const readiness = qrReadiness({ contact: selectedContact, iban: issueIban, currency, issueDate: qrDay, creditor, mappedProblem });
   const qrPossible = readiness.consequence.kind === 'qr' || readiness.consequence.kind === 'no_iban';
   const qrFixNeeds: QrFixNeeds = {
     iban: qrPossible && readiness.consequence.kind === 'no_iban',
@@ -620,15 +733,28 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
 
   function buildLinePayload() {
     return filledLines.map((l) => {
+      // D00 S1: a just-picked line is filled by the engine, once: only the item, the quantity and its own
+      // date go, so the price, the VAT code and the text are the engine's (the one filler).
+      if (l.fillPending === true && l.itemId !== null) {
+        const fill: Record<string, unknown> = { itemId: l.itemId, quantityMilli: parseMilli(l.quantity), fillFromItem: true };
+        if (l.supplyDate !== null) fill.supplyDate = l.supplyDate;
+        return fill;
+      }
       const out: Record<string, unknown> = {
         description: l.description,
         quantityMilli: parseMilli(l.quantity),
         unitPriceMinor: parseMinor(l.unitPrice),
       };
+      if (l.itemId !== null) out.itemId = l.itemId;
+      // US-D00.8: the stamp goes back on every save, or the currency-patch refusal would never fire.
+      if (l.filledFromItemAt !== null) out.filledFromItemAt = l.filledFromItemAt;
       if (l.taxCode !== '') out.taxCode = l.taxCode;
       // D164: a line carries ONLY its own stated date. The Datum travels as the document's
       // `supplyDate`, never copied into a line.
       if (l.supplyDate !== null) out.supplyDate = l.supplyDate;
+      // C02 S5a: an optional quote position stays optional (the engine refuses the flag elsewhere).
+      if (l.optional === true && type === 'quote') out.optional = true;
+      if (l.supplyPeriodEnd !== null) out.supplyPeriodEnd = l.supplyPeriodEnd;
       return out;
     });
   }
@@ -685,6 +811,7 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
       }
       createAct.current = null;
       setCreatePending(false);
+      lastAnswer.current = (body.lines as AnswerLine[] | undefined) ?? null;
       const stored = body.document as DocumentDto;
       const newId = stored.id;
       setDocId(newId);
@@ -718,6 +845,7 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
           else setWriteErr(patched);
           return null;
         }
+        lastAnswer.current = (patched.lines as AnswerLine[] | undefined) ?? null;
       }
       setDirty(false);
       if (adopted !== null) return null;
@@ -750,10 +878,83 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
       else setWriteErr(body);
       return null;
     }
+    lastAnswer.current = (body.lines as AnswerLine[] | undefined) ?? null;
     setDirty(false);
     return docId;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, workspaceId, docId, type, contactId, currency, dueOnWire, notes, lines, date, dateStated]);
+
+  /** D00 S1 (US-D00.7): a pick fills the line once, through the engine: save at once with the line flagged. */
+  function pickItem(key: string, item: PickerItem) {
+    updateLine(key, { itemId: item.id, description: item.name, fillPending: true, filledFromItemAt: null, taxDefaulted: false });
+  }
+
+  useEffect(() => {
+    if (filling.current || !lines.some((l) => l.fillPending === true)) return;
+    filling.current = true;
+    const sent = filledLines.map((l) => ({ key: l.key, pending: l.fillPending === true }));
+    lastAnswer.current = null;
+    void persist().then((saved) => {
+      filling.current = false;
+      const answer = lastAnswer.current;
+      const pendingKeys = new Set(sent.filter((x) => x.pending).map((x) => x.key));
+      setLines((prev) =>
+        prev.map((l) => {
+          if (!pendingKeys.has(l.key)) return l;
+          const index = sent.findIndex((x) => x.key === l.key);
+          const a = saved !== null && answer !== null ? answer[index] : undefined;
+          // A refusal (named by the error banner) leaves the line as typed, without the item.
+          if (a === undefined) return { ...l, fillPending: false, itemId: null };
+          return {
+            ...l,
+            fillPending: false,
+            itemId: a.itemId ?? l.itemId,
+            description: a.description ?? '',
+            unitPrice: priceText(a.unitPriceMinor, a.filledFromItemAt ?? null),
+            taxCode: a.taxCode ?? '',
+            taxDefaulted: false,
+            filledFromItemAt: a.filledFromItemAt ?? null,
+          };
+        }),
+      );
+    });
+    // The pick is the trigger; `persist` is the newest one because `lines` just changed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lines]);
+
+  /** "Artikel anlegen": the item form in place; on save the new item is picked into the line. */
+  async function openCreateItem(key: string) {
+    if (workspaceId === null) return;
+    const [accountsResp, categoriesResp] = await Promise.all([
+      client.call('list_accounts', { workspaceId }),
+      client.call('item_categories_list', { workspaceId }),
+    ]);
+    setItemForm({
+      accounts: isErr(accountsResp.body) ? [] : ((accountsResp.body.accounts as ItemAccount[]) ?? []),
+      categories: isErr(categoriesResp.body) ? [] : ((categoriesResp.body.categories as ItemCategory[]) ?? []),
+    });
+    setCreateFor(key);
+  }
+
+  async function afterItemCreated() {
+    if (workspaceId === null) return;
+    const known = new Set((catalog ?? []).map((i) => i.id));
+    const { body } = await client.call('list_items', { workspaceId });
+    if (isErr(body)) return;
+    const items = (body.items as PickerItem[]) ?? [];
+    setCatalog(items);
+    const created = items.find((i) => !known.has(i.id));
+    const key = createFor;
+    setCreateFor(null);
+    if (created !== undefined && key !== null) pickItem(key, created);
+  }
+
+  /** The warn icon's words: the line's item has a VAT code, the line has none (US-D00.7). */
+  function codeMissingNote(l: DraftLine): string | null {
+    if (l.itemId === null || l.taxCode !== '' || l.fillPending === true) return null;
+    const code = catalog?.find((i) => i.id === l.itemId)?.defaultTaxCode ?? null;
+    return code === null || code === '' ? null : t('itemPicker.codeMissing', { code });
+  }
 
   async function onSaveDraft() {
     setBusy(true);
@@ -1139,8 +1340,10 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
             setDirty(true);
           }}
           baseCurrency={baseCurrency}
-          iban={iban}
+          iban={issueIban}
+          mappedProblem={mappedProblem}
           issueDate={date}
+          qrDate={qrDay}
           posts={posts}
           isInvoice={isInvoice}
           readOnly={denied || derived}
@@ -1179,6 +1382,9 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
                   {l.supplyDate !== null && (
                     <span className="documents-line-supply">{t('document.editor.lineSupplyDate', { date: formatDate(l.supplyDate) })}</span>
                   )}
+                  {l.supplyPeriodEnd !== null && (
+                    <span className="documents-line-supply">{t('document.editor.linePeriodEndRead', { date: formatDate(l.supplyPeriodEnd) })}</span>
+                  )}
                 </td>
                 <td className="t-num">{l.quantity}</td>
                 <td className="documents-amount t-num t-money">{formatMoney(parseMinor(l.unitPrice), currency)}</td>
@@ -1208,13 +1414,35 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
           {lines.map((l, i) => (
             <tr key={l.key}>
               <td>
-                <input className="field"
-                  type="text"
-                  aria-label={`${t('document.editor.description')} ${i + 1}`}
-                  placeholder={t('document.editor.descriptionPlaceholder')}
-                  value={l.description}
-                  onChange={(e) => updateLine(l.key, { description: e.target.value })}
-                />
+                {catalog === null ? (
+                  <input className="field"
+                    type="text"
+                    aria-label={`${t('document.editor.description')} ${i + 1}`}
+                    placeholder={t('document.editor.descriptionPlaceholder')}
+                    value={l.description}
+                    onChange={(e) => updateLine(l.key, { description: e.target.value })}
+                  />
+                ) : (
+                  <span className="documents-line-desc">
+                    <ItemPicker
+                      ariaLabel={`${t('document.editor.description')} ${i + 1}`}
+                      placeholder={t('document.editor.descriptionPlaceholder')}
+                      value={l.description}
+                      items={catalog}
+                      disabled={l.fillPending === true}
+                      onChange={(text) => updateLine(l.key, { description: text })}
+                      onPick={(item) => pickItem(l.key, item)}
+                      onCreate={() => void openCreateItem(l.key)}
+                    />
+                    {codeMissingNote(l) !== null && (
+                      <Tooltip content={codeMissingNote(l)}>
+                        <span className="documents-line-warn" role="img" aria-label={t('itemPicker.codeMissingName')} tabIndex={0}>
+                          <WarnTriangleGlyph size={16} />
+                        </span>
+                      </Tooltip>
+                    )}
+                  </span>
+                )}
               </td>
               <td>
                 <input
@@ -1241,6 +1469,8 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
                   id={`doc-vat-${l.key}`}
                   ariaLabel={`${t('document.editor.vat')} ${i + 1}`}
                   codes={taxCodes}
+                  direction="sales"
+                  domesticCustomer={(selectedContact?.address?.country ?? '').toUpperCase() === 'CH'}
                   value={l.taxCode}
                   onChange={(code) => updateLine(l.key, { taxCode: code, taxDefaulted: false })}
                   disabled={loading}
@@ -1267,6 +1497,18 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
                     >
                       {t('document.editor.lineSupplyResetShort')}
                     </button>
+                  </span>
+                )}
+                {/* D232 S3a (US-A10.14): "bis" for a line whose start is stated, or one that already ends. */}
+                {(l.supplyDate !== null || l.supplyPeriodEnd !== null) && (
+                  <span className="documents-line-supply">
+                    {t('document.editor.linePeriodEnd')}{' '}
+                    <DateField
+                      ariaLabel={t('document.editor.linePeriodEndAria', { number: i + 1 })}
+                      value={l.supplyPeriodEnd}
+                      min={l.supplyDate}
+                      onChange={(iso) => updateLine(l.key, { supplyPeriodEnd: iso })}
+                    />
                   </span>
                 )}
               </td>
@@ -1335,7 +1577,7 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
           {/* Readiness only, never a QR: the reference is seeded from the invoice number, which a
               draft does not have yet, so anything drawn here would change at issue. */}
           {showFigures && (
-            <QrReadinessPanel contact={selectedContact} iban={iban} currency={currency} issueDate={date} creditor={creditor} />
+            <QrReadinessPanel contact={selectedContact} iban={issueIban} currency={currency} issueDate={qrDay} creditor={creditor} />
           )}
         </>
       )}
@@ -1391,6 +1633,19 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
           error={issueErr}
           onConfirm={() => void confirmIssue()}
           onCancel={() => setShowIssue(false)}
+        />
+      )}
+
+      {createFor !== null && itemForm !== null && workspaceId !== null && (
+        <ItemEditor
+          mode="create"
+          workspaceId={workspaceId}
+          accounts={itemForm.accounts}
+          vatCodes={taxCodes as unknown as ItemVatCode[]}
+          categories={itemForm.categories}
+          baseCurrency={baseCurrency}
+          onClose={() => setCreateFor(null)}
+          onSaved={() => void afterItemCreated()}
         />
       )}
 

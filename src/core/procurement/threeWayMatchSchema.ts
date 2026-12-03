@@ -138,4 +138,125 @@ BEFORE DELETE ON three_way_match_line
 BEGIN
   SELECT RAISE(ABORT, 'three_way_match_line is append-only');
 END;
+
+-- D236 Einkauf (ek-use-two-matches, ek-match-fx, ek-match-draft, ek-match-vat, ek-match-charges): what a match
+-- decided beyond the CHF base columns of the header, kept beside it so the header's columns (the ones I05/I06
+-- read) keep their meaning. One row per match written by D236 code; a match without a row is an older CHF
+-- match whose consumption was applied at match time.
+--   match_currency           the currency the comparison ran in (the document currency, or CHF base)
+--   doc_*_minor              the totals in that currency (equal to the header's Rappen when it is CHF)
+--   tolerance_minor          the tolerance applied, in the same currency
+--   consumption              applied: billed_qty was raised; pending: a draft bill's preview, raised when the
+--                            bill posts; released: the draft was voided (or went stale) and gave it back
+--   consumed_receipts        JSON {po_line_id: [[receipt_line_id, qty], ...]}: exactly what was marked, so a
+--                            reverse un-marks exactly that
+--   closed_po_ids            JSON array: the orders this match closed (a reverse reopens them)
+CREATE TABLE IF NOT EXISTS three_way_match_ext (
+  match_id                 TEXT PRIMARY KEY REFERENCES three_way_match(id),
+  workspace_id             TEXT NOT NULL REFERENCES workspace(id),
+  match_currency           TEXT NOT NULL,
+  doc_total_billed_minor   INTEGER NOT NULL,
+  doc_total_expected_minor INTEGER NOT NULL,
+  doc_value_variance_minor INTEGER NOT NULL,
+  tolerance_minor          INTEGER NOT NULL,
+  charges_minor            INTEGER NOT NULL DEFAULT 0,
+  vat_status               TEXT,
+  bill_control             TEXT NOT NULL,
+  consumption              TEXT NOT NULL,
+  consumed_receipts        TEXT NOT NULL DEFAULT '{}',
+  closed_po_ids            TEXT NOT NULL DEFAULT '[]',
+  created_at               TEXT NOT NULL,
+  updated_at               TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS ix_three_way_match_ext_ws ON three_way_match_ext (workspace_id, consumption);
+
+-- Only a 'pending' row moves (to applied or released, with what it marked and closed); every decided figure
+-- is frozen, and an applied or released row is frozen whole.
+CREATE TRIGGER IF NOT EXISTS three_way_match_ext_no_mutate
+BEFORE UPDATE ON three_way_match_ext
+FOR EACH ROW WHEN (
+     OLD.match_id <> NEW.match_id
+  OR OLD.workspace_id <> NEW.workspace_id
+  OR OLD.match_currency <> NEW.match_currency
+  OR OLD.doc_total_billed_minor <> NEW.doc_total_billed_minor
+  OR OLD.doc_total_expected_minor <> NEW.doc_total_expected_minor
+  OR OLD.doc_value_variance_minor <> NEW.doc_value_variance_minor
+  OR OLD.tolerance_minor <> NEW.tolerance_minor
+  OR OLD.charges_minor <> NEW.charges_minor
+  OR IFNULL(OLD.vat_status, '') <> IFNULL(NEW.vat_status, '')
+  OR OLD.bill_control <> NEW.bill_control
+  OR OLD.created_at <> NEW.created_at
+  OR (OLD.consumption <> 'pending' AND (OLD.consumption <> NEW.consumption
+        OR OLD.consumed_receipts <> NEW.consumed_receipts OR OLD.closed_po_ids <> NEW.closed_po_ids))
+)
+BEGIN
+  SELECT RAISE(ABORT, 'three_way_match_ext is append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS three_way_match_ext_no_delete
+BEFORE DELETE ON three_way_match_ext
+BEGIN
+  SELECT RAISE(ABORT, 'three_way_match_ext is append-only');
+END;
+
+-- D236 (ek-match-multi-po): the orders one match covers, and the share of the bill's net each one takes.
+-- The shares split the bill ONCE (largest remainder over the expected values), so their sum is the bill's
+-- net exactly: no franc of a bill is counted against two orders.
+CREATE TABLE IF NOT EXISTS three_way_match_po (
+  workspace_id             TEXT NOT NULL REFERENCES workspace(id),
+  match_id                 TEXT NOT NULL REFERENCES three_way_match(id),
+  po_id                    TEXT NOT NULL REFERENCES purchase_order(id),
+  expected_base_rappen     INTEGER NOT NULL,
+  billed_share_base_rappen INTEGER NOT NULL,
+  expected_doc_minor       INTEGER NOT NULL,
+  billed_share_doc_minor   INTEGER NOT NULL,
+  created_at               TEXT NOT NULL,
+  PRIMARY KEY (match_id, po_id)
+);
+
+CREATE INDEX IF NOT EXISTS ix_three_way_match_po_po ON three_way_match_po (workspace_id, po_id);
+
+CREATE TRIGGER IF NOT EXISTS three_way_match_po_no_update
+BEFORE UPDATE ON three_way_match_po
+BEGIN
+  SELECT RAISE(ABORT, 'three_way_match_po is append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS three_way_match_po_no_delete
+BEFORE DELETE ON three_way_match_po
+BEGIN
+  SELECT RAISE(ABORT, 'three_way_match_po is append-only');
+END;
+
+-- D236 (ek-use-bill-link): the supplier bill knows its order, and the order its bills. Written when a bill
+-- is drafted from an order or its receipts (po_bill_draft) and when a match is made; kept after a reverse
+-- (the bill was still raised against that order). receipt_ids: the I02 receipts the bill was drafted from.
+CREATE TABLE IF NOT EXISTS po_bill_link (
+  workspace_id  TEXT NOT NULL REFERENCES workspace(id),
+  bill_id       TEXT NOT NULL REFERENCES vendor_bill(id),
+  po_id         TEXT NOT NULL REFERENCES purchase_order(id),
+  receipt_ids   TEXT NOT NULL DEFAULT '[]',
+  -- The order lines the bill was drafted for (one bill per VAT code, decision e5): the match then covers those
+  -- lines only. Empty: every line of the order.
+  po_line_ids   TEXT NOT NULL DEFAULT '[]',
+  source        TEXT NOT NULL,
+  created_by    TEXT,
+  created_at    TEXT NOT NULL,
+  PRIMARY KEY (workspace_id, bill_id, po_id)
+);
+
+CREATE INDEX IF NOT EXISTS ix_po_bill_link_po ON po_bill_link (workspace_id, po_id);
+
+CREATE TRIGGER IF NOT EXISTS po_bill_link_no_update
+BEFORE UPDATE ON po_bill_link
+BEGIN
+  SELECT RAISE(ABORT, 'po_bill_link is append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS po_bill_link_no_delete
+BEFORE DELETE ON po_bill_link
+BEGIN
+  SELECT RAISE(ABORT, 'po_bill_link is append-only');
+END;
 `;

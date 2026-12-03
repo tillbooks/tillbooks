@@ -708,3 +708,9 @@
 .pay-preview-line .t-money {
   font-size: inherit;
 }
+
+/* US-A14.11: "Guthaben oder Anzahlung?", asked once beside the Guthaben field. */
+.pay-onaccount-kind {
+  display: inline-flex;
+  gap: var(--t-space-1);
+}

@@ -139,13 +139,13 @@ let vendorSeq = 0;
 function generatedBatch(ctx, acc, bankAccountId, seed) {
   const vendor = must(createContact(ctx, { partyRole: 'vendor', name: `Lief ${seed}`, idempotencyKey: `v-${seed}-${vendorSeq++}` }), 'contact').contact.id;
   const bill = must(
-    createVendorBill(ctx, { vendorId: vendor, billDate: '2026-03-01', vendorReference: `LG-${seed}`, amountMinor: 100000, expenseAccountId: acc('6500'), idempotencyKey: `bill-${seed}` }),
+    createVendorBill(ctx, { taxCode: 'none', vendorId: vendor, billDate: '2026-03-01', vendorReference: `LG-${seed}`, amountMinor: 100000, expenseAccountId: acc('6500'), idempotencyKey: `bill-${seed}` }),
     'create_vendor_bill',
   );
   must(postVendorBill(ctx, { vendorBillId: bill.vendorBillId, idempotencyKey: `post-${seed}` }), 'post_vendor_bill');
   must(setCreditorBankProfile(ctx, { vendorId: vendor, iban: PLAIN_IBAN, idempotencyKey: `cbp-${seed}` }), 'set_creditor_bank_profile');
   const batch = must(
-    createPaymentBatch(ctx, { bankAccountId, itemIds: [bill.vendorBillId], executionDate: '2026-03-20', idempotencyKey: `batch-${seed}` }),
+    createPaymentBatch(ctx, { bankAccountId, itemIds: [bill.vendorBillId], executionDate: '2027-01-11', idempotencyKey: `batch-${seed}` }),
     'create_payment_batch',
   );
   must(generatePain001(ctx, { batchId: batch.batchId, idempotencyKey: `gen-${seed}` }), 'generate_pain001');

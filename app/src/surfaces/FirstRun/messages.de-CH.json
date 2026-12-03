@@ -16,6 +16,7 @@
       "hint": "Neue Bücher starten mit dem Schweizer KMU-Kontenplan.",
       "name_label": "Firmenname",
       "name_placeholder": "Firmenname",
+      "betriebsart": "Betriebsart",
       "action": "Anlegen",
       "busy": "Wird angelegt …"
     },
@@ -88,7 +89,7 @@
     },
     "demo": {
       "lead": "Lieber erst mit Beispieldaten anschauen?",
-      "action": "Demo ansehen",
+      "action": "Demo ausprobieren",
       "busy": "Demo wird erstellt",
       "hint": "Ein Arbeitsbereich mit Beispielbuchungen. Du kannst ihn später löschen."
     }

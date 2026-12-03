@@ -41,7 +41,8 @@ import { CSS } from '@dnd-kit/utilities';
 import { useT } from '../i18n';
 import { OverflowMenu } from '../components/OverflowMenu';
 import { NavIcon } from './nav-icons';
-import { RailSectionHeader } from './NavTree';
+import { RailSectionHeader, RouteCount } from './NavTree';
+import { Tooltip, TooltipPortalContext } from '../components/Tooltip';
 import { useRail, type FavouriteStyle, type ResolvedFavourite } from './nav-prefs';
 import { AgentBadge, AttentionBadge, SlotBoundary } from './chrome';
 
@@ -184,6 +185,8 @@ function FavouriteRow({
               <AttentionBadge />
             </SlotBoundary>
           )}
+          {/* D222: what waits for the page, shown here once (its menu row leaves it out while this list is open). */}
+          {fav.surface.path !== '/attention' && fav.surface.path !== '/agent' && <RouteCount path={fav.surface.path} />}
           {style === 'icon_star' && <NavIcon name="starFilled" size={16} className="rail-fav-star" />}
         </a>
       )}
@@ -268,6 +271,7 @@ export function FavouritesRail({ onNavigate }: { onNavigate?: () => void }) {
     <section
       className="rail-section rail-favourites"
       data-headless={look.sectionHeaders ? undefined : ''}
+      data-group-cue={look.sectionHeaders ? look.groupCue : undefined}
       aria-label={t('nav.favourites.label')}
     >
       {/* D210: by default no heading; the pins sit above a hairline (`nav.section_headers`). */}
@@ -280,7 +284,12 @@ export function FavouritesRail({ onNavigate }: { onNavigate?: () => void }) {
           location={location === 'favourites'}
         />
       )}
-      {!sections.favourites && (
+      {/* D222 (`nav.favourites_view`): folded, the list becomes one row of icons (`fold`, the default) or nothing
+          (`list`); `icons` shows the row instead of the list while open. */}
+      {(look.favouritesView === 'fold' ? sections.favourites : look.favouritesView === 'icons' && !sections.favourites) && (
+        <FavouriteIcons favourites={resolvedFavourites} activeNavId={active.favouriteNavId} onNavigate={go} listId={listId} />
+      )}
+      {!sections.favourites && look.favouritesView !== 'icons' && (
         <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
           <SortableContext items={resolvedFavourites.map((f) => f.navId)} strategy={verticalListSortingStrategy}>
             <ul className="rail-fav-list" id={listId} data-fav-style={look.favouriteStyle}>
@@ -309,5 +318,51 @@ export function FavouritesRail({ onNavigate }: { onNavigate?: () => void }) {
         </p>
       )}
     </section>
+  );
+}
+
+/**
+ * D222: the Favoriten as one row of icons, each page's name (or alias) and its count in the tooltip and the
+ * accessible name. It starts where the rows' icons start, so the row lines up with the tree below.
+ */
+function FavouriteIcons({
+  favourites,
+  activeNavId,
+  onNavigate,
+  listId,
+}: {
+  favourites: readonly ResolvedFavourite[];
+  activeNavId: string | null;
+  onNavigate: (path: string) => void;
+  listId: string;
+}) {
+  const t = useT();
+  return (
+    <TooltipPortalContext.Provider value={true}>
+      <ul className="rail-fav-icons" id={listId} aria-label={t('nav.favourites.label')}>
+        {favourites.map((fav) => {
+          const name = fav.alias ?? t(fav.surface.labelKey);
+          return (
+            <li key={fav.navId}>
+              <Tooltip content={name} placement="bottom">
+                <a
+                  href={fav.surface.path}
+                  className="rail-fav-icon"
+                  aria-label={name}
+                  aria-current={fav.navId === activeNavId ? 'page' : undefined}
+                  onClick={(event) => {
+                    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+                    event.preventDefault();
+                    onNavigate(fav.surface.path);
+                  }}
+                >
+                  <NavIcon name={fav.surface.icon ?? 'overview'} className="rail-icon" />
+                </a>
+              </Tooltip>
+            </li>
+          );
+        })}
+      </ul>
+    </TooltipPortalContext.Provider>
   );
 }

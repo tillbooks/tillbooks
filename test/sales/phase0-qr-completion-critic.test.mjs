@@ -18,6 +18,7 @@ import assert from 'node:assert/strict';
 import { getAction } from '../../dist/api/registry.js';
 import { handleRest } from '../../dist/api/rest.js';
 import { freshDeps, mintWorkspace } from '../api/support.mjs';
+import { pinLegacyIssue } from '../fixtures/s1a-legacy-pin.mjs';
 
 const must = (res, what) => {
   assert.equal(res.ok, true, `${what} failed: ${JSON.stringify(res)}`);
@@ -34,6 +35,7 @@ const CUSTOMER_FIX = { address: { street: 'Musterweg', houseNo: '', zip: '3000',
 function dayZero(seed, deps = freshDeps()) {
   deps.actor = 'studio';
   const { workspaceId } = mintWorkspace(deps, 'Beispiel GmbH', `${seed}-ws`);
+  pinLegacyIssue(deps.store.db, workspaceId); // Verkauf S1a (D232): an existing book (U3), issuing without a payment part
   const call = (name, input) => getAction(name).run(deps, { workspaceId, ...input });
   must(call('vat_seed_defaults', {}), 'vat seed');
   must(call('set_vat_method', { vatMethod: 'effektiv', vatAccounting: 'soll' }), 'vat method');
@@ -115,7 +117,8 @@ test('critic P0.4e-2: issue retried (same key, then a fresh key as the Studio mi
   assert.equal(r2.reference, first.qr.reference, 'the QR reference is seeded from the number: stable across re-renders');
 });
 
-test('critic P0.4e-3 (pre-existing, recorded): an issued invoice\'s QR-bill is resolved LIVE from master data, so the fix step changes how an EARLIER issued invoice renders', () => {
+// Verkauf S1a (D232), inverted on purpose: the fix step no longer reaches an invoice issued before it.
+test('critic P0.4e-3 (S1a): an issued invoice keeps the payment part it was issued with, so the fix step changes nothing for an EARLIER invoice', () => {
   const w = dayZero('live');
   // Invoice 1 issues with no customer address and no creditor address: no payment part.
   const first = must(w.call('issue_invoice', { invoiceId: w.invoiceId, idempotencyKey: 'i1' }), 'issue 1');
@@ -127,8 +130,8 @@ test('critic P0.4e-3 (pre-existing, recorded): an issued invoice\'s QR-bill is r
   must(w.call('issue_invoice', { invoiceId: second, idempotencyKey: 'i2' }), 'issue 2');
   // Re-reading invoice 1 now yields a payment part it did not carry when it was issued and sent.
   const reread = must(w.call('get_document', { documentId: w.invoiceId, include: ['qr'] }), 'reread').qr;
-  assert.equal(typeof reread.swissQrPayload, 'string', 'invoice 1 now renders WITH a QR-bill');
-  assert.match(reread.swissQrPayload, /Musterweg/, 'carrying the address typed for invoice 2');
+  assert.equal(reread.swissQrPayload, undefined, 'invoice 1 still has no payment part: it was issued without one');
+  assert.equal(reread.ok, false);
 });
 
 test('critic P0.4e-4: §H-TENANT: the fix writes cannot reach another workspace', () => {

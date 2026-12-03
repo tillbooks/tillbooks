@@ -9,10 +9,16 @@
  * so a nonsense default cannot be chosen in the first place; the engine re-checks and is the real
  * gate. Status is glyph + label, never colour alone (WCAG 2.2 AA). No new colour token (design-canon).
  *
+ * D241 (area 11, rows an-cat-studio, an-cat-rate, an-cat-property-kind, an-ch-saldo): the drawer also shows and
+ * edits the category's degressive rate (its assets inherit it; a declining category must name one), whether its
+ * assets are movable or immovable for the VAT correction, the Saldosteuersatz of the activity they serve, and the
+ * ESTV Merkblatt class with its maximum rate. Rates are typed as a percent and sent in basis points.
+ *
  * THE PERMISSION GATE HERE IS A CONVENIENCE (the standing Studio rule): `whoami` is the one source,
  * it fails open, and the engine is the real gate. Write controls disable behind `manage_master_data`;
  * a click that slips through still surfaces the engine's own `permission_denied`.
  */
+import { VOCABULARY } from '../../components/icons';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { useClient } from '../../lib/client-context';
@@ -32,6 +38,9 @@ import { Status } from '../../components/Status';
 import { DetailDrawer } from '../../components/DetailDrawer';
 import { Modal } from '../../components/Modal';
 import './FixedAssets.css';
+import { ASSET_SETTINGS_HREF } from './assetSettings';
+
+const AddGlyph = VOCABULARY.add.glyph;
 
 const DEPRECIATION_METHODS = ['straight_line', 'declining_balance', 'units_of_production', 'none'] as const;
 type Method = (typeof DEPRECIATION_METHODS)[number];
@@ -57,6 +66,12 @@ export interface Category {
   glDeprExpenseAccountId: string;
   defaultCostCenterId: string | null;
   active: boolean;
+  /** D241: the degressive rate p.a. on the book value, in bp; null when the category names none. */
+  decliningRateBp: number | null;
+  vatPropertyKind: string | null;
+  saldoRateBp: number | null;
+  estvClass: string | null;
+  taxMaxRateBp: number | null;
 }
 
 interface Account {
@@ -93,6 +108,11 @@ function parseCategories(body: unknown): Category[] | null {
       glDeprExpenseAccountId: typeof c.glDeprExpenseAccountId === 'string' ? c.glDeprExpenseAccountId : '',
       defaultCostCenterId: typeof c.defaultCostCenterId === 'string' ? c.defaultCostCenterId : null,
       active: c.active === true,
+      decliningRateBp: typeof c.decliningRateBp === 'number' ? c.decliningRateBp : null,
+      vatPropertyKind: typeof c.vatPropertyKind === 'string' ? c.vatPropertyKind : null,
+      saldoRateBp: typeof c.saldoRateBp === 'number' ? c.saldoRateBp : null,
+      estvClass: typeof c.estvClass === 'string' ? c.estvClass : null,
+      taxMaxRateBp: typeof c.taxMaxRateBp === 'number' ? c.taxMaxRateBp : null,
     });
   }
   return out;
@@ -132,6 +152,20 @@ interface Draft {
   glAccumDeprAccountId: string;
   glDeprExpenseAccountId: string;
   defaultCostCenterId: string;
+  decliningRatePct: string;
+  vatPropertyKind: string;
+  saldoRatePct: string;
+  estvClass: string;
+  taxMaxRatePct: string;
+}
+
+/** A rate in bp as the percent a person types (4000 -> "40"), and back. */
+const pctOf = (bp: number | null): string => (bp === null ? '' : String(bp / 100));
+const bpOf = (pct: string): number | null => (pct.trim() === '' ? null : Math.round(Number(pct.trim()) * 100));
+
+/** True while a declining category names no positive rate (an-meth-declining-rate starts at the category). */
+export function categoryRateMissing(d: { depreciationMethod: string; decliningRatePct: string }): boolean {
+  return d.depreciationMethod === 'declining_balance' && !(Number(d.decliningRatePct) > 0);
 }
 
 const EMPTY_DRAFT: Draft = {
@@ -145,6 +179,11 @@ const EMPTY_DRAFT: Draft = {
   glAccumDeprAccountId: '',
   glDeprExpenseAccountId: '',
   defaultCostCenterId: '',
+  decliningRatePct: '',
+  vatPropertyKind: '',
+  saldoRatePct: '',
+  estvClass: '',
+  taxMaxRatePct: '',
 };
 
 function draftFrom(c: Category): Draft {
@@ -161,6 +200,11 @@ function draftFrom(c: Category): Draft {
     glAccumDeprAccountId: c.glAccumDeprAccountId,
     glDeprExpenseAccountId: c.glDeprExpenseAccountId,
     defaultCostCenterId: c.defaultCostCenterId ?? '',
+    decliningRatePct: pctOf(c.decliningRateBp),
+    vatPropertyKind: c.vatPropertyKind ?? '',
+    saldoRatePct: pctOf(c.saldoRateBp),
+    estvClass: c.estvClass ?? '',
+    taxMaxRatePct: pctOf(c.taxMaxRateBp),
   };
 }
 
@@ -272,11 +316,20 @@ export function AssetCategories() {
       glDeprExpenseAccountId: draft.glDeprExpenseAccountId,
       defaultCostCenterId: draft.defaultCostCenterId === '' ? undefined : draft.defaultCostCenterId,
     };
+    // D241: the rates and the VAT and tax facts. A create names only what is set; an edit sends each, null to clear.
+    const extra: Record<string, unknown> = {
+      decliningRateBp: draft.depreciationMethod === 'declining_balance' ? bpOf(draft.decliningRatePct) : null,
+      vatPropertyKind: draft.vatPropertyKind === '' ? null : draft.vatPropertyKind,
+      saldoRateBp: bpOf(draft.saldoRatePct),
+      estvClass: draft.estvClass.trim() === '' ? null : draft.estvClass.trim(),
+      taxMaxRateBp: bpOf(draft.taxMaxRatePct),
+    };
     let ok = false;
     if (drawer === 'create') {
-      ok = await write('asset_category_create', { code: draft.code.trim(), ...shared, idempotencyKey: newKey() });
+      const set = Object.fromEntries(Object.entries(extra).filter(([, v]) => v !== null));
+      ok = await write('asset_category_create', { code: draft.code.trim(), ...shared, ...set, idempotencyKey: newKey() });
     } else {
-      ok = await write('asset_category_update', { categoryId: drawer, patch: shared, idempotencyKey: newKey() });
+      ok = await write('asset_category_update', { categoryId: drawer, patch: { ...shared, ...extra }, idempotencyKey: newKey() });
     }
     if (ok) closeDrawer();
   }, [write, draft, drawer]);
@@ -293,9 +346,25 @@ export function AssetCategories() {
     return `${(c.residualValuePct / 100).toFixed(c.residualValuePct % 100 === 0 ? 0 : 2)} %`;
   };
 
-  const columns: DataTableColumn<Category>[] = [
+  const accountNumber = (id: string): string => accounts.find((a) => a.id === id)?.number ?? '';
+  // STOP 3 (35): a column no row fills is reserved room (D214), so Satz and Restwert show only while a row uses them.
+  const anyRate = categories.some((c) => c.decliningRateBp !== null);
+  const anyResidual = categories.some((c) => residualLabel(c) !== '-' && residualLabel(c) !== '');
+  const columns: DataTableColumn<Category>[] = ([
     { key: 'code', header: t('assets.categories.col.code'), render: (c) => <span className="fa-code">{c.code}</span> },
-    { key: 'name', header: t('assets.categories.col.name'), render: (c) => c.name },
+    {
+      key: 'name',
+      header: t('assets.categories.col.name'),
+      fill: true,
+      render: (c) => (
+        <span title={c.name}>
+          {c.name}
+        </span>
+      ),
+    },
+    // STOP 3 (33): the account pair is what a category is for in the books.
+    { key: 'account', header: t('assets.categories.col.account'), render: (c) => <span className="fa-code">{accountNumber(c.glAssetAccountId)}</span> },
+    { key: 'accumAccount', header: t('assets.categories.col.accumAccount'), render: (c) => <span className="fa-code">{accountNumber(c.glAccumDeprAccountId)}</span> },
     { key: 'method', header: t('assets.categories.col.method'), render: (c) => t(`assets.method.${c.depreciationMethod}`) },
     {
       key: 'life',
@@ -303,7 +372,15 @@ export function AssetCategories() {
       numeric: true,
       render: (c) => (c.usefulLifeMonths === null ? '-' : c.usefulLifeMonths),
     },
+    {
+      key: 'rate',
+      header: t('assets.categories.col.rate'),
+      numeric: true,
+      render: (c) => (c.decliningRateBp === null ? '-' : `${c.decliningRateBp / 100} %`),
+    },
     { key: 'residual', header: t('assets.categories.col.residual'), numeric: true, render: (c) => residualLabel(c) },
+  ] as DataTableColumn<Category>[]).filter((col) => (col.key !== 'rate' || anyRate) && (col.key !== 'residual' || anyResidual));
+  columns.push(
     {
       key: 'status',
       header: t('assets.categories.col.status'),
@@ -314,7 +391,7 @@ export function AssetCategories() {
         />
       ),
     },
-  ];
+  );
 
   // K-21: the row opens the category's edit drawer; archiving sits behind the one quiet overflow.
   const categoryActions = (c: Category): OverflowMenuItem[] =>
@@ -339,10 +416,13 @@ export function AssetCategories() {
     <div className="fa">
       <SurfaceHeader
         title={t('assets.categories.title')}
+        settingsHref={ASSET_SETTINGS_HREF}
+        settingsContext={t('assets.settings.context')}
         help={<SurfaceHelp surface="FixedAssets" />}
         actions={
           <>
-            <button type="button" className="btn btn--primary" onClick={openCreate} disabled={!canWrite}>
+            <button type="button" className="btn btn--secondary" onClick={openCreate} disabled={!canWrite}>
+              <AddGlyph size={16} aria-hidden="true" />
               {t('assets.categories.new')}
             </button>
           </>
@@ -404,7 +484,7 @@ export function AssetCategories() {
             <button type="button" className="btn btn--ghost" onClick={closeDrawer}>
               {t('assets.categories.cancel')}
             </button>
-            <button type="button" className="btn btn--primary" onClick={() => void submit()} disabled={!canWrite}>
+            <button type="button" className="btn btn--secondary" onClick={() => void submit()} disabled={!canWrite || categoryRateMissing(draft)}>
               {t('assets.categories.save')}
             </button>
           </>
@@ -440,6 +520,24 @@ export function AssetCategories() {
                 min={1}
                 value={draft.usefulLifeMonths}
                 onChange={(e) => setDraft({ ...draft, usefulLifeMonths: e.target.value })}
+              />
+            </Field>
+          )}
+          {draft.depreciationMethod === 'declining_balance' && (
+            <Field
+              label={t('assets.form.field.decliningRate')}
+              id="fa-cat-rate"
+              size="code"
+              error={categoryRateMissing(draft) ? t('assets.form.error.rateMissing') : undefined}
+            >
+              <input
+                className="field"
+                id="fa-cat-rate"
+                type="number"
+                min={0}
+                step="any"
+                value={draft.decliningRatePct}
+                onChange={(e) => setDraft({ ...draft, decliningRatePct: e.target.value })}
               />
             </Field>
           )}
@@ -503,6 +601,45 @@ export function AssetCategories() {
                 ...costCenters.map((c) => ({ value: c.id, label: `${c.code} ${c.name}` })),
               ]}
               ariaLabel={t('assets.categories.field.costCenter')}
+            />
+          </Field>
+          <h3 className="fa-drawer-subtitle">{t('assets.categories.group.tax')}</h3>
+          <Field label={t('assets.form.field.propertyKind')} id="fa-cat-kind">
+            <Select
+              id="fa-cat-kind"
+              value={draft.vatPropertyKind}
+              onChange={(value) => setDraft({ ...draft, vatPropertyKind: value })}
+              options={[
+                { value: '', label: t('assets.categories.field.none') },
+                { value: 'movable', label: t('assets.propertyKind.movable') },
+                { value: 'immovable', label: t('assets.propertyKind.immovable') },
+              ]}
+              ariaLabel={t('assets.form.field.propertyKind')}
+            />
+          </Field>
+          <Field label={t('assets.categories.field.saldoRate')} id="fa-cat-saldo" size="code">
+            <input
+              className="field"
+              id="fa-cat-saldo"
+              type="number"
+              min={0}
+              step="any"
+              value={draft.saldoRatePct}
+              onChange={(e) => setDraft({ ...draft, saldoRatePct: e.target.value })}
+            />
+          </Field>
+          <Field label={t('assets.categories.field.estvClass')} id="fa-cat-estv" size="short">
+            <input className="field" id="fa-cat-estv" maxLength={40} value={draft.estvClass} onChange={(e) => setDraft({ ...draft, estvClass: e.target.value })} />
+          </Field>
+          <Field label={t('assets.categories.field.taxMaxRate')} id="fa-cat-taxmax" size="code">
+            <input
+              className="field"
+              id="fa-cat-taxmax"
+              type="number"
+              min={0}
+              step="any"
+              value={draft.taxMaxRatePct}
+              onChange={(e) => setDraft({ ...draft, taxMaxRatePct: e.target.value })}
             />
           </Field>
       </DetailDrawer>

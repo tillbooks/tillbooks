@@ -14,7 +14,7 @@
     "demoBusy": "Creating the demo",
     "pathChoice": {
       "fresh": "Start fresh",
-      "freshBody": "Set up your own books step by step: company, fiscal year, VAT, and your creditor profile.",
+      "freshBody": "Set up your own books: what is in place, what is open, and what each step makes possible.",
       "import": "Import from bexio or CSV",
       "importBody": "Bring your existing books across with the data migration: export files in, a dry run, a tie-out check, then go live.",
       "importNeedsWorkspace": "An import needs the workspace shell first: create it in Setup, then the data migration takes over.",

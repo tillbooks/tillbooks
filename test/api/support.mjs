@@ -6,6 +6,7 @@ import { SqliteStore } from '../../dist/core/store/sqlite-store.js';
 import { fixedClock } from '../../dist/core/clock.js';
 import { sequenceIdGen } from '../../dist/core/ids.js';
 import { getAction } from '../../dist/api/registry.js';
+import { pinLegacyIssue } from '../fixtures/s1a-legacy-pin.mjs';
 
 export const AT = '2026-07-16T00:00:00.000Z';
 
@@ -19,6 +20,9 @@ export function freshDeps() {
 export function mintWorkspace(deps, name = 'Acme GmbH', idempotencyKey = 'ws') {
   const res = getAction('create_workspace').run(deps, { name, idempotencyKey });
   const workspaceId = res.workspaceId;
+  // Verkauf S1a (D232): a shared world behaves like an existing book (the U3 rows); see the fixture. A suite about a
+  // fresh workspace's settings unpins it (`unpinLegacyIssue`).
+  pinLegacyIssue(deps.store.db, workspaceId);
   const accId = (number) =>
     deps.store.db
       .prepare('SELECT id FROM account WHERE workspace_id = ? AND number = ?')

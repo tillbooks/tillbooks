@@ -1,5 +1,5 @@
 /**
- * A04, the opening-balance verb surface: four verbs, of which TWO are read-only.
+ * A04, the opening-balance verb surface: six verbs, of which FOUR are read-only.
  *
  * The read/write split is the point rather than the count. An agent can establish the whole opening
  * position (which accounts, which sides, which rows the chart does not know) through
@@ -30,12 +30,14 @@ import type { Result } from '../core/result.js';
 import {
   setOpeningBalances,
   prevalidateOpeningBalances,
+  previewOpeningBalances,
   getOpeningBalances,
   importMigration,
   prevalidateImportMigration,
+  readOpeningImportFile,
   OPENING_CONTRA_ACCOUNT_NUMBER,
 } from '../core/ledger/index.js';
-import type { ImportMigrationInput } from '../core/ledger/index.js';
+import type { ImportMigrationInput, PreviewOpeningBalancesInput, ReadOpeningImportFileInput } from '../core/ledger/index.js';
 import type { ActionKind } from './actionKind.js';
 
 export interface OpeningActionHelpers {
@@ -105,6 +107,32 @@ export function openingActions(h: OpeningActionHelpers): ActionDef[] {
       ),
       (ctx, input) => setOpeningBalances(ctx, input as never),
     ), (ctx, input) => prevalidateOpeningBalances(ctx, input as never)),
+    // The opening-balance step (owner, 02.12.2026): the post's own plan with nothing written, so the page
+    // shows the one entry before the click that makes it immutable. Paired with set_opening_balances by
+    // the D213 preview digest (`src/api/preview-digest.ts`).
+    ctxAction(
+      'preview_opening_balances',
+      'read',
+      `Show what set_opening_balances WOULD post for this set, without posting anything: the same checks in the same order, answering the same refusals (unbalanced with the signed Rappen difference, opening_balance_already_set, account_already_has_balance, carried_forward, unknown_account, duplicate_account, invalid_line), and on success every line of the one opening entry with its account number, name, type and side in Rappen, the clarification line marked role=difference when differenceAccount books a difference (KMU ${OPENING_CONTRA_ACCOUNT_NUMBER} Eröffnungsbilanz is the usual one), and the totals. It takes no idempotency key and can never post. A clean preview does not promise the post: the period lock and the post capability are asserted when it posts.`,
+      ctxSchema(
+        {
+          asOf: STR,
+          lines: OPENING_LINES,
+          differenceAccount: STR,
+          reference: STR,
+          description: STR,
+        },
+        ['lines'],
+      ),
+      (ctx, input) => previewOpeningBalances(ctx, input as unknown as PreviewOpeningBalancesInput),
+    ),
+    ctxAction(
+      'read_opening_import_file',
+      'read',
+      'Read a balance list (a CSV, or an XLSX workbook sent as contentBase64) into the rows preview_opening_import and import_opening_balances take, with a proposed column mapping: an account column and either one signed balance column (a Saldenliste) or a debit/credit pair, matched by header name. Every cell comes back as the text the file holds; nothing is converted to Rappen, resolved against the chart or stored, and the mapping is only a proposal to check before the preview. Refuses unreadable_file naming the reader\'s own reason (a legacy .xls, a missing sheet, too many rows), file_too_large, and no_header. XLSX answers its worksheet names; pass sheet to read another one.',
+      ctxSchema({ contentBase64: STR, content: STR, sheet: STR }),
+      (ctx, input) => readOpeningImportFile(ctx, input as unknown as ReadOpeningImportFileInput),
+    ),
     ctxAction(
       'preview_opening_import',
       'read',
@@ -126,7 +154,7 @@ export function openingActions(h: OpeningActionHelpers): ActionDef[] {
     ctxAction(
       'get_opening_balances',
       'read',
-      "Read the opening position for a fiscal year: the seeded entry when there is one, or the balance sheet carried from the prior year's close (source=carried_forward, editable=false), or none. Returns each account with its number, name, type and side in Rappen, plus the totals and the reference (the Inventar or Beleg the position is traced to, null when none was given). A position that was reversed reads as source=none, because the ledger no longer holds it. A carried position is derived from the close and is not re-keyable: A03 owns the year-end result posting. If a carried position does not tie out it is REFUSED with carried_position_unbalanced rather than handed on, naming the signed difference and unclosedYears: an unclosed prior year leaves its result on Erfolgsrechnung accounts that a balance sheet does not carry, and every report above this one would be built on the gap.",
+      "Read the opening position for a fiscal year: the seeded entry when there is one, or the balance sheet carried from the prior year's close (source=carried_forward, editable=false), or none. Returns each account with its number, name, type and side in Rappen, plus the totals and the reference (the Inventar or Beleg the position is traced to, null when none was given). A position that was reversed reads as source=none, because the ledger no longer holds it. A carried position is derived from the close and is not re-keyable: A03 owns the year-end result posting. If a carried position does not tie out it is REFUSED with carried_position_unbalanced rather than handed on, naming the signed difference and unclosedYears: an unclosed prior year leaves its result on Erfolgsrechnung accounts that a balance sheet does not carry, and every report above this one would be built on the gap. Also answers origin (migration for an entry a G09 commit wrote, else direct), openingYears (the fiscal years holding a standing opening entry) and reversible (a direct entry whose opening date no lock covers, so a storno dated there can post).",
       ctxSchema({ year: STR }),
       (ctx, input) => getOpeningBalances(ctx, input as never),
     ),

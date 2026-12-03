@@ -28,6 +28,7 @@ import { recordExchangeRate } from '../../dist/core/fx/index.js';
 import { listOpenItems, customerBalance } from '../../dist/core/debtors/index.js';
 import { recordPayment, PAYMENT_INTENTS } from '../../dist/core/payments/index.js';
 import { ledgerPorts } from '../../dist/core/ledger/index.js';
+import { pinLegacyIssue } from '../fixtures/s1a-legacy-pin.mjs';
 
 /** A clock the test can move, which is what every filed-period attack needs. */
 function movableClock(start) {
@@ -40,6 +41,7 @@ function setup(start = '2026-07-16T00:00:00.000Z', overrides = {}) {
   const ids = sequenceIdGen();
   const store = new SqliteStore({ clock });
   const workspaceId = createWorkspace({ store, clock, ids }, { name: 'Nomadik GmbH' }).workspaceId;
+  pinLegacyIssue(store.db, workspaceId); // Verkauf S1a (D232): an existing book (U3), this suite is not about the preflight
   // The REAL A03 period port, so a `vat_filed` hard lock actually reaches postEntry. The shipped
   // suite injects a stub instead, which is why it never exercised a real filing.
   const ctx = makeContext(store, {

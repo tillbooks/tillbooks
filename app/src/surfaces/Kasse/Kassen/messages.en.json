@@ -1,0 +1,83 @@
+{
+  "kassen": {
+    "title": "Kassen",
+    "loading": "Loading the Kassen…",
+    "denied": "You need the right to see the Kasse.",
+    "default": "Default",
+    "archived": "Archived",
+    "add": "Add a Kasse",
+    "addContext": "A further Kasse or a Tresor, on its own account",
+    "transfer": "Move cash",
+    "transferSave": "Move",
+    "procedure": "Written procedure",
+    "procedureContext": "Generated from your Kasse settings (GeBüV Art. 4)",
+    "showArchived": "Show archived",
+    "hideArchived": "Hide archived",
+    "archivedContext": "Kassen without money, with their history",
+    "negativeWarning": "Moved. The giving Kasse is now below zero: a Kasse cannot hold less than nothing, look for the missing entry.",
+    "empty": {
+      "title": "No Kasse yet.",
+      "hint": "The account 1000 Kasse is missing from the chart."
+    },
+    "kind": {
+      "till": "Kasse",
+      "safe": "Tresor"
+    },
+    "col": {
+      "name": "Kasse",
+      "kind": "Kind",
+      "account": "Account",
+      "currency": "Currency",
+      "float": "Float",
+      "state": "State",
+      "balance": "Balance"
+    },
+    "field": {
+      "name": "Name",
+      "kind": "Kind",
+      "currency": "Currency",
+      "currencyInfo": "Leave empty for francs. A Kasse in euros is converted at the rate of the booking day.",
+      "accountNumber": "Account number",
+      "accountInfo": "Leave empty: TILL creates the next free account from 1001.",
+      "float": "Float",
+      "floatInfo": "The amount that stays in the Kasse after the close.",
+      "costCenter": "Branch",
+      "noCostCenter": "No branch",
+      "from": "From",
+      "to": "To",
+      "choose": "Choose a Kasse",
+      "amount": "Amount",
+      "date": "Date",
+      "text": "Text"
+    },
+    "drawer": {
+      "newTitle": "New Kasse",
+      "close": "Close",
+      "save": "Save",
+      "archive": "Archive",
+      "unarchive": "Bring back",
+      "done": "Done"
+    },
+    "refusal": {
+      "module_disabled": "This is switched off in the Kasse settings.",
+      "register_not_empty": "This Kasse still holds money. Move it to another Kasse first.",
+      "register_is_default": "The default Kasse always stays.",
+      "register_archived": "This Kasse is archived.",
+      "register_not_found": "This Kasse does not exist.",
+      "same_register": "Choose two different Kassen.",
+      "currency_mismatch": "The two Kassen keep different currencies.",
+      "negative_balance": "The giving Kasse would go below zero.",
+      "account_in_use": "This account already belongs to a Kasse or a bank account.",
+      "account_type_mismatch": "A Kasse needs an asset account.",
+      "cost_center_not_found": "This branch does not exist.",
+      "needs_account": "No free account from 1001 to 1009 is left. Give an account number.",
+      "needs_fx_rate": "A rate for this day is missing.",
+      "invalid_input": "Check the details."
+    },
+    "state": {
+      "never": "Not counted yet",
+      "confirm": "Count of {day}, awaiting confirmation",
+      "counted": "Counted on {day}"
+    }
+  }
+}

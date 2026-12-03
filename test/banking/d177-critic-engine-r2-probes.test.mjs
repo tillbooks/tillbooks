@@ -100,7 +100,7 @@ test('[PROBE R2] the dry run of a customer invoice (QR credit, overpayment kept 
   const inv = issueInvoice(t.ctx, { contactId: t.customerId, key: 'r2-inv' });
   const bills = [60000, 40000].map((a, i) => postedBill(t, { grossMinor: a, seed: `r2-run-${i}`, vendorName: i === 0 ? 'Lieferant Tannenweg AG' : 'Lieferant Birkenhof GmbH' }));
   for (const [i, b] of bills.entries()) must(setCreditorBankProfile(t.ctx, { vendorId: b.vendorId, iban: 'CH7200235123456789012', idempotencyKey: `r2-cbp-${i}` }));
-  const batch = must(createPaymentBatch(t.ctx, { bankAccountId: t.bankAccountId, itemIds: bills.map((b) => b.vendorBillId), executionDate: '2026-07-30', idempotencyKey: 'r2-run' }));
+  const batch = must(createPaymentBatch(t.ctx, { bankAccountId: t.bankAccountId, itemIds: bills.map((b) => b.vendorBillId), executionDate: '2027-01-11', idempotencyKey: 'r2-run' }));
   must(generatePain001(t.ctx, { batchId: batch.batchId, idempotencyKey: 'r2-gen' }));
   const l = importLines(t, {
     statementId: 'BS-R2B',

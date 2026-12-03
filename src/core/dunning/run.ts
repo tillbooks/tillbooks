@@ -44,10 +44,19 @@ import { buildVatLines } from '../vat/index.js';
 import type { VatJournalLine } from '../vat/index.js';
 import { baseCurrencyOf } from '../fx/rates.js';
 import { ROLE_ACCOUNT_NUMBER } from '../payments/accounts.js';
-import { dunningLevelsOf, dunningRefreezeOf, dunningLetterDateOf, validateRefreezeOverride } from './config.js';
+import {
+  dunningLevelsOf,
+  dunningRefreezeOf,
+  dunningLetterDateOf,
+  validateRefreezeOverride,
+} from './config.js';
 import type { DunningRefreezeMode, DunningLetterDate } from './config.js';
+import { daysBetween, interestInputs, noteFor } from './interest.js';
+import type { InterestInputs } from './interest.js';
+import { reversedByVerb } from './feeChain.js';
+import { TEMPLATE_LOCALES } from '../customization/documentTemplates.js';
 import type { DunningLevelConfig } from './config.js';
-import { renderDunningPdf } from './pdf.js';
+import { renderDunningPdf, recordCurrentAccountUse, recordReminderAccountAttempt, reminderAccountAtIssue, reissueReminderAccounts } from './pdf.js';
 import {
   readRun,
   runView,
@@ -57,11 +66,15 @@ import {
   REFREEZE_WITHOUT_FEE_ACTION,
   REFREEZE_WITHOUT_FEE_REDATED_ACTION,
 } from './reads.js';
+import type { PartySnapshot } from './reads.js';
 import { reverseOwnedEntry, DUNNING_FEE_REVERSAL_OWNER } from '../ledger/reverseEntry.js';
 import type { RunRow, ItemRow, DunningItemChange } from './reads.js';
 // G05: freeze the default template (id + snapshot) at issue, the same moment the figures freeze.
 import { freezeRenderedTemplate } from '../customization/documentTemplates.js';
 import { recordDispatch } from '../customization/dispatch.js';
+// D255 item 1: the content pin reads what an issue fills an item with through this port (a static import of this
+// engine from the pin would make a module cycle); provided below, once, as the module loads.
+import { provideDunningIssueFills } from '../agent/dunningIssueFills.js';
 
 /**
  * The journal source only this module writes (`postEntry`'s §H-ENUM carries it). Deliberately
@@ -70,28 +83,72 @@ import { recordDispatch } from '../customization/dispatch.js';
  */
 export const DUNNING_SOURCE = 'dunning';
 
-/** Round half away from zero in exact integer arithmetic (P2), the shared engine idiom. */
-function roundHalfAwayFromZero(numer: number, denom: number): number {
-  const sign = numer < 0 ? -1 : 1;
-  const a = Math.abs(numer);
-  return sign * Math.floor((a + Math.trunc(denom / 2)) / denom);
-}
+// D252 critic F5: the Verzugszins note (its figure, its start, the first reminder it counts from) lives in the leaf
+// `./interest.ts`, the one source the content pin of an agent proposal reads too.
+export { interestNoteMinor } from './interest.js';
 
 /**
- * The Verzugszins NOTE for one item: principal x rate x actualDays/365, rounded once (P2).
- *
- * ACT/365, and the first build's comment claiming 30/360 while dividing an ACTUAL day count by 360
- * was critic nit N1: ACT/360 overstates by ~1.39% on a figure printed under "Art. 104 OR". Swiss
- * Verzugszins practice (the calculators a Betreibungsamt or a court actually accepts) charges the
- * per-annum rate on actual elapsed days over a 365-day year, so that is the convention, stated
- * truthfully. The BASE is the PRINCIPAL in Verzug, never a Mahngebühr (critic C5): Art. 104 OR
- * gives default interest on the debt, and a contractual reminder charge is not the debt. The figure
- * is informational (this suite never books it) and is frozen on the item at issue so the letter a
- * debtor holds is the letter the record shows.
+ * D233 (US-A15.7, decision 2): the party blocks of one debtor's letter as they stand at this moment, the
+ * snapshot `issue_dunning_run` freezes on every item of the debtor's group. Null when the workspace has no
+ * creditor block or the contact is gone.
  */
-export function interestNoteMinor(principalMinor: number, interestBp: number, daysOverdue: number): number {
-  return roundHalfAwayFromZero(principalMinor * interestBp * daysOverdue, 10000 * 365);
+function partySnapshotNow(ctx: WorkspaceContext, debtorId: string): PartySnapshot | null {
+  const ws = ctx.store.db
+    .prepare('SELECT creditor_name, creditor_address, creditor_iban FROM workspace WHERE id = ?')
+    .get(ctx.workspaceId) as
+    | { creditor_name: string | null; creditor_address: string | null; creditor_iban: string | null }
+    | undefined;
+  if (ws === undefined || ws.creditor_name === null || ws.creditor_address === null) return null;
+  const contact = ctx.store.db
+    .prepare(
+      `SELECT name, address_street, address_house_no, address_zip, address_city, address_country, email, lang
+         FROM contact WHERE workspace_id = ? AND id = ?`,
+    )
+    .get(ctx.workspaceId, debtorId) as
+    | {
+        name: string;
+        address_street: string | null;
+        address_house_no: string | null;
+        address_zip: string | null;
+        address_city: string | null;
+        address_country: string | null;
+        email: string | null;
+        lang: string | null;
+      }
+    | undefined;
+  if (contact === undefined) return null;
+  const addr = JSON.parse(ws.creditor_address) as {
+    street?: string;
+    buildingNo?: string;
+    zip?: string;
+    town?: string;
+    country?: string;
+  };
+  return {
+    v: 1,
+    creditor: {
+      name: ws.creditor_name,
+      street: addr.street ?? null,
+      buildingNo: addr.buildingNo ?? null,
+      postalCode: addr.zip ?? '',
+      town: addr.town ?? '',
+      country: addr.country ?? '',
+    },
+    creditorIban: ws.creditor_iban,
+    debtor: {
+      name: contact.name,
+      street: contact.address_street,
+      buildingNo: contact.address_house_no,
+      postalCode: contact.address_zip ?? '',
+      town: contact.address_city ?? '',
+      country: contact.address_country ?? '',
+    },
+    debtorEmail: contact.email,
+    locale: contact.lang !== null && TEMPLATE_LOCALES.includes(contact.lang) ? contact.lang : 'de-CH',
+  };
 }
+
+provideDunningIssueFills({ partySnapshotNow, reminderAccountAtIssue });
 
 /** The P8 outbound approval dial, the same `workspace.posting_auto_issue` column A11 reads. */
 function autoSendEnabled(ctx: WorkspaceContext): boolean {
@@ -161,13 +218,6 @@ function highestIssuedLevelDate(ctx: WorkspaceContext): Map<string, string | nul
     out.set(documentId, v.issuedAt === null ? null : v.issuedAt.slice(0, 10));
   }
   return out;
-}
-
-/** Whole calendar days from an earlier ISO date to a later one (both `YYYY-MM-DD`, UTC midnight). */
-function daysBetween(fromDate: string, toDate: string): number {
-  const from = Date.parse(`${fromDate.slice(0, 10)}T00:00:00.000Z`);
-  const to = Date.parse(`${toDate.slice(0, 10)}T00:00:00.000Z`);
-  return Math.floor((to - from) / 86400000);
 }
 
 /**
@@ -243,6 +293,11 @@ interface Candidate {
   level: 1 | 2 | 3;
   feeMinor: number;
   interestMinor: number | null;
+  /** D233 (US-A15.8): the level's payment window, frozen at issue. */
+  deadlineDays: number;
+  /** D233 (US-A15.9): the first day the note counts, and the days counted. */
+  interestFrom: string | null;
+  interestDays: number | null;
 }
 
 /** Assign each chaseable item its next level, or drop it (not yet at threshold, or terminal). */
@@ -253,6 +308,8 @@ function assignLevels(
   baseCurrency: string,
   prevLevelIssueDates: ReadonlyMap<string, string | null>,
   asOf: string,
+  interest: InterestInputs,
+  ctx: WorkspaceContext,
 ): Candidate[] {
   const out: Candidate[] = [];
   for (const item of items) {
@@ -271,6 +328,9 @@ function assignLevels(
     const feeMinor =
       item.currency === baseCurrency && cfg.bookFee && cfg.feeIncomeAccountId !== null ? cfg.feeMinor : 0;
     const principalMinor = principalOf(item);
+    // D233 (US-A15.9): the note counts from `dunning.interest_from`'s anchor to the letter date (the
+    // run date, `asOf`), never from the due date unless the setting says so.
+    const note = noteFor(ctx, interest, cfg, item.documentId as string, item.dueDate, asOf, principalMinor);
     out.push({
       documentId: item.documentId as string,
       debtorId: item.customerId as string,
@@ -283,9 +343,10 @@ function assignLevels(
       level: next,
       feeMinor,
       // Art. 104 OR: interest on the PRINCIPAL in Verzug, never on a Mahngebühr (C5).
-      interestMinor: cfg.showInterest
-        ? interestNoteMinor(principalMinor, cfg.interestBp, item.daysOverdue)
-        : null,
+      interestMinor: note.interestMinor,
+      interestFrom: note.interestFrom,
+      interestDays: note.interestDays,
+      deadlineDays: cfg.deadlineDays,
     });
   }
   return out;
@@ -326,13 +387,16 @@ export function proposeDunningRun(ctx: WorkspaceContext, input: ProposeDunningRu
 
   const open = listOpenItems(ctx, { asOf });
   if (!open.ok) return open;
+  const levelsNow = dunningLevelsOf(ctx);
   const candidates = assignLevels(
     chaseableItems(open.items as OpenItem[]),
     issuedLevels(ctx),
-    dunningLevelsOf(ctx),
+    levelsNow,
     baseCurrencyOf(ctx),
     highestIssuedLevelDate(ctx),
     asOf,
+    interestInputs(ctx, levelsNow),
+    ctx,
   );
 
   return ctx.store.rememberIdempotent(ctx.workspaceId, key, 'propose_dunning_run', () => {
@@ -352,8 +416,9 @@ export function proposeDunningRun(ctx: WorkspaceContext, input: ProposeDunningRu
     const insert = ctx.store.db.prepare(
       `INSERT INTO dunning_item
          (id, workspace_id, run_id, document_id, debtor_id, level, currency, overdue_minor,
-          principal_minor, fee_minor, days_overdue, due_date, number, interest_minor)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          principal_minor, fee_minor, days_overdue, due_date, number, interest_minor,
+          deadline_days, interest_from, interest_days)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     for (const c of candidates) {
       insert.run(
@@ -371,6 +436,9 @@ export function proposeDunningRun(ctx: WorkspaceContext, input: ProposeDunningRu
         c.dueDate,
         c.number,
         c.interestMinor,
+        c.deadlineDays,
+        c.interestFrom,
+        c.interestDays,
       );
     }
     const row = ctx.store.db
@@ -723,6 +791,7 @@ export function issueDunningRun(ctx: WorkspaceContext, input: IssueDunningRunInp
   const alreadyIssued = issuedLevels(ctx);
   const prevLevelIssueDates = highestIssuedLevelDate(ctx);
   const levels = dunningLevelsOf(ctx);
+  const interest = interestInputs(ctx, levels);
   const proposed = ctx.store.db
     .prepare('SELECT * FROM dunning_item WHERE workspace_id = ? AND run_id = ?')
     .all(ctx.workspaceId, run.id) as ItemRow[];
@@ -754,6 +823,9 @@ export function issueDunningRun(ctx: WorkspaceContext, input: IssueDunningRunInp
     const cfg = levels[item.level - 1]!;
     const overdueMinor = Math.min(item.overdue_minor, live.openMinor);
     const principalMinor = principalOf(live);
+    // D233 (US-A15.9): restated on the live principal at the run's letter date, from the setting in force
+    // at issue; frozen from here on (a later change of the setting never changes this letter).
+    const note = noteFor(ctx, interest, cfg, item.document_id, item.due_date, run.run_date, principalMinor);
     kept.push({
       documentId: item.document_id,
       debtorId: item.debtor_id,
@@ -766,9 +838,11 @@ export function issueDunningRun(ctx: WorkspaceContext, input: IssueDunningRunInp
       level: item.level as 1 | 2 | 3,
       feeMinor: item.fee_minor,
       // Art. 104 OR: on the live PRINCIPAL, never on a fee (C5).
-      interestMinor: cfg.showInterest
-        ? interestNoteMinor(principalMinor, cfg.interestBp, item.days_overdue)
-        : null,
+      interestMinor: note.interestMinor,
+      interestFrom: note.interestFrom,
+      interestDays: note.interestDays,
+      // D233 (US-A15.8): the window of the level in force at issue, frozen on the item.
+      deadlineDays: cfg.deadlineDays,
     });
   }
   if (kept.length === 0) {
@@ -871,9 +945,23 @@ function issueUnit(
     const update = ctx.store.db.prepare(
       `UPDATE dunning_item
           SET overdue_minor = ?, principal_minor = ?, interest_minor = ?, fee_minor = ?,
-              fee_booked = ?, demanded_fee_minor = ?
+              fee_booked = ?, demanded_fee_minor = ?, deadline_days = ?, interest_from = ?,
+              interest_days = ?, party_snapshot = ?, reminder_account = ?
         WHERE workspace_id = ? AND run_id = ? AND document_id = ?`,
     );
+    // D233 (US-A15.7, decision 2): one party snapshot per debtor, taken once here, in the same transaction
+    // as the figures, and written on every item of the debtor's group. A throw rolls the whole issue back.
+    const snapshots = new Map<string, string | null>();
+    // D251: the company IBAN each debtor's letter froze (the snapshot's, else today's profile IBAN, the one the
+    // renderer reads for a debtor with no snapshot), the start of the account a legacy item freezes.
+    const profileIbans = new Map<string, string | null>();
+    for (const c of kept) {
+      if (!snapshots.has(c.debtorId)) {
+        const snap = partySnapshotNow(ctx, c.debtorId);
+        snapshots.set(c.debtorId, snap === null ? null : JSON.stringify(snap));
+        profileIbans.set(c.debtorId, snap === null ? workspaceCreditorIban(ctx) : snap.creditorIban);
+      }
+    }
     for (const c of kept) {
       // `fee_booked` marks the items whose fee the run's entry actually carries: it is A16's
       // attribution key. A period-locked fee KEEPS its `fee_minor` with `fee_booked = 0` (C8): the
@@ -892,6 +980,13 @@ function issueUnit(
         c.feeMinor,
         booked ? 1 : 0,
         booked ? c.feeMinor : 0,
+        c.deadlineDays,
+        c.interestFrom,
+        c.interestDays,
+        snapshots.get(c.debtorId) ?? null,
+        // D251 (decisions 2 and 3): the account and the mode this item's reminder is issued under, where D251
+        // decides it, resolved here in the issue transaction; only a D174 re-issue resolves it again.
+        reminderAccountAtIssue(ctx, c, profileIbans.get(c.debtorId) ?? null, run.run_date),
         ctx.workspaceId,
         run.id,
         c.documentId,
@@ -906,10 +1001,24 @@ function issueUnit(
     // G05: freeze the workspace's default dunning template (id + content snapshot) in the same
     // transaction the figures freeze in. Write-once, no-op without a default, never on a read.
     freezeRenderedTemplate(ctx, { documentKind: 'dunning_run', dunningRunId: run.id });
+    // S1a: the items whose letter asks for today's account are on the audit trail from issue (minor 4a).
+    recordCurrentAccountUse(
+      ctx,
+      run,
+      ctx.store.db.prepare('SELECT * FROM dunning_item WHERE workspace_id = ? AND run_id = ?').all(ctx.workspaceId, run.id) as ItemRow[],
+    );
 
     const row = readRun(ctx, run.id) as RunRow;
     return ok({ ...runView(ctx, row), droppedSettled: dropped, droppedStale, droppedTooSoon });
   });
+}
+
+/** The company profile's IBAN now (a debtor with no party snapshot: the renderer reads the same column). */
+function workspaceCreditorIban(ctx: WorkspaceContext): string | null {
+  const ws = ctx.store.db.prepare('SELECT creditor_iban FROM workspace WHERE id = ?').get(ctx.workspaceId) as
+    | { creditor_iban: string | null }
+    | undefined;
+  return ws?.creditor_iban ?? null;
 }
 
 /**
@@ -1199,8 +1308,12 @@ export function reverseDunningFee(ctx: WorkspaceContext, input: DunningFeeRevers
  * equalled `fee_minor`, which nothing here touches. The audit row is also what the run view reads to
  * say the letter was re-issued without the fee.
  *
+ * A RE-ISSUED LETTER IS A NEW LETTER (D233, D251): it re-takes the party snapshot and, under each item's
+ * stored rule and mode, re-resolves the account the item froze (`reissueReminderAccounts`), on the date the
+ * re-issued letter prints. Those are the only other columns written, on a wholly unsent group only.
+ *
  * IDEMPOTENT ON ROWS: the UPDATE matches only `demanded_fee_minor > 0`, so a second call finds nothing
- * and writes nothing (no audit row either). §H-TENANT on every statement. Called inside
+ * and writes nothing (no audit row, no snapshot, no account either). §H-TENANT on every statement. Called inside
  * `reverseDunningFee`'s transaction (atomic with the mirror) and, for a book whose fee was reversed by
  * a raw Storno before D169, lazily by `sendDunningRun` before it decides what may leave.
  */
@@ -1218,7 +1331,7 @@ export function refreezeUnsentWithoutFee(
     (rules.letterDate ?? dunningLetterDateOf(ctx)) === 'today' ? REFREEZE_WITHOUT_FEE_REDATED_ACTION : REFREEZE_WITHOUT_FEE_ACTION;
   const candidates = ctx.store.db
     .prepare(
-      `SELECT i.id FROM dunning_item i
+      `SELECT i.id, i.debtor_id AS debtorId FROM dunning_item i
         WHERE i.workspace_id = ? AND i.run_id = ? AND i.demanded_fee_minor > 0 AND i.sent_at IS NULL
           AND NOT EXISTS (
             SELECT 1 FROM dunning_item g
@@ -1226,30 +1339,36 @@ export function refreezeUnsentWithoutFee(
                AND (g.sent_at IS NOT NULL OR g.send_error = 'dispatching'))
         ORDER BY i.debtor_id, i.id`,
     )
-    .all(ctx.workspaceId, runId) as { id: string }[];
+    .all(ctx.workspaceId, runId) as { id: string; debtorId: string }[];
   const update = ctx.store.db.prepare(
     `UPDATE dunning_item SET demanded_fee_minor = 0
       WHERE workspace_id = ? AND id = ? AND demanded_fee_minor > 0 AND sent_at IS NULL`,
   );
   const done: string[] = [];
+  const reissuedDebtors = new Set<string>();
   for (const c of candidates) {
     if (update.run(ctx.workspaceId, c.id).changes === 0) continue;
     ctx.audit.record({ entityKind: 'dunning_item', entityId: c.id, action, actor: ctx.actor, at: ctx.clock.now() });
     done.push(c.id);
+    reissuedDebtors.add(c.debtorId);
+  }
+  // D233 (US-A15.7, boundary): a re-issued letter is a new letter, so it freezes the party blocks as they
+  // stand now, on every item of the debtor's group (the group is wholly unsent, checked above). A book
+  // with no creditor block any more keeps the snapshot it had.
+  const setSnapshot = ctx.store.db.prepare(
+    'UPDATE dunning_item SET party_snapshot = ? WHERE workspace_id = ? AND run_id = ? AND debtor_id = ? AND sent_at IS NULL',
+  );
+  // D251 x D174 (owner, 26.11.2026): and the account each item froze (`dunning_item.reminder_account`) is resolved
+  // again under the rule and mode it was issued with, from that new snapshot, on the date the re-issued letter
+  // prints (fixed above by the audit action), so the letter and its own row name one account. Same transaction; an
+  // item with no stored value keeps its path.
+  const run = reissuedDebtors.size === 0 ? undefined : readRun(ctx, runId);
+  for (const debtorId of reissuedDebtors) {
+    const snap = partySnapshotNow(ctx, debtorId);
+    if (snap !== null) setSnapshot.run(JSON.stringify(snap), ctx.workspaceId, runId, debtorId);
+    if (run !== undefined) reissueReminderAccounts(ctx, run, debtorId);
   }
   return done;
-}
-
-/** D174: whether this run's fee was reversed by `dunning_fee_reverse` (not a legacy raw Storno). */
-// Its `workspace_id` predicate is defence in depth: run ids are unique across books, so it is unobservable.
-function reversedByVerb(ctx: WorkspaceContext, runId: string): boolean {
-  return (
-    ctx.store.db
-      .prepare(
-        "SELECT 1 FROM audit_log WHERE workspace_id = ? AND entity_kind = 'dunning_run' AND entity_id = ? AND action = 'fee_reverse' LIMIT 1",
-      )
-      .get(ctx.workspaceId, runId) !== undefined
-  );
 }
 
 export interface SendDunningRunInput {
@@ -1414,6 +1533,8 @@ export function sendDunningRun(ctx: WorkspaceContext, input: SendDunningRunInput
       outcomes.push({ debtorId, outcome: primaryReason, settledDocumentIds, changedItems });
       continue;
     }
+    // The LIVE contact email, never the snapshot's `debtorEmail` (that is the record of the address at issue):
+    // a corrected address reaches the debtor, and an erased debtor has none (minor 4b).
     const contact = ctx.store.db
       .prepare('SELECT email FROM contact WHERE workspace_id = ? AND id = ?')
       .get(ctx.workspaceId, debtorId) as { email: string | null } | undefined;
@@ -1437,6 +1558,8 @@ export function sendDunningRun(ctx: WorkspaceContext, input: SendDunningRunInput
       outcomes.push({ debtorId, outcome: 'no_email' });
       continue;
     }
+    // S1a (minor 4a): the act that mails the letter records today's account, the render below only reads.
+    recordCurrentAccountUse(ctx, run, group);
     const pdf = renderDunningPdf(ctx, { runId: run.id, debtorId });
     if (!pdf.ok) {
       markGroup(ctx, run.id, debtorId, { error: `render_failed:${String(pdf.error)}` }, () => recordDispatch(ctx, {
@@ -1459,8 +1582,10 @@ export function sendDunningRun(ctx: WorkspaceContext, input: SendDunningRunInput
 
     // The intent commits BEFORE the irreversible act (A11's m-1), in its own transaction. Like every
     // non-`sent` state, it is the send's own bookkeeping and marks no approval (see `markGroup`); a
-    // transport that THROWS leaves the outcome unknown, and that does mark (D165).
-    if (!markGroup(ctx, run.id, debtorId, { error: 'dispatching' })) {
+    // transport that THROWS leaves the outcome unknown, and that does mark (D165). D251: the same write records
+    // the attempt for every item whose letter carries an account frozen on it at issue, so a letter whose outcome
+    // stays unknown is on the audit trail with the item that names its account (never the IBAN itself).
+    if (!markGroup(ctx, run.id, debtorId, { error: 'dispatching' }, () => recordReminderAccountAttempt(ctx, run.id, group))) {
       // Another send claimed this debtor since the items were read (a second approval of the same
       // run, D12): never a second transport call. Its letter is out, or on the wire.
       const unsent = ctx.store.db

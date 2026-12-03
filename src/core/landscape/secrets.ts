@@ -108,6 +108,42 @@ export const SECRET_COLUMNS: readonly SecretColumn[] = [
     why: 'N02 (D183): SHA-256 of a one-time drop-link token. A held link would still resolve against a raw copy and let a person drop a receipt into the copied books; randomizing it (NOT NULL UNIQUE) kills every outstanding link in the copy.',
   },
   {
+    table: 'settlement_source',
+    column: 'token_address',
+    strategy: 'null',
+    why: 'D213 R2: the feed address the token or reference in token_ref is bound to. Not a secret itself, but half of the binding: nulled with token_ref so a copy holds no token and no address one may be sent to.',
+  },
+  {
+    table: 'secret_paste_session',
+    column: 'token_hash',
+    strategy: 'randomize',
+    why: 'D213 R2: SHA-256 of a one-time paste-page token (a settlement feed token is pasted through it into the Keychain). A held link would still open against a raw copy and let a person store a token for the copied books; randomizing it (NOT NULL UNIQUE) kills every outstanding paste link in the copy.',
+  },
+  {
+    table: 'secret_paste_session',
+    column: 'locator',
+    strategy: 'randomize',
+    why: "D213 R2 (security review, second round): the Keychain locator a paste stored the owner's token under. A redeemed session is the binding that lets a non-owner name that token once; a copy that kept it could name the source book's token. Randomized (NOT NULL): no copied session points at a real Keychain item.",
+  },
+  {
+    table: 'shop_channel',
+    column: 'locator',
+    strategy: 'randomize',
+    why: "P00 (D229): the Keychain locator of a merchant's shop credentials. A copy that kept it could call the merchant's live store (and a disconnect in the copy would delete the source's Keychain item). Randomized (NOT NULL): no copied channel points at a real credential.",
+  },
+  {
+    table: 'shop_paste_session',
+    column: 'token_hash',
+    strategy: 'randomize',
+    why: 'P00 (D229): SHA-256 of a one-time shop paste-page token. Randomized (NOT NULL UNIQUE) so no outstanding paste link opens against a copy.',
+  },
+  {
+    table: 'shop_paste_session',
+    column: 'locator',
+    strategy: 'randomize',
+    why: 'P00 (D229): the Keychain locator a shop paste stores the credentials under. Randomized (NOT NULL) so no copied session points at a real Keychain item.',
+  },
+  {
     table: 'model_decision_key',
     column: 'secret',
     strategy: 'randomize',
@@ -145,6 +181,8 @@ export const NEVER_COPIED_TABLES: ReadonlySet<string> = new Set([
 const SECRET_NAME_PATTERNS: readonly RegExp[] = [
   /(^|_)(token|secret|credential|passphrase|password|apikey|privkey|webhook|oauth)($|_)/i,
   /(access_token|refresh_token|client_secret|private_key|key_ref|consent_ref|transport_key|cipher)/i,
+  // D213 R2 (critic M39): a Keychain LOCATOR names a live secret store item, the way key_ref does.
+  /(^|_)locator($|_)/i,
   /(api|access|secret|signing|encryption)[_-]?key/i,
   /_pem$/i,
 ];

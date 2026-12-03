@@ -69,8 +69,14 @@ function humanCell(value: unknown, type: ColumnType): string {
   return String(value);
 }
 
-/** RFC-4180 field quoting: wrap in double quotes and double any embedded quote when needed. */
+/**
+ * RFC-4180 field quoting: wrap in double quotes and double any embedded quote when needed. D234 W4: and DEFUSED
+ * against CSV injection (CWE-1236), the rule of `src/core/reports/export.ts`: a field a spreadsheet reads as a
+ * formula (a lead of `=`, `+`, `-`, `@`, tab or CR) gets a leading apostrophe and is quoted; a plain integer (every
+ * Rappen column, negative ones too) is never a formula and stays exactly as it is, so the money re-imports.
+ */
 export function csvField(raw: string): string {
+  if (/^[=+\-@\t\r]/.test(raw) && !/^-?\d+$/.test(raw)) return `"'${raw.replace(/"/g, '""')}"`;
   if (/[",\r\n]/.test(raw)) return `"${raw.replace(/"/g, '""')}"`;
   return raw;
 }

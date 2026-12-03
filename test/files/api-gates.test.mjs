@@ -173,10 +173,11 @@ test('F8: the link gate is a function of the TARGET, resolved through G00 rather
     // BEFORE-triggers and no capability reaches them at all.
     ['gl_archive_entry', 'commit_migration'],
     // B00: attaching a contract or an offer to a project (or a phase) costs what editing the project
-    // costs. `manage_master_data` is the capability every B00 write gates on, so a linked file or a
-    // custom field on a project is exactly as hard to write as the project it annotates.
-    ['project', 'manage_master_data'],
-    ['project_phase', 'manage_master_data'],
+    // costs. `projects.manage` (D239 pj-perm-projects, the project master's own right) is the capability
+    // every project write gates on, so a linked file or a custom field on a project is exactly as hard
+    // to write as the project it annotates.
+    ['project', 'projects.manage'],
+    ['project_phase', 'projects.manage'],
     // E03: attaching a file or a custom field to a task costs what writing the task costs.
     // `tasks.write` is the capability four of the five E03 writes gate on (the fifth, completion,
     // additionally allows the assignee IN-ENGINE, which no attachment path inherits), so an
@@ -298,6 +299,14 @@ test('F8: the link gate is a function of the TARGET, resolved through G00 rather
     // so linking a file to one costs what writing the hand-off costs (`hr.manage`, the capability the
     // export gates on), the E02 reasoning; reading resolves through the `hr.manage -> hr.read` twin.
     ['payroll_handoff', 'hr.manage'],
+    // Q01 (D242): the provider wage file record is personnel data like the hand-off, so linking a file to
+    // one costs `hr.manage`; its bytes read back only under the personnel right (payroll.wage_file_gate).
+    ['payroll_wage_file', 'hr.manage'],
+    // Q02 (D242): a net-pay run, a salary advance and a filed slip carry one person's pay, so linking a
+    // file to one costs the pay-data right (`hr.payroll`), the entities.ts editCapability for each kind.
+    ['payroll_net_pay_run', 'hr.payroll'],
+    ['payroll_advance', 'hr.payroll'],
+    ['payroll_slip', 'hr.payroll'],
     // H00: a fixed-asset category is plain master data, so linking a file to one (or writing a custom
     // field on it) costs what editing the category costs (`manage_master_data`, the capability every
     // asset_category write gates on), exactly the entities.ts editCapability for the kind.

@@ -88,7 +88,7 @@ const docRow = (deps, workspaceId, id) =>
 
 test('the three verbs resolve to a dial capability, and each carries its consequence sentence', () => {
   assert.equal(dialCapabilityForCall('void_vendor_bill', { vendorBillId: 'vb_1' }), 'post');
-  assert.equal(dialCapabilityForCall('record_expense', { vendorId: 'c_1' }), 'post');
+  assert.equal(dialCapabilityForCall('record_expense', { taxCode: 'none', vendorId: 'c_1' }), 'post');
   assert.equal(dialCapabilityForCall('transition_document', { documentId: 'd_1', to: 'issued' }), 'issue');
   assert.equal(dialCapabilityForCall('transition_document', { documentId: 'd_1', to: 'cancelled' }), 'post');
   // Critic B1 (claude/rmap-land): a quote's accepted edge is quotes_accept, governed under issue (D161).
@@ -270,7 +270,8 @@ test('R2-5: every governed recurring patch key drafts ON ITS OWN, and the list i
   // stayed green) fails here, and each key is exercised alone through the rule.
   assert.deepEqual(
     [...RECURRING_GOVERNED_PATCH_KEYS].sort(),
-    ['anchorDate', 'contactId', 'currency', 'customDays', 'endDate', 'interval', 'lines', 'maxOccurrences', 'templateDocumentId'],
+    // D234 W2 adds the timing, the series shape and the index clause (review finding 2).
+    ['anchorDate', 'billingTiming', 'contactId', 'currency', 'customDays', 'endDate', 'indexBothWays', 'indexDate', 'indexPercentBp', 'indexation', 'interval', 'intervalCount', 'lines', 'maxOccurrences', 'monthlyRule', 'templateDocumentId'],
   );
   for (const key of RECURRING_GOVERNED_PATCH_KEYS) {
     assert.equal(dialCapabilityForCall('update_recurring_schedule', { scheduleId: 's_1', patch: { [key]: null } }), 'issue', key);

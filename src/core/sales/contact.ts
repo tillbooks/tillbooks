@@ -21,6 +21,7 @@ import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { CURRENCIES } from '../setup/enums.js';
 import { baseCurrencyOf } from '../fx/rates.js';
+import { getSetting } from '../settings/settings.js';
 import { applySavedView } from '../customization/views.js';
 import { firstDisallowedQrChar, qrAddressValueIssues } from './qrbill.js';
 import { PAYMENT_TERMS_MAX_DAYS, isPaymentTermsDays } from '../setup/paymentTerms.js';
@@ -259,6 +260,116 @@ export function mergeIdentityRows(ctx: WorkspaceContext, rootId: string): string
     }
   }
   return out;
+}
+
+/** The workspace setting that decides the currency of a new document (US-C00.10, D172). */
+export const DOCUMENT_CURRENCY_SETTING = 'contacts.document_currency';
+
+/**
+ * US-C00.10 defect 6 (K2): THE ONE RESOLVER for the currency a new document takes when the caller named
+ * none. Called by every create path that raises a document against a contact (A10 `createDocument`, so a
+ * C02 quote too, and D03 `createSalesOrder`), so the three can never disagree.
+ *
+ * Under `contacts.document_currency` = `contact` (the default) it is the contact's own `defaultCurrency`:
+ * a EUR supplier's documents start in EUR. Under `base` it is the workspace base currency, the behaviour
+ * before K2. No contact, an unknown id, or a stored value outside the A06 list all fall back to the base
+ * currency, so the answer is always a currency A06 can convert. A tombstone is read through its survivor
+ * (`create_document` refuses one before it gets here; the resolver itself never refuses).
+ *
+ * A CHF book sees no change: every contact row carries `NOT NULL DEFAULT 'CHF'`, and `createContact`
+ * stamps the base currency when none is given. FX is untouched: A06 converts at issue as before.
+ */
+export function documentCurrencyFor(ctx: WorkspaceContext, contactId: string | null | undefined): string {
+  const base = baseCurrencyOf(ctx);
+  if (typeof contactId !== 'string' || contactId.length === 0) return base;
+  if (getSetting<string>(ctx, DOCUMENT_CURRENCY_SETTING) !== 'contact') return base;
+  const row = readContact(ctx, contactId);
+  if (row === undefined) return base;
+  const currency = resolveMergeChain(ctx, row).default_currency;
+  return CURRENCIES.has(currency) ? currency : base;
+}
+
+/** The longest override reason a document create keeps (the same bound as the bank line's). */
+export const OVERRIDE_REASON_MAX = 500;
+
+/**
+ * US-C00.10 defect 8 (K2): may a NEW document be raised against this contact?
+ *
+ *  - a merge TOMBSTONE refuses `contact_merged` naming `survivorId`: a document frozen onto a retired id is
+ *    the split the read-side resolver would have to paper over for the life of the row (the same refusal
+ *    `record_payment` gives as `counterparty_merged`);
+ *  - an ARCHIVED contact warns (`contact_archived`, `warning: true`) and is accepted only with an
+ *    `overrideReason` (D172, "warn, don't block"); the reason is recorded by
+ *    `recordArchivedContactOverride` in the create's own transaction.
+ *
+ * A missing contact is not judged here: `validateReferences` already refused it as `invalid_reference`,
+ * the same answer for a foreign id and a nonexistent one (§H-TENANT). Returns `null` to go ahead, the
+ * trimmed reason when an archived contact is overridden, or the rejection.
+ */
+export function contactDocumentGuard(
+  ctx: WorkspaceContext,
+  contactId: string | null | undefined,
+  overrideReason: unknown,
+): { archivedOverride: string } | Result | null {
+  if (typeof contactId !== 'string' || contactId.length === 0) return null;
+  const row = readContact(ctx, contactId);
+  if (row === undefined) return null;
+  if (row.merged_into_id !== null) {
+    return err('contact_merged', {
+      field: 'contactId',
+      contactId,
+      survivorId: resolveMergeChain(ctx, row).id,
+    });
+  }
+  if (row.archived !== 1) return null;
+  const reason = typeof overrideReason === 'string' ? overrideReason.trim() : '';
+  if (reason.length > OVERRIDE_REASON_MAX) {
+    return err('invalid_input', { field: 'overrideReason', maxLength: OVERRIDE_REASON_MAX });
+  }
+  if (reason.length === 0) {
+    return err('contact_archived', {
+      field: 'contactId',
+      contactId,
+      warning: true,
+      overrideWith: 'overrideReason',
+    });
+  }
+  return { archivedOverride: reason };
+}
+
+/**
+ * Record an accepted `contact_archived` override (K2): the reason as a `note` on the contact's timeline
+ * (who and when, the OP5 seam a person reads) and the act on the hash-chained audit trail. Runs inside the
+ * create's transaction, so a rolled-back create records nothing, and an idempotent replay never runs it
+ * twice (the replay returns the remembered answer without re-entering the create).
+ */
+export function recordArchivedContactOverride(
+  ctx: WorkspaceContext,
+  input: { contactId: string; documentId: string; reason: string },
+): void {
+  const now = ctx.clock.now();
+  ctx.store.db
+    .prepare(
+      `INSERT INTO contact_activity (
+         id, workspace_id, contact_id, deal_id, kind, body, occurred_at, user_id, created_at
+       ) VALUES (?, ?, ?, NULL, 'note', ?, ?, ?, ?)`,
+    )
+    .run(
+      ctx.ids.next('activity'),
+      ctx.workspaceId,
+      input.contactId,
+      `Dokument ${input.documentId} für den archivierten Kontakt erstellt. Grund: ${input.reason}`,
+      now,
+      ctx.actor,
+      now,
+    );
+  ctx.audit.record({
+    entityKind: 'document',
+    entityId: input.documentId,
+    action: 'contact_archived_override',
+    actor: ctx.actor,
+    at: now,
+  });
 }
 
 /** Contacts naming `contactId` as their employer. The FK a merge re-points and an edit must respect. */

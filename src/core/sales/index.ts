@@ -20,11 +20,24 @@ export { mergeContacts, anonymiseContact } from './contactMerge.js';
 export { importContacts } from './contactImport.js';
 
 export { createItem, updateItem, archiveItem, unarchiveItem, deleteItem, getItem, listItems } from './item.js';
-export type { CreateItemInput, ItemPatch } from './item.js';
+export type { CreateItemInput, ItemPatch, ListItemsFilter } from './item.js';
+export { ITEM_LIST_SORTS, ITEM_LIST_MISSING, ITEM_LIST_STATUSES, ITEM_TEXT_MAX } from './item.js';
+// D00 S5a: the bulk set, its act record and the way back.
+export { itemsBulkUpdate, selectionDigest, recordItemBulkAct, BULK_FIELDS, BULK_MAX_SETTING, ITEM_BULK_ACT_KINDS } from './itemBulk.js';
+export type { ItemsBulkUpdateOk, ItemsBulkUpdateInput, ItemChange, ItemBulkActKind } from './itemBulk.js';
+// D00 S6: the agent upsert, the import, the catalog money columns.
+export { itemsUpsert, UPSERT_FIELDS } from './itemUpsert.js';
+export type { ItemsUpsertOk, ItemRowResult } from './itemUpsert.js';
+export { itemsImportPreview, itemsImportCommit, parsePriceCell, IMPORT_COLUMNS, IMPORT_TEMPLATE_CSV } from './itemImport.js';
+export type { ItemsImportPreviewOk } from './itemImport.js';
+export { ITEM_MONEY_COLUMNS, ITEM_COLUMN_WAIVERS, ITEM_MONEY_CHILD_TABLES, isItemMoneyColumn } from './itemMoneyColumns.js';
+// D00 US-D00.9: turnover, quantity and margin per item (a read model, posts nothing).
+export { itemSalesSummary, itemStatsRange, ITEM_STATS_PERIODS } from './itemStats.js';
+export type { ItemSalesSummaryOk, ItemSalesFigure, ItemSalesCurrencyFigure, ItemStatsPeriod } from './itemStats.js';
 
 // D00, the products/items master: the item enums, the category tree, and the price lists + resolver.
-export { ITEM_KINDS, ITEM_UNITS, PRICE_LIST_SCOPES, isItemKind, isItemUnit } from './itemEnums.js';
-export type { ItemKind, ItemUnit, PriceListScope } from './itemEnums.js';
+export { ITEM_KINDS, ITEM_UNITS, ITEM_STATUSES, PRICE_LIST_SCOPES, isItemKind, isItemUnit, isItemStatus } from './itemEnums.js';
+export type { ItemKind, ItemUnit, ItemStatus, PriceListScope } from './itemEnums.js';
 export { upsertItemCategory, deleteItemCategory, listItemCategories } from './itemCategories.js';
 export type { UpsertCategoryInput } from './itemCategories.js';
 export {
@@ -35,8 +48,10 @@ export {
   listPriceLists,
   getPriceList,
   resolvePrice,
+  priceListPriceAt,
 } from './priceLists.js';
 export type { UpsertPriceListInput, SetPriceInput, UnsetPriceInput, ResolvePriceInput } from './priceLists.js';
+export { itemPriceOn } from './lineFill.js';
 
 // A10, the document lifecycle: the single P7 state machine (quote/order/invoice/credit_note).
 export {
@@ -46,9 +61,17 @@ export {
   convertDocument,
   getDocument,
   listDocuments,
+  countDocuments,
   assertTransition,
   registerDocumentPoster,
   createMigratedDocument,
+  refuseTakenNumbers,
+  copyLine,
+  convertLineSet,
+  conversionTargets,
+  duplicateDocument,
+  planDuplicate,
+  DUPLICATE_PRICES_KEY,
   isOrigin,
   DOCUMENT_TYPES,
   DOCUMENT_STATUSES,
@@ -83,6 +106,8 @@ export {
   convertQuote,
   getQuote,
   listQuotes,
+  countQuotes,
+  quoteFigures,
   QUOTE_CONVERT_TARGETS,
 } from './quotes.js';
 export type {
@@ -97,6 +122,7 @@ export type {
   ListQuotesInput,
   QuoteLineInput,
   QuoteConvertTarget,
+  QuoteFigures,
 } from './quotes.js';
 
 // A11, invoice: the invoice-scoped verbs + the QR-bill/PDF statutory core. Importing this module
@@ -134,11 +160,17 @@ export {
   invoicePoster,
   QR_IBAN_CHF_ONLY_FROM,
   QR_CODE_DRAWN_LINE,
+  buildQrBillFromLiveRows,
 } from './invoice.js';
 
+// Verkauf S1a (D232): the write-once artifacts of an issued invoice and the one chokepoint that serves them.
+export { issuedArtifacts, renderIssuedPdf, parseFrozenAccount, documentSnapshotOf, isContactErased, issuedSnapshotView } from './issuedArtifacts.js';
+export type { IssuedSnapshot, IssuedArtifacts } from './issuedArtifacts.js';
+
 export {
-  encodeSwissQrPayload,
   buildQrBillPayload,
+  FrozenPaymentPartError,
+  FROZEN_PAYMENT_PART_REASON,
   validateQrBill,
   buildQrrReference,
   isValidQrrReference,
@@ -156,7 +188,7 @@ export {
   QrPayloadCharsetError,
   SWISS_QR_IG_VERSION,
 } from './qrbill.js';
-export type { BuildQrBillInput, QrBill, QrStructuredAddress, QrReferenceType, SwicoS1Input } from './qrbill.js';
+export type { BuildQrBillInput, QrBill, QrStructuredAddress, QrReferenceType, SwicoS1Input, QrGuardContext } from './qrbill.js';
 
 // A11, the SCANNABLE graphic. `qrbill.ts` says WHAT to encode; this says what the customer actually
 // scans, in the two forms that reach one: PDF content-stream operators for the invoice artifact, and
@@ -195,12 +227,22 @@ export {
   confirmSalesOrder,
   cancelSalesOrder,
   salesOrderInvoice,
+  updateSalesOrder,
+  closeSalesOrderRemainder,
+  salesOrderHistory,
+  duplicateSalesOrder,
+  holdSalesOrder,
+  releaseSalesOrder,
   listSalesOrders,
+  countSalesOrders,
   getSalesOrder,
   listBackorders,
   SALES_ORDER_STATUSES,
 } from './salesOrders.js';
-export { createDeliveryNote, issueDeliveryNote, renderDeliveryNote } from './deliveryNotes.js';
+export { createDeliveryNote, issueDeliveryNote, renderDeliveryNote, reverseDeliveryNote, notifyDeliveryNote } from './deliveryNotes.js';
+export { salesOrderYearEndAccruals } from './yearEndAccrual.js';
+export type { SoYearEndAccrualProposal, SoYearEndAccrualsOk } from './yearEndAccrual.js';
+export { renderSalesOrder, sendSalesOrder } from './orderDocuments.js';
 export { SO_STATUSES, DN_STATUSES } from './salesOrderEnums.js';
 
 // A32, eBill issuing: package an issued invoice as an outward-facing eBill delivery payload (OP4,
@@ -227,3 +269,6 @@ export {
 } from './ebillEnums.js';
 export type { EbillDeliveryStatus, EbillFormat, EbillBcFunction, EbillPartnerStatus } from './ebillEnums.js';
 export { EBILL_SCHEMA_SQL } from './ebillSchema.js';
+// D00 S4a (US-D00.18): sets on quotes and invoices (no stock), the one VAT test and the one component writer.
+export { setItemComponents, checkSetLine, readComponents, isSetItem, setInUse, predominanceThresholdOn, SET_PREDOMINANCE_THRESHOLDS, SET_COMPONENTS_MAX } from './itemComponents.js';
+export type { ItemComponentsSetInput, ItemComponentsSetOk, SetBasis, SetBasisComponent, SetComponent, SetCheckOk } from './itemComponents.js';

@@ -60,6 +60,7 @@ import type { LineDecision, PossibleDuplicateReason } from './statementDedupe.js
 import { readCamtMatchConfig, rankDebitCandidates, needsReviewFor, CONFIDENCE_RANK } from './debitRanking.js';
 import type { CamtMatchConfig, CamtMatchProposal } from './debitRanking.js';
 import {
+  BANK_LINE_WRAPPERS,
   LINE_STATE_EXPR,
   LINE_STATE_JOINS,
   bankLegsOf,
@@ -73,7 +74,7 @@ import {
 } from './bankLines.js';
 import type { BankLineState, BankTxnRow, BookBankLineTarget } from './bankLines.js';
 import { computeRuleProvenance } from './ruleStats.js';
-import { performBooking, BankAbort, runBankGuarded } from './bankBooking.js';
+import { performBooking, BankAbort, runBankGuarded, MAX_TEXT } from './bankBooking.js';
 import { liveBatchOfBill } from './pain001.js';
 import type { BookBankLineOk } from './bankBooking.js';
 import { proposalContext, proposeForLine } from './bankProposals.js';
@@ -1245,6 +1246,59 @@ export function createEntryForTxn(ctx: WorkspaceContext, input: CreateEntryForTx
       return ok<CreateEntryForTxnOk>({ bankTxnId: row.id, entryId: (booked as unknown as BookBankLineOk).entryId as string });
     }),
   );
+}
+
+// --- the wrappers' Vorschlag, as a bank-line decision (18.11.2026 finding, re-cut v3) -----------------
+
+export { BANK_LINE_WRAPPERS };
+
+
+const nonEmpty = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
+
+/**
+ * READ ONLY: the `book_bank_line` payload a stored wrapper Vorschlag stands for, or null. A drafted
+ * `create_entry_for_txn` books the ONE `accounts` leg of the whole line (`createEntryForTxn` passes exactly this
+ * target to `performBooking`); a `confirm_match` names an `open_item` (vendorBillId) or an `existing_entry`
+ * (entryId), again the wrapper's own targets. The multi-bill split (`allocations[]`), an input naming both or
+ * neither, a bill on money arriving (the wrapper refuses it `wrong_direction`) and a line of no workspace this one
+ * reads are null. The view carries no idempotency key: it is no call anyone sends. Every reader of a bank-line Vorschlag (the
+ * Studio row, the bank inbox, A41.2 evidence, lineFacts) reads this; NOTHING executes, screens, keys or pins it:
+ * the stored wrapper call is what approval runs (four critic FAILs on storing or running the canonical form).
+ */
+export function bankLineViewOf(ctx: WorkspaceContext, actionTool: string, payload: Readonly<Record<string, unknown>>): Record<string, unknown> | null {
+  if (!BANK_LINE_WRAPPERS.includes(actionTool) || !nonEmpty(payload.bankTxnId)) return null;
+  const transport = {
+    ...(payload.workspaceId !== undefined ? { workspaceId: payload.workspaceId } : {}),
+    ...(payload.agentReason !== undefined ? { agentReason: payload.agentReason } : {}),
+  };
+  if (actionTool === 'create_entry_for_txn') {
+    if (!nonEmpty(payload.contraAccountId)) return null;
+    const row = readTxnRow(ctx, payload.bankTxnId);
+    if (row === undefined) return null;
+    return {
+      ...transport,
+      bankTxnId: payload.bankTxnId,
+      target: { kind: 'accounts', legs: [{ accountId: payload.contraAccountId, amountMinor: row.amount_minor, ...(nonEmpty(payload.taxCode) ? { taxCode: payload.taxCode } : {}) }] },
+      // Code critic v3 #1: the text the wrapper posts, exactly (`createEntryForTxn`), so what the person approves
+      // as drafted is what the journal gets.
+      // Re-check LOW 1: the wrapper's own `??` (an empty description posts empty) and the booking's cut to MAX_TEXT.
+      text: (typeof payload.description === 'string' ? payload.description : `Bankbuchung ${row.entry_ref ?? row.id}`).slice(0, MAX_TEXT),
+    };
+  }
+  if (payload.allocations !== undefined) return null;
+  const bill = nonEmpty(payload.vendorBillId) ? payload.vendorBillId : null;
+  const entry = nonEmpty(payload.entryId) ? payload.entryId : null;
+  if ((bill === null) === (entry === null)) return null;
+  const row = readTxnRow(ctx, payload.bankTxnId);
+  if (row === undefined) return null;
+  // A20-C3: a settlement books an OUTGOING payment; on money arriving the wrapper refuses `wrong_direction`, so the
+  // Vorschlag is no booking of an open item and lists as stored.
+  if (bill !== null && row.credit_debit !== 'DBIT') return null;
+  return {
+    ...transport,
+    bankTxnId: payload.bankTxnId,
+    target: bill !== null ? { kind: 'open_item', documentId: bill } : { kind: 'existing_entry', entryId: entry },
+  };
 }
 
 // --- listReconciliation (US-A20.5), the board's read model (Pattern P5) ------------------------------

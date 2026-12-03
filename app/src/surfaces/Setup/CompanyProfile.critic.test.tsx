@@ -65,6 +65,11 @@ function fakeEngine(profile: Record<string, unknown>, fail: (verb: string, n: nu
     if (action === 'get_company_profile') return { status: 200, body: recordedOk({ ok: true, profile: { ...state } }) };
     if (action === 'get_ebill_config') return { status: 200, body: recordedOk({ ok: true, config: null }) };
     if (READS.has(action)) return { status: 404, body: { ok: false, error: 'unknown_action' } };
+    // D257 item 2: the probes below pin the f10adddd payloads, which a fresh book now writes only when
+    // the workspace setting `vat.setup_preselect` pre-selects `effektiv` (the default `none` saves no MWST).
+    if (action === 'settings_get' && i.key === 'vat.setup_preselect') {
+      return { status: 200, body: { ok: true, setting: { key: i.key, value: 'effektiv', default: 'none' } } } as RestResponse;
+    }
     writes.push({ verb: action, input: i });
     counts[action] = (counts[action] ?? 0) + 1;
     const refusal = fail(action, counts[action] ?? 1);

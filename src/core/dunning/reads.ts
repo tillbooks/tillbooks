@@ -15,6 +15,13 @@ import { applySavedView } from '../customization/views.js';
 import { listOpenItems } from '../debtors/index.js';
 import type { OpenItem } from '../debtors/index.js';
 import { DUNNING_RUN_STATUSES } from './config.js';
+// D252 critic F5: the letter date and the fee chain live in leaves (`./interest.ts`, `./feeChain.ts`), the one source the
+// content pin of an agent proposal reads too; re-exported here for this module's callers.
+import { addDaysIso, letterDateOf, REFREEZE_WITHOUT_FEE_REDATED_ACTION } from './interest.js';
+import { feeReversalOf } from './feeChain.js';
+export { addDaysIso, letterDateOf, REFREEZE_WITHOUT_FEE_REDATED_ACTION } from './interest.js';
+export { feePostingChain, feeReversalOf } from './feeChain.js';
+import { documentContactOf, erasedRecordRefusal, isContactErased } from '../sales/erasure.js';
 
 // --- THE shared "is this booked fee LIVE" predicate (critic C1/C2 on A14's dunning_fee target) -----
 
@@ -166,6 +173,74 @@ export interface ItemRow {
   interest_minor: number | null;
   sent_at: string | null;
   send_error: string | null;
+  /** D233 (US-A15.8): the payment window frozen at issue; NULL on a row issued before P2. */
+  deadline_days: number | null;
+  /** D233 (US-A15.9): the first day the Verzugszins counts, frozen at issue; NULL when no note runs. */
+  interest_from: string | null;
+  /** D233 (US-A15.9): the days counted, from `interest_from` to the letter date, both inclusive. */
+  interest_days: number | null;
+  /** D233 (US-A15.7): the debtor's party snapshot JSON, frozen at issue; NULL before P2 or on a proposal. */
+  party_snapshot: string | null;
+  /**
+   * D251: the account this item's reminder asks to be paid into and the mode it was issued under, frozen at issue
+   * where D251 decides it (`ReminderAccount` in `./pdf.ts`). NULL on every other item and on a run issued before.
+   */
+  reminder_account?: string | null;
+}
+
+/**
+ * D233 (US-A15.7, decision 2, no setting): the party blocks a reminder was issued with, frozen per debtor in
+ * the issue transaction. A reprint renders these, never today's rows, so the letter is the letter mailed
+ * and its QR reference still pays to the account it was made for (a QRR works only with its QR-IBAN).
+ */
+export interface PartySnapshot {
+  v: 1;
+  creditor: {
+    name: string;
+    street: string | null;
+    buildingNo: string | null;
+    postalCode: string;
+    town: string;
+    country: string;
+  };
+  creditorIban: string | null;
+  debtor: {
+    name: string;
+    street: string | null;
+    buildingNo: string | null;
+    postalCode: string;
+    town: string;
+    country: string;
+  };
+  /**
+   * The debtor's email AT ISSUE, a record only: `send_dunning_run` mails the live `contact.email`, never this
+   * (a corrected address must reach the debtor). `get_dunning_pdf` reports it beside the letter.
+   */
+  debtorEmail: string | null;
+  /** The debtor's language at issue (`contact.lang`, else de-CH): the letter's locale (US-A15.12). */
+  locale: string;
+}
+
+/** Parse a stored snapshot, or null when the row has none (issued before P2, or still proposed). */
+export function parsePartySnapshot(raw: string | null | undefined): PartySnapshot | null {
+  if (raw === null || raw === undefined || raw.length === 0) return null;
+  const parsed = JSON.parse(raw) as PartySnapshot;
+  return parsed.v === 1 ? parsed : null;
+}
+
+/**
+ * The document that makes a reminder letter an erased debtor's retained record, or null. The debtor of the
+ * run (followed along its merge chain) or the current contact of any invoice it names: either one erased is
+ * the fact (`isContactErased`, the S1a leaf). Shared by the letter and the run view.
+ */
+export function erasedDebtorDocument(ctx: WorkspaceContext, debtorId: string, items: readonly Pick<ItemRow, 'document_id'>[]): string | null {
+  const first = items[0];
+  if (first === undefined) return null;
+  if (isContactErased(ctx, debtorId)) return first.document_id;
+  for (const i of items) {
+    if (isContactErased(ctx, documentContactOf(ctx, i.document_id))) return i.document_id;
+  }
+  return null;
 }
 
 /** One run row, §H-TENANT scoped, or undefined. */
@@ -202,58 +277,8 @@ export function readRun(ctx: WorkspaceContext, runId: string): RunRow | undefine
  */
 /** D174: the audit action that records one item's re-freeze without the reversed fee. */
 export const REFREEZE_WITHOUT_FEE_ACTION = 'refreeze_without_fee';
-/**
- * D174 (owner Q9): the same re-freeze under `dunning.letter_date = today`. The letter is then dated the
- * day of this audit row; the row fixes the choice, so changing the setting later re-dates nothing.
- */
-export const REFREEZE_WITHOUT_FEE_REDATED_ACTION = 'refreeze_without_fee_redated';
-
-/**
- * The date a debtor's letter in this run carries: the run date, or (D174 Q9) the day it was re-issued
- * when that re-freeze was recorded under `dunning.letter_date = today`. §H-TENANT on both sides of the
- * join. The date is the audit row's own (UTC) day, the same clock the reversal's date reads.
- */
-export function letterDateOf(ctx: WorkspaceContext, run: Pick<RunRow, 'id' | 'run_date'>, debtorId: string): string {
-  const row = ctx.store.db
-    .prepare(
-      `SELECT MAX(a.at) AS at FROM audit_log a
-         JOIN dunning_item i ON i.id = a.entity_id AND i.workspace_id = a.workspace_id
-        WHERE a.workspace_id = ? AND a.entity_kind = 'dunning_item' AND a.action = ?
-          AND i.run_id = ? AND i.debtor_id = ?`,
-    )
-    .get(ctx.workspaceId, REFREEZE_WITHOUT_FEE_REDATED_ACTION, run.id, debtorId) as { at: string | null };
-  return row.at === null ? run.run_date : row.at.slice(0, 10);
-}
 
 export type DunningItemChange = 'paid' | 'partially_paid' | 'cancelled' | 'credited' | 'fee_reversed';
-
-/**
- * D169: the chain of POSTED mirrors from a run's fee entry: F, its reversal R1, R1's reversal R2, and
- * so on. Before D169 the raw `reverse_entry` could reverse F (and a later raw call its mirror). An ODD
- * chain means the fee is gone and `last` is the mirror that took it out; an EVEN chain (0 included)
- * means it stands, and `last` is the newest link standing in F's direction. §H-TENANT on every hop;
- * the bound is a guard, the chain is short by construction (owned since D169, so it stops growing).
- */
-export function feePostingChain(ctx: WorkspaceContext, feeEntryId: string): { links: number; last: string } {
-  let last = feeEntryId;
-  let links = 0;
-  for (let hops = 0; hops < 16; hops += 1) {
-    const next = ctx.store.db
-      .prepare("SELECT id FROM journal_entry WHERE workspace_id = ? AND reverses_entry_id = ? AND status = 'posted' ORDER BY rowid LIMIT 1")
-      .get(ctx.workspaceId, last) as { id: string } | undefined;
-    if (next === undefined) break;
-    last = next.id;
-    links += 1;
-  }
-  return { links, last };
-}
-
-/** The mirror that took a run's fee out, or null while the fee stands (or none ever booked). D169. */
-export function feeReversalOf(ctx: WorkspaceContext, run: Pick<RunRow, 'fee_entry_id'>): string | null {
-  if (run.fee_entry_id === null) return null;
-  const chain = feePostingChain(ctx, run.fee_entry_id);
-  return chain.links % 2 === 1 ? chain.last : null;
-}
 
 /**
  * The invoice's OWN open amount on an A16 row: what the row carries minus the booked Mahngebühren
@@ -291,7 +316,7 @@ function documentCancelledAsOf(ctx: WorkspaceContext, documentId: string, asOf: 
 function documentPaidFaceAsOf(ctx: WorkspaceContext, documentId: string, asOf: string): number {
   const row = ctx.store.db
     .prepare(
-      `SELECT COALESCE(SUM(a.amount_minor + a.skonto_minor + a.skonto_vat_minor + a.writeoff_minor), 0) AS face
+      `SELECT COALESCE(SUM(a.amount_minor + a.skonto_minor + a.skonto_vat_minor + a.writeoff_minor + a.fee_minor), 0) AS face
          FROM payment_allocation a
          JOIN payment p ON p.id = a.payment_id AND p.workspace_id = ?
         WHERE a.workspace_id = ? AND a.target_kind = 'document' AND a.target_id = ?
@@ -402,6 +427,14 @@ interface ItemView {
   dueDate: string | null;
   sentAt: string | null;
   sendError: string | null;
+  /** D233 (US-A15.8): the payment window this letter names, frozen at issue (null before P2). */
+  deadlineDays: number | null;
+  /** D233 (US-A15.8): the letter date plus `deadlineDays`, derived (null before P2). */
+  payByDate: string | null;
+  /** D233 (US-A15.9): the first day the Verzugszins note counts (null: no note). */
+  interestFrom: string | null;
+  /** D233 (US-A15.9): the days the note counts, `interestFrom` to the letter date inclusive. */
+  interestDays: number | null;
   /**
    * K-31 f1/f2: the distinct cause this named invoice changed since the run was ISSUED, or null when
    * it is unchanged (or the run is still proposed). Computed as of today from A16's live derivation,
@@ -441,6 +474,14 @@ export function runView(ctx: WorkspaceContext, run: RunRow): Record<string, unkn
       )
       .all(ctx.workspaceId, REFREEZE_WITHOUT_FEE_ACTION, REFREEZE_WITHOUT_FEE_REDATED_ACTION, run.id) as { id: string }[]).map((r) => r.id),
   );
+  const letterDates = new Map<string, string>();
+  const letterDateFor = (debtorId: string): string => {
+    const known = letterDates.get(debtorId);
+    if (known !== undefined) return known;
+    const d = letterDateOf(ctx, run, debtorId);
+    letterDates.set(debtorId, d);
+    return d;
+  };
   const views: ItemView[] = items.map((i) => ({
     id: i.id,
     documentId: i.document_id,
@@ -459,10 +500,30 @@ export function runView(ctx: WorkspaceContext, run: RunRow): Record<string, unkn
     dueDate: i.due_date,
     sentAt: i.sent_at,
     sendError: i.send_error,
+    deadlineDays: i.deadline_days,
+    payByDate: i.deadline_days === null ? null : addDaysIso(letterDateFor(i.debtor_id), i.deadline_days),
+    interestFrom: i.interest_from,
+    interestDays: i.interest_days,
     changeSinceIssue: changes.get(i.document_id) ?? null,
     reissuedWithoutFee: reissued.has(i.id),
   }));
 
+  const snapshots = new Map<string, PartySnapshot | null>();
+  for (const i of items) {
+    if (!snapshots.has(i.debtor_id) || snapshots.get(i.debtor_id) === null) {
+      snapshots.set(i.debtor_id, parsePartySnapshot(i.party_snapshot));
+    }
+  }
+  const snapshotFor = (debtorId: string, its: readonly ItemView[]): { snapshot: PartySnapshot | null; snapshotRefused?: Record<string, unknown> } => {
+    const snapshot = snapshots.get(debtorId) ?? null;
+    if (snapshot === null) return { snapshot };
+    const erasedDocument = erasedDebtorDocument(ctx, debtorId, its.map((i) => ({ document_id: i.documentId })));
+    if (erasedDocument === null) return { snapshot };
+    const refused = erasedRecordRefusal(ctx, erasedDocument);
+    if (refused === null) return { snapshot };
+    const { ok: _ok, ...why } = refused as unknown as Record<string, unknown>;
+    return { snapshot: null, snapshotRefused: why };
+  };
   const debtors = new Map<string, { debtorId: string; debtorName: string | null; items: ItemView[] }>();
   for (const v of views) {
     const group = debtors.get(v.debtorId) ?? { debtorId: v.debtorId, debtorName: v.debtorName, items: [] };
@@ -508,7 +569,14 @@ export function runView(ctx: WorkspaceContext, run: RunRow): Record<string, unkn
       // D174: this debtor's unsent letter was re-issued without the reversed fee.
       reissuedWithoutFee: g.items.some((i) => i.reissuedWithoutFee),
       // D174 Q9: the date this debtor's letter carries (the run date unless re-issued under `today`).
-      letterDate: letterDateOf(ctx, run, g.debtorId),
+      letterDate: letterDateFor(g.debtorId),
+      // D233 (US-A15.7): the party blocks frozen at issue ("Stand bei Ausstellung"), or null (a proposal,
+      // or a run issued before P2, whose reprint reads today's data and says so).
+      // C00 x D233 (integration critic blocker): an erased debtor's frozen blocks are the retained record, read
+      // back under S1a's rule only (a person holding `export`); every other caller sees null and the refusal.
+      ...snapshotFor(g.debtorId, g.items),
+      // D233 (US-A15.8): the latest pay-by date this letter names (null before P2 or on no window).
+      payByDate: g.items.reduce<string | null>((m, i) => (i.payByDate !== null && (m === null || i.payByDate > m) ? i.payByDate : m), null),
     })),
   };
 }

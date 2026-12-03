@@ -32,9 +32,10 @@
 import type { VorschlagFigures } from '../agent/vorschlagPin.js';
 import type { WorkspaceContext } from '../context.js';
 import { listDraftedActions, CONSEQUENCE_FOR_ACTION } from '../agent/index.js';
-import { LINE_STATE_EXPR, LINE_STATE_JOINS } from '../banking/bankLines.js';
+import { BANK_BATCHABLE_VERBS, LINE_STATE_EXPR, LINE_STATE_JOINS } from '../banking/bankLines.js';
 import { isMinedRuleVorschlag, storedMinedFacts } from '../banking/ruleMiner.js';
 import { isAutobookOffer, storedOfferFacts } from '../banking/autobook.js';
+import { bankLineViewOf } from '../banking/camtReconcile.js';
 import { isGovernedSeat } from '../access/capability.js';
 import type { AttentionAutobookOffer, AttentionDecisionOption, AttentionItem, AttentionRuleProposal, AttentionSettingChange, QueueProvider } from './types.js';
 import { SETTINGS_WRITE_VERBS } from '../settings/agentAccess.js';
@@ -90,6 +91,17 @@ export const BANK_VORSCHLAG_VERBS: readonly string[] = [
   'payment_batch_transmit',
   'liquidity_plan_draft_batches',
   'set_creditor_bank_profile',
+  // D237 (area 07): the run's release, the bank's status report, the IBAN confirmation, taking a bill out of a run.
+  'release_payment_batch',
+  'import_pain002',
+  'confirm_creditor_iban',
+  'remove_payment_batch_item',
+  'set_creditor_payment_options',
+  // A47: an Anzahlung moves money on a Bankkonto (and its set-off and refund close it there).
+  'create_supplier_prepayment',
+  'apply_supplier_prepayment',
+  'refund_supplier_prepayment',
+  'void_supplier_prepayment',
   // A19 / A33 / A36, Bankkonten and the bank channel.
   'create_bank_account',
   'update_bank_account',
@@ -110,7 +122,7 @@ const BANK_WHEN_PAID_FROM_ACCOUNT = 'expense_claim_reimburse';
  * it aside (`ignore_bank_line`) and matching it to a bill or an entry already on the books (`confirm_match`).
  * Each is still approved by the human-only, stale-pinned `approve_drafted_action`, one row at a time.
  */
-export const BATCHABLE_VERBS: readonly string[] = ['book_bank_line', 'ignore_bank_line', 'confirm_match'];
+export const BATCHABLE_VERBS: readonly string[] = BANK_BATCHABLE_VERBS;
 
 /** The drafted verbs that name ONE open bank line by `bankTxnId` and decide it (the stale rule's scope). */
 const LINE_DECISION_VERBS: readonly string[] = ['book_bank_line', 'ignore_bank_line', 'confirm_match', 'create_entry_for_txn'];
@@ -244,7 +256,8 @@ function legsWords(ctx: WorkspaceContext, legs: readonly Record<string, unknown>
 function targetOf(ctx: WorkspaceContext, tool: string, payload: Readonly<Record<string, unknown>>): { target: string; targetKind: string } {
   if (tool === 'ignore_bank_line') return { target: '', targetKind: 'ignore' };
   if (tool === 'confirm_match') return { target: '', targetKind: typeof payload.entryId === 'string' ? 'existing_entry' : 'open_item' };
-  if (tool === 'create_entry_for_txn') return { target: accountWords(ctx, payload.accountId), targetKind: 'accounts' };
+  // A row drafted before the wrapper drafts were stored as book_bank_line (18.11.2026) names its account here.
+  if (tool === 'create_entry_for_txn') return { target: accountWords(ctx, payload.contraAccountId ?? payload.accountId), targetKind: 'accounts' };
   const target = payload.target !== null && typeof payload.target === 'object' ? (payload.target as Record<string, unknown>) : null;
   const kind = typeof target?.kind === 'string' ? target.kind : '';
   if (kind === 'accounts') {
@@ -372,7 +385,11 @@ function vorschlagItem(ctx: WorkspaceContext, queueId: string, a: Record<string,
     const rejectAt = options.findIndex((o) => o.id === 'reject');
     if (rejectAt >= 0) options.splice(rejectAt, 1, { ...(options[rejectAt] as AttentionDecisionOption), reasonField: false });
   }
-  const subtitleParams: Record<string, string | number> = { tool };
+  // 18.11.2026 finding (re-cut v3): an A20 wrapper's Vorschlag reads as the bank-line decision it stands for, as
+  // `list_drafted_actions` lists it (`bankLineViewOf`), so the Studio draws the bank row. Read only: the batch
+  // reach, the consequence and every act below stay on the stored verb, which is what approval runs.
+  // A seat that may not read the bank (no line facts, `shown` null) sees the stored verb, as the list shows it.
+  const subtitleParams: Record<string, string | number> = { tool: shown !== null && bankLineViewOf(ctx, tool, payload) !== null ? 'book_bank_line' : tool };
   // N03 (D183): a mined Buchungsregel shows who it is for, how often it was booked so and its backtest, as
   // the miner stored them when it drafted it (bank facts: only for a seat that reads the bank, as above).
   const ruleProposal = !stale && mined && ctx.capabilities.assert('read_sales').ok ? minedRuleOf(ctx, payload) : null;

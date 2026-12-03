@@ -33,6 +33,7 @@
     "level3": "Third reminder",
     "daysOverdue": "Days overdue",
     "minInterval": "Min. days since previous reminder",
+    "deadline": "Payment deadline (days)",
     "fee": "Reminder fee (CHF)",
     "feeAccount": "Income account",
     "interestNote": "Show default interest",
@@ -95,6 +96,7 @@
       "title": "Settings",
       "hint": "The three reminder levels are a business convention, not a legal deadline. All three save together.",
       "intervalHint": "The minimum interval keeps the reminders apart: a later level is reached only once that many days have passed since the previous reminder was issued, so an invoice that is already long overdue still escalates one letter at a time rather than all at once. The default is 10 days.",
+      "deadlineHint": "The reminder names a new payment deadline: the letter date plus this many days. From 1 to 90, the default is 10.",
       "feeHint": "A reminder fee has no statutory basis: it is only chargeable when contractually agreed and reasonable. A charged fee always books, and its VAT automatically follows the chased invoice's own rates.",
       "interestHint": "Default interest is 5% per year by law (Art. 104 OR); only a higher contractual rate is allowed. It is computed on the open invoice amount (actual days, 365-day year), shown on the letter, and never booked.",
       "pickAccount": "Pick an account",
@@ -133,7 +135,11 @@
       "runDate": "Date of the run",
       "today": "Today"
     },
-    "letterDated": "dated {date}"
+    "letterDated": "dated {date}",
+    "payBy": "payable by {date}",
+    "partiesFrozen": "as at issue",
+    "partiesLive": "addresses as of today",
+    "partiesWithheld": "as at issue, withheld after erasure"
   },
   "help": {
     "Dunning": {

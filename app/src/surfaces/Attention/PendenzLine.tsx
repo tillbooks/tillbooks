@@ -22,7 +22,7 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 
-import { formatDate, formatMoney, useI18n } from '../../i18n';
+import { formatDate, useI18n } from '../../i18n';
 import { useClient } from '../../lib/client-context';
 import { isErr } from '../../lib/client';
 import { useWorkspaceId } from '../../app/workspace';
@@ -31,13 +31,17 @@ import { IconButton } from '../../components/IconButton';
 import { Tooltip } from '../../components/Tooltip';
 import { Select, type SelectGroup } from '../../components/Select';
 import { Status } from '../../components/Status';
+import { SignedAmount } from '../../components/SignedAmount';
 import { AgentMarkGlyph, StatusWarnGlyph, VOCABULARY } from '../../components/icons';
 import { taxCodeFieldName } from '../../components/TaxCodeCombobox';
 import { RejectControl } from '../Agent/RejectControl';
+import { usePref } from '../../lib/prefs';
+import { PendenzFullLine } from './FullLine';
 import { useBelegOpen } from '../Agent/VorschlagBelege';
 import type { RowFacts, VorschlagItem } from '../Agent/vorschlagView';
 import type { ChartAccount, TaxCode } from '../Bank/model';
-import { isRevenueNumber, type DraftLeg, type RuleInfo, type Source } from './lineContext';
+import { isRevenueNumber, type DraftLeg, type LineContext, type RuleInfo, type Source } from './lineContext';
+import type { PayoutOverride } from './payoutOverrides';
 import './PendenzLine.css';
 
 const StarGlyph = VOCABULARY.rule.glyph;
@@ -49,17 +53,8 @@ const WarnClip = VOCABULARY.attach.glyph;
  * amount that is no bank movement (a posting's total) carries no plus. The sign is text: a screen reader reads it.
  */
 export function SignedPlusAmount({ minor, currency, plus = true }: { minor: number; currency: string; plus?: boolean }) {
-  const text = formatMoney(minor, currency);
-  const at = text.indexOf(' ') + 1;
-  const head = text.slice(0, at);
-  const digits = minor < 0 ? text.slice(at + 1) : text.slice(at);
-  return (
-    <span className="pl-amount t-money">
-      {head}
-      {(minor < 0 || (minor > 0 && plus)) && <span className={minor < 0 ? 'pl-sign pl-sign--out' : 'pl-sign pl-sign--in'}>{minor < 0 ? '-' : '+'}</span>}
-      {digits}
-    </span>
-  );
+  // D216 W4: the one signed amount (`components/SignedAmount`), so `money.incoming_plus` reaches this row too.
+  return <SignedAmount minor={minor} currency={currency} plus={plus} cls="pl-amount" signCls="pl-sign" curCls="pl-amount__cur" spaced />;
 }
 
 /** The source glyph's words: the rule and since when, or the agent. */
@@ -84,6 +79,19 @@ function SourceMark({ source }: { source: Source }) {
   );
 }
 
+/**
+ * D215 points 2 and 6: a booking the person chose otherwise than the drafted one-account booking, on the verbs that
+ * exist (`openLineCommit.ts` sends it): another rule, several legs (Aufteilen), an open item, an existing entry
+ * (Abgleichen), or Ignorieren. Amounts are gross Rappen per leg, positive, summing to the line.
+ */
+export type LineTarget =
+  | { kind: 'rule'; standardId: string }
+  | { kind: 'accounts'; legs: { accountId: string; taxCode: string | null; amountMinor: number }[]; viaAccountId?: string | null }
+  | { kind: 'open_item'; documentId: string }
+  | { kind: 'existing_entry'; entryId: string }
+  /** No `reason`: the engine applies the workspace's `bank.ignore_default_reason` (critic D215 F5, F6). */
+  | { kind: 'ignore'; reason?: string; note?: string; standardId?: string };
+
 /** What the open line commits. `changed`: the person changed the text, the account or the code. */
 export interface LineCommit {
   text: string;
@@ -94,6 +102,18 @@ export interface LineCommit {
   star: boolean;
   /** The comment to the agent, only when the person EDITED it (undefined: left as it is, critic D208 LOW-2). */
   note: string | undefined;
+  /** D215: the booking the person chose otherwise; set, `changed` is true and no rule is saved. */
+  target?: LineTarget;
+  /**
+   * D216 W8: the account or the code differs from the draft's. Only \`false\` lets a text-only edit approve the
+   * Vorschlag with its text; missing refuses that shortcut (critic W8 HIGH).
+   */
+  legChanged?: boolean;
+  /**
+   * UI pilot unit 2: the payout parts the person booked on another account or MWST code (`settlement.overrides`);
+   * set and non-empty, `changed` is true and the line books with the drafted target and these overrides.
+   */
+  payoutOverrides?: PayoutOverride[];
 }
 
 /** The open line of a bank booking (the editable leg) or of any other Vorschlag (read only). */
@@ -126,6 +146,8 @@ export interface OpenLineSpec {
   onCommit: (values: LineCommit) => void;
   /** Any edit of the line (critic D208 r2, LOW-B): a confirm asked for earlier values no longer stands. */
   onEdit?: () => void;
+  /** D215 (`attention.open_line = full`): the list's context, read `full`, for the full Buchungszeile. */
+  context?: LineContext;
 }
 
 /** The open line's commit, for the row's own Freigeben and star while the line holds edits. */
@@ -172,9 +194,25 @@ export interface PendenzLineProps {
    * (critic D208, 6: F never approves the original past the person's edits).
    */
   onRowKeyDown?: (event: KeyboardEvent<HTMLButtonElement>, approve: () => void) => void;
+  /**
+   * UI pilot (owner, 21.11.2026, round 3; Pendenzen only): the full line as the picked design. The row never changes
+   * when it opens, the bank's text in words on the row, the booking read as steps (`BzBooking`), the facts with
+   * their icons on the left. The Übersicht card leaves it off and keeps its look.
+   */
+  pilot?: boolean;
 }
 
-export function PendenzLine({
+/**
+ * D215 point 8 (`attention.open_line`): `full` (the default) draws the one Buchungszeile with every action a bank
+ * line has (`FullLine.tsx`); `compact` keeps D208's calm line with its one line beneath, exactly as it was.
+ */
+export function PendenzLine(props: PendenzLineProps) {
+  const [openLine] = usePref<string>('attention.open_line');
+  return openLine === 'compact' ? <PendenzCompactLine {...props} /> : <PendenzFullLine {...props} />;
+}
+
+/** D208's compact line (`attention.open_line = compact`). */
+export function PendenzCompactLine({
   action,
   facts,
   source,
@@ -244,6 +282,7 @@ export function PendenzLine({
           : t('attention.line.approveAndRule');
   const text = openLine?.text ?? (typeof action.payload.text === 'string' ? action.payload.text : (action.lineFacts?.text ?? null));
   const textShown = text !== null && text !== facts.subject ? text : null;
+  const accountShown = facts.kind !== '' && facts.kind !== facts.subject;
 
   let acts: ReactNode = null;
   if (status?.tone === 'running') {
@@ -328,15 +367,21 @@ export function PendenzLine({
           onFocus={onRowFocus}
           onKeyDown={onRowKeyDown === undefined ? undefined : (e) => onRowKeyDown(e, approveRow)}
         >
+          {/* Column priority: the name, then the booking text, then the account; the account yields first,
+              and a narrow row puts the booking text and the account on a second line (PendenzLine.css). */}
           <span className="pl-text">
             <span className="pl-name">{facts.subject}</span>
-            {textShown !== null && <span className="pl-dim">{textShown}</span>}
-            {facts.kind !== '' && facts.kind !== facts.subject && (
-              <span className="pl-account">
-                <SourceMark source={source} />
-                <span className="pl-account-text" data-figure="key">
-                  {facts.kind}
-                </span>
+            {(textShown !== null || accountShown) && (
+              <span className="pl-sub">
+                {textShown !== null && <span className="pl-dim">{textShown}</span>}
+                {accountShown && (
+                  <span className="pl-account">
+                    <SourceMark source={source} />
+                    <span className="pl-account-text" data-figure="key">
+                      {facts.kind}
+                    </span>
+                  </span>
+                )}
               </span>
             )}
           </span>
@@ -395,7 +440,7 @@ export function PendenzLine({
  * the booking names now is always in it (critic D208 LOW-4), even one the list otherwise leaves out, so the
  * trigger never shows blank while a value is booked.
  */
-function accountGroups(t: (key: string) => string, chart: readonly ChartAccount[], incoming: boolean, current: string | null): SelectGroup[] {
+export function accountGroups(t: (key: string) => string, chart: readonly ChartAccount[], incoming: boolean, current: string | null): SelectGroup[] {
   const usable = chart.filter((a) => !['1170', '1171', '2200', '2201', '1100', '2000'].includes(a.number) || a.id === current || a.number === current);
   const first = usable.filter((a) => (incoming ? a.number.startsWith('3') : /^[4-8]/.test(a.number)));
   const rest = usable.filter((a) => !first.includes(a));
@@ -491,6 +536,8 @@ function OpenLine({
       taxCode,
       changed,
       textChanged,
+      // D216 critic W8 HIGH: the account or the code differs from the draft's (a text-only approval is refused then).
+      legChanged,
       star: rowStar,
       // D210: the rule's comment is edited in Bank's rule editor (In Bank öffnen); here it stays as it is.
       note: undefined,

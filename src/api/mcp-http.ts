@@ -14,20 +14,33 @@
  *
  * `enableJsonResponse` is on: a tool call is a short request/response, and holding an SSE stream
  * open per browser tab buys nothing here and costs a long-lived connection.
+ *
+ * D213 (R17): TWO ERAS ON ONE DOOR. The 2026-07-28 revision removed sessions and the `initialize`
+ * handshake: a modern request carries the protocol version and the client's identity in its own `_meta`
+ * envelope. Under `negotiate` (the default, `McpProtocolMode`) this door routes each request by the v2
+ * SDK's own predicate (`isLegacyRequest`): a 2025-era request (the Studio, every shipped client) takes the
+ * sessionful path above, unchanged; a modern one is answered by `createMcpHandler` with a fresh `Server`
+ * per request. The seat rule is the SAME on both: the Studio key (or the served subject) the request itself
+ * carries decides the seat, read per request, and a modern request without the key that declares the
+ * Studio's name is refused exactly as a keyless Studio `initialize` is. Under `2025-11-25` no request is
+ * classified and the door is byte for byte the pre-v2 one.
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { randomUUID } from 'node:crypto';
 
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
+import { CLIENT_INFO_META_KEY, createMcpHandler, isLegacyRequest } from '@modelcontextprotocol/server';
+import type { AuthInfo, McpHttpHandler as SdkMcpHttpHandler, McpRequestContext, Transport } from '@modelcontextprotocol/server';
+import { NodeStreamableHTTPServerTransport, toNodeHandler, toWebRequest } from '@modelcontextprotocol/node';
+import type { NodeMcpRequestHandler } from '@modelcontextprotocol/node';
 
-import { buildMcpServer } from './mcp.js';
+import { buildMcpServer, httpToolProfile, resolveProtocolMode, type McpProtocolMode, type ToolProfile } from './mcp.js';
 import { rejectNonLocal } from './local-guard.js';
 import {
   checkStudioKey,
   resolveServedActor,
   resolveSessionActor,
+  STUDIO_ACTOR,
   STUDIO_CLIENT_NAME,
   type HostStudioKey,
   type ServedIdentity,
@@ -66,11 +79,21 @@ export interface McpHttpOptions {
    * (`till serve`, which serves no Studio) means no request can hold the Studio seat on this host.
    */
   studioKey?: HostStudioKey;
+  /**
+   * D213 (R17): which protocol eras this door serves (`McpProtocolMode`). Absent means the process's
+   * setting: `TILL_MCP_PROTOCOL`, else `negotiate`.
+   */
+  protocol?: McpProtocolMode;
+  /**
+   * D257 item 5: a fixed tool profile for every session of this door (tests, a host that pins one). Absent means
+   * the rule of `profileFor`: the Studio seat lists `full`, every other session follows `agent.http_tools`.
+   */
+  toolProfile?: ToolProfile;
 }
 
 /** One live MCP session: its transport plus, in served mode, the subject it was opened for. */
 interface McpSession {
-  transport: StreamableHTTPServerTransport;
+  transport: NodeStreamableHTTPServerTransport;
   /** M01: the proxy-attested subject this session was opened for; undefined in local mode. */
   subject?: string;
   /** True when the session was opened with the Studio key, so every later request must carry it too. */
@@ -96,9 +119,29 @@ const STUDIO_KEY_REQUIRED = {
 /** The most an `initialize` body may be before it is refused unread (it is a few hundred bytes). */
 const MAX_INIT_BODY_BYTES = 1024 * 1024;
 
+/**
+ * The most any other POST body this door reads itself may be (under `negotiate`, to classify the era of a
+ * request that opens no session). The v2 SDK's own default bound, so a body the SDK would take is taken.
+ */
+const MAX_MESSAGE_BODY_BYTES = 4 * 1024 * 1024;
+
+/**
+ * The `AuthInfo.clientId` under which this door hands a modern request's seat to the per-request
+ * `Server` factory. The v2 SDK's `createMcpHandler` builds the `Server` itself; `authInfo` is its one
+ * documented pass-through from the caller to that factory, and it is never read from the request.
+ */
+const SEAT_CLIENT_ID = 'tillbooks-seat';
+
+/** The seat a modern request runs under, resolved by this door before the SDK sees the request. */
+interface ModernSeat {
+  pinnedActor: string;
+  served?: ServedIdentity;
+}
+
 /** Read and parse a JSON request body, bounded. */
 function readJsonBody(
   req: IncomingMessage,
+  cap: number = MAX_INIT_BODY_BYTES,
 ): Promise<{ ok: true; value: unknown } | { ok: false; status: number; message: string }> {
   return new Promise((resolvePromise) => {
     const chunks: Buffer[] = [];
@@ -107,7 +150,7 @@ function readJsonBody(
     req.on('data', (c: Buffer) => {
       if (over) return;
       total += c.length;
-      if (total > MAX_INIT_BODY_BYTES) {
+      if (total > cap) {
         over = true;
         resolvePromise({ ok: false, status: 413, message: 'Request body too large' });
         return;
@@ -126,13 +169,26 @@ function readJsonBody(
   });
 }
 
-/** Does this JSON-RPC body (one message or a batch) `initialize` under the Studio's client name? */
+/**
+ * Does this JSON-RPC body (one message or a batch) declare the Studio's client name: in a 2025-era
+ * `initialize`, or (D213 R17) in the 2026-07-28 per-request envelope of any message?
+ */
 function declaresStudioName(body: unknown): boolean {
   const messages = Array.isArray(body) ? body : [body];
   return messages.some((m) => {
-    const msg = m as { method?: unknown; params?: { clientInfo?: { name?: unknown } } } | null;
-    return msg !== null && typeof msg === 'object' && msg.method === 'initialize' && msg.params?.clientInfo?.name === STUDIO_CLIENT_NAME;
+    const msg = m as { method?: unknown; params?: { clientInfo?: { name?: unknown }; _meta?: Record<string, unknown> } } | null;
+    if (msg === null || typeof msg !== 'object') return false;
+    if (msg.method === 'initialize' && msg.params?.clientInfo?.name === STUDIO_CLIENT_NAME) return true;
+    const envelopeClient = msg.params?._meta?.[CLIENT_INFO_META_KEY] as { name?: unknown } | undefined;
+    return envelopeClient?.name === STUDIO_CLIENT_NAME;
   });
+}
+
+/** The seat a modern request's factory was handed through `authInfo`, or the governed agent seat. */
+function seatFrom(ctx: McpRequestContext): ModernSeat {
+  const seat = ctx.authInfo?.clientId === SEAT_CLIENT_ID ? (ctx.authInfo.extra?.seat as ModernSeat | undefined) : undefined;
+  // Fail closed: a request that reached the factory without this door's seat is the governed agent.
+  return seat ?? { pinnedActor: resolveSessionActor(undefined, 'absent') };
 }
 
 /**
@@ -146,6 +202,44 @@ export function createMcpHttpHandler(deps: ApiDeps, opts: McpHttpOptions = {}): 
   const sessions = new Map<string, McpSession>();
   const servedMode = opts.servedMode;
   const studioKey = opts.studioKey;
+  const protocol = opts.protocol ?? resolveProtocolMode([], process.env);
+
+  /**
+   * D257 item 5: what a session LISTS. The Studio's own seat lists `full` as before (it calls verbs by name and
+   * shows no tool list); every other session lists `essentials` unless a person set `agent.http_tools` to `full`
+   * (`httpToolProfile`). A list never changes what may run: an unlisted verb answers `call_tool` and a direct
+   * `tools/call` under the same seat, dial and trace.
+   */
+  function profileFor(pinnedActor: string): ToolProfile {
+    if (opts.toolProfile !== undefined) return opts.toolProfile;
+    return pinnedActor === STUDIO_ACTOR ? 'full' : httpToolProfile(deps.store);
+  }
+
+  // D213 (R17): the 2026-07-28 face, built on first use. `legacy: 'reject'` because 2025-era traffic
+  // never reaches it (this door routes that to the sessionful path). The SDK's default `responseMode`
+  // (`auto`) answers with one JSON body unless a handler emits a message before its result, which no
+  // handler here does, so the wire is the `enableJsonResponse` one below (`json` would say the same and
+  // print a warning on every start). One `Server` per request, `connectionless` (no trace key).
+  let modern: { sdk: SdkMcpHttpHandler; node: NodeMcpRequestHandler } | undefined;
+  function modernFace(): { sdk: SdkMcpHttpHandler; node: NodeMcpRequestHandler } {
+    if (modern === undefined) {
+      const sdk = createMcpHandler(
+        (ctx) => {
+          const seat = seatFrom(ctx);
+          const profile = profileFor(seat.pinnedActor);
+          return buildMcpServer(
+            deps,
+            seat.served !== undefined
+              ? { servedIdentity: seat.served, pinnedActor: seat.pinnedActor, connectionless: true, profile }
+              : { pinnedActor: seat.pinnedActor, connectionless: true, profile },
+          );
+        },
+        { legacy: 'reject' },
+      );
+      modern = { sdk, node: toNodeHandler(sdk) };
+    }
+    return modern;
+  }
 
   async function openSession(
     req: IncomingMessage,
@@ -154,10 +248,10 @@ export function createMcpHttpHandler(deps: ApiDeps, opts: McpHttpOptions = {}): 
     served: ServedIdentity | undefined,
     key: StudioKeyCheck,
   ): Promise<void> {
-    const session: McpSession = { transport: undefined as unknown as StreamableHTTPServerTransport };
+    const session: McpSession = { transport: undefined as unknown as NodeStreamableHTTPServerTransport };
     if (served !== undefined) session.subject = served.subject;
     if (key === 'valid') session.studio = true;
-    const transport = new StreamableHTTPServerTransport({
+    const transport = new NodeStreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
       enableJsonResponse: true,
       onsessioninitialized: (id) => {
@@ -181,7 +275,8 @@ export function createMcpHttpHandler(deps: ApiDeps, opts: McpHttpOptions = {}): 
     // client declares at `initialize` (critic probe P6). A served identity still wins over the pin
     // inside `buildMcpServer`, exactly as before.
     const pinnedActor = resolveSessionActor(undefined, key);
-    await buildMcpServer(deps, served !== undefined ? { servedIdentity: served, pinnedActor } : { pinnedActor }).connect(
+    const profile = profileFor(pinnedActor);
+    await buildMcpServer(deps, served !== undefined ? { servedIdentity: served, pinnedActor, profile } : { pinnedActor, profile }).connect(
       transport as unknown as Transport,
     );
     await transport.handleRequest(req, res, parsedBody);
@@ -276,6 +371,41 @@ export function createMcpHttpHandler(deps: ApiDeps, opts: McpHttpOptions = {}): 
         await existing.transport.handleRequest(req, res, parsedBody);
         return;
       }
+      // D213 (R17): under `negotiate`, a request that opens no session is classified by the SDK's own
+      // predicate. A 2026-07-28 request (it carries the per-request envelope) is answered by the modern
+      // face; everything else falls through to the 2025-era path below, unchanged. The body is read here
+      // (bounded) when the host did not parse it, and handed on, so either path reads it once.
+      let body = parsedBody;
+      if (protocol === 'negotiate' && req.method === 'POST') {
+        if (body === undefined) {
+          const read = await readJsonBody(req, MAX_MESSAGE_BODY_BYTES);
+          if (!read.ok) {
+            res.writeHead(read.status, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32700, message: read.message }, id: null }));
+            return;
+          }
+          body = read.value;
+        }
+        // The SDK's Node adapters take a structural request; `exactOptionalPropertyTypes` wants `method`
+        // and `url` present, which a POST to this door always has.
+        const nodeReq = { method: 'POST', url: req.url ?? '/mcp', headers: req.headers, [Symbol.asyncIterator]: () => req[Symbol.asyncIterator]() };
+        const probe = await toWebRequest(nodeReq, body);
+        if (!(await isLegacyRequest(probe, body))) {
+          // The same refusal a keyless Studio `initialize` gets (critic R3-B2), for the modern opening:
+          // the name never grants the Studio seat, it can only lose one.
+          if (key === 'absent' && served === null && declaresStudioName(body)) {
+            res.writeHead(401, { 'content-type': 'application/json' });
+            res.end(JSON.stringify(STUDIO_KEY_REQUIRED));
+            return;
+          }
+          // The seat, from what THIS request carries: the served subject, else the Studio key.
+          const seat: ModernSeat = { pinnedActor: resolveSessionActor(undefined, key), ...(served !== null ? { served } : {}) };
+          const authInfo: AuthInfo = { token: '', clientId: SEAT_CLIENT_ID, scopes: [], extra: { seat } };
+          await modernFace().node({ ...nodeReq, auth: authInfo }, res, body);
+          return;
+        }
+      }
+
       // No session yet (or an id we do not know): this must be an `initialize`. The transport itself
       // rejects anything else with the protocol's own 400/404, so no hand-rolled check is needed.
       //
@@ -285,7 +415,6 @@ export function createMcpHttpHandler(deps: ApiDeps, opts: McpHttpOptions = {}): 
       // key of an earlier start) is told so (`studio_key_required`) and shows the person how to get
       // back in, instead of quietly running the person's clicks through the agent dial. In served mode
       // the proxy-attested subject is the identity and the key plays no part, so this does not apply.
-      let body = parsedBody;
       if (key === 'absent' && served === null && req.method === 'POST') {
         if (body === undefined) {
           const read = await readJsonBody(req);
@@ -310,7 +439,9 @@ export function createMcpHttpHandler(deps: ApiDeps, opts: McpHttpOptions = {}): 
     async closeAll() {
       const live = [...sessions.values()];
       sessions.clear();
-      await Promise.all(live.map((s) => s.transport.close()));
+      const face = modern;
+      modern = undefined;
+      await Promise.all([...live.map((s) => s.transport.close()), ...(face !== undefined ? [face.sdk.close()] : [])]);
     },
   };
 }

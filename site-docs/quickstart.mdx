@@ -25,8 +25,8 @@ none, install the LTS release from [nodejs.org](https://nodejs.org).
 npm install -g tillbooks@beta
 ```
 
-Keep the `@beta`: until the beta ends, a plain `tillbooks` on npm is the old 0.1.0, which has no
-Studio. This puts the `till` command on your path. `till help` lists what it can do.
+Keep the `@beta`: it gets the newest beta as soon as it is published. This puts the `till` command
+on your path. `till help` lists what it can do.
 
 ## Start the Studio
 
@@ -56,6 +56,17 @@ postings, which you can delete later.
 Your books go to `~/.till/till.db`. Set `TILL_DB_PATH` to keep them somewhere else, and `TILL_PORT`
 to use another port.
 
+## Your first ten minutes: the Einrichten page
+
+A new book opens on **Einrichten**. On the right, **Dein Betrieb** asks what kind of business you run,
+what you sell, which currencies you use and whether you have staff or assets. Each answer hides the
+steps you do not need. On the left, each area lists its steps; a tick means done or a sensible default
+is in force. The line at the top, **Das geht**, shows what already works (booking, invoicing,
+reminders) and what is still missing (for example the IBAN for the QR-bill).
+
+If you connected an agent, it can answer the questions too. Its answers wait as one proposal at the
+top of the page until you confirm them.
+
 ## Moving from bexio or another system
 
 Open **Data migration** in the Studio. You can load your exports (bexio's CSV and Excel files, for
@@ -64,8 +75,9 @@ books. Before you switch, the parallel run compares TILL's trial balance, MWST f
 with the figures you enter from your old system, to the Rappen. Keep the old system running until
 they match.
 
-Fixed assets, stock and payroll history do not come over, and last year's journal lands in a
-read-only archive beside the live books.
+Your invoice numbers carry on, the opening balance is one step, and stock, the asset register and
+your employees come over. The wage history and lot or serial tracked stock do not, and last year's
+journal lands in a read-only archive beside the live books.
 
 ## Back up
 
@@ -94,7 +106,8 @@ In Claude Code, register the same server with one line:
 claude mcp add tillbooks -- npx -y tillbooks@beta mcp
 ```
 
-`till up` also serves MCP over HTTP at `http://127.0.0.1:8788/mcp`, for a client that speaks it.
+`till up` also serves MCP over HTTP at `http://127.0.0.1:8788/mcp`, for a client that speaks it. It lists the
+same everyday tools as `till mcp`, and every other tool stays reachable through the catalog.
 
 The agent and the Studio work on the same file, so what the agent does shows up in the Studio. By
 default, the agent waits for your OK before it books anything, moves your money, grants access or

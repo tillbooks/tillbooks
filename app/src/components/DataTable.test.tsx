@@ -139,6 +139,41 @@ describe('DataTable, the data state', () => {
   });
 });
 
+describe('DataTable, the fill column (class j)', () => {
+  const fillCols = (fill: boolean | string): DataTableColumn<Invoice>[] => [
+    { key: 'number', header: 'Nummer', render: (r) => r.number, fill },
+    { key: 'amount', header: 'Betrag', numeric: true, render: (r) => <span>{r.amountMinor}</span> },
+  ];
+
+  it('marks the table and every cell of the one fill column, header, body and foot', () => {
+    const { container } = renderTable({ cols: fillCols(true), footer: [{ key: 'number', content: 'Total' }] });
+    expect(container.querySelector('table.data-table')).toHaveAttribute('data-fill', '');
+    expect(screen.getByRole('columnheader', { name: 'Nummer' })).toHaveAttribute('data-fill', '');
+    expect(screen.getByText('RE-001').closest('th')).toHaveAttribute('data-fill', '');
+    expect(screen.getByText('Total').closest('td')).toHaveAttribute('data-fill', '');
+    expect(screen.getByRole('columnheader', { name: 'Betrag' })).not.toHaveAttribute('data-fill');
+  });
+
+  it('carries a caller minimum as the column variable', () => {
+    renderTable({ cols: fillCols('24ch') });
+    const cell = screen.getByText('RE-001').closest('th') as HTMLElement;
+    expect(cell.style.getPropertyValue('--data-table-fill-min')).toBe('24ch');
+  });
+
+  it('leaves a table without a fill column unmarked', () => {
+    const { container } = renderTable();
+    expect(container.querySelector('table.data-table')).not.toHaveAttribute('data-fill');
+    expect(container.querySelector('[data-fill]')).toBeNull();
+  });
+
+  it('states the rule in the stylesheet: the table fills, others max-content, the fill column minmax', () => {
+    const css = readFileSync(resolve(__dirname, 'DataTable.css'), 'utf8');
+    expect(css).toMatch(/\.data-table\[data-fill\] \{\s*--data-table-fill-min: 16ch;\s*width: 100%;/);
+    expect(css).toMatch(/\[data-fill\] \{\s*width: 100%;\s*min-width: var\(--data-table-fill-min\);\s*max-width: 0;/);
+    expect(css).toMatch(/:is\(td, th\) \{\s*width: 1%;\s*white-space: nowrap;/);
+  });
+});
+
 describe('DataTable, the row header', () => {
   it('renders the first identifying column as a <th scope="row"> per row', () => {
     const { container } = renderTable();

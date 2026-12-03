@@ -39,11 +39,17 @@
       "skontoMinor": 0,
       "skontoVatMinor": 0,
       "writeOffMinor": 0,
+      "feeMinor": 0,
       "settlementMinor": 90000,
       "settlementBaseMinor": 90000,
       "resultingOpenMinor": -65000,
       "resultingStatus": "issued",
-      "writeOffOfferedMinor": 0
+      "writeOffOfferedMinor": 0,
+      "recoveryMinor": 0,
+      "writeOffVat": null,
+      "writeOffPieces": null,
+      "recoveryPieces": [],
+      "warnings": []
     }
   ],
   "legs": [
@@ -65,6 +71,7 @@
   "istVat": null,
   "fx": null,
   "writeOffThresholdMinor": 100,
+  "anzahlungVat": null,
   "balanced": true,
   "error": {
     "code": "allocation_exceeds_open",

@@ -10,7 +10,8 @@ import { setSettlementSource, getSettlementSource, pullSettlement, SETTLEMENT_FE
 import { getAction } from '../../dist/api/registry.js';
 import { runGoverned } from '../../dist/api/agent-gate.js';
 import { composeFeedUrl } from '../../dist/core/settlement/source.js';
-import { secondWorkspace, assertClaimInvariantHolds } from '../banking/bank-inbox-support.mjs';
+import { assertClaimInvariantHolds } from '../banking/bank-inbox-support.mjs';
+import { secondWorkspace } from './support.mjs';
 import { settlementWorld, setTemplate, must, refused, SYSTEM, PROCESSOR } from './support.mjs';
 
 afterEach(assertClaimInvariantHolds);
@@ -107,7 +108,8 @@ test('[INVARIANT tenant] another workspace sees neither the source nor its path'
 test('a legacy row (feed_path NULL, as before the column existed) reads and pulls as the default path', () => {
   const t = feedWorld();
   must(save(t, { feedPath: '/custom' }));
-  t.store.db.prepare('UPDATE settlement_source SET feed_path = NULL WHERE workspace_id = ?').run(t.workspaceId);
+  // A row from before the columns: no feed path and no address binding (D213 R2, security review).
+  t.store.db.prepare('UPDATE settlement_source SET feed_path = NULL, token_address = NULL WHERE workspace_id = ?').run(t.workspaceId);
   assert.equal(must(getSettlementSource(t.fctx, {})).sources[0].feedPath, SETTLEMENT_FEED_PATH);
   setTemplate(t, t.fctx);
   must(pullSettlement(t.fctx, { system: SYSTEM, processor: PROCESSOR, from: '2026-07-01', to: '2026-07-31', idempotencyKey: 'pull-legacy' }));

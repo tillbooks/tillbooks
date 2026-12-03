@@ -11,7 +11,12 @@
  * state-dependent work inside the `run` closure (§H-IDEMPOTENT, the B00 `setProjectStatus` shape).
  * The status machine is the §H-ENUM chain `open→submitted→approved→locked→billed` (`enums.ts`);
  * `time_update`/`time_delete` stop at approval, and B01's own verbs advance no further than
- * `locked`.
+ * `locked`. D239 adds the two backward edges B01 owns: `time_reject` (submitted/approved -> open) and
+ * `time_reopen` (approved/locked -> open), both with an audited reason, never out of `billed`.
+ *
+ * D239 (area 09): every day and month cut goes through `day.ts` (the book's zone, `time.zone`); every
+ * behaviour the picks added is a setting read in `policy.ts`; every write appends to the entry's history
+ * (`history.ts`).
  */
 
 import type { WorkspaceContext } from '../context.js';
@@ -19,10 +24,34 @@ import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { applySavedView } from '../customization/views.js';
 import { readProject } from '../projects/projects.js';
+import { activityJudgement, timeScopeRefusal } from '../projects/team.js';
+import { memberFor } from '../access/capability.js';
+import { budgetCapJudgement } from '../costing/budget.js';
+import { getSetting } from '../settings/settings.js';
 import { EDITABLE_TIME_STATUSES, isTimeStatus, TIME_STATUSES } from './enums.js';
-import type { TimeStatus } from './enums.js';
 import { findRate } from './rates.js';
 import type { ResolvedRate } from './rates.js';
+import { workDayOf } from './day.js';
+import { diffFields, recordTimeEvent } from './history.js';
+import {
+  approvalOff,
+  assertMayTouch,
+  billedMinutesOf,
+  callerUserIds,
+  guardContact,
+  guardItem,
+  guardLocked,
+  guardPolicy,
+  guardProjectOpen,
+  guardRequired,
+  isSelf,
+  listBound,
+  mayseeRates,
+  parseDuration,
+  periodDays,
+  startedInDays,
+  startMs,
+} from './policy.js';
 
 export interface TimeEntryRow {
   id: string;
@@ -47,6 +76,18 @@ export interface TimeEntryRow {
   locked_at: string | null;
   created_at: string;
   updated_at: string;
+  invoice_line_id?: string | null;
+  // D239 (TIME_ADDITIVE_COLUMNS, all nullable).
+  item_id?: string | null;
+  billable_minutes?: number | null;
+  external_ref?: string | null;
+  contact_person_id?: string | null;
+  travel_minutes?: number | null;
+  travel_km?: number | null;
+  travel_cost_minor?: number | null;
+  override_reason?: string | null;
+  return_reason?: string | null;
+  rate_unit?: string | null;
 }
 
 export function mapTimeEntry(row: TimeEntryRow) {
@@ -73,6 +114,16 @@ export function mapTimeEntry(row: TimeEntryRow) {
     lockedAt: row.locked_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    itemId: row.item_id ?? null,
+    billableMinutes: row.billable_minutes ?? null,
+    externalRef: row.external_ref ?? null,
+    contactPersonId: row.contact_person_id ?? null,
+    travelMinutes: row.travel_minutes ?? null,
+    travelKm: row.travel_km ?? null,
+    travelCostMinor: row.travel_cost_minor ?? null,
+    overrideReason: row.override_reason ?? null,
+    returnReason: row.return_reason ?? null,
+    rateUnit: row.rate_unit ?? 'hour',
   };
 }
 
@@ -89,24 +140,41 @@ function isInstantOrDay(value: unknown): value is string {
   return !Number.isNaN(Date.parse(value.length === 10 ? `${value}T00:00:00Z` : value));
 }
 
-const PERIOD_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+/** D239 pj-te-timezone: a bare day stays a day; an instant is stored in one shape (UTC, `.000Z`). */
+function normalizeStart(value: string): string {
+  return value.length === 10 ? value : new Date(Date.parse(value)).toISOString();
+}
 
 /** The spec's manual-entry bound: a day has 1440 minutes and zero work is not an entry. */
 function isValidMinutes(value: unknown): value is number {
   return Number.isInteger(value) && (value as number) > 0 && (value as number) <= 1440;
 }
 
+function isNonNegInt(value: unknown): value is number {
+  return Number.isInteger(value) && (value as number) >= 0;
+}
+
+function nonEmpty(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
 /**
  * The capture-time snapshot (OP1): resolve through the project's client so a client card wins over
  * a project card, and refuse to mint an entry with no defined rate (US-B01.5: never a silent 0).
+ * D239: resolved at the entry's WORK day (the book's zone) and through its activity (`itemId`).
  */
 function snapshotRate(
   ctx: WorkspaceContext,
   project: { id: string; contact_id: string },
   userId: string,
   atDay: string,
+  itemId: string | null,
 ): ResolvedRate | null {
-  return findRate(ctx, { userId, projectId: project.id, contactId: project.contact_id }, atDay);
+  return findRate(
+    ctx,
+    { userId, projectId: project.id, contactId: project.contact_id, ...(itemId === null ? {} : { itemId }) },
+    atDay,
+  );
 }
 
 /** A phase must exist, in this tenant, on THIS project: a cross-project phase is a filing error. */
@@ -117,12 +185,166 @@ function phaseBelongs(ctx: WorkspaceContext, phaseId: string, projectId: string)
   return row !== undefined;
 }
 
-export interface TimeStartInput {
+/** The statuses this book may still edit: `open`/`submitted`, plus unbilled `approved` when approval is off (e9). */
+function editableStatuses(ctx: WorkspaceContext): readonly string[] {
+  return approvalOff(ctx) ? [...EDITABLE_TIME_STATUSES, 'approved'] : EDITABLE_TIME_STATUSES;
+}
+
+function memo(ctx: WorkspaceContext, key: string | undefined, verb: string, run: () => Result): Result {
+  if (typeof key === 'string' && key.length > 0) return ctx.store.rememberIdempotent(ctx.workspaceId, key, verb, run);
+  return run();
+}
+
+/** The optional reference fields an entry carries (D239), validated at the boundary. */
+interface EntryExtras {
+  itemId?: string | null;
+  externalRef?: string | null;
+  contactPersonId?: string | null;
+  travelMinutes?: number | null;
+  travelKm?: number | null;
+  travelCostMinor?: number | null;
+}
+
+function checkExtrasShape(input: EntryExtras): Result | null {
+  for (const f of ['itemId', 'externalRef', 'contactPersonId'] as const) {
+    const v = input[f];
+    if (v !== undefined && v !== null && (typeof v !== 'string' || v.length === 0)) return err('invalid_input', { field: f });
+  }
+  for (const f of ['travelMinutes', 'travelKm', 'travelCostMinor'] as const) {
+    const v = input[f];
+    if (v !== undefined && v !== null && !isNonNegInt(v)) return err('invalid_input', { field: f });
+  }
+  return null;
+}
+
+function checkExtrasRefs(ctx: WorkspaceContext, input: EntryExtras): Result | null {
+  if (typeof input.itemId === 'string') {
+    const bad = guardItem(ctx, input.itemId);
+    if (bad !== null) return bad;
+  }
+  if (typeof input.contactPersonId === 'string') {
+    const bad = guardContact(ctx, input.contactPersonId);
+    if (bad !== null) return bad;
+  }
+  return null;
+}
+
+const INSERT_SQL = `INSERT INTO time_entry (
+  id, workspace_id, user_id, project_id, phase_id, started_at, ended_at, minutes, billable, notes, status,
+  rate_minor, rate_currency, rate_scope, rate_card_id, cost_rate_minor, approved_at, approved_by,
+  item_id, billable_minutes, external_ref, contact_person_id, travel_minutes, travel_km, travel_cost_minor,
+  override_reason, rate_unit, created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+
+interface InsertArgs extends EntryExtras {
+  userId: string;
+  projectId: string;
+  phaseId: string | null;
+  startedAt: string;
+  endedAt: string | null;
+  minutes: number | null;
+  billable: boolean;
+  notes: string | null;
+  rate: ResolvedRate;
+  billableMinutes: number | null;
+  overrideReason: string | null;
+}
+
+function insertEntry(ctx: WorkspaceContext, a: InsertArgs, action: string): TimeEntryRow {
+  const id = ctx.ids.next('time_entry');
+  const now = ctx.clock.now();
+  // D239 pj-appr-off (e9): under `time.approval = off` a FINISHED entry is approved on capture; a running
+  // timer never is (it is approved when it stops).
+  const autoApprove = a.endedAt !== null && approvalOff(ctx);
+  ctx.store.db.prepare(INSERT_SQL).run(
+    id,
+    ctx.workspaceId,
+    a.userId,
+    a.projectId,
+    a.phaseId,
+    a.startedAt,
+    a.endedAt,
+    a.minutes,
+    a.billable ? 1 : 0,
+    a.notes,
+    autoApprove ? 'approved' : 'open',
+    a.rate.rateMinor,
+    a.rate.currency,
+    a.rate.sourceScope,
+    a.rate.rateCardId,
+    a.rate.costRateMinor,
+    autoApprove ? now : null,
+    autoApprove ? ctx.actor : null,
+    a.itemId ?? null,
+    a.billableMinutes,
+    a.externalRef ?? null,
+    a.contactPersonId ?? null,
+    a.travelMinutes ?? null,
+    a.travelKm ?? null,
+    a.travelCostMinor ?? null,
+    a.overrideReason,
+    a.rate.unit === 'day' ? 'day' : null,
+    now,
+    now,
+  );
+  recordTimeEvent(ctx, id, action, autoApprove ? { status: [null, 'approved'] } : { status: [null, 'open'] }, a.overrideReason);
+  return readTimeEntry(ctx, id) as TimeEntryRow;
+}
+
+/** The capture guards every new piece of time passes (D239): project status, lock, activity, contact. */
+function captureGuards(
+  ctx: WorkspaceContext,
+  project: { id: string; status: string },
+  day: string,
+  extras: EntryExtras,
+  overrideReason: unknown,
+  userId: string | null = null,
+): Result | null {
+  return (
+    guardProjectOpen(ctx, project, overrideReason) ??
+    guardLocked(ctx, day, project.id, overrideReason) ??
+    checkExtrasRefs(ctx, extras) ??
+    // D239 B00 pj-task-scope, pj-task-assign (both off by default): members only, the project's activities only.
+    timeScopeRefusal(ctx, project.id, userId) ??
+    activityJudgement(ctx, project.id, extras.itemId ?? null).refusal
+  );
+}
+
+/**
+ * D239 pj-bud-cap (`projects.budget_cap`, off by default): time past the project's hours budget. `block` refuses
+ * `budget_exceeded` unless the call names an `overrideReason` (stored on the entry and in its history, the per-call
+ * override D172 asks for); `warn` lets it pass (the Studio shows the standing). A pure read of B03's judge.
+ */
+function guardBudgetCap(ctx: WorkspaceContext, projectId: string, minutes: number, overrideReason: unknown): Result | null {
+  const judged = budgetCapJudgement(ctx, projectId, minutes);
+  if (judged.verdict !== 'block' || nonEmpty(overrideReason)) return null;
+  return err('budget_exceeded', {
+    projectId,
+    budgetMinutes: judged.budgetMinutes,
+    usedMinutes: judged.usedMinutes,
+    overByMinutes: judged.overByMinutes,
+    setting: 'projects.budget_cap',
+    message: 'Diese Zeit geht über das Stundenbudget des Projekts. Gib einen Grund an, um sie trotzdem zu erfassen.',
+  });
+}
+
+/** D239 pj-task-assign: an activity the project lists as not billable makes its time not billable. */
+function billableOnProject(ctx: WorkspaceContext, projectId: string, itemId: string | null, asked: boolean): boolean {
+  const judged = activityJudgement(ctx, projectId, itemId);
+  return judged.billable === false ? false : asked;
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// time_start / time_stop
+// ---------------------------------------------------------------------------------------------------------
+
+export interface TimeStartInput extends EntryExtras {
   userId?: string;
   projectId?: string;
   phaseId?: string;
   notes?: string;
   billable?: boolean;
+  overrideReason?: string;
   idempotencyKey?: string;
 }
 
@@ -134,6 +356,8 @@ export function timeStart(ctx: WorkspaceContext, input: TimeStartInput): Result 
   if (input.billable !== undefined && typeof input.billable !== 'boolean') {
     return err('invalid_input', { field: 'billable' });
   }
+  const shape = checkExtrasShape(input);
+  if (shape !== null) return shape;
 
   const run = (): Result => {
     const project = readProject(ctx, input.projectId as string);
@@ -141,156 +365,231 @@ export function timeStart(ctx: WorkspaceContext, input: TimeStartInput): Result 
     if (input.phaseId !== undefined && !phaseBelongs(ctx, input.phaseId, project.id)) {
       return err('phase_not_found', { phaseId: input.phaseId, projectId: project.id });
     }
+    const userId = input.userId as string;
+    const touch = assertMayTouch(ctx, userId);
+    if (touch !== null) return touch;
 
     // ONE running timer per user (US-B01.1): a running row is `ended_at IS NULL`.
     const running = ctx.store.db
       .prepare('SELECT id FROM time_entry WHERE workspace_id = ? AND user_id = ? AND ended_at IS NULL LIMIT 1')
-      .get(ctx.workspaceId, input.userId) as { id: string } | undefined;
+      .get(ctx.workspaceId, userId) as { id: string } | undefined;
     if (running !== undefined) return err('timer_already_running', { entryId: running.id });
 
     const now = ctx.clock.now();
-    const rate = snapshotRate(ctx, project, input.userId as string, now.slice(0, 10));
-    if (rate === null) return err('no_rate_defined', { at: now.slice(0, 10) });
+    const day = workDayOf(ctx, now);
+    const guarded = captureGuards(ctx, project, day, input, input.overrideReason, userId);
+    if (guarded !== null) return guarded;
+    const itemId = input.itemId ?? null;
+    if (getSetting<string>(ctx, 'time.entry_requires') !== 'none') {
+      // A timer cannot carry its note yet; the activity part of the rule applies at start.
+      const rule = getSetting<string>(ctx, 'time.entry_requires');
+      if ((rule === 'activity' || rule === 'both') && itemId === null) return err('activity_required', { setting: 'time.entry_requires' });
+    }
+    const rate = snapshotRate(ctx, project, userId, day, itemId);
+    if (rate === null) return err('no_rate_defined', { at: day });
 
-    const id = ctx.ids.next('time_entry');
-    ctx.store.db
-      .prepare(
-        `INSERT INTO time_entry (
-           id, workspace_id, user_id, project_id, phase_id, started_at, ended_at, minutes, billable,
-           notes, status, rate_minor, rate_currency, rate_scope, rate_card_id, cost_rate_minor, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        id,
-        ctx.workspaceId,
-        input.userId,
-        project.id,
-        input.phaseId ?? null,
-        now,
-        input.billable === false ? 0 : 1,
-        input.notes ?? null,
-        rate.rateMinor,
-        rate.currency,
-        rate.sourceScope,
-        rate.rateCardId,
-        rate.costRateMinor,
-        now,
-        now,
-      );
-    return ok({ entry: mapTimeEntry(readTimeEntry(ctx, id) as TimeEntryRow) });
+    const row = insertEntry(
+      ctx,
+      {
+        ...input,
+        userId,
+        projectId: project.id,
+        phaseId: input.phaseId ?? null,
+        startedAt: now,
+        endedAt: null,
+        minutes: null,
+        billable: billableOnProject(ctx, project.id, input.itemId ?? null, input.billable !== false),
+        notes: input.notes ?? null,
+        rate,
+        billableMinutes: null,
+        overrideReason: nonEmpty(input.overrideReason) ? input.overrideReason : null,
+      },
+      'time_start',
+    );
+    return ok({ entry: mapTimeEntry(row) });
   };
-
-  if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
-    return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'time_start', run);
-  }
-  return run();
+  return memo(ctx, input.idempotencyKey, 'time_start', run);
 }
 
-export function timeStop(ctx: WorkspaceContext, input: { entryId?: string; idempotencyKey?: string }): Result {
+export interface TimeStopInput {
+  entryId?: string;
+  /** D239 pj-te-timer-long: the real end of a forgotten timer (an instant after the start, not in the future). */
+  endedAt?: string;
+  /** D239 pj-te-timer-long: take the whole elapsed time although it is over `time.timer_max_minutes`. */
+  keepElapsed?: boolean;
+  idempotencyKey?: string;
+}
+
+export function timeStop(ctx: WorkspaceContext, input: TimeStopInput): Result {
   if (typeof input.entryId !== 'string' || input.entryId.length === 0) return err('invalid_input', { field: 'entryId' });
+  if (input.endedAt !== undefined && (typeof input.endedAt !== 'string' || input.endedAt.length <= 10 || Number.isNaN(Date.parse(input.endedAt)))) {
+    return err('invalid_input', { field: 'endedAt' });
+  }
+  if (input.keepElapsed !== undefined && typeof input.keepElapsed !== 'boolean') return err('invalid_input', { field: 'keepElapsed' });
 
   const run = (): Result => {
     const entry = readTimeEntry(ctx, input.entryId as string);
     if (entry === undefined) return err('entry_not_found', { entryId: input.entryId });
+    // D239 pj-te-timer-other: stopping someone else's timer needs `time.edit_others`.
+    const touch = assertMayTouch(ctx, entry.user_id, entry.id);
+    if (touch !== null) return touch;
     if (entry.ended_at !== null) return err('timer_not_running', { entryId: entry.id });
 
     const now = ctx.clock.now();
-    // The full elapsed interval, midnight crossings included (US-B01.1 boundary); a sub-minute
-    // stop records 1, because a captured moment of work is not zero work.
-    const elapsedMs = Date.parse(now) - Date.parse(entry.started_at);
+    const startedMs = Date.parse(entry.started_at);
+    const elapsedMs = Date.parse(now) - startedMs;
     if (Number.isNaN(elapsedMs) || elapsedMs < 0) return err('invalid_input', { field: 'entryId', reason: 'clock_before_start' });
-    const minutes = Math.max(1, Math.round(elapsedMs / 60000));
+    const elapsedMinutes = Math.max(1, Math.round(elapsedMs / 60000));
 
+    let endedAt = now;
+    let minutes = elapsedMinutes;
+    let reason: string | null = null;
+    if (input.endedAt !== undefined) {
+      const endMs = Date.parse(input.endedAt);
+      if (endMs <= startedMs || endMs > Date.parse(now)) return err('invalid_input', { field: 'endedAt', reason: 'outside_the_timer' });
+      endedAt = new Date(endMs).toISOString();
+      minutes = Math.max(1, Math.round((endMs - startedMs) / 60000));
+      reason = 'real end given at stop';
+    } else {
+      // D239 pj-te-timer-long (e22): a timer over the bound asks for the real end instead of billing it all.
+      const limit = getSetting<number>(ctx, 'time.timer_max_minutes');
+      if (limit > 0 && elapsedMinutes > limit && input.keepElapsed !== true) {
+        return err('timer_too_long', { entryId: entry.id, elapsedMinutes, limit, needs: 'endedAt or keepElapsed' });
+      }
+    }
+
+    const approve = approvalOff(ctx);
     ctx.store.db
-      .prepare('UPDATE time_entry SET ended_at = ?, minutes = ?, updated_at = ? WHERE workspace_id = ? AND id = ?')
-      .run(now, minutes, now, ctx.workspaceId, entry.id);
+      .prepare(
+        `UPDATE time_entry SET ended_at = ?, minutes = ?, updated_at = ?${approve ? ", status = 'approved', approved_at = ?, approved_by = ?" : ''}
+         WHERE workspace_id = ? AND id = ?`,
+      )
+      .run(...(approve ? [endedAt, minutes, now, now, ctx.actor] : [endedAt, minutes, now]), ctx.workspaceId, entry.id);
+    recordTimeEvent(
+      ctx,
+      entry.id,
+      'time_stop',
+      { ended_at: [null, endedAt], minutes: [null, minutes], ...(approve ? { status: [entry.status, 'approved'] } : {}) },
+      reason,
+    );
     return ok({ entry: mapTimeEntry(readTimeEntry(ctx, entry.id) as TimeEntryRow) });
   };
-
-  if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
-    return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'time_stop', run);
-  }
-  return run();
+  return memo(ctx, input.idempotencyKey, 'time_stop', run);
 }
 
-export interface TimeLogInput {
+// ---------------------------------------------------------------------------------------------------------
+// time_log
+// ---------------------------------------------------------------------------------------------------------
+
+export interface TimeLogInput extends EntryExtras {
   userId?: string;
   projectId?: string;
   phaseId?: string;
   startedAt?: string;
   minutes?: number;
+  /** D239 pj-te-duration: `1,5`, `1.5`, `1:30` or `90`, in place of `minutes`. */
+  duration?: string;
+  /** D239 pj-te-startend: the end instant, in place of `minutes`. */
+  endedAt?: string;
+  /** D239 pj-te-billable-split: the minutes billed, 0 to `minutes`; absent = all of them. */
+  billableMinutes?: number;
   billable?: boolean;
   notes?: string;
+  overrideReason?: string;
   idempotencyKey?: string;
 }
 
-export function timeLog(ctx: WorkspaceContext, input: TimeLogInput): Result {
-  if (typeof input.userId !== 'string' || input.userId.length === 0) return err('invalid_input', { field: 'userId' });
-  if (typeof input.projectId !== 'string' || input.projectId.length === 0) {
-    return err('invalid_input', { field: 'projectId' });
+/** The minutes a log names: `minutes`, else a `duration` string, else `endedAt - startedAt`. */
+function resolveLogMinutes(input: TimeLogInput, startedAt: string): number | Result {
+  if (input.minutes !== undefined) return isValidMinutes(input.minutes) ? input.minutes : err('invalid_minutes', { minutes: input.minutes });
+  if (input.duration !== undefined) {
+    const parsed = parseDuration(input.duration);
+    return parsed !== null && isValidMinutes(parsed) ? parsed : err('invalid_minutes', { duration: input.duration });
   }
-  if (!isInstantOrDay(input.startedAt)) return err('invalid_input', { field: 'startedAt' });
-  if (!isValidMinutes(input.minutes)) return err('invalid_minutes', { minutes: input.minutes });
-  if (input.billable !== undefined && typeof input.billable !== 'boolean') {
-    return err('invalid_input', { field: 'billable' });
-  }
-  const startedAt = input.startedAt;
-  const minutes = input.minutes;
-
-  const run = (): Result => {
-    const project = readProject(ctx, input.projectId as string);
-    if (project === undefined) return err('project_not_found', { projectId: input.projectId });
-    if (input.phaseId !== undefined && !phaseBelongs(ctx, input.phaseId, project.id)) {
-      return err('phase_not_found', { phaseId: input.phaseId, projectId: project.id });
+  if (input.endedAt !== undefined) {
+    if (typeof input.endedAt !== 'string' || input.endedAt.length <= 10 || startedAt.length <= 10) {
+      return err('invalid_input', { field: 'endedAt', reason: 'needs_two_instants' });
     }
-
-    // The snapshot resolves at the entry's OWN day, so back-logged work prices at the rate that
-    // governed when it happened, not at today's (OP1).
-    const rate = snapshotRate(ctx, project, input.userId as string, startedAt.slice(0, 10));
-    if (rate === null) return err('no_rate_defined', { at: startedAt.slice(0, 10) });
-
-    const endedAt = new Date(
-      Date.parse(startedAt.length === 10 ? `${startedAt}T00:00:00Z` : startedAt) + minutes * 60000,
-    ).toISOString();
-    const id = ctx.ids.next('time_entry');
-    const now = ctx.clock.now();
-    ctx.store.db
-      .prepare(
-        `INSERT INTO time_entry (
-           id, workspace_id, user_id, project_id, phase_id, started_at, ended_at, minutes, billable,
-           notes, status, rate_minor, rate_currency, rate_scope, rate_card_id, cost_rate_minor, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        id,
-        ctx.workspaceId,
-        input.userId,
-        project.id,
-        input.phaseId ?? null,
-        startedAt,
-        endedAt,
-        minutes,
-        input.billable === false ? 0 : 1,
-        input.notes ?? null,
-        rate.rateMinor,
-        rate.currency,
-        rate.sourceScope,
-        rate.rateCardId,
-        rate.costRateMinor,
-        now,
-        now,
-      );
-    return ok({ entry: mapTimeEntry(readTimeEntry(ctx, id) as TimeEntryRow) });
-  };
-
-  if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
-    return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'time_log', run);
+    const m = Math.round((Date.parse(input.endedAt) - Date.parse(startedAt)) / 60000);
+    return isValidMinutes(m) ? m : err('invalid_minutes', { minutes: m });
   }
-  return run();
+  return err('invalid_minutes', { minutes: undefined });
 }
 
-export interface TimeEntryPatch {
+/** The validated, guarded insert behind `time_log` and `time_import_commit` (no memo of its own). */
+export function logEntryCore(ctx: WorkspaceContext, input: TimeLogInput, action = 'time_log'): Result {
+  if (typeof input.userId !== 'string' || input.userId.length === 0) return err('invalid_input', { field: 'userId' });
+  if (typeof input.projectId !== 'string' || input.projectId.length === 0) return err('invalid_input', { field: 'projectId' });
+  if (!isInstantOrDay(input.startedAt)) return err('invalid_input', { field: 'startedAt' });
+  const startedAt = normalizeStart(input.startedAt);
+  const minutes = resolveLogMinutes(input, startedAt);
+  if (typeof minutes !== 'number') return minutes;
+  if (input.billable !== undefined && typeof input.billable !== 'boolean') return err('invalid_input', { field: 'billable' });
+  if (input.billableMinutes !== undefined && (!isNonNegInt(input.billableMinutes) || input.billableMinutes > minutes)) {
+    return err('invalid_input', { field: 'billableMinutes', max: minutes });
+  }
+  const shape = checkExtrasShape(input);
+  if (shape !== null) return shape;
+
+  const project = readProject(ctx, input.projectId);
+  if (project === undefined) return err('project_not_found', { projectId: input.projectId });
+  if (input.phaseId !== undefined && !phaseBelongs(ctx, input.phaseId, project.id)) {
+    return err('phase_not_found', { phaseId: input.phaseId, projectId: project.id });
+  }
+  const touch = assertMayTouch(ctx, input.userId);
+  if (touch !== null) return touch;
+  // The snapshot resolves at the entry's OWN work day, so back-logged work prices at the rate that
+  // governed when it happened, not at today's (OP1), and in the book's zone (D239 pj-te-timezone).
+  const day = workDayOf(ctx, startedAt);
+  const itemId = input.itemId ?? null;
+  const notes = input.notes ?? null;
+  const guarded =
+    captureGuards(ctx, project, day, input, input.overrideReason, input.userId) ??
+    guardRequired(ctx, { itemId, notes }) ??
+    guardPolicy(ctx, { userId: input.userId, startedAt, minutes }) ??
+    guardBudgetCap(ctx, project.id, minutes, input.overrideReason);
+  if (guarded !== null) return guarded;
+  const rate = snapshotRate(ctx, project, input.userId, day, itemId);
+  if (rate === null) return err('no_rate_defined', { at: day });
+
+  const endedAt = new Date(startMs(ctx, startedAt) + minutes * 60000).toISOString();
+  const row = insertEntry(
+    ctx,
+    {
+      ...input,
+      userId: input.userId,
+      projectId: project.id,
+      phaseId: input.phaseId ?? null,
+      startedAt,
+      endedAt,
+      minutes,
+      billable: billableOnProject(ctx, project.id, input.itemId ?? null, input.billable !== false),
+      notes,
+      rate,
+      billableMinutes: input.billableMinutes ?? null,
+      overrideReason: nonEmpty(input.overrideReason) ? input.overrideReason : null,
+    },
+    action,
+  );
+  return ok({ entry: mapTimeEntry(row) });
+}
+
+export function timeLog(ctx: WorkspaceContext, input: TimeLogInput): Result {
+  // The boundary checks a replay never needs to reach the memo for (the pre-D239 order).
+  if (typeof input.userId !== 'string' || input.userId.length === 0) return err('invalid_input', { field: 'userId' });
+  if (typeof input.projectId !== 'string' || input.projectId.length === 0) return err('invalid_input', { field: 'projectId' });
+  if (!isInstantOrDay(input.startedAt)) return err('invalid_input', { field: 'startedAt' });
+  return memo(ctx, input.idempotencyKey, 'time_log', () => logEntryCore(ctx, input));
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// time_update / time_delete
+// ---------------------------------------------------------------------------------------------------------
+
+export interface TimeEntryPatch extends EntryExtras {
   minutes?: number;
+  duration?: string;
+  billableMinutes?: number | null;
   billable?: boolean;
   notes?: string | null;
   startedAt?: string;
@@ -298,23 +597,36 @@ export interface TimeEntryPatch {
   phaseId?: string | null;
 }
 
+const HISTORY_FIELDS = [
+  'project_id', 'phase_id', 'started_at', 'minutes', 'billable', 'notes', 'rate_minor', 'item_id', 'billable_minutes',
+  'external_ref', 'contact_person_id', 'travel_minutes', 'travel_km', 'travel_cost_minor', 'status',
+] as const;
+
 export function timeUpdate(
   ctx: WorkspaceContext,
-  input: { entryId?: string; patch?: TimeEntryPatch; idempotencyKey?: string },
+  input: { entryId?: string; patch?: TimeEntryPatch; overrideReason?: string; idempotencyKey?: string },
 ): Result {
   if (typeof input.entryId !== 'string' || input.entryId.length === 0) return err('invalid_input', { field: 'entryId' });
 
   const run = (): Result => {
     const entry = readTimeEntry(ctx, input.entryId as string);
     if (entry === undefined) return err('entry_not_found', { entryId: input.entryId });
-    if (!(EDITABLE_TIME_STATUSES as readonly string[]).includes(entry.status)) {
+    const touch = assertMayTouch(ctx, entry.user_id, entry.id);
+    if (touch !== null) return touch;
+    if (!editableStatuses(ctx).includes(entry.status) || (entry.invoice_line_id ?? null) !== null) {
       return err('entry_locked', { entryId: entry.id, status: entry.status });
     }
     if (entry.ended_at === null) return err('timer_still_running', { entryId: entry.id });
 
     const patch = input.patch ?? {};
-    if (patch.minutes !== undefined && !isValidMinutes(patch.minutes)) {
-      return err('invalid_minutes', { minutes: patch.minutes });
+    let patchMinutes = patch.minutes;
+    if (patchMinutes === undefined && patch.duration !== undefined) {
+      const parsed = parseDuration(patch.duration);
+      if (parsed === null) return err('invalid_minutes', { duration: patch.duration });
+      patchMinutes = parsed;
+    }
+    if (patchMinutes !== undefined && !isValidMinutes(patchMinutes)) {
+      return err('invalid_minutes', { minutes: patchMinutes });
     }
     if (patch.billable !== undefined && typeof patch.billable !== 'boolean') {
       return err('invalid_input', { field: 'billable' });
@@ -322,46 +634,86 @@ export function timeUpdate(
     if (patch.startedAt !== undefined && !isInstantOrDay(patch.startedAt)) {
       return err('invalid_input', { field: 'startedAt' });
     }
+    const shape = checkExtrasShape(patch);
+    if (shape !== null) return shape;
 
-    let projectId = entry.project_id;
+    const startedAt = patch.startedAt !== undefined ? normalizeStart(patch.startedAt) : entry.started_at;
+    const minutes = patchMinutes ?? (entry.minutes as number);
+    const billableMinutes = patch.billableMinutes !== undefined ? patch.billableMinutes : (entry.billable_minutes ?? null);
+    if (billableMinutes !== null && (!isNonNegInt(billableMinutes) || billableMinutes > minutes)) {
+      return err('invalid_input', { field: 'billableMinutes', max: minutes });
+    }
+    const itemId = patch.itemId !== undefined ? patch.itemId : (entry.item_id ?? null);
+    const notes = patch.notes !== undefined ? patch.notes : entry.notes;
+
+    const oldDay = workDayOf(ctx, entry.started_at);
+    const newDay = workDayOf(ctx, startedAt);
+    const projectChanged = patch.projectId !== undefined && patch.projectId !== entry.project_id;
+    const project = readProject(ctx, projectChanged ? (patch.projectId as string) : entry.project_id);
+    if (project === undefined) return err('project_not_found', { projectId: patch.projectId });
+    const projectId = project.id;
+
+    // D239: moving time INTO a locked period or onto a paused/closed project is new time there; an
+    // entry that stays where it is keeps its own place (a reopened entry in a locked month is editable).
+    if (projectChanged) {
+      const closed = guardProjectOpen(ctx, project, input.overrideReason);
+      if (closed !== null) return closed;
+    }
+    if (projectChanged || newDay !== oldDay) {
+      const locked = guardLocked(ctx, newDay, projectId, input.overrideReason);
+      if (locked !== null) return locked;
+    }
+    const refs = checkExtrasRefs(ctx, {
+      ...(patch.itemId !== undefined ? { itemId: patch.itemId } : {}),
+      ...(patch.contactPersonId !== undefined ? { contactPersonId: patch.contactPersonId } : {}),
+    });
+    if (refs !== null) return refs;
+    const required = guardRequired(ctx, { itemId, notes });
+    if (required !== null) return required;
+    if (patchMinutes !== undefined || patch.startedAt !== undefined) {
+      const policy = guardPolicy(ctx, { userId: entry.user_id, startedAt, minutes, excludeId: entry.id });
+      if (policy !== null) return policy;
+    }
+
     let rateMinor = entry.rate_minor;
     let rateCurrency = entry.rate_currency;
     let rateScope = entry.rate_scope;
     let rateCardId = entry.rate_card_id;
     let costRateMinor = entry.cost_rate_minor;
-    const startedAt = patch.startedAt ?? entry.started_at;
-
-    if (patch.projectId !== undefined && patch.projectId !== entry.project_id) {
-      const project = readProject(ctx, patch.projectId);
-      if (project === undefined) return err('project_not_found', { projectId: patch.projectId });
-      projectId = project.id;
-      // Re-pointing an entry at another project re-resolves the snapshot at the entry's own capture
-      // day: an explicit user act, not a silent reprice (spec §4, reconciled). The snapshot rule
-      // that stays absolute is "a later CARD edit never moves a captured rate".
-      const rate = snapshotRate(ctx, project, entry.user_id, startedAt.slice(0, 10));
-      if (rate === null) return err('no_rate_defined', { at: startedAt.slice(0, 10) });
+    let rateUnit = entry.rate_unit ?? null;
+    // Re-pointing an entry at another project or activity re-resolves the snapshot at the entry's own work
+    // day: an explicit user act, not a silent reprice (spec §4, reconciled). D239 pj-rate-redate: moving it to
+    // another day re-resolves at THAT day (`time.redate_rate = entry_day`, the default; `keep` keeps it). The
+    // snapshot rule that stays absolute is "a later CARD edit never moves a captured rate".
+    const redate = newDay !== oldDay && getSetting<string>(ctx, 'time.redate_rate') === 'entry_day';
+    const itemChanged = patch.itemId !== undefined && patch.itemId !== (entry.item_id ?? null);
+    if (projectChanged || redate || itemChanged) {
+      const rate = snapshotRate(ctx, project, entry.user_id, newDay, itemId);
+      if (rate === null) return err('no_rate_defined', { at: newDay });
       rateMinor = rate.rateMinor;
       rateCurrency = rate.currency;
       rateScope = rate.sourceScope;
       rateCardId = rate.rateCardId;
       costRateMinor = rate.costRateMinor;
+      rateUnit = rate.unit === 'day' ? 'day' : null;
     }
 
     const phaseId = patch.phaseId !== undefined ? patch.phaseId : entry.phase_id;
-    if (phaseId !== null && (patch.phaseId !== undefined || projectId !== entry.project_id)) {
+    if (phaseId !== null && (patch.phaseId !== undefined || projectChanged)) {
       if (!phaseBelongs(ctx, phaseId, projectId)) return err('phase_not_found', { phaseId, projectId });
     }
 
-    const minutes = patch.minutes ?? (entry.minutes as number);
-    const endedAt = new Date(
-      Date.parse(startedAt.length === 10 ? `${startedAt}T00:00:00Z` : startedAt) + minutes * 60000,
-    ).toISOString();
+    const endedAt = new Date(startMs(ctx, startedAt) + minutes * 60000).toISOString();
+    const pick = <K extends keyof EntryExtras>(k: K, col: keyof TimeEntryRow): unknown =>
+      patch[k] !== undefined ? patch[k] : ((entry[col] as unknown) ?? null);
 
     ctx.store.db
       .prepare(
         `UPDATE time_entry SET
            project_id = ?, phase_id = ?, started_at = ?, ended_at = ?, minutes = ?, billable = ?,
-           notes = ?, rate_minor = ?, rate_currency = ?, rate_scope = ?, rate_card_id = ?, cost_rate_minor = ?, updated_at = ?
+           notes = ?, rate_minor = ?, rate_currency = ?, rate_scope = ?, rate_card_id = ?, cost_rate_minor = ?,
+           item_id = ?, billable_minutes = ?, external_ref = ?, contact_person_id = ?, travel_minutes = ?, travel_km = ?,
+           travel_cost_minor = ?, rate_unit = ?, override_reason = COALESCE(?, override_reason), updated_at = ?
          WHERE workspace_id = ? AND id = ?`,
       )
       .run(
@@ -371,56 +723,82 @@ export function timeUpdate(
         endedAt,
         minutes,
         (patch.billable !== undefined ? patch.billable : entry.billable === 1) ? 1 : 0,
-        patch.notes !== undefined ? patch.notes : entry.notes,
+        notes,
         rateMinor,
         rateCurrency,
         rateScope,
         rateCardId,
         costRateMinor,
+        itemId,
+        billableMinutes,
+        pick('externalRef', 'external_ref'),
+        pick('contactPersonId', 'contact_person_id'),
+        pick('travelMinutes', 'travel_minutes'),
+        pick('travelKm', 'travel_km'),
+        pick('travelCostMinor', 'travel_cost_minor'),
+        rateUnit,
+        nonEmpty(input.overrideReason) ? input.overrideReason : null,
         ctx.clock.now(),
         ctx.workspaceId,
         entry.id,
       );
-    return ok({ entry: mapTimeEntry(readTimeEntry(ctx, entry.id) as TimeEntryRow) });
+    const after = readTimeEntry(ctx, entry.id) as TimeEntryRow;
+    recordTimeEvent(
+      ctx,
+      entry.id,
+      'time_update',
+      diffFields(entry as unknown as Record<string, unknown>, after as unknown as Record<string, unknown>, HISTORY_FIELDS),
+      nonEmpty(input.overrideReason) ? input.overrideReason : null,
+    );
+    return ok({ entry: mapTimeEntry(after) });
   };
-
-  if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
-    return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'time_update', run);
-  }
-  return run();
+  return memo(ctx, input.idempotencyKey, 'time_update', run);
 }
 
-export function timeDelete(ctx: WorkspaceContext, input: { entryId?: string; idempotencyKey?: string }): Result {
+export function timeDelete(ctx: WorkspaceContext, input: { entryId?: string; idempotencyKey?: string; agentReason?: string }): Result {
   if (typeof input.entryId !== 'string' || input.entryId.length === 0) return err('invalid_input', { field: 'entryId' });
 
   const run = (): Result => {
     const entry = readTimeEntry(ctx, input.entryId as string);
     if (entry === undefined) return err('entry_not_found', { entryId: input.entryId });
-    if (!(EDITABLE_TIME_STATUSES as readonly string[]).includes(entry.status)) {
+    const touch = assertMayTouch(ctx, entry.user_id, entry.id);
+    if (touch !== null) return touch;
+    if (!editableStatuses(ctx).includes(entry.status) || (entry.invoice_line_id ?? null) !== null) {
       return err('entry_locked', { entryId: entry.id, status: entry.status });
     }
     ctx.store.db.prepare('DELETE FROM time_entry WHERE workspace_id = ? AND id = ?').run(ctx.workspaceId, entry.id);
+    recordTimeEvent(ctx, entry.id, 'time_delete', { minutes: [entry.minutes, null], status: [entry.status, null] }, input.agentReason ?? null);
     return ok({ entryId: entry.id, deleted: true });
   };
-
-  if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
-    return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'time_delete', run);
-  }
-  return run();
+  return memo(ctx, input.idempotencyKey, 'time_delete', run);
 }
 
-/** The rows of one period ('YYYY-MM'), optionally cut to one project, in one status. */
+// ---------------------------------------------------------------------------------------------------------
+// The period chain: submit, approve, lock (and D239's reject and reopen).
+// ---------------------------------------------------------------------------------------------------------
+
+/**
+ * The rows of one period (a month `YYYY-MM` or an ISO week `YYYY-Www`, cut in the book's zone), optionally cut
+ * to one project and to a set of users, in one status.
+ */
 function periodRows(
   ctx: WorkspaceContext,
   period: string,
   projectId: string | undefined,
-  status: TimeStatus,
+  status: string,
+  userIds: readonly string[] | null,
 ): TimeEntryRow[] {
-  const clauses = ['workspace_id = ?', 'status = ?', "substr(started_at, 1, 7) = ?"];
-  const params: string[] = [ctx.workspaceId, status, period];
+  const days = periodDays(period) as { fromDay: string; toDay: string };
+  const span = startedInDays(ctx, days.fromDay, days.toDay);
+  const clauses = ['workspace_id = ?', 'status = ?', span.sql];
+  const params: string[] = [ctx.workspaceId, status, ...span.params];
   if (projectId !== undefined) {
     clauses.push('project_id = ?');
     params.push(projectId);
+  }
+  if (userIds !== null) {
+    clauses.push(`user_id IN (${userIds.map(() => '?').join(', ')})`);
+    params.push(...userIds);
   }
   return ctx.store.db
     .prepare(`SELECT * FROM time_entry WHERE ${clauses.join(' AND ')} ORDER BY started_at, id`)
@@ -430,52 +808,123 @@ function periodRows(
 export interface TimePeriodInput {
   period?: string;
   projectId?: string;
+  /** D239 pj-appr-own: whose time (default: the calling seat's own). */
+  userId?: string;
+  /** D239 pj-appr-own: the whole team's time; another person's needs `time.edit_others`. */
+  allUsers?: boolean;
   idempotencyKey?: string;
 }
 
-export function timeSubmit(ctx: WorkspaceContext, input: TimePeriodInput): Result {
-  if (typeof input.period !== 'string' || !PERIOD_RE.test(input.period)) {
-    return err('invalid_input', { field: 'period', expected: 'YYYY-MM' });
+function badPeriod(period: unknown): Result | null {
+  if (typeof period !== 'string' || periodDays(period) === null) {
+    return err('invalid_input', { field: 'period', expected: 'YYYY-MM or YYYY-Www' });
   }
-  const period = input.period;
+  return null;
+}
+
+/** A deterministic key over a set of entry ids: the automation occurrence of a sweep (pj-agent-event-keys). */
+function setRef(ids: readonly string[]): string {
+  return [...ids].sort().join('+');
+}
+
+/** Whose rows a period write sweeps: the named user, everyone (`allUsers`), or the caller's own. */
+function scopeUsers(ctx: WorkspaceContext, input: TimePeriodInput): readonly string[] | null | Result {
+  if (input.userId !== undefined && (typeof input.userId !== 'string' || input.userId.length === 0)) {
+    return err('invalid_input', { field: 'userId' });
+  }
+  if (input.allUsers !== undefined && typeof input.allUsers !== 'boolean') return err('invalid_input', { field: 'allUsers' });
+  if (input.allUsers === true) {
+    if (callerUserIds(ctx) === null) return null;
+    const capable = ctx.capabilities.assert('time.edit_others');
+    return capable.ok ? null : err('not_your_entry', { capability: 'time.edit_others', allUsers: true });
+  }
+  if (typeof input.userId === 'string') {
+    const touch = assertMayTouch(ctx, input.userId);
+    return touch ?? [input.userId];
+  }
+  return callerUserIds(ctx);
+}
+
+export function timeSubmit(ctx: WorkspaceContext, input: TimePeriodInput): Result {
+  const bad = badPeriod(input.period);
+  if (bad !== null) return bad;
+  const period = input.period as string;
 
   const run = (): Result => {
     if (input.projectId !== undefined && readProject(ctx, input.projectId) === undefined) {
       return err('project_not_found', { projectId: input.projectId });
     }
-    const rows = periodRows(ctx, period, input.projectId, 'open').filter((r) => r.ended_at !== null);
+    const users = scopeUsers(ctx, input);
+    if (users !== null && !Array.isArray(users)) return users as Result;
+    const rows = periodRows(ctx, period, input.projectId, 'open', users as readonly string[] | null).filter((r) => r.ended_at !== null);
     if (rows.length === 0) return err('nothing_to_submit', { period });
 
     const now = ctx.clock.now();
     return ctx.store.tx(() => {
       for (const row of rows) {
         ctx.store.db
-          .prepare("UPDATE time_entry SET status = 'submitted', submitted_at = ?, updated_at = ? WHERE workspace_id = ? AND id = ?")
+          .prepare("UPDATE time_entry SET status = 'submitted', submitted_at = ?, return_reason = NULL, updated_at = ? WHERE workspace_id = ? AND id = ?")
           .run(now, now, ctx.workspaceId, row.id);
+        recordTimeEvent(ctx, row.id, 'time_submit', { status: ['open', 'submitted'] });
       }
-      return ok({ period, submittedCount: rows.length, entryIds: rows.map((r) => r.id) });
+      const entryIds = rows.map((r) => r.id);
+      // `submitRef` is the automation occurrence key (pj-agent-event-keys): two submits of one month sweep two
+      // different sets, so they are two occurrences; a replay sweeps the same set, so it is one.
+      return ok({ period, submittedCount: rows.length, entryIds, submitRef: `${period}:${setRef(entryIds)}` });
     });
   };
-
-  if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
-    return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'time_submit', run);
-  }
-  return run();
+  return memo(ctx, input.idempotencyKey, 'time_submit', run);
 }
 
-export function timeApprove(ctx: WorkspaceContext, input: { entryIds?: unknown; idempotencyKey?: string }): Result {
-  if (!Array.isArray(input.entryIds) || input.entryIds.length === 0 || input.entryIds.some((e) => typeof e !== 'string' || e.length === 0)) {
-    return err('invalid_input', { field: 'entryIds' });
+export interface TimeApproveInput {
+  entryIds?: unknown;
+  /** D239 pj-appr-select: one person's submitted time of a period, in place of `entryIds`. */
+  userId?: string;
+  period?: string;
+  idempotencyKey?: string;
+}
+
+export function timeApprove(ctx: WorkspaceContext, input: TimeApproveInput): Result {
+  const byIds = input.entryIds !== undefined;
+  if (byIds) {
+    if (!Array.isArray(input.entryIds) || input.entryIds.length === 0 || input.entryIds.some((e) => typeof e !== 'string' || e.length === 0)) {
+      return err('invalid_input', { field: 'entryIds' });
+    }
+  } else {
+    if (typeof input.userId !== 'string' || input.userId.length === 0) return err('invalid_input', { field: 'entryIds' });
+    const bad = badPeriod(input.period);
+    if (bad !== null) return bad;
   }
-  const entryIds = [...new Set(input.entryIds as string[])];
 
   const run = (): Result => {
     const rows: TimeEntryRow[] = [];
-    for (const entryId of entryIds) {
-      const row = readTimeEntry(ctx, entryId);
-      if (row === undefined) return err('entry_not_found', { entryId });
-      if (row.status !== 'submitted') return err('invalid_transition', { entryId, from: row.status, to: 'approved' });
-      rows.push(row);
+    if (byIds) {
+      for (const entryId of [...new Set(input.entryIds as string[])]) {
+        const row = readTimeEntry(ctx, entryId);
+        if (row === undefined) return err('entry_not_found', { entryId });
+        if (row.status !== 'submitted') return err('invalid_transition', { entryId, from: row.status, to: 'approved' });
+        rows.push(row);
+      }
+    } else {
+      rows.push(...periodRows(ctx, input.period as string, undefined, 'submitted', [input.userId as string]));
+      if (rows.length === 0) return err('nothing_to_approve', { userId: input.userId, period: input.period });
+    }
+    // D239 pj-appr-four-eyes (e10, off by default): no one approves their own time.
+    // D239 pj-appr-route (off by default): a project with a responsible person has its time approved by that
+    // person; a book owner (who holds every right) still may. A project without one follows the role.
+    if (getSetting<string>(ctx, 'time.approval_route') === 'project_manager') {
+      const caller = memberFor(ctx.store, ctx.workspaceId, ctx.actor)?.userId ?? ctx.actor;
+      const owner = ctx.capabilities.assert('projects.reopen').ok && ctx.capabilities.assert('manage_members').ok;
+      for (const r of rows) {
+        const manager = (readProject(ctx, r.project_id)?.manager_user_id ?? null) as string | null;
+        if (manager !== null && manager !== caller && !owner) {
+          return err('not_the_project_manager', { entryId: r.id, projectId: r.project_id, managerUserId: manager, setting: 'time.approval_route' });
+        }
+      }
+    }
+    if (getSetting<string>(ctx, 'time.four_eyes') === 'on') {
+      const own = rows.find((r) => isSelf(ctx, r.user_id));
+      if (own !== undefined) return err('self_approval', { entryId: own.id, setting: 'time.four_eyes' });
     }
     const now = ctx.clock.now();
     return ctx.store.tx(() => {
@@ -483,34 +932,30 @@ export function timeApprove(ctx: WorkspaceContext, input: { entryIds?: unknown; 
         ctx.store.db
           .prepare("UPDATE time_entry SET status = 'approved', approved_at = ?, approved_by = ?, updated_at = ? WHERE workspace_id = ? AND id = ?")
           .run(now, ctx.actor, now, ctx.workspaceId, row.id);
+        recordTimeEvent(ctx, row.id, 'time_approve', { status: ['submitted', 'approved'] });
       }
       // `approvalRef` is the automation occurrence key (G01 resolves ONE string id per firing):
       // deterministic over the approved SET, so a replay is the same occurrence.
       return ok({
         approvedEntryIds: rows.map((r) => r.id),
         approvedCount: rows.length,
-        approvalRef: [...rows.map((r) => r.id)].sort().join('+'),
+        approvalRef: setRef(rows.map((r) => r.id)),
       });
     });
   };
-
-  if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
-    return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'time_approve', run);
-  }
-  return run();
+  return memo(ctx, input.idempotencyKey, 'time_approve', run);
 }
 
 export function timeLock(ctx: WorkspaceContext, input: TimePeriodInput): Result {
-  if (typeof input.period !== 'string' || !PERIOD_RE.test(input.period)) {
-    return err('invalid_input', { field: 'period', expected: 'YYYY-MM' });
-  }
-  const period = input.period;
+  const bad = badPeriod(input.period);
+  if (bad !== null) return bad;
+  const period = input.period as string;
 
   const run = (): Result => {
     if (input.projectId !== undefined && readProject(ctx, input.projectId) === undefined) {
       return err('project_not_found', { projectId: input.projectId });
     }
-    const rows = periodRows(ctx, period, input.projectId, 'approved');
+    const rows = periodRows(ctx, period, input.projectId, 'approved', null).filter((r) => (r.invoice_line_id ?? null) === null);
     if (rows.length === 0) return err('nothing_to_lock', { period });
 
     const now = ctx.clock.now();
@@ -519,16 +964,80 @@ export function timeLock(ctx: WorkspaceContext, input: TimePeriodInput): Result 
         ctx.store.db
           .prepare("UPDATE time_entry SET status = 'locked', locked_at = ?, updated_at = ? WHERE workspace_id = ? AND id = ?")
           .run(now, now, ctx.workspaceId, row.id);
+        recordTimeEvent(ctx, row.id, 'time_lock', { status: ['approved', 'locked'] });
       }
-      return ok({ period, lockedCount: rows.length, entryIds: rows.map((r) => r.id) });
+      // D239 pj-appr-lock-new: the period is closed to new time from here on (unless a call gives a reason).
+      ctx.store.db
+        .prepare('INSERT INTO time_period_lock (id, workspace_id, period, project_id, locked_at, locked_by) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(ctx.ids.next('time_period_lock'), ctx.workspaceId, period, input.projectId ?? null, now, ctx.actor);
+      const entryIds = rows.map((r) => r.id);
+      return ok({ period, lockedCount: rows.length, entryIds, lockRef: `${period}:${setRef(entryIds)}` });
     });
   };
-
-  if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
-    return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'time_lock', run);
-  }
-  return run();
+  return memo(ctx, input.idempotencyKey, 'time_lock', run);
 }
+
+export interface TimeReturnInput {
+  entryIds?: unknown;
+  reason?: string;
+  idempotencyKey?: string;
+}
+
+/**
+ * The two backward edges (D239), both to `open`, both with a required reason that lands on the row
+ * (`return_reason`) and in its history. Billed time never moves: B02's release is the only door out of `billed`.
+ */
+function returnToOpen(ctx: WorkspaceContext, input: TimeReturnInput, verb: 'time_reject' | 'time_reopen', from: readonly string[]): Result {
+  if (!Array.isArray(input.entryIds) || input.entryIds.length === 0 || input.entryIds.some((e) => typeof e !== 'string' || e.length === 0)) {
+    return err('invalid_input', { field: 'entryIds' });
+  }
+  if (!nonEmpty(input.reason)) return err('invalid_input', { field: 'reason', reason: 'a reason is required' });
+  const reason = input.reason;
+  const entryIds = [...new Set(input.entryIds as string[])];
+
+  const run = (): Result => {
+    if (verb === 'time_reopen' && getSetting<string>(ctx, 'time.reopen_approval') !== 'on') {
+      return err('reopen_disabled', { setting: 'time.reopen_approval' });
+    }
+    const rows: TimeEntryRow[] = [];
+    for (const entryId of entryIds) {
+      const row = readTimeEntry(ctx, entryId);
+      if (row === undefined) return err('entry_not_found', { entryId });
+      if (!from.includes(row.status) || (row.invoice_line_id ?? null) !== null) {
+        return err('invalid_transition', { entryId, from: row.status, to: 'open' });
+      }
+      rows.push(row);
+    }
+    const now = ctx.clock.now();
+    return ctx.store.tx(() => {
+      for (const row of rows) {
+        ctx.store.db
+          .prepare(
+            `UPDATE time_entry SET status = 'open', submitted_at = NULL, approved_at = NULL, approved_by = NULL, locked_at = NULL,
+               return_reason = ?, updated_at = ? WHERE workspace_id = ? AND id = ?`,
+          )
+          .run(reason, now, ctx.workspaceId, row.id);
+        recordTimeEvent(ctx, row.id, verb, { status: [row.status, 'open'] }, reason);
+      }
+      return ok({ entryIds: rows.map((r) => r.id), count: rows.length, reason });
+    });
+  };
+  return memo(ctx, input.idempotencyKey, verb, run);
+}
+
+/** D239 pj-appr-reject: send submitted or approved (unbilled) time back to its person with a reason. */
+export function timeReject(ctx: WorkspaceContext, input: TimeReturnInput): Result {
+  return returnToOpen(ctx, input, 'time_reject', ['submitted', 'approved']);
+}
+
+/** D239 pj-appr-reopen: lift an approval or a lock with a reason (`time.reopen_approval = on`). */
+export function timeReopen(ctx: WorkspaceContext, input: TimeReturnInput): Result {
+  return returnToOpen(ctx, input, 'time_reopen', ['approved', 'locked']);
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// time_list
+// ---------------------------------------------------------------------------------------------------------
 
 export interface TimeListFilter {
   projectId?: string;
@@ -538,12 +1047,38 @@ export interface TimeListFilter {
   unbilled?: boolean;
   from?: string;
   to?: string;
+  itemId?: string;
   savedViewId?: string;
 }
 
 /** Round-once (P2): one entry's derived value in its snapshot currency, computed at read only. */
 export function entryValueMinor(minutes: number, rateMinor: number): number {
   return Math.round((minutes * rateMinor) / 60);
+}
+
+/** D239 pj-appr-why: why an entry is frozen (approved on/by, locked on, billed on which document). */
+function frozenBy(ctx: WorkspaceContext, row: TimeEntryRow) {
+  if (row.status === 'open' || row.status === 'submitted') return null;
+  let documentId: string | null = null;
+  let documentNumber: string | null = null;
+  if ((row.invoice_line_id ?? null) !== null) {
+    const doc = ctx.store.db
+      .prepare(
+        'SELECT d.id AS id, d.number AS number FROM document_line l JOIN document d ON d.id = l.document_id AND d.workspace_id = l.workspace_id WHERE l.workspace_id = ? AND l.id = ?',
+      )
+      .get(ctx.workspaceId, row.invoice_line_id) as { id: string; number: string | null } | undefined;
+    documentId = doc?.id ?? null;
+    documentNumber = doc?.number ?? null;
+  }
+  return {
+    status: row.status,
+    approvedAt: row.approved_at,
+    approvedBy: row.approved_by,
+    lockedAt: row.locked_at,
+    invoiceLineId: row.invoice_line_id ?? null,
+    documentId,
+    documentNumber,
+  };
 }
 
 export function timeList(ctx: WorkspaceContext, filter: TimeListFilter = {}): Result {
@@ -578,28 +1113,55 @@ export function timeList(ctx: WorkspaceContext, filter: TimeListFilter = {}): Re
     clauses.push('billable = ?');
     params.push(filter.billable ? 1 : 0);
   }
+  if (filter.itemId !== undefined) {
+    clauses.push('item_id = ?');
+    params.push(filter.itemId);
+  }
   if (filter.unbilled === true) {
     clauses.push("status != 'billed'");
   }
+  // D239 pj-te-timezone: a day bound is the book's local day; a bare-day `started_at` compares as a day.
   if (filter.from !== undefined) {
-    clauses.push('started_at >= ?');
-    params.push(filter.from);
+    const day = /^\d{4}-\d{2}-\d{2}$/.test(filter.from);
+    clauses.push(day ? '((length(started_at) = 10 AND started_at >= ?) OR (length(started_at) > 10 AND started_at >= ?))' : 'started_at >= ?');
+    params.push(...(day ? [filter.from, listBound(ctx, filter.from)] : [filter.from]));
   }
   if (filter.to !== undefined) {
-    clauses.push('started_at < ?');
-    params.push(filter.to);
+    const day = /^\d{4}-\d{2}-\d{2}$/.test(filter.to);
+    clauses.push(day ? '((length(started_at) = 10 AND started_at < ?) OR (length(started_at) > 10 AND started_at < ?))' : 'started_at < ?');
+    params.push(...(day ? [filter.to, listBound(ctx, filter.to)] : [filter.to]));
   }
   const rows = ctx.store.db
     .prepare(`SELECT * FROM time_entry WHERE ${clauses.join(' AND ')} ORDER BY started_at DESC, id DESC`)
     .all(...params) as TimeEntryRow[];
 
+  const showRates = mayseeRates(ctx);
   let totalMinutes = 0;
+  let billedMinutes = 0;
   let billableMinor = 0;
-  for (const row of rows) {
+  const entries = rows.map((row) => {
+    const billed = billedMinutesOf(ctx, row);
+    // THE B02 CONTRACT: the value per entry is `entryValueMinor(billedMinutesOf(...), rate_minor)`, so the
+    // billing preview, this list and the invoice line agree to the Rappen.
+    const valueMinor = entryValueMinor(billed, row.rate_minor);
     if (row.minutes !== null) {
       totalMinutes += row.minutes;
-      if (row.billable === 1) billableMinor += entryValueMinor(row.minutes, row.rate_minor);
+      if (row.billable === 1) {
+        billedMinutes += billed;
+        billableMinor += valueMinor;
+      }
     }
-  }
-  return ok({ entries: rows.map(mapTimeEntry), totalMinutes, billableMinor });
+    const mapped = { ...mapTimeEntry(row), workDay: workDayOf(ctx, row.started_at), billedMinutes: billed, valueMinor, frozenBy: frozenBy(ctx, row) };
+    // D239 pj-rate-visible: under `time.rates_visible = managers` a seat without the rate or approval right
+    // reads the hours, never the price.
+    return showRates ? mapped : { ...mapped, rateMinor: null, costRateMinor: null, valueMinor: null, travelCostMinor: null };
+  });
+  return ok({
+    entries,
+    totalMinutes,
+    billedMinutes,
+    billableMinor: showRates ? billableMinor : null,
+    ratesHidden: !showRates,
+  });
 }
+

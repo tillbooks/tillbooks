@@ -26,6 +26,9 @@ import { listItems } from '../sales/item.js';
 import { listOpenItems } from '../debtors/openItems.js';
 import { listVendorBills } from '../purchase/reads.js';
 import { listDraftRuns } from '../drafting/index.js';
+import { listSalesOrders } from '../sales/salesOrders.js';
+import { listRecurringSchedules } from '../recurring/recurring.js';
+import { listRetainers } from '../retainers/retainers.js';
 
 export interface ReportField {
   /** The stable column key. Matches a property on the mapped row object `compute` returns. */
@@ -157,6 +160,73 @@ export const REPORT_SOURCES: readonly ReportSourceDef[] = [
     // Metadata only: the on-demand body reads are skipped, so composing this source never touches
     // the Drafts folder (and `body` is not a published column either way).
     compute: (ctx) => ({ result: listDraftRuns(ctx, { includeBodies: false }), rowsKey: 'runs' }),
+  },
+  // D234 W4 (A12 US-A12.35): the Serien and the Mandate, each its own list read, so a report equals the list.
+  {
+    id: 'recurring_schedules',
+    titleI18n: t('Serien', 'Recurring invoices'),
+    entityKind: 'recurring_schedule',
+    accountingRecord: false,
+    module: 'A12',
+    readCapabilities: ['read_sales'],
+    fields: [
+      field('name', 'Name', 'Name', 'text'),
+      field('contactName', 'Kunde', 'Customer', 'text'),
+      field('interval', 'Rhythmus', 'Cadence', 'select'),
+      field('nextRunDate', 'Nächste Rechnung', 'Next invoice', 'date'),
+      field('endDate', 'Endet am', 'Ends on', 'date'),
+      field('occurrencesDone', 'Rechnungen bisher', 'Invoices so far', 'number'),
+      field('status', 'Zustand', 'State', 'select'),
+      field('currency', 'Währung', 'Currency', 'text'),
+      field('endReason', 'Grund des Endes', 'End reason', 'text'),
+    ],
+    available: () => true,
+    compute: (ctx) => ({ result: listRecurringSchedules(ctx, {}), rowsKey: 'schedules' }),
+  },
+  {
+    id: 'retainers',
+    titleI18n: t('Mandate', 'Retainers'),
+    entityKind: 'retainer',
+    accountingRecord: false,
+    module: 'B04',
+    // `retainer_list` rides `billing.read`: a report demands exactly the read the verb demands.
+    readCapabilities: ['billing.read'],
+    fields: [
+      field('name', 'Name', 'Name', 'text'),
+      field('period', 'Periode', 'Period', 'select'),
+      field('feeRappen', 'Pauschale', 'Fee', 'money'),
+      field('includedHours', 'Stunden inklusive', 'Included hours', 'number'),
+      field('currency', 'Währung', 'Currency', 'text'),
+      field('startsOn', 'Seit', 'Since', 'date'),
+      field('endsOn', 'Endet am', 'Ends on', 'date'),
+      field('status', 'Zustand', 'State', 'select'),
+    ],
+    available: () => true,
+    compute: (ctx) => ({ result: listRetainers(ctx, {}), rowsKey: 'retainers' }),
+  },
+  {
+    // D235 W2 (D03 US-D03.32, list-export): the Aufträge as `sales_order_list` answers them, the same Total (as the
+    // invoice of the whole order would post it) and paid state. An order is a commitment, not a booked record, so
+    // an export of it is no OR 958f accounting record.
+    id: 'sales_orders',
+    titleI18n: t('Aufträge', 'Sales orders'),
+    entityKind: 'sales_order',
+    accountingRecord: false,
+    module: 'D03',
+    readCapabilities: ['read_sales'],
+    fields: [
+      field('number', 'Nummer', 'Number', 'text'),
+      field('status', 'Status', 'Status', 'select'),
+      field('orderDate', 'Bestelldatum', 'Order date', 'date'),
+      field('expectedOn', 'Liefertermin', 'Expected delivery', 'date'),
+      field('customerReference', 'Bestellnummer des Kunden', "Customer's order number", 'text'),
+      field('totalMinor', 'Total', 'Total', 'money'),
+      field('currency', 'Währung', 'Currency', 'text'),
+      field('paymentStatus', 'Bezahlt', 'Paid', 'select'),
+      field('toInvoice', 'Zu fakturieren', 'To invoice', 'bool'),
+    ],
+    available: () => true,
+    compute: (ctx) => ({ result: listSalesOrders(ctx, {}), rowsKey: 'salesOrders' }),
   },
 ];
 

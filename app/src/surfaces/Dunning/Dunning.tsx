@@ -1045,6 +1045,18 @@ function CurrentRun({
               {group.letterDate !== null && group.letterDate !== run.runDate && (
                 <span className="dunning-dim"> {t('dunning.letterDated', { date: formatDate(group.letterDate) })}</span>
               )}
+              {/* D233 (US-A15.8): the payment deadline this letter names. */}
+              {group.payByDate !== null && (
+                <span className="dunning-dim"> {t('dunning.payBy', { date: formatDate(group.payByDate) })}</span>
+              )}
+              {/* D233 (US-A15.7): an issued letter's addresses and account are frozen at issue, or (issued
+                  before P2) read today's data. */}
+              {run.status !== 'proposed' && (
+                <span className="dunning-dim">
+                  {' '}
+                  {t(group.partiesWithheld ? 'dunning.partiesWithheld' : group.partiesFrozen ? 'dunning.partiesFrozen' : 'dunning.partiesLive')}
+                </span>
+              )}
               {/* K-31 f1: a letter naming an invoice changed since issue is HELD. The operator is
                   warned by name and cause here, BEFORE they manually mail or download it: the frozen
                   demand no longer matches what the debtor owes (D73 keeps the letter as evidence). */}

@@ -8,6 +8,7 @@
  * this control sends no reason, and `onReject` keeps its optional `reason` so a caller never changes shape.
  */
 import { IconButton } from '../../components/IconButton';
+import { useI18n } from '../../i18n';
 import './RejectControl.css';
 
 export interface RejectControlProps {
@@ -27,6 +28,7 @@ export interface RejectControlProps {
 }
 
 export function RejectControl({ context, onReject, busy = false, name, size = 16, small = false, triggerLabel }: RejectControlProps) {
+  const { t } = useI18n();
   return (
     <span className="reject-control">
       {triggerLabel !== undefined ? (
@@ -39,7 +41,7 @@ export function RejectControl({ context, onReject, busy = false, name, size = 16
           size={size}
           small={small}
           className="reject-control-trigger"
-          {...(name !== undefined ? { name } : {})}
+          name={name ?? t('agent.card.reject')}
           context={context}
           disabled={busy}
           onClick={() => onReject()}

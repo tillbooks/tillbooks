@@ -164,6 +164,8 @@ interface OwnedByWording {
   messageKey: string;
   href: string;
   linkKey: string;
+  /** Critic round 3, M1: the message names the migration step that holds the entry (`{step}`). */
+  namesStep?: boolean;
 }
 
 /** The owner verbs whose undo lives on one surface, and that surface. */
@@ -183,6 +185,11 @@ const OWNER_SURFACE: Readonly<Record<string, string>> = {
   dunning_fee_reverse: '/dunning',
   asset_transaction_reverse: '/assets',
   wage_journal_reverse: '/personal',
+  // D248: a Kassensturz's difference entry and its stornos move only through the count's own reversal.
+  reverse_cash_count: '/kasse',
+  // G09 critic B1 / round 3 M1: any entry (an A04 opening, a manual posting, an H02 acquisition) a migrated
+  // stock or asset register tied out against goes back with that migration step first.
+  migration_rollback_step: '/migration',
 };
 
 /**
@@ -199,7 +206,23 @@ function ownedByWording(error: { error: string; [key: string]: unknown }): Owned
   }
   const surface = OWNER_SURFACE[error.verb];
   if (surface === undefined) return null;
-  return { messageKey: `entry.ownedBy.${error.verb}`, href: surface, linkKey: `entry.ownedByGoTo.${surface.slice(1)}` };
+  const wording: OwnedByWording = { messageKey: `entry.ownedBy.${error.verb}`, href: surface, linkKey: `entry.ownedByGoTo.${surface.slice(1)}` };
+  return error.verb === 'migration_rollback_step' ? { ...wording, namesStep: true } : wording;
+}
+
+/** The migration classes a tie-out hold can name; anything else reads as the generic label. */
+const MIGRATION_HOLD_CLASSES: ReadonlySet<string> = new Set(['inventory', 'fixed_assets']);
+
+/**
+ * The holding steps of a migration refusal in words (`dataClasses` on the refusal), joined; the generic
+ * label when none is known. `keyBase` is the surface's own label map (`<keyBase>.inventory`, `.fixed_assets`,
+ * `.other`), so the Journal and the asset register each word it from their own catalogue.
+ */
+export function migrationHoldStep(error: { [key: string]: unknown }, t: (key: string) => string, keyBase = 'entry.migrationHoldClass'): string {
+  const classes = Array.isArray(error.dataClasses)
+    ? error.dataClasses.filter((c): c is string => typeof c === 'string' && MIGRATION_HOLD_CLASSES.has(c))
+    : [];
+  return classes.length === 0 ? t(`${keyBase}.other`) : classes.map((c) => t(`${keyBase}.${c}`)).join(' / ');
 }
 
 /**
@@ -285,6 +308,9 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
   // `list_agent_sessions { entityRef }` on view, so the provenance line can link INTO the conversation
   // in one click. Null when the trace holds nothing (a human posting) or the read fails.
   const [traceSessionId, setTraceSessionId] = useState<string | null>(null);
+  // D241 (an-use-journal-link): the asset an asset entry belongs to, read from the sub-ledger
+  // (`asset_ledger_list { journalEntryId }`), so the drawer links straight to that asset's row.
+  const [assetLink, setAssetLink] = useState<{ href: string; label: string } | null>(null);
   const [viewLines, setViewLines] = useState<EntryLine[]>([]);
   const [loadErr, setLoadErr] = useState<Err | null>(null);
   const [loading, setLoading] = useState(true);
@@ -1014,6 +1040,30 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
 
   const fx = useMemo(() => fxDisclosureOf(viewLines), [viewLines]);
 
+  // D241 (an-use-journal-link): an entry the asset verbs posted names its asset. One asset links to its row
+  // (`/assets?asset=<id>`); a run's entry over several assets links to the register. A failed read costs the
+  // link and nothing else.
+  const entrySource = entry?.source ?? null;
+  useEffect(() => {
+    setAssetLink(null);
+    if (mode !== 'view' || entryId === undefined || workspaceId === null || entrySource === null || !entrySource.startsWith('asset_')) return undefined;
+    let live = true;
+    void client
+      .call('asset_ledger_list', { workspaceId, journalEntryId: entryId, limit: 50 })
+      .then(({ body }) => {
+        if (!live || isErr(body)) return;
+        const items = Array.isArray(body.items) ? (body.items as { assetId?: unknown }[]) : [];
+        const ids = [...new Set(items.map((i) => (typeof i.assetId === 'string' ? i.assetId : '')).filter((id) => id !== ''))];
+        const only = ids.length === 1 ? ids[0] : undefined;
+        if (only !== undefined) setAssetLink({ href: `/assets?asset=${encodeURIComponent(only)}`, label: t('entry.assetLink.one') });
+        else if (ids.length > 1) setAssetLink({ href: '/assets', label: t('entry.assetLink.many', { n: String(ids.length) }) });
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [client, workspaceId, mode, entryId, entrySource, t]);
+
   // --- The footer --------------------------------------------------------------------------------------
   const footerActions = (
     <div className="journal-drawer-foot">
@@ -1472,10 +1522,14 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
       /* A39 §6 (lean critic C11, L4): an owned entry is undone by its owner's own verb. */
       (() => {
         const owned = ownedByWording(shownErr) as OwnedByWording;
+        const href = owned.href === '/assets' && assetLink !== null ? assetLink.href : owned.href;
         return (
           <>
-            <ErrorBanner error={shownErr} message={t(owned.messageKey)} />
-            <Link className="link-inline" to={owned.href}>
+            <ErrorBanner
+              error={shownErr}
+              message={owned.namesStep === true ? t(owned.messageKey, { step: migrationHoldStep(shownErr, t) }) : t(owned.messageKey)}
+            />
+            <Link className="link-inline" to={href}>
               {t(owned.linkKey)}
             </Link>
           </>
@@ -1615,6 +1669,16 @@ export function EntryDrawer({ mode, entryId, canPost, onClose, onWritten, initia
           <div>
             <dt>{t('entry.ref')}</dt>
             <dd>{ref}</dd>
+          </div>
+        )}
+        {assetLink !== null && (
+          <div>
+            <dt>{t('entry.assetLink.term')}</dt>
+            <dd>
+              <Link className="link-inline" to={assetLink.href}>
+                {assetLink.label}
+              </Link>
+            </dd>
           </div>
         )}
       </dl>

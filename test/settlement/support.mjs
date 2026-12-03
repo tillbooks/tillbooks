@@ -4,23 +4,49 @@
 
 import assert from 'node:assert/strict';
 
-import { world } from '../banking/bank-inbox-support.mjs';
+import { world, secondWorkspace as bankSecondWorkspace } from '../banking/bank-inbox-support.mjs';
 import { createAccount } from '../../dist/core/accounts/accounts.js';
 import { setSettlementTemplate } from '../../dist/core/settlement/index.js';
+import { settingsSet } from '../../dist/core/settings/settings.js';
 
 export { must, refused } from '../banking/bank-inbox-support.mjs';
 
 export const SYSTEM = 'Kurswerk';
 export const PROCESSOR = 'Zahlfix';
 
-/** The bank world (VAT effektiv/soll, a Bankkonto on 1020) plus the clearing account 1095 and a fee account 6940. */
+/**
+ * The bank world (VAT effektiv/soll, a Bankkonto on 1020) plus the clearing account 1095 and a fee account 6940.
+ *
+ * D216 W3: `payoutBooking` pins `settlement.book_with_bank_line`. These suites are the IMPORT's own (D185, D198, A42,
+ * A43), so the world keeps today's import exactly (`transfer_only`, the import books every event); a suite of the
+ * payout breakdown passes `breakdown` or `members_via_clearing` (or null to keep the product default, `breakdown`,
+ * under which the import observes every event and books none: skip reason `with_payout`).
+ */
 export function settlementWorld(opts = {}) {
-  const t = world(opts);
+  const { payoutBooking = 'transfer_only', ...rest } = opts;
+  const t = world(rest);
+  if (payoutBooking !== null) {
+    const pinned = settingsSet(t.ctx, { key: 'settlement.book_with_bank_line', value: payoutBooking, reason: 'test world', idempotencyKey: 'pin-payout-booking' });
+    assert.equal(pinned.ok, true, JSON.stringify(pinned));
+  }
   const made = createAccount(t.ctx, { number: '1095', name: 'Durchlaufkonto Zahlfix', type: 'asset', idempotencyKey: 'acc-1095' });
   assert.equal(made.ok, true, JSON.stringify(made));
   const fee = createAccount(t.ctx, { number: '6940', name: 'Zahlungsgebühren', type: 'expense', idempotencyKey: 'acc-6940' });
   assert.equal(fee.ok, true, JSON.stringify(fee));
   return t;
+}
+
+/**
+ * A second workspace on the same store, pinned like `settlementWorld` (D216 W3): the import's suites keep today's
+ * import (`transfer_only`) in every workspace they book in.
+ */
+export function secondWorkspace(t, payoutBooking = 'transfer_only') {
+  const b = bankSecondWorkspace(t);
+  if (payoutBooking !== null) {
+    const pinned = settingsSet(b.ctx, { key: 'settlement.book_with_bank_line', value: payoutBooking, reason: 'test world', idempotencyKey: 'pin-payout-booking-b' });
+    assert.equal(pinned.ok, true, JSON.stringify(pinned));
+  }
+  return b;
 }
 
 /** The owner's template for the invented platform: every bookable kind mapped, the rest on their defaults. */

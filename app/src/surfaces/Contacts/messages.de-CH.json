@@ -197,7 +197,7 @@
     },
     "import": {
       "paste": "CSV-Inhalt einfügen",
-      "hint": "Erste Zeile sind die Spaltennamen: name, rolle, art, email, mwst, plz, ort.",
+      "hint": "Erste Zeile sind die Spaltennamen: name, rolle, art, email, mwst, strasse, hausnummer, plz, ort, land, währung, zahlungsfrist, sprache.",
       "parsed": "{n} Zeilen erkannt",
       "action": "Importieren",
       "emptyHint": "Füge zuerst CSV-Inhalt mit einer Kopfzeile ein.",

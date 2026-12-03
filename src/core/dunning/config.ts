@@ -43,6 +43,45 @@ export const INTEREST_FLOOR_BP = 500;
 export const DEFAULT_MIN_INTERVAL_DAYS = 10;
 
 /**
+ * D233 (US-A15.8): the payment window a reminder names, in days after the letter date. Ten days is a
+ * common Swiss office window, not a statutory figure; 1 to 90 is the accepted range. It is the read-time
+ * default too, so a level saved before the column existed names a ten-day deadline.
+ */
+export const DEFAULT_DEADLINE_DAYS = 10;
+export const MIN_DEADLINE_DAYS = 1;
+export const MAX_DEADLINE_DAYS = 90;
+
+/**
+ * D233 decisions 1 and 10 (US-A15.9): where the Verzugszins note starts, the registry setting
+ * `dunning.interest_from`. Art. 102 Abs. 1 OR (Fedlex SR 220, consolidated 01.01.2026): "Ist eine
+ * Verbindlichkeit fällig, so wird der Schuldner durch Mahnung des Gläubigers in Verzug gesetzt"; Abs. 2
+ * starts it earlier only with an agreed Verfalltag. `first_reminder_deadline` (the default): the day after
+ * the deadline the first issued reminder names. `first_reminder`: the day after that reminder was
+ * dispatched (its `sent_at`), else after its letter date. `due_date`: the day after the due date, for a
+ * book whose terms agree a Verfalltag.
+ */
+export const DUNNING_INTEREST_FROM = ['first_reminder_deadline', 'first_reminder', 'due_date'] as const;
+export type DunningInterestFrom = (typeof DUNNING_INTEREST_FROM)[number];
+
+/**
+ * Integration critic minor 4c: which first reminder `dunning.interest_from` measures from, the registry setting
+ * `dunning.interest_first_reminder`. `issued` (default): any issued first reminder, from its letter date (a letter
+ * mailed by post has no `sent_at`). `sent`: only a first reminder that went out, from its `sent_at` (OR 102).
+ */
+export const DUNNING_INTEREST_FIRST_REMINDER = ['issued', 'sent'] as const;
+export type DunningInterestFirstReminder = (typeof DUNNING_INTEREST_FIRST_REMINDER)[number];
+
+/** The workspace's `dunning.interest_first_reminder` in force. */
+export function dunningInterestFirstReminderOf(ctx: WorkspaceContext): DunningInterestFirstReminder {
+  return getSetting<DunningInterestFirstReminder>(ctx, 'dunning.interest_first_reminder');
+}
+
+/** The workspace's `dunning.interest_from` in force. */
+export function dunningInterestFromOf(ctx: WorkspaceContext): DunningInterestFrom {
+  return getSetting<DunningInterestFrom>(ctx, 'dunning.interest_from');
+}
+
+/**
  * D174 (owner Q1): what a fee reversal does to the run's UNSENT letters, the registry setting
  * `dunning.refreeze` (D172, no table of its own). `re-issue` (the default, the critic-passed behaviour):
  * re-frozen without the fee and sendable. `hold`: D169's behaviour, the frozen demand stands and send
@@ -112,6 +151,8 @@ export interface DunningLevelConfig {
    * a level (back-to-back letters), a deliberate opt-out; the default is `DEFAULT_MIN_INTERVAL_DAYS`.
    */
   minIntervalDays: number;
+  /** D233 (US-A15.8): the payment window this level's letter names, in days after the letter date (1 to 90). */
+  deadlineDays: number;
   /**
    * The Mahngebühr in Rappen; 0 means no fee at this level. A POSITIVE fee requires `bookFee`
    * (critic C6): the letter demands exactly what books, so a demanded-but-unbooked fee is not a
@@ -139,6 +180,7 @@ export const DEFAULT_DUNNING_LEVELS: readonly DunningLevelConfig[] = DUNNING_LEV
   level,
   daysOverdue: level * 10,
   minIntervalDays: DEFAULT_MIN_INTERVAL_DAYS,
+  deadlineDays: DEFAULT_DEADLINE_DAYS,
   feeMinor: 0,
   bookFee: false,
   feeIncomeAccountId: null,
@@ -151,6 +193,7 @@ interface ConfigRow {
   level: number;
   days_overdue: number;
   min_interval_days: number;
+  deadline_days: number | null;
   fee_minor: number;
   book_fee: number;
   fee_income_account_id: string | null;
@@ -169,6 +212,7 @@ function rowToLevel(row: ConfigRow): DunningLevelConfig {
     // read-time default keeps the spacing at 10 rather than 0, so an old config never silently loses
     // the gate.
     minIntervalDays: row.min_interval_days ?? DEFAULT_MIN_INTERVAL_DAYS,
+    deadlineDays: row.deadline_days ?? DEFAULT_DEADLINE_DAYS,
     feeMinor: row.fee_minor,
     bookFee: row.book_fee === 1,
     feeIncomeAccountId: row.fee_income_account_id,
@@ -203,7 +247,12 @@ export function getDunningConfig(ctx: WorkspaceContext): Result {
     interestFloorBp: INTEREST_FLOOR_BP,
     // D174: the registry settings in force, so the Studio's fee-reverse dialog says what happens to an
     // unsent letter. Read-only here: they change through settings_set (D172), never set_dunning_config.
-    settings: { refreeze: dunningRefreezeOf(ctx), letterDate: dunningLetterDateOf(ctx) },
+    settings: {
+      refreeze: dunningRefreezeOf(ctx),
+      letterDate: dunningLetterDateOf(ctx),
+      interestFrom: dunningInterestFromOf(ctx),
+      interestFirstReminder: dunningInterestFirstReminderOf(ctx),
+    },
   });
 }
 
@@ -216,6 +265,7 @@ interface LevelInput {
   level?: unknown;
   daysOverdue?: unknown;
   minIntervalDays?: unknown;
+  deadlineDays?: unknown;
   feeMinor?: unknown;
   bookFee?: unknown;
   feeIncomeAccountId?: unknown;
@@ -240,6 +290,19 @@ function validateLevel(ctx: WorkspaceContext, raw: LevelInput): DunningLevelConf
   const minIntervalDays = raw.minIntervalDays ?? DEFAULT_MIN_INTERVAL_DAYS;
   if (!Number.isSafeInteger(minIntervalDays) || (minIntervalDays as number) < 0) {
     return err('invalid_input', { field: 'minIntervalDays', expected: 'a non-negative whole day count' });
+  }
+  // D233 (US-A15.8): the payment window. Absent means the shipped ten days, so a caller from before the
+  // column keeps working; outside 1 to 90 is refused by name.
+  const deadlineDays = raw.deadlineDays ?? DEFAULT_DEADLINE_DAYS;
+  if (
+    !Number.isSafeInteger(deadlineDays) ||
+    (deadlineDays as number) < MIN_DEADLINE_DAYS ||
+    (deadlineDays as number) > MAX_DEADLINE_DAYS
+  ) {
+    return err('invalid_input', {
+      field: 'deadlineDays',
+      expected: `a whole day count from ${MIN_DEADLINE_DAYS} to ${MAX_DEADLINE_DAYS}`,
+    });
   }
   const fee = raw.feeMinor ?? 0;
   if (!Number.isSafeInteger(fee) || (fee as number) < 0) {
@@ -295,6 +358,7 @@ function validateLevel(ctx: WorkspaceContext, raw: LevelInput): DunningLevelConf
     level,
     daysOverdue: days as number,
     minIntervalDays: minIntervalDays as number,
+    deadlineDays: deadlineDays as number,
     feeMinor: fee as number,
     bookFee,
     feeIncomeAccountId: accountId,
@@ -343,12 +407,13 @@ export function setDunningConfig(ctx: WorkspaceContext, input: SetDunningConfigI
     // (the fee's VAT follows the invoice) and nothing reads it any more.
     const upsert = ctx.store.db.prepare(
       `INSERT INTO dunning_config
-         (workspace_id, level, days_overdue, min_interval_days, fee_minor, book_fee,
+         (workspace_id, level, days_overdue, min_interval_days, deadline_days, fee_minor, book_fee,
           fee_income_account_id, tax_code, show_interest, interest_bp, template_key, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)
        ON CONFLICT(workspace_id, level) DO UPDATE SET
          days_overdue          = excluded.days_overdue,
          min_interval_days     = excluded.min_interval_days,
+         deadline_days         = excluded.deadline_days,
          fee_minor             = excluded.fee_minor,
          book_fee              = excluded.book_fee,
          fee_income_account_id = excluded.fee_income_account_id,
@@ -364,6 +429,7 @@ export function setDunningConfig(ctx: WorkspaceContext, input: SetDunningConfigI
         l.level,
         l.daysOverdue,
         l.minIntervalDays,
+        l.deadlineDays,
         l.feeMinor,
         l.bookFee ? 1 : 0,
         l.feeIncomeAccountId,

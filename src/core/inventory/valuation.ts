@@ -80,6 +80,13 @@ export interface MovementLine {
   costAmountMinor: number | null;
   /** I03: the receipt movement a `landed_cost` movement adjusts, so cost follows the goods. */
   refMovementId: string | null;
+  /**
+   * The EXACT Rappen cost of the whole inbound quantity (`stock_movement.total_cost_minor`), carried when the
+   * writer knows a figure `qty x unitCostMinor` cannot state: an I02 receipt line priced below one Rappen, 10'000
+   * at CHF 0.1235, is 123'500 Rappen where the whole-Rappen unit cost 12 says 120'000. Read only beside a non-null
+   * `unitCostMinor`. Null or absent: the old `qty x unitCostMinor`.
+   */
+  totalCostMinor?: number | null;
   movementType: string;
   locationId: string;
   /**
@@ -88,6 +95,9 @@ export interface MovementLine {
    * convention both verbs use. Null on everything that is not a transfer leg.
    */
   transferGroupId: string | null;
+  /** The lot and serial the movement names (null for an untracked item). A cancelling pair matches on both. */
+  lotId?: string | null;
+  serialId?: string | null;
 }
 
 /**
@@ -116,6 +126,35 @@ export interface CostLayer {
   originalQty: number;
   remainingQty: number;
   unitCostMinor: number;
+  /**
+   * The exact Rappen value of `remainingQty`, present only when the source movement stated a total that
+   * `qty x unitCostMinor` does not reach (see `MovementLine.totalCostMinor`). Absent, the layer is worth
+   * `remainingQty x unitCostMinor`, as every layer was before. Read it through `layerValueMinor`.
+   */
+  valueMinor?: number;
+}
+
+/** What a layer is worth: its exact carried value when it has one, else `remainingQty x unitCostMinor`. */
+export function layerValueMinor(l: Pick<CostLayer, 'remainingQty' | 'unitCostMinor' | 'valueMinor'>): bigint {
+  return l.valueMinor !== undefined ? BigInt(l.valueMinor) : BigInt(l.remainingQty) * BigInt(l.unitCostMinor);
+}
+
+/** The exact cost an inbound movement brings in: its stated total, else `qty x unitCostMinor` (null: uncosted). */
+function inboundCost(m: MovementLine): bigint | null {
+  if (m.unitCostMinor === null) return null;
+  if (m.totalCostMinor !== null && m.totalCostMinor !== undefined) return BigInt(m.totalCostMinor);
+  return BigInt(m.qty) * BigInt(m.unitCostMinor);
+}
+
+/**
+ * The share of a carried layer value that `take` of its `remaining` units take with them. Rounded once
+ * (commercially) on the proportional share, and the LAST units out take whatever is left, so the remainder
+ * rides on the last unit and a layer that empties leaves exactly 0: 10'000 units worth 123'500 issued 3 and
+ * then 9'997 take 37 and 123'463, never 37 x something that drifts.
+ */
+function shareOf(value: number, remaining: number, take: number): number {
+  if (take >= remaining) return value;
+  return commercialRound(BigInt(value) * BigInt(take), BigInt(remaining));
 }
 
 export interface ValuationContext {
@@ -213,9 +252,16 @@ function consume(queue: SeqLayer[], demand: number): { taken: SeqLayer[]; unmet:
   while (left > 0 && queue.length > 0) {
     const oldest = queue[0] as SeqLayer;
     const take = Math.min(oldest.remainingQty, left);
+    // A layer carrying an exact value gives up its proportional share and keeps the rest, so it empties to 0.
+    const slice: SeqLayer = { ...oldest, originalQty: take, remainingQty: take };
+    if (oldest.valueMinor !== undefined) {
+      const share = shareOf(oldest.valueMinor, oldest.remainingQty, take);
+      oldest.valueMinor -= share;
+      slice.valueMinor = share;
+    }
     oldest.remainingQty -= take;
     left -= take;
-    taken.push({ ...oldest, originalQty: take, remainingQty: take });
+    taken.push(slice);
     if (oldest.remainingQty === 0) queue.shift();
   }
   return { taken, unmet: left };
@@ -244,6 +290,61 @@ export interface LocationLayers {
   orphanTransferLegIds: string[];
   /** Paired transfer legs that carried a `unit_cost_minor`, which valuation deliberately ignores. */
   ignoredTransferCostLegIds: string[];
+  /** D01 §11: the quantity of each outbound movement that a linked return cancels, keyed by the issue id. */
+  cancelledByIssue: Map<string, number>;
+  /** D01 §11: the returns read as the cancelling half of a pair (no layer, no pool cost). */
+  cancellingReturnIds: Set<string>;
+  /** D01 §11: returns that name an issue they cannot cancel, read as ordinary inbounds and warned. */
+  unpairedCancellationIds: string[];
+}
+
+/** The pairing of issues with the returns that cancel them (D01 §11), read once per stream. */
+export interface Cancellations {
+  cancelledByIssue: Map<string, number>;
+  cancellingReturnIds: Set<string>;
+  unpairedCancellationIds: string[];
+}
+
+const NOT_CANCELLABLE: ReadonlySet<string> = new Set(['transfer_in', 'transfer_out', 'landed_cost']);
+
+/**
+ * D01 §11, the CANCELLING PAIR. A delivery-note reversal books a `return` that names the issue it cancels in
+ * `refMovementId` (only the engine writes that link). Read like a transfer pair: once both rows lie inside the
+ * stream (the stream is already cut at `asOf`), the issue's quantity is reduced by its linked returns AT THE
+ * ISSUE'S OWN PLACE, and the returns open no layer and add no cost to the pool. Every method then values the book
+ * exactly as if the cancelled quantity had never left. A return is paired only when it is a positive `return` of
+ * the same location, lot and serial as an outbound non-transfer movement in the stream, and the linked returns
+ * do not exceed the issue's quantity (in stream order); anything else stays an ordinary inbound and is named in
+ * `unpairedCancellationIds` (warning `unpaired_cancellation`). A return whose issue lies after `asOf` (or outside
+ * the stream) is unpaired too, which is right: before the pair is complete the book showed the goods out.
+ * A return without a link (every return booked before this rule) is an ordinary inbound, as it was read and posted.
+ */
+export function cancellations(movements: readonly MovementLine[]): Cancellations {
+  const byId = new Map<string, MovementLine>();
+  for (const m of movements) byId.set(m.id, m);
+  const cancelledByIssue = new Map<string, number>();
+  const cancellingReturnIds = new Set<string>();
+  const unpairedCancellationIds: string[] = [];
+  for (const m of movements) {
+    if (m.movementType !== 'return' || m.refMovementId === null || m.refMovementId === undefined) continue;
+    const issue = byId.get(m.refMovementId);
+    const matches =
+      issue !== undefined &&
+      m.qty > 0 &&
+      issue.qty < 0 &&
+      !NOT_CANCELLABLE.has(issue.movementType) &&
+      issue.locationId === m.locationId &&
+      (issue.lotId ?? null) === (m.lotId ?? null) &&
+      (issue.serialId ?? null) === (m.serialId ?? null);
+    const already = issue === undefined ? 0 : (cancelledByIssue.get(issue.id) ?? 0);
+    if (!matches || already + m.qty > -(issue as MovementLine).qty) {
+      unpairedCancellationIds.push(m.id);
+      continue;
+    }
+    cancelledByIssue.set((issue as MovementLine).id, already + m.qty);
+    cancellingReturnIds.add(m.id);
+  }
+  return { cancelledByIssue, cancellingReturnIds, unpairedCancellationIds };
 }
 
 /**
@@ -292,6 +393,7 @@ export function buildLayersByLocation(movements: readonly MovementLine[]): Locat
     shortfallByLocation.set(locationId, (shortfallByLocation.get(locationId) ?? 0) + n);
   };
   let seq = 0;
+  const pairs = cancellations(movements);
 
   const queueOf = (locationId: string): SeqLayer[] => {
     const existing = byLocation.get(locationId);
@@ -370,8 +472,11 @@ export function buildLayersByLocation(movements: readonly MovementLine[]): Locat
       continue;
     }
 
+    // D01 §11: a cancelling return opens no layer; its issue consumed only what was not cancelled.
+    if (pairs.cancellingReturnIds.has(m.id)) continue;
     if (m.qty > 0) {
-      if (m.unitCostMinor === null) continue;
+      const cost = inboundCost(m);
+      if (cost === null || m.unitCostMinor === null) continue;
       const layer: SeqLayer = {
         sourceMovementId: m.id,
         receiptDate: m.movedAt,
@@ -380,11 +485,15 @@ export function buildLayersByLocation(movements: readonly MovementLine[]): Locat
         unitCostMinor: m.unitCostMinor,
         seq: seq++,
       };
+      // The stated total is the layer's value (FIFO layer value = total). A total equal to `qty x unit` changes
+      // nothing, so the layer stays in the plain shape every whole-Rappen receipt has always had.
+      if (cost !== BigInt(m.qty) * BigInt(m.unitCostMinor)) layer.valueMinor = Number(cost);
       queueOf(m.locationId).push(layer);
       created.push(layer);
       continue;
     }
-    addShortfall(m.locationId, consume(queueOf(m.locationId), -m.qty).unmet);
+    const demand = -m.qty - (pairs.cancelledByIssue.get(m.id) ?? 0);
+    if (demand > 0) addShortfall(m.locationId, consume(queueOf(m.locationId), demand).unmet);
   }
 
   const strip = (l: SeqLayer): CostLayer => ({
@@ -393,6 +502,7 @@ export function buildLayersByLocation(movements: readonly MovementLine[]): Locat
     originalQty: l.originalQty,
     remainingQty: l.remainingQty,
     unitCostMinor: l.unitCostMinor,
+    ...(l.valueMinor === undefined ? {} : { valueMinor: l.valueMinor }),
   });
 
   // THE CAP LIVES HERE, IN THE PRODUCER, PER LOCATION. This is the fix for the defect that kept
@@ -443,6 +553,9 @@ export function buildLayersByLocation(movements: readonly MovementLine[]): Locat
     inheritedByLeg,
     orphanTransferLegIds,
     ignoredTransferCostLegIds,
+    cancelledByIssue: pairs.cancelledByIssue,
+    cancellingReturnIds: pairs.cancellingReturnIds,
+    unpairedCancellationIds: pairs.unpairedCancellationIds,
   };
 }
 
@@ -509,6 +622,10 @@ function tally(
       continue;
     }
 
+    // D01 §11: the cancelling half of a pair is quantity only. Its issue never took cost out of the pool
+    // (the pool sums inbounds only), so adding the return's units or cost would count the goods twice.
+    if (built.cancellingReturnIds.has(m.id)) continue;
+
     if (built.pairedLegIds.has(m.id)) {
       // Item level: quantity only, no cost either way (the pair nets to zero).
       if (locationId === null) continue;
@@ -517,7 +634,7 @@ function tally(
       let inheritedQty = 0;
       for (const layer of inherited) {
         inheritedQty += layer.remainingQty;
-        costedInCost += BigInt(layer.remainingQty) * BigInt(layer.unitCostMinor);
+        costedInCost += layerValueMinor(layer);
       }
       costedInQty += inheritedQty;
       // A transfer out of a location that had no layers left arrives carrying nothing.
@@ -529,13 +646,16 @@ function tally(
     }
 
     if (m.qty <= 0) continue;
-    if (m.unitCostMinor === null) {
+    const cost = inboundCost(m);
+    if (cost === null) {
       uncostedInQty += m.qty;
       missingCostIds.push(m.id);
       continue;
     }
+    // The pool adds the inbound's exact total when it states one, never `qty x a whole-Rappen unit cost`.
+    if (cost < 0n) hasNegativeCost = true;
     costedInQty += m.qty;
-    costedInCost += BigInt(m.qty) * BigInt(m.unitCostMinor);
+    costedInCost += cost;
   }
   return { qtyOnHand, costedInQty, costedInCost, uncostedInQty, hasNegativeCost, missingCostIds };
 }
@@ -622,6 +742,7 @@ function valueAtScope(snapshot: ItemSnapshot, context: ValuationContext): Valuat
   // not honour: both are inputs the caller is entitled to know were treated unusually.
   if (built.orphanTransferLegIds.length > 0) warnings.push('unpaired_transfer_leg');
   if (built.ignoredTransferCostLegIds.length > 0) warnings.push('transfer_cost_ignored');
+  if (built.unpairedCancellationIds.length > 0) warnings.push('unpaired_cancellation');
 
   const valued =
     snapshot.method === 'standard_cost'
@@ -711,7 +832,7 @@ function weightedAverage(
  * seam, preview's own layers array) reads through here, so returning the raw queue for a negative
  * on-hand made all three over-report while the scalar read zero. Pure: the input is not mutated.
  */
-export function capLayersToQty<T extends { remainingQty: number }>(queue: readonly T[], qtyOnHand: number): T[] {
+export function capLayersToQty<T extends { remainingQty: number; valueMinor?: number }>(queue: readonly T[], qtyOnHand: number): T[] {
   if (qtyOnHand <= 0) return [];
   let excess = queue.reduce((s, l) => s + l.remainingQty, 0) - qtyOnHand;
   if (excess <= 0) return [...queue];
@@ -725,7 +846,13 @@ export function capLayersToQty<T extends { remainingQty: number }>(queue: readon
       excess -= layer.remainingQty;
       continue;
     }
-    out.push({ ...layer, remainingQty: layer.remainingQty - excess });
+    const kept = layer.remainingQty - excess;
+    // A carried value loses the trimmed units' share by the same rule an issue takes it, so it never drifts.
+    out.push(
+      layer.valueMinor === undefined
+        ? { ...layer, remainingQty: kept }
+        : { ...layer, remainingQty: kept, valueMinor: layer.valueMinor - shareOf(layer.valueMinor, layer.remainingQty, excess) },
+    );
     excess = 0;
   }
   return out;
@@ -805,7 +932,7 @@ function fifo(
   const shortfall = locationId === null ? built.shortfall : (built.shortfallByLocation.get(locationId) ?? 0);
   const layerQty = layers.reduce((s, l) => s + l.remainingQty, 0);
   let total = 0n;
-  for (const l of layers) total += BigInt(l.remainingQty) * BigInt(l.unitCostMinor);
+  for (const l of layers) total += layerValueMinor(l);
   // I03: the landed cost still attached to these very layers (§4 FIFO contract). Added to the total
   // and reflected in the display unit cost; the base layers keep their own receipt unit cost, so the
   // per-layer detail an operator drills into is undisturbed and only the roll-up carries the extra.

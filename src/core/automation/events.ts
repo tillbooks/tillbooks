@@ -36,6 +36,12 @@ export interface AutomationEventDef {
   readonly entityKind?: string;
   /** Dot path into `{ input, result }` naming the entity this occurrence is about. */
   readonly entityIdPath: string;
+  /**
+   * D239 pj-agent-event-keys: dot paths whose values, joined, name the OCCURRENCE when the entity alone does
+   * not (two status changes of one project are two occurrences). Absent: the entity id is the occurrence.
+   * The entity id a condition reads stays `entityIdPath`.
+   */
+  readonly occurrenceIdPaths?: readonly string[];
 }
 
 /**
@@ -100,6 +106,28 @@ export const AUTOMATION_EVENTS: readonly AutomationEventDef[] = [
   { event: 'vendor_bill.recorded', emittedBy: 'record_expense', entityKind: 'vendor_bill', entityIdPath: 'result.vendorBillId' },
   { event: 'vendor_bill.posted', emittedBy: 'post_vendor_bill', entityKind: 'vendor_bill', entityIdPath: 'input.vendorBillId' },
   { event: 'vendor_bill.voided', emittedBy: 'void_vendor_bill', entityKind: 'vendor_bill', entityIdPath: 'input.vendorBillId' },
+  // D237 (kr-agent-new-events): a hold set or lifted, a draft edited, a reference corrected, a migrated
+  // bill written off, a waiting IBAN decided, a bill taken out of a run.
+  { event: 'vendor_bill.hold_changed', emittedBy: 'set_vendor_bill_hold', entityKind: 'vendor_bill', entityIdPath: 'input.vendorBillId' },
+  { event: 'vendor_bill.draft_updated', emittedBy: 'update_vendor_bill_draft', entityKind: 'vendor_bill', entityIdPath: 'input.vendorBillId' },
+  { event: 'vendor_bill.reference_updated', emittedBy: 'update_vendor_bill_reference', entityKind: 'vendor_bill', entityIdPath: 'input.vendorBillId' },
+  { event: 'vendor_bill.written_off', emittedBy: 'write_off_migrated_vendor_bill', entityKind: 'vendor_bill', entityIdPath: 'input.vendorBillId' },
+  { event: 'bill_series.generated', emittedBy: 'run_due_bill_series', entityKind: 'bill_series', entityIdPath: 'input.idempotencyKey' },
+  { event: 'vendor_bill.approved', emittedBy: 'approve_vendor_bill', entityKind: 'vendor_bill', entityIdPath: 'input.vendorBillId' },
+  { event: 'vendor_bill.rejected', emittedBy: 'reject_vendor_bill', entityKind: 'vendor_bill', entityIdPath: 'input.vendorBillId' },
+  { event: 'vendor_bill.reclassified', emittedBy: 'reclassify_vendor_bill', entityKind: 'vendor_bill', entityIdPath: 'input.vendorBillId' },
+  { event: 'vendor_bill.vat_corrected', emittedBy: 'correct_vendor_bill_vat', entityKind: 'vendor_bill', entityIdPath: 'input.vendorBillId' },
+  { event: 'supplier_prepayment.recorded', emittedBy: 'create_supplier_prepayment', entityKind: 'supplier_prepayment', entityIdPath: 'result.supplierPrepaymentId' },
+  { event: 'vendor_bill.retention_released', emittedBy: 'release_bill_retention', entityKind: 'vendor_bill', entityIdPath: 'input.vendorBillId' },
+  { event: 'supplier_prepayment.applied', emittedBy: 'apply_supplier_prepayment', entityKind: 'supplier_prepayment', entityIdPath: 'input.supplierPrepaymentId' },
+  { event: 'vendor_credit.posted', emittedBy: 'post_vendor_credit', entityKind: 'vendor_credit', entityIdPath: 'input.vendorCreditId' },
+  { event: 'vendor_credit.applied', emittedBy: 'apply_vendor_credit', entityKind: 'vendor_credit', entityIdPath: 'input.vendorCreditId' },
+  { event: 'vendor_credit.refunded', emittedBy: 'refund_vendor_credit', entityKind: 'vendor_credit', entityIdPath: 'input.vendorCreditId' },
+  { event: 'vendor_credit.voided', emittedBy: 'void_vendor_credit', entityKind: 'vendor_credit', entityIdPath: 'input.vendorCreditId' },
+  { event: 'creditor_iban.decided', emittedBy: 'confirm_creditor_iban', entityKind: 'contact', entityIdPath: 'input.vendorId' },
+  { event: 'payment_batch.item_removed', emittedBy: 'remove_payment_batch_item', entityKind: 'payment_batch', entityIdPath: 'input.batchId' },
+  { event: 'payment_batch.status_report', emittedBy: 'import_pain002', entityKind: 'payment_batch', entityIdPath: 'result.batchId' },
+  { event: 'payment_batch.released', emittedBy: 'release_payment_batch', entityKind: 'payment_batch', entityIdPath: 'input.batchId' },
 
   // --- A15, dunning ----------------------------------------------------------------------------
   // Three rows for the three lifecycle moments. Every `entityIdPath` below was checked against the
@@ -305,8 +333,13 @@ export const AUTOMATION_EVENTS: readonly AutomationEventDef[] = [
   // verbs require. `entityKind` names the OP3-registered kind so a condition can read a custom
   // field off the entity (`project_phase` for the milestone event).
   { event: 'project.created', emittedBy: 'project_create', entityKind: 'project', entityIdPath: 'result.project.id' },
-  { event: 'project.status_changed', emittedBy: 'project_set_status', entityKind: 'project', entityIdPath: 'input.projectId' },
+  // D239 pj-agent-event-keys: two status changes of one project in one month are two occurrences, so the
+  // occurrence is the project, its new status and the moment it changed (`result.project.updatedAt`).
+  { event: 'project.status_changed', emittedBy: 'project_set_status', entityKind: 'project', entityIdPath: 'input.projectId', occurrenceIdPaths: ['input.projectId', 'result.project.status', 'result.project.updatedAt'] },
   { event: 'project.phase_milestone_done', emittedBy: 'project_phase_done', entityKind: 'project_phase', entityIdPath: 'input.phaseId' },
+  // D239 pj-perm-reopen: the reopen left set_status for its own verb, so it is its own moment; each reopen is one
+  // occurrence (the project and the moment it reopened).
+  { event: 'project.reopened', emittedBy: 'project_reopen', entityKind: 'project', entityIdPath: 'input.projectId', occurrenceIdPaths: ['input.projectId', 'result.project.updatedAt'] },
 
   // --- B01, time tracking (spec §5/§6b: OP8) ---------------------------------------------------
   // The three timesheet lifecycle moments. The dispatch resolves ONE occurrence id per firing, so
@@ -318,9 +351,16 @@ export const AUTOMATION_EVENTS: readonly AutomationEventDef[] = [
   // is a SET key and a condition reading custom fields off one entry would be reading the wrong
   // thing. The plausible rules (spec §6b): notify on submit, auto-approve a trusted project's
   // sheet, lock the period when the month closes.
-  { event: 'time_entry.submitted', emittedBy: 'time_submit', entityIdPath: 'input.period' },
+  // D239 pj-agent-event-keys: a period sweep keys on the period AND the swept entry set (`submitRef`, `lockRef`:
+  // `<period>:<sorted ids>`), so two submits in one month (two people, or a late entry) are two occurrences and a
+  // replay of one write is still one.
+  { event: 'time_entry.submitted', emittedBy: 'time_submit', entityIdPath: 'result.submitRef' },
   { event: 'time_entry.approved', emittedBy: 'time_approve', entityIdPath: 'result.approvalRef' },
-  { event: 'time_entry.locked', emittedBy: 'time_lock', entityIdPath: 'input.period' },
+  { event: 'time_entry.locked', emittedBy: 'time_lock', entityIdPath: 'result.lockRef' },
+  // D239 pj-agent-events: a new entry and a started timer, each its own entry (`result.entry.id`, checked against
+  // `timeLog` and `timeStart`, which both answer `{ entry }`), so a rule can react to fresh time.
+  { event: 'time_entry.created', emittedBy: 'time_log', entityKind: 'time_entry', entityIdPath: 'result.entry.id' },
+  { event: 'time_entry.timer_started', emittedBy: 'time_start', entityKind: 'time_entry', entityIdPath: 'result.entry.id' },
   // --- B02, time -> billing (spec §5 automation, §6b: OP8) -------------------------------------
   // `time_entry.billed` rides `billing_generate_invoice` and resolves from `result.invoiceId` (the
   // draft it created), so every occurrence is ONE invoice however often the write is redelivered.
@@ -349,6 +389,11 @@ export const AUTOMATION_EVENTS: readonly AutomationEventDef[] = [
   // with. The occurrence key is `task.due:<taskId>:<effective instant>`, so one due-moment fires
   // once however many ticks see it, and a snooze expiry is a genuinely new occurrence.
   { event: 'task.due', emittedBy: '', entityKind: 'task', entityIdPath: '' },
+  // D239 pj-bud-alert: `project.budget_reached` has NO emitting verb either: a budget is reached by work being
+  // recorded, so it fires from the tick through B03's `TICK_SOURCES` row (`src/core/costing/tickSource.ts`), over
+  // the same predicate `costing_budget_alerts` answers with. The occurrence key is
+  // `project.budget_reached:<project>:<threshold>:<budget>:<period>`, so each threshold fires once per project.
+  { event: 'project.budget_reached', emittedBy: '', entityKind: 'project', entityIdPath: '' },
 
   // --- C01, leads & deals (spec §6b: OP8) ------------------------------------------------------
   // Three moments a rule may react to ("when a deal enters Offerte, log a follow-up"; "when a deal
@@ -365,6 +410,8 @@ export const AUTOMATION_EVENTS: readonly AutomationEventDef[] = [
   { event: 'deal.stage_changed', emittedBy: 'deals_move', entityKind: 'deal', entityIdPath: 'input.dealId' },
   { event: 'deal.won', emittedBy: 'deals_mark', entityKind: 'deal', entityIdPath: 'result.wonDealId' },
   { event: 'deal.lost', emittedBy: 'deals_mark', entityKind: 'deal', entityIdPath: 'result.lostDealId' },
+  // D235 W5 (C01 US-C01.11): an archive, null-collapsed so a re-archive (archivedDealId null) fires nothing.
+  { event: 'deal.archived', emittedBy: 'deals_archive', entityKind: 'deal', entityIdPath: 'result.archivedDealId' },
 
   // --- C02, quotes / proposals (spec §5: OP8, the six `quote.*` aliases of A10's `document.*`) ---
   // FIVE of the six ride a single-quote write and resolve from a path checked against the verb's
@@ -451,7 +498,12 @@ export const AUTOMATION_EVENTS: readonly AutomationEventDef[] = [
   { event: 'sales_order.partially_delivered', emittedBy: 'delivery_note_issue', entityKind: 'sales_order', entityIdPath: 'result.partiallyDeliveredOrderId' },
   { event: 'sales_order.delivered', emittedBy: 'delivery_note_issue', entityKind: 'sales_order', entityIdPath: 'result.deliveredOrderId' },
   { event: 'sales_order.invoiced', emittedBy: 'sales_order_invoice', entityKind: 'sales_order', entityIdPath: 'result.invoicedOrderId' },
+  // D235 W0 (US-D03.9): `invoiced` means an ISSUED invoice, so the event now fires when issue_invoice brings
+  // the order there; the sales_order_invoice row stays for an order a draft can no longer make invoiced (null).
+  { event: 'sales_order.invoiced', emittedBy: 'issue_invoice', entityKind: 'sales_order', entityIdPath: 'result.invoicedOrderId' },
   { event: 'sales_order.cancelled', emittedBy: 'sales_order_cancel', entityKind: 'sales_order', entityIdPath: 'result.cancelledOrderId' },
+  // D235 W2 (US-D03.30): the Auftragsbestätigung left by mail; set only on a real transmission.
+  { event: 'sales_order.sent', emittedBy: 'sales_order_send', entityKind: 'sales_order', entityIdPath: 'result.sentOrderId' },
   { event: 'delivery_note.issued', emittedBy: 'delivery_note_issue', entityKind: 'delivery_note', entityIdPath: 'result.deliveryNoteIssuedId' },
 
   // --- D02, purchasing (spec §5/§6b: OP8) -------------------------------------------------------
@@ -471,6 +523,43 @@ export const AUTOMATION_EVENTS: readonly AutomationEventDef[] = [
   { event: 'po.received', emittedBy: 'receipt_record', entityKind: 'po', entityIdPath: 'result.receivedPoId' },
   { event: 'po.closed', emittedBy: 'po_close_short', entityKind: 'po', entityIdPath: 'result.closedPoId' },
   { event: 'po.cancelled', emittedBy: 'po_cancel', entityKind: 'po', entityIdPath: 'result.cancelledPoId' },
+  // --- D236 Einkauf (W3PO): a drop-ship order drafted from a sales order is a drafted order like any other.
+  { event: 'po.drafted', emittedBy: 'po_draft_from_sales_order', entityKind: 'po', entityIdPath: 'result.draftedPoId' },
+  // --- D236 Einkauf (slice D), ek-send-mail: the paper left by mail (`mailedPoId` only on a transmitted send).
+  { event: 'po.mailed', emittedBy: 'po_mail', entityKind: 'po', entityIdPath: 'result.mailedPoId' },
+  // --- D236 Einkauf (REQ), ek-agent-events: the requisition moments and the reorder draft -----------------
+  // Each rides a null-collapse id the engine sets only when the moment happened (`core/procurement/*`).
+  // `requisition.approved` rides two verbs: an approve that completed the last step, and a submit that
+  // auto-approved under `requisitions.approval_threshold_rappen`. `reorder.drafted` keys on the first draft
+  // of the call (a list of one supplier is one draft); the scheduler's step emits it too.
+  { event: 'requisition.submitted', emittedBy: 'requisition_submit', entityKind: 'requisition', entityIdPath: 'result.submittedRequisitionId' },
+  { event: 'requisition.approved', emittedBy: 'requisition_approve', entityKind: 'requisition', entityIdPath: 'result.approvedRequisitionId' },
+  { event: 'requisition.approved', emittedBy: 'requisition_submit', entityKind: 'requisition', entityIdPath: 'result.approvedRequisitionId' },
+  { event: 'requisition.returned', emittedBy: 'requisition_return', entityKind: 'requisition', entityIdPath: 'result.returnedRequisitionId' },
+  { event: 'requisition.rejected', emittedBy: 'requisition_reject', entityKind: 'requisition', entityIdPath: 'result.rejectedRequisitionId' },
+  { event: 'reorder.drafted', emittedBy: 'po_draft_from_candidates', entityKind: 'po', entityIdPath: 'result.reorderDraftedPoId' },
+  { event: 'reorder.drafted', emittedBy: 'procurement_run_due', entityKind: 'po', entityIdPath: 'result.reorderDraftedPoId' },
+  // --- D236 Einkauf, match slice (ek-agent-events): a match made, forced and walked back. A rule may react to
+  // them (tell the accountant, open a task); it may not perform the override or the reverse (denylist).
+  // `match_bill` stays silent as before: its matches are I04 records and are read through these verbs' tables.
+  { event: 'three_way_match.created', emittedBy: 'match_three_way_create', entityIdPath: 'result.match.id' },
+  { event: 'three_way_match.overridden', emittedBy: 'match_three_way_override', entityIdPath: 'result.match.id' },
+  { event: 'three_way_match.reversed', emittedBy: 'match_three_way_reverse', entityIdPath: 'result.reversing.id' },
+  // --- D236 Einkauf (slice RCV, ek-agent-events): the goods receipt's moments. `receipt_record` is a facade over
+  // I02 (ek-use-two-receipts), so each moment rides both the I02 verb and the facade. Null-collapse ids: the
+  // engine sets `overReceiptGrId` ONLY when quantity above the open order quantity was taken, `receivedPoId`
+  // ONLY when the order became fully received (so `po.received` now fires from I02 too).
+  { event: 'goods_receipt.posted', emittedBy: 'goods_receipt_post', entityKind: 'goods_receipt', entityIdPath: 'result.postedGrId' },
+  { event: 'goods_receipt.posted', emittedBy: 'receipt_record', entityKind: 'goods_receipt', entityIdPath: 'result.postedGrId' },
+  { event: 'goods_receipt.reversed', emittedBy: 'goods_receipt_reverse', entityKind: 'goods_receipt', entityIdPath: 'result.reversedGrId' },
+  { event: 'goods_receipt.over_receipt', emittedBy: 'goods_receipt_post', entityKind: 'goods_receipt', entityIdPath: 'result.overReceiptGrId' },
+  { event: 'goods_receipt.over_receipt', emittedBy: 'goods_receipt_accept_lines', entityKind: 'goods_receipt', entityIdPath: 'result.overReceiptGrId' },
+  { event: 'goods_receipt.over_receipt', emittedBy: 'receipt_record', entityKind: 'goods_receipt', entityIdPath: 'result.overReceiptGrId' },
+  { event: 'po.received', emittedBy: 'goods_receipt_post', entityKind: 'po', entityIdPath: 'result.receivedPoId' },
+  { event: 'po.received', emittedBy: 'goods_receipt_accept_lines', entityKind: 'po', entityIdPath: 'result.receivedPoId' },
+  // D236 Einkauf, slice PO (ek-agent-events, ek-send-reminder): a sent order whose expected date has passed, once per
+  // expected date, under `purchasing.overdue_event` (off by default). `po_overdue_scan` reports one order per call.
+  { event: 'po.overdue', emittedBy: 'po_overdue_scan', entityKind: 'po', entityIdPath: 'result.overduePoId' },
 
   // --- E02, HR-lite (§5/§6b). Each keys its occurrence on the CLAIM (or absence) id, which the
   // verb returns only on the outcome that actually happened: `expense_claim_approve` returns
@@ -478,11 +567,16 @@ export const AUTOMATION_EVENTS: readonly AutomationEventDef[] = [
   // no `approved` occurrence, the `dunning.proposed`/null shape. These five are what the auto-approve
   // automation (§6b worked example) and any reactive rule trigger on; E02 ACCEPTS its own verbs as
   // rule actions (see `denylist.ts`), so a firing is a stored invocation of an existing verb.
+  { event: 'expense_claim.cancelled', emittedBy: 'expense_claim_cancel', entityKind: 'expense_claim', entityIdPath: 'result.claimId' },
+  { event: 'expense_claim.returned', emittedBy: 'expense_claim_return', entityKind: 'expense_claim', entityIdPath: 'result.claimId' },
+  { event: 'expense_claim.reversed', emittedBy: 'expense_claim_reverse', entityKind: 'expense_claim', entityIdPath: 'result.claimId' },
   { event: 'expense_claim.submitted', emittedBy: 'expense_claim_submit', entityKind: 'expense_claim', entityIdPath: 'result.claimId' },
   { event: 'expense_claim.approved', emittedBy: 'expense_claim_approve', entityKind: 'expense_claim', entityIdPath: 'result.claimId' },
   { event: 'expense_claim.rejected', emittedBy: 'expense_claim_reject', entityKind: 'expense_claim', entityIdPath: 'result.claimId' },
   { event: 'expense_claim.reimbursed', emittedBy: 'expense_claim_reimburse', entityKind: 'expense_claim', entityIdPath: 'result.claimId' },
   { event: 'absence.recorded', emittedBy: 'hr_absence_record', entityKind: 'absence', entityIdPath: 'result.absenceId' },
+  // D240 sp-abs-events: a rule reacts to a cancelled absence (the payroll hand-off, a calendar).
+  { event: 'absence.cancelled', emittedBy: 'hr_absence_cancel', entityKind: 'absence', entityIdPath: 'result.absenceId' },
 
   // --- B04, retainers & mandates (spec §5) -----------------------------------------------------
   // TWO ROWS FOR ONE EMITTING VERB, `retainer_generate_invoice`, told apart by their id path.
@@ -557,6 +651,9 @@ export const AUTOMATION_EVENTS: readonly AutomationEventDef[] = [
   // notification), which is the one-way relationship §5 intends.
   { event: 'payroll.handoff_exported', emittedBy: 'payroll_handoff_export', entityKind: 'payroll_handoff', entityIdPath: 'result.exportId' },
   { event: 'payroll.wage_journal_posted', emittedBy: 'wage_journal_post', entityKind: 'journal_entry', entityIdPath: 'result.entryId' },
+  // Q02 (D242): a confirmed net-pay run (a preview carries no runId and emits nothing). The verb is denylisted,
+  // so the event can notify, never chain a payment.
+  { event: 'payroll.net_pay_prepared', emittedBy: 'payroll_net_pay', entityKind: 'payroll_net_pay_run', entityIdPath: 'result.runId' },
 
   // --- G20, implementation projects (spec §6b: OP8) --------------------------------------------
   // Four moments a rule may REACT to (never CAUSE: `implementation_signoff_record` and
@@ -590,10 +687,81 @@ export const AUTOMATION_EVENTS: readonly AutomationEventDef[] = [
   // an unconfirmed preview emits nothing). No entityKind: an environment is host-level (the env_* shape).
   { event: 'environment.copied', emittedBy: 'env_copy', entityIdPath: 'result.target' },
 
+  // --- H02/H04/H06/H08, fixed assets (D241 an-api-events and an-mnt-warranty, US-H09.14, US-H08.7) ---
+  // Four moments a rule may react to. Acquired and disposed key on `input.assetId` (both verbs require
+  // it and an `idempotencyKey`, so a replay is ONE occurrence and a re-acquisition after an undo, under
+  // a new key, is a new one); the result carries the asset, the asset_transaction and the journal entry.
+  // A second acquisition or disposal is refused (`already_acquired`, `asset_already_disposed`) and an
+  // err emits nothing. The run event resolves from `result.postedRunId`, which only a FRESH post sets:
+  // a re-post of a posted run answers ok without it, so it emits nothing (the `dunning.proposed`
+  // null-collapse, used deliberately). `asset.warranty_due` has no emitting verb: a warranty ends by
+  // time passing, so it fires from the tick (`src/core/assets/warrantyTickSource.ts`) under
+  // `assets.warranty_reminder_days`, the `task.due` shape. A bill taken over as an asset
+  // (`asset_capitalise_from_bill`) emits `asset.acquired` too, through the registry's
+  // `DELEGATED_EMISSIONS` (it runs asset_acquire in the engine), so the row stays one event, one verb.
+  { event: 'asset.acquired', emittedBy: 'asset_acquire', entityKind: 'asset', entityIdPath: 'input.assetId' },
+  { event: 'asset_depreciation_run.posted', emittedBy: 'asset_depreciation_run_post', entityIdPath: 'result.postedRunId' },
+  { event: 'asset.disposed', emittedBy: 'asset_dispose', entityKind: 'asset', entityIdPath: 'input.assetId' },
+  { event: 'asset.warranty_due', emittedBy: '', entityKind: 'asset', entityIdPath: '' },
+  // --- D236 Einkauf (slice LC, ek-agent-events): landed cost allocated and reversed. Each resolves from a
+  // null-collapse id the verb returns ONLY on the act that happened (`allocatedVoucherId` on a confirm that
+  // allocated, `reversedVoucherId` on a reverse that reversed), so a refusal or replay emits nothing new.
+  // No `entityKind`: the landed-cost voucher is not an OP3-registered kind.
+  { event: 'landed_cost.allocated', emittedBy: 'landed_cost_allocate_confirm', entityIdPath: 'result.allocatedVoucherId' },
+  { event: 'landed_cost.reversed', emittedBy: 'landed_cost_reverse', entityIdPath: 'result.reversedVoucherId' },
+
+  // --- D236 Einkauf (A55 supplier returns): a return sent to the supplier, and a return whose expected credit the
+  // linked credits now cover. `sentReturnId` is set only by a send that sent; `creditedReturnId` only by the link
+  // that made the return credited (a partial credit answers null and emits nothing). No `entityKind`: the supplier
+  // return is not an OP3-registered kind.
+  { event: 'supplier_return.sent', emittedBy: 'supplier_return_send', entityIdPath: 'result.sentReturnId' },
+  { event: 'supplier_return.credited', emittedBy: 'supplier_return_link_credit', entityIdPath: 'result.creditedReturnId' },
+
   // --- G01, the cadences. No emitting verb: `tick.ts` produces these. --------------------------
   { event: 'schedule.daily', emittedBy: '', entityIdPath: '' },
   { event: 'schedule.weekly', emittedBy: '', entityIdPath: '' },
   { event: 'schedule.monthly', emittedBy: '', entityIdPath: '' },
+  // --- R01, the Kassenbuch (D243). Events between this banner and its end marker. -------------------------------------------------
+  // A booked cash entry is a posted journal entry: a rule may REACT to it (never cause it, the verb is denied).
+  { event: 'cash.entry_booked', emittedBy: 'book_cash_entry', entityKind: 'journal_entry', entityIdPath: 'result.entryId' },
+  // (R01 end)
+
+  // --- R02, Kassensturz und Tagesabschluss (D243). Events between this banner and its end marker. -------------------------------------------------
+  // ka-mcp-events: a stored count (a correction count too) and a closed day. A rule may react (a message, a task);
+  // it may never count or close itself (the denylist above).
+  { event: 'cash.counted', emittedBy: 'record_cash_count', entityIdPath: 'result.count.id' },
+  { event: 'cash.day_closed', emittedBy: 'close_cash_day', entityIdPath: 'result.closeId' },
+  // ka-count-no-sale (Plugin seam only): a cash drawer opened without a sale. A Kassen plugin may raise it; core
+  // never does, so no verb emits it.
+  { event: 'cash.drawer_opened', emittedBy: '', entityIdPath: '' },
+  // (R02 end)
+
+  // --- R03, the Tagesumsatz (D243). Events between this banner and its end marker. -------------------------------------------------
+  // ka-mcp-events: a rule may react to a booked day (a notice, a task), never post one (denylist).
+  { event: 'cash.takings_posted', emittedBy: 'post_cash_takings', entityIdPath: 'result.takings.id' },
+  // (R03 end)
+
+  // --- R04, the counter sale, receipts and returns (D243). Events between this banner and its end marker. -------------------------------------------------
+  // A training sale publishes too (result.sale.training says so): a rule decides whether it cares.
+  { event: 'pos.sale_posted', emittedBy: 'pos_sale_post', entityIdPath: 'result.sale.saleId' },
+  { event: 'pos.refund_posted', emittedBy: 'pos_refund_post', entityIdPath: 'result.sale.saleId' },
+  { event: 'pos.sale_voided', emittedBy: 'pos_sale_void', entityIdPath: 'input.saleId' },
+  // (R04 end)
+
+  // --- R05, vouchers (D243). Events between this banner and its end marker. -------------------------------------------------
+  { event: 'cash.voucher_sold', emittedBy: 'sell_voucher', entityIdPath: 'result.voucher.id' },
+  // (R05 end)
+
+  // --- R06, several Kassen, people and rights (D243). Events between this banner and its end marker. -------------------------------------------------
+  // A rule may REACT to a new or archived Kasse and to cash moved between Kassen (never cause the move:
+  // `transfer_cash` is denylisted). No entityKind: a Kasse is not an OP3 entity kind (yet).
+  { event: 'cash.register_created', emittedBy: 'create_cash_register', entityIdPath: 'result.registerId' },
+  { event: 'cash.register_archived', emittedBy: 'archive_cash_register', entityIdPath: 'result.registerId' },
+  { event: 'cash.transferred', emittedBy: 'transfer_cash', entityKind: 'journal_entry', entityIdPath: 'result.entryId' },
+  // (R06 end)
+
+  // --- R07, reports, procedure and agent (D243). Events between this banner and its end marker. -------------------------------------------------
+  // (R07 end)
 ];
 
 const BY_EVENT: ReadonlyMap<string, AutomationEventDef> = new Map(

@@ -13,6 +13,7 @@ import { sequenceIdGen } from '../../dist/core/ids.js';
 import { createWorkspace } from '../../dist/core/setup/index.js';
 import { seedTaxCodes } from '../../dist/core/vat/index.js';
 import { getAction } from '../../dist/api/registry.js';
+import { pinLegacyIssue } from '../fixtures/s1a-legacy-pin.mjs';
 
 const AT = '2026-07-16T00:00:00.000Z';
 
@@ -21,6 +22,7 @@ function setup() {
   const ids = sequenceIdGen();
   const store = new SqliteStore({ clock });
   const workspaceId = createWorkspace({ store, clock, ids }, { name: 'Probe GmbH' }).workspaceId;
+  pinLegacyIssue(store.db, workspaceId); // Verkauf S1a (D232): an existing book (U3), this suite is not about the preflight
   const ctx = makeContext(store, { workspaceId, actor: 'user_1', clock, ids });
   seedTaxCodes(ctx);
   store.db.prepare("UPDATE workspace SET vat_method = 'effektiv', vat_accounting = 'soll' WHERE id = ?").run(workspaceId);

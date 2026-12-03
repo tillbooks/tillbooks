@@ -1,0 +1,59 @@
+{
+  "tagesumsatz": {
+    "title": "Daily takings",
+    "addShort": "Takings",
+    "add": "Enter the day's takings",
+    "addContext": "One day, gross per VAT rate and by tender",
+    "reportDay": "Day of the report",
+    "empty": "No takings booked yet.",
+    "rates": "Gross per VAT rate",
+    "tenders": "Tenders",
+    "addRate": "Add a VAT rate",
+    "addTender": "Add a tender",
+    "grossFor": "Gross at {rate}",
+    "amountFor": "Amount {tender}",
+    "diffHint": "The tenders do not add up to the gross takings",
+    "post": "Book",
+    "col": {
+      "day": "Day",
+      "rate": "VAT rate",
+      "gross": "Gross",
+      "net": "Net",
+      "tax": "VAT",
+      "tenders": "Tender",
+      "status": "State"
+    },
+    "status": {
+      "posted": "Booked",
+      "reversed": "Reversed"
+    },
+    "tender": {
+      "cash": "Cash",
+      "card": "Card",
+      "twint": "TWINT",
+      "voucher": "Voucher"
+    },
+    "voucher": {
+      "sell": "Sell a voucher",
+      "context": "Value voucher without VAT, service voucher with VAT",
+      "number": "Voucher number",
+      "amount": "Amount",
+      "kind": "Kind",
+      "value": "Value voucher",
+      "service": "Service voucher",
+      "sellButton": "Sell"
+    },
+    "report": {
+      "title": "Takings {day}"
+    },
+    "refusal": {
+      "tenders_do_not_match": "The tenders do not add up to the gross takings.",
+      "takings_off": "Daily takings are switched off in the settings.",
+      "takings_span_month": "A whole month as one figure needs a reason.",
+      "vouchers_off": "Vouchers are switched off in the settings.",
+      "saldo_activity_unknown": "The revenue account belongs to no approved activity.",
+      "rate_unknown_on_day": "No VAT code has this rate on that day."
+    },
+    "emptyHint": "A day's takings by rate and tender."
+  }
+}

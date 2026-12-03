@@ -33,7 +33,11 @@
       "lineTotalMinor": 150000,
       "taxCode": "UST81",
       "supplyDate": null,
-      "creditedLinePosition": null
+      "supplyPeriodEnd": null,
+      "creditedLinePosition": null,
+      "optional": false,
+      "sourceLinePosition": null,
+      "filledFromItemAt": null
     }
   ],
   "history": [
@@ -71,6 +75,13 @@
     },
     "pdfaProfile": null,
     "templateApplied": null,
-    "templateLocale": "de-CH"
-  }
+    "templateLocale": "de-CH",
+    "stored": true,
+    "storedFileId": "file_1"
+  },
+  "legacyLive": false,
+  "snapshot": {
+    "snapshotVersion": 1
+  },
+  "originOrder": null
 }

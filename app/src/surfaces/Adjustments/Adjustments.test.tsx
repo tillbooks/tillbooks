@@ -143,6 +143,75 @@ describe('Adjustments, the reason-coded adjustment ledger', () => {
     expect(typeof call?.input.idempotencyKey).toBe('string');
   });
 
+  it('lg-mv-double: a double click on Buchen posts one adjustment', async () => {
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    const canned = baseCanned();
+    let release: (r: RestResponse) => void = () => undefined;
+    canned.inventory_adjust = () => new Promise<RestResponse>((resolve) => { release = resolve; }) as unknown as RestResponse;
+    renderSurface(canned, asked);
+
+    await screen.findByText('Widget');
+    await userEvent.click(screen.getByRole('button', { name: de.adjustments.new }));
+    await userEvent.click(screen.getByRole('combobox', { name: de.adjustments.form.item }));
+    await userEvent.click(screen.getByRole('option', { name: 'Widget' }));
+    await userEvent.click(screen.getByRole('combobox', { name: de.adjustments.form.location }));
+    await userEvent.click(screen.getByRole('option', { name: 'Lager A' }));
+    await userEvent.type(screen.getByLabelText(de.adjustments.form.qty), '-7');
+    await userEvent.click(screen.getByRole('combobox', { name: de.adjustments.form.reason }));
+    await userEvent.click(screen.getByRole('option', { name: 'SCHWUND · Schwund' }));
+    const post = screen.getByRole('button', { name: de.adjustments.post });
+    await userEvent.dblClick(post);
+    await waitFor(() => expect(asked.some((a) => a.action === 'inventory_adjust')).toBe(true));
+    expect(asked.filter((a) => a.action === 'inventory_adjust').length).toBe(1);
+    release(ok({ adjustment: ADJ({ id: 'adj_2' }), movement: { id: 'mv_1' }, onHandAfter: 5 }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: de.adjustments.post })).not.toBeInTheDocument());
+    expect(asked.filter((a) => a.action === 'inventory_adjust').length).toBe(1);
+  });
+
+  it('lg-loc-archived: the location picker asks for active locations only', async () => {
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    renderSurface(baseCanned(), asked);
+    await screen.findByText('Widget');
+    expect(asked.find((a) => a.action === 'location_list')?.input.active).toBe(true);
+  });
+
+  it('lg-adj-lot: a lot item offers its lots and the correction carries the chosen lotId', async () => {
+    const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
+    const canned = baseCanned();
+    canned.lot_list = (input) =>
+      input.itemId === 'it_1' ? ok({ lots: [{ id: 'lot_7', number: 'F-2026-01', status: 'open', expiryDate: null, onHand: 4 }] }) : ok({ lots: [] });
+    canned.inventory_adjust = ok({ adjustment: ADJ({ id: 'adj_2' }), movement: { id: 'mv_1' }, onHandAfter: 3 });
+    renderSurface(canned, asked);
+
+    await screen.findByText('Widget');
+    await userEvent.click(screen.getByRole('button', { name: de.adjustments.new }));
+    await userEvent.click(screen.getByRole('combobox', { name: de.adjustments.form.item }));
+    await userEvent.click(screen.getByRole('option', { name: 'Widget' }));
+    await userEvent.click(screen.getByRole('combobox', { name: de.adjustments.form.location }));
+    await userEvent.click(screen.getByRole('option', { name: 'Lager A' }));
+    await userEvent.click(await screen.findByRole('combobox', { name: de.adjustments.form.lot }));
+    await userEvent.click(screen.getByRole('option', { name: 'F-2026-01' }));
+    await userEvent.type(screen.getByLabelText(de.adjustments.form.qty), '-1');
+    await userEvent.click(screen.getByRole('combobox', { name: de.adjustments.form.reason }));
+    await userEvent.click(screen.getByRole('option', { name: 'SCHWUND · Schwund' }));
+    await userEvent.click(screen.getByRole('button', { name: de.adjustments.post }));
+
+    await waitFor(() => expect(asked.some((a) => a.action === 'inventory_adjust')).toBe(true));
+    expect(asked.find((a) => a.action === 'inventory_adjust')?.input.lotId).toBe('lot_7');
+    await waitFor(() => expect(screen.queryByRole('button', { name: de.adjustments.post })).not.toBeInTheDocument());
+  });
+
+  it('lg-adj-lot: an item without lots shows no lot field', async () => {
+    const canned = baseCanned();
+    canned.lot_list = ok({ lots: [] });
+    renderSurface(canned);
+    await screen.findByText('Widget');
+    await userEvent.click(screen.getByRole('button', { name: de.adjustments.new }));
+    await userEvent.click(screen.getByRole('combobox', { name: de.adjustments.form.item }));
+    await userEvent.click(screen.getByRole('option', { name: 'Widget' }));
+    await waitFor(() => expect(screen.queryByRole('combobox', { name: de.adjustments.form.lot })).not.toBeInTheDocument());
+  });
+
   it('reverses an adjustment through inventory_adjust_reverse', async () => {
     const asked: Array<{ action: string; input: Record<string, unknown> }> = [];
     const canned = baseCanned();

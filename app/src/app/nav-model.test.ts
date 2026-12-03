@@ -4,9 +4,11 @@
  */
 import { describe, it, expect } from 'vitest';
 
+import { DEFAULT_BOOK_AREAS } from '../../../src/core/settings/bookAreas.js';
 import {
   COMPACT_HIDDEN,
   NAV_TREE,
+  bookHiddenRows,
   OFF_RAIL,
   SURFACE_CATALOG,
   TOP_CONTAINER,
@@ -82,7 +84,7 @@ describe('the canonical layout is the default and the reset target', () => {
     expect(leafIds(layout)).toEqual(canonicalLeaves);
     const tree = personalNavTree(layout, { visibleOnly: true });
     expect(tree[0]).toMatchObject({ navId: TOP_CONTAINER, labelKey: null });
-    expect(tree[0]!.items.map((n) => n.navId)).toEqual(['overview', 'attention']);
+    expect(tree[0]!.items.map((n) => n.navId)).toEqual(['overview', 'attention', 'einrichten']);
     expect(tree.slice(1).map((g) => g.navId)).toEqual(NAV_TREE.filter((g) => g.labelKey !== null).map((g) => g.navId));
   });
 
@@ -122,7 +124,8 @@ describe('normalizeMenuLayout validates against the catalog (unknown ids dropped
   it('re-homes a surface the stored layout does not mention after its canonical predecessor', () => {
     // A layout saved before `umsatz` existed: it comes back after its canonical predecessor, `bank-inbox`.
     const layout = normalizeMenuLayout({ containers: { bank: ['bank-accounts', 'payments', 'bank-inbox'] } });
-    expect(layout.containers.bank).toEqual(['bank-accounts', 'payments', 'bank-inbox', 'umsatz']);
+    // D243: the Kasse, unknown to that layout too, comes back after its predecessor `payments`.
+    expect(layout.containers.bank).toEqual(['bank-accounts', 'payments', 'kasse', 'bank-inbox', 'umsatz']);
     // D210: `creditor-payments` is canonical in Einkauf; a person who stored it under Bank keeps that.
     expect(containerOf(canonicalMenuLayout(), 'creditor-payments')).toBe('purchasing');
     const kept = normalizeMenuLayout({ containers: { bank: ['creditor-payments', 'payments'] } });
@@ -163,7 +166,7 @@ describe('the edits (reorder, move, hide, reset)', () => {
   it('reorders a row within its own list (the drag commit), and refuses a drag across lists', () => {
     const base = canonicalMenuLayout();
     const dragged = reorderMenuRow(base, 'bank-accounts', 'bank-inbox');
-    expect(dragged.containers.bank).toEqual(['bank-accounts', 'bank-inbox', 'umsatz', 'payments']);
+    expect(dragged.containers.bank).toEqual(['bank-accounts', 'bank-inbox', 'umsatz', 'payments', 'kasse']);
     expect(reorderMenuRow(base, 'journal', 'bank-inbox')).toBe(base);
   });
 
@@ -213,37 +216,39 @@ describe('D210: the seven-area menu and the compact scope', () => {
   const flat = (tree: ReturnType<typeof personalNavTree>) =>
     tree.flatMap((g) => g.items.flatMap((n) => (isNavTreeParent(n) ? [n.navId, ...n.children.map((c) => c.navId)] : [n.navId])));
 
-  it('keeps the top block to exactly Übersicht and Pendenzen, and the five compact groups in order', () => {
-    const tree = personalNavTree(canonicalMenuLayout(), { visibleOnly: true, scope: 'compact' });
+  // D257: a book on the defaults (it never set its areas) hides the rows of its switched-off areas.
+  const DEFAULT_BOOK = bookHiddenRows(new Set(DEFAULT_BOOK_AREAS));
+
+  it('keeps the top block to exactly Übersicht, Pendenzen and Einrichten, and the five compact groups in order', () => {
+    const tree = personalNavTree(canonicalMenuLayout(), { visibleOnly: true, scope: 'compact', bookHidden: DEFAULT_BOOK });
     expect(tree[0]).toMatchObject({ navId: TOP_CONTAINER, labelKey: null });
-    expect(tree[0]!.items.map((n) => n.navId)).toEqual(['overview', 'attention']);
+    expect(tree[0]!.items.map((n) => n.navId)).toEqual(['overview', 'attention', 'einrichten']);
     expect(ids(tree).slice(1)).toEqual(['bank', 'sales', 'purchasing', 'accounting', 'master-data']);
     expect(ids(personalNavTree(canonicalMenuLayout(), { visibleOnly: true, scope: 'all' })).slice(1)).toEqual([
       'bank', 'sales', 'purchasing', 'accounting', 'master-data', 'projects',
     ]);
   });
 
-  it('compact hides exactly COMPACT_HIDDEN, and all shows every row', () => {
+  it('D257 migration: a book on the defaults under the compact scope shows exactly the D210 compact menu', () => {
+    // The D210 compact set as it shipped until D257: an existing book must keep this menu, row for row.
+    const D210_COMPACT_HIDDEN = [
+      'group:projects', 'lager-group', 'anlagen-group', 'deals', 'sales-orders', 'requisitions', 'purchasing', 'po-versions',
+      'goods-receipts', 'landed-costs', 'supplier-returns', 'three-way-match', 'fx', 'report-builder', 'procurement-analytics',
+      'asset-reports', 'forecast', 'review',
+    ];
+    const before = personalNavTree({ ...canonicalMenuLayout(), hidden: D210_COMPACT_HIDDEN }, { visibleOnly: true, scope: 'all' });
+    const now = personalNavTree(canonicalMenuLayout(), { visibleOnly: true, scope: 'compact', bookHidden: DEFAULT_BOOK });
+    expect(now).toEqual(before);
+    expect(flat(now)).toHaveLength(27); // 26 plus the Einrichten row (02.12.2026)
+  });
+
+  it('compact hides exactly the specialist pages of COMPACT_HIDDEN, and all shows every row the book shows', () => {
     const every = flat(personalNavTree(canonicalMenuLayout(), { visibleOnly: true, scope: 'all' }));
-    const compactTree = personalNavTree(canonicalMenuLayout(), { visibleOnly: true, scope: 'compact' });
-    const compact = flat(compactTree);
-    const compactKeys = new Set([...compact, ...ids(compactTree).filter((id) => id !== TOP_CONTAINER).map(groupKey)]);
-    const allKeys = new Set([
-      ...every,
-      ...ids(personalNavTree(canonicalMenuLayout(), { visibleOnly: true, scope: 'all' })).filter((id) => id !== TOP_CONTAINER).map(groupKey),
-    ]);
-    const gone = [...allKeys].filter((k) => !compactKeys.has(k));
-    // Every hidden key is a real row of the tree, and a hidden parent takes its leaves with it.
-    for (const key of COMPACT_HIDDEN) expect(allKeys.has(key)).toBe(true);
-    for (const key of COMPACT_HIDDEN) expect(gone).toContain(key);
-    for (const key of gone) {
-      if (COMPACT_HIDDEN.has(key)) continue;
-      // The only other rows that vanish are the children of a hidden parent or the pages of a hidden group.
-      const home = containerOf(canonicalMenuLayout(), key);
-      expect(home !== null && (COMPACT_HIDDEN.has(home) || COMPACT_HIDDEN.has(groupKey(home)))).toBe(true);
-    }
+    const compact = flat(personalNavTree(canonicalMenuLayout(), { visibleOnly: true, scope: 'compact' }));
+    expect([...COMPACT_HIDDEN].sort()).toEqual(['asset-reports', 'forecast', 'procurement-analytics', 'report-builder', 'review']);
+    for (const key of COMPACT_HIDDEN) expect(every).toContain(key);
+    expect(every.filter((k) => !compact.includes(k)).sort()).toEqual([...COMPACT_HIDDEN].sort());
     expect(compact).toEqual(expect.arrayContaining(['bills', 'capture-inbox', 'creditor-payments', 'journal', 'mwst']));
-    expect(compact).not.toContain('forecast');
     expect(every).toEqual(expect.arrayContaining(['forecast', 'warehouses', 'assets', 'time', 'deals']));
   });
 
@@ -275,7 +280,7 @@ describe('D210: the seven-area menu and the compact scope', () => {
     }
     expect(layout.groups).not.toContain('settings');
     expect(layout.hidden).toEqual([]);
-    expect(layout.containers[TOP_CONTAINER]).toEqual(['overview', 'attention']);
+    expect(layout.containers[TOP_CONTAINER]).toEqual(['overview', 'attention', 'einrichten']);
     expect([...layout.groups].sort()).toEqual([...canonicalMenuLayout().groups].sort());
   });
 });

@@ -43,6 +43,7 @@ import { useT, formatDate, formatMoney } from '../../i18n';
 import type { BankAccountBalance } from './model';
 import { trustView, type TrustView } from './model';
 import { BalancedGlyph, CaretGlyph, UnknownGlyph, WarnGlyph } from './glyphs';
+import { NoStatementGlyph } from '../../components/icons';
 import { plural } from './lookups';
 import { InfoCard } from './InfoCard';
 import { gapRepairHref, gapsSummary, type StatementGapDto } from './statementGaps';
@@ -166,13 +167,36 @@ export interface TrustLineProps {
   /** Show the account's name: more than one account is in the book. */
   named: boolean;
   onShowOpen: () => void;
+  /** D216 B2 (`bank.status_chip`): the line as one chip beside the title that opens its card; none: B2's own line. */
+  chip?: 'icons' | 'words';
 }
 
 /** One account in view: its own line, as B2 drew it. */
-export function TrustLine({ balance, named, onShowOpen }: TrustLineProps) {
+export function TrustLine({ balance, named, onShowOpen, chip }: TrustLineProps) {
   const t = useT();
   const v = trustView(balance);
   const gaps = useStatementGaps(statementKeyOf([balance])).get(balance.bankAccountId) ?? [];
+  if (chip !== undefined) {
+    // D216 B2: the fact itself is the chip (its glyph and its short words), a chevron after it; no underlined link.
+    const fact = (
+      <span className="bank-trust__headline">
+        <ToneGlyph tone={v.tone} gaps={gaps} />
+        {named && <span className="bank-trust__account">{balance.name}</span>}
+        <span className="bank-trust__words t-num">{headlineOf(t, balance, v)}</span>
+      </span>
+    );
+    return (
+      <section className="bank-trust bank-trust--chip" data-tone={v.tone} aria-label={t('bankInbox.trust.label', { name: balance.name })}>
+        {hasDetails(v, gaps) ? (
+          <InfoCard label={t('bankInbox.trust.cardLabel', { name: balance.name })} chip={fact}>
+            <TrustDetails balance={balance} gaps={gaps} onShowOpen={onShowOpen} />
+          </InfoCard>
+        ) : (
+          <span className="bank-chip bank-chip--static">{fact}</span>
+        )}
+      </section>
+    );
+  }
   return (
     <section className="bank-trust" data-tone={v.tone} aria-label={t('bankInbox.trust.label', { name: balance.name })}>
       <p className="bank-trust__headline">
@@ -191,6 +215,8 @@ export function TrustLine({ balance, named, onShowOpen }: TrustLineProps) {
 
 export interface TrustSummaryProps {
   balances: readonly BankAccountBalance[];
+  /** D216 B2 (`bank.status_chip`): `icons` glyphs and counts (the words on hover and in the card), `words` the words. */
+  chip?: 'icons' | 'words';
   /** The open lines of one account, as its own line's card offered them. */
   onShowOpen: (bankAccountId: string) => void;
 }
@@ -236,7 +262,7 @@ function SummaryRow({ balance, gaps, onShowOpen }: { balance: BankAccountBalance
 }
 
 /** Two or more accounts in view: ONE line for all of them, every account in its (i) card (D152). */
-export function TrustSummary({ balances, onShowOpen }: TrustSummaryProps) {
+export function TrustSummary({ balances, onShowOpen, chip }: TrustSummaryProps) {
   const t = useT();
   const views = balances.map((b) => ({ b, v: trustView(b) }));
   const gapsByAccount = useStatementGaps(statementKeyOf(balances));
@@ -251,6 +277,51 @@ export function TrustSummary({ balances, onShowOpen }: TrustSummaryProps) {
   ];
   const tone: TrustView['tone'] = differing > 0 ? 'difference' : noStatement + unjudged > 0 ? 'unknown' : 'ok';
   const headline = parts.length === 0 ? t('bankInbox.trust.summary.allBalanced') : parts.join(' · ');
+  const card = (
+    <ul className="bank-trust-sum__list">
+      {views.map(({ b }) => (
+        <SummaryRow key={b.bankAccountId} balance={b} gaps={gapsByAccount.get(b.bankAccountId) ?? []} onShowOpen={() => onShowOpen(b.bankAccountId)} />
+      ))}
+    </ul>
+  );
+  if (chip !== undefined) {
+    // D216 B2 (owner: "weniger text. icons only if possible."): the glyph and the counts; the words stay for a reader
+    // and in the card the chip opens on hover, focus or a tap.
+    const icons = chip === 'icons' && parts.length > 0;
+    return (
+      <section className="bank-trust bank-trust--chip" data-tone={tone} aria-label={t('bankInbox.trust.summary.label')}>
+        <InfoCard
+          label={t('bankInbox.trust.summary.cardLabel')}
+          className="bank-trust-sum__info"
+          chip={
+            <>
+              <span className="bank-trust__headline">
+                <ToneGlyph tone={tone} gaps={gapsInView} />
+                {/* Words mode says the words in the chip; icons mode says them once, as the card's first line. */}
+                {!icons && <span className="bank-trust__words t-num">{headline}</span>}
+              </span>
+              {icons && (
+                <span className="bank-chip__counts t-num" aria-hidden="true">
+                  {differing > 0 && <span>{differing}</span>}
+                  {/* D216 B2: two glyph and count pairs, 8px apart, no dot; no statement is a page with a slash. */}
+                  {noStatement + unjudged > 0 && (
+                    <span className="bank-chip__pair">
+                      {differing > 0 && <NoStatementGlyph className="bank-chip__glyph" size={16} />}
+                      <span>{noStatement + unjudged}</span>
+                    </span>
+                  )}
+                </span>
+              )}
+            </>
+          }
+        >
+          {/* D216 B2: the chip's words on hover and focus, the card's first line. */}
+          {icons && <p className="bank-trust__card-title bank-trust__words t-num">{headline}</p>}
+          {card}
+        </InfoCard>
+      </section>
+    );
+  }
   return (
     <section className="bank-trust" data-tone={tone} aria-label={t('bankInbox.trust.summary.label')}>
       <p className="bank-trust__headline">

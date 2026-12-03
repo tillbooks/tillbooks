@@ -322,6 +322,11 @@
   background: var(--t-chart-out);
 }
 
+/* D257 item 7: the bar's hue is the money's direction (`RankBars` `tone`): turnover in, expenses out. */
+.chart-rank--in .chart-rank__bar {
+  background: var(--t-chart-in);
+}
+
 @media (max-width: 30rem) {
   .chart--donut {
     grid-template-columns: minmax(0, 1fr);

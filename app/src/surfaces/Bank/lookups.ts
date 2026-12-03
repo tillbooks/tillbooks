@@ -215,6 +215,8 @@ const sp = (v: unknown): string | null => (typeof v === 'string' && v.length > 0
 
 export function targetParts(t: T, l: Lookups, line: BankInboxLine, target: DraftTarget | null): TargetParts {
   if (target === null) return { code: '', name: '' };
+  // D216 W3: a payout booked with all its parts reads as one thing in every layout, never as its first account.
+  if (target.kind === 'accounts' && target.settlement !== undefined) return { code: '', name: t('bankInbox.reason.payout_breakdown') };
   switch (target.kind) {
     case 'rule':
       // D175: a rule reads by its name; its legs are in the Details' preview.

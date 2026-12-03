@@ -1,0 +1,268 @@
+/* The Lager page (area 8, the layout pick of 25.11.2026). Design tokens only (brand/DESIGN.md): one accent, spent
+   on the posting act alone; depth from the elevation step, never a border around every card. */
+
+.lager {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+  min-width: 0;
+}
+
+/* The stock value beside the title: tabular money, quiet. */
+.lager__total {
+  color: var(--t-text-dim);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.lager__toast {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--t-space-2);
+  background: var(--t-bg-soft);
+  border-radius: var(--t-radius-sm);
+  padding: var(--t-space-1) var(--t-space-2);
+}
+
+/* An embedded surface's own acts, right-aligned above its content (its page head is the Lager head). */
+.lager .cc__toolbar,
+.lager .wh__toolbar {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--t-space-1);
+  margin-bottom: var(--t-space-1);
+}
+
+.lager .ls__subtitle {
+  margin: var(--t-space-4) 0 var(--t-space-1);
+  font-size: var(--t-font-lg);
+  line-height: var(--t-lh-lg);
+}
+
+.lager__item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  min-width: 0;
+}
+
+.lager__warn {
+  display: inline-flex;
+  color: var(--t-warn);
+  flex: none;
+}
+
+.lager__neg {
+  color: var(--t-danger);
+}
+
+/* The open row: figures, a note, lots, serials, the last movements, the acts. Every child may shrink (a grid
+   item otherwise takes its content's width and runs past the phone edge). */
+.lager__open {
+  display: grid;
+  gap: var(--t-space-2);
+  min-width: 0;
+}
+
+.lager__open > * {
+  min-width: 0;
+}
+
+.lager__figs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-1) var(--t-space-4);
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+}
+
+.lager__figs > div {
+  display: grid;
+  gap: 2px;
+}
+
+.lager__k {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+}
+
+.lager__v {
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+.lager__note {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  margin: 0;
+  color: var(--t-warn);
+}
+
+.lager__serials,
+.lager__muted {
+  margin: 0;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-md);
+}
+
+.lager__sub {
+  margin: 0;
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+  font-weight: 500;
+}
+
+.lager__acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-1);
+  align-items: center;
+}
+
+/* The Bewertung card: steps on top, the figures, the one act. */
+.lager__card {
+  display: grid;
+  gap: var(--t-space-2);
+  padding: var(--t-space-2) var(--t-space-3);
+  border-radius: var(--t-radius-card);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-card);
+  min-width: 0;
+}
+
+.lager__steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-0-5);
+}
+
+.lager__steps button {
+  height: 30px;
+  padding: 0 var(--t-space-2);
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg-soft);
+  color: var(--t-text-dim);
+  font: inherit;
+  font-size: var(--t-font-md);
+  cursor: pointer;
+}
+
+.lager__steps button[aria-pressed='true'] {
+  background: var(--t-bg-elev);
+  color: var(--t-text);
+  box-shadow: var(--t-shadow-card);
+  font-weight: 500;
+}
+
+.lager__steps button:disabled {
+  cursor: default;
+  color: var(--t-text-faint);
+}
+
+.lager__done {
+  margin: 0;
+}
+
+/* Layout C: the tree beside the chosen place; on the phone the tree stacks above it. */
+.lager__split {
+  display: grid;
+  grid-template-columns: minmax(240px, 300px) minmax(0, 1fr);
+  gap: var(--t-space-3);
+  align-items: start;
+}
+
+.lager__split > * {
+  min-width: 0;
+}
+
+.lager__tree ul {
+  display: grid;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.lager__node {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  gap: var(--t-space-1);
+  align-items: center;
+  width: 100%;
+  padding: 6px var(--t-space-1);
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: var(--t-text);
+  font: inherit;
+  font-size: var(--t-font-md);
+  text-align: left;
+  cursor: pointer;
+}
+
+.lager__node:hover {
+  background: var(--t-bg-soft);
+}
+
+.lager__node[aria-current='true'] {
+  background: var(--t-bg-soft);
+  font-weight: 500;
+}
+
+.lager__node--l1 {
+  padding-left: var(--t-space-3);
+}
+
+.lager__node--l2 {
+  padding-left: calc(var(--t-space-3) + var(--t-space-2));
+}
+
+.lager__node--l3 {
+  padding-left: calc(var(--t-space-3) + var(--t-space-4));
+}
+
+.lager__nodeName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lager__nodeCount {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.lager__place {
+  display: grid;
+  gap: 2px;
+  margin-bottom: var(--t-space-1);
+}
+
+.lager__place b {
+  font-size: var(--t-font-lg);
+  line-height: var(--t-lh-lg);
+}
+
+.lager__placeFigures {
+  color: var(--t-text-dim);
+}
+
+@media (max-width: 720px) {
+  .lager__split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* The phone keeps the item, its quantity and its value: the number goes, and in layout A the location (the open
+     row names both). The tables inside an open row keep every column and scroll in their own frame. */
+  .lager__stock .data-table:not(.data-table-detail .data-table) > thead > tr > th:nth-child(1),
+  .lager__stock .data-table:not(.data-table-detail .data-table) > tbody > tr:not(.data-table-detail-row) > td:nth-child(1),
+  .lager--tasks .lager__stock .data-table:not(.data-table-detail .data-table) > thead > tr > th:nth-child(3),
+  .lager--tasks .lager__stock .data-table:not(.data-table-detail .data-table) > tbody > tr:not(.data-table-detail-row) > td:nth-child(3) {
+    display: none;
+  }
+}

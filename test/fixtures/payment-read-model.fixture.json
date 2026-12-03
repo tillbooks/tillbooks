@@ -59,11 +59,17 @@
         "skontoMinor": 0,
         "skontoVatMinor": 0,
         "writeOffMinor": 0,
+        "feeMinor": 0,
         "settlementMinor": 108000,
         "settlementBaseMinor": 108000,
         "resultingOpenMinor": -108000,
         "resultingStatus": "settled",
-        "writeOffOfferedMinor": 0
+        "writeOffOfferedMinor": 0,
+        "recoveryMinor": 0,
+        "writeOffVat": null,
+        "writeOffPieces": null,
+        "recoveryPieces": [],
+        "warnings": []
       }
     ],
     "legs": [
@@ -85,6 +91,7 @@
     "istVat": null,
     "fx": null,
     "writeOffThresholdMinor": 100,
+    "anzahlungVat": null,
     "balanced": true,
     "error": {
       "code": "document_already_settled",
@@ -133,6 +140,8 @@
         "disabledReason": null
       }
     ],
+    "distribution": [],
+    "distributionRestMinor": 0,
     "ok": true
   },
   "getPayment": {
@@ -178,10 +187,15 @@
           "skontoMinor": 0,
           "skontoVatMinor": 0,
           "writeoffMinor": 0,
+          "feeMinor": 0,
           "taxBaseMinor": null,
           "taxAmountMinor": null,
           "recognizedAt": null,
-          "journalEntryId": "entry_3"
+          "journalEntryId": "entry_3",
+          "recoveryMinor": 0,
+          "writeOffVat": null,
+          "writeOffReason": null,
+          "vatPieces": []
         }
       ],
       "createdBy": "user_1",
@@ -233,10 +247,15 @@
             "skontoMinor": 0,
             "skontoVatMinor": 0,
             "writeoffMinor": 0,
+            "feeMinor": 0,
             "taxBaseMinor": null,
             "taxAmountMinor": null,
             "recognizedAt": null,
-            "journalEntryId": "entry_3"
+            "journalEntryId": "entry_3",
+            "recoveryMinor": 0,
+            "writeOffVat": null,
+            "writeOffReason": null,
+            "vatPieces": []
           }
         ],
         "createdBy": "user_1",

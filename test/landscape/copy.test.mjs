@@ -22,6 +22,7 @@ import { SqliteStore } from '../../dist/core/store/sqlite-store.js';
 import { createWorkspace } from '../../dist/core/setup/workspace.js';
 import { systemIdGen } from '../../dist/core/ids.js';
 import { requiredCapabilitiesFor } from '../../dist/core/access/index.js';
+import { withMaskedCopiesOn } from './masked-copies-support.mjs';
 
 // --- distinctive source markers (tokens that appear nowhere else, so a scan is meaningful) ---------
 
@@ -124,7 +125,7 @@ function tmp() {
 }
 
 function makeDeps(dir, seeders) {
-  return {
+  return withMaskedCopiesOn({
     supportDir: dir,
     environmentsRoot: join(dir, 'environments'),
     mainDbPath: join(dir, 'main', 'till.db'),
@@ -133,7 +134,7 @@ function makeDeps(dir, seeders) {
     seeders: seeders ?? { minimal: (p) => { const s = new SqliteStore({ location: p }); s.close(); } },
     ids: systemIdGen,
     clock: { now: () => '2026-09-07T00:00:00.000Z' },
-  };
+  });
 }
 
 /** Every `table.column` in the db whose text (cast) contains `needle`. A full-db forensic scan. */
@@ -283,8 +284,13 @@ test('copy/raw: a raw copy keeps the books verbatim but still neutralizes every 
 test('copy/retain: the owner-only retainSecrets override keeps secrets, and A24 gates it owner-only', () => {
   // A24: retainSecrets resolves to the owner-only landscape.retain_secrets; without it, landscape.manage.
   assert.deepEqual(requiredCapabilitiesFor('env_copy', { retainSecrets: true }), ['landscape.retain_secrets']);
-  assert.deepEqual(requiredCapabilitiesFor('env_copy', {}), ['landscape.manage']);
-  assert.deepEqual(requiredCapabilitiesFor('env_copy', { sanitize: 'raw' }), ['landscape.manage']);
+  // D253 rebuild (D259): the copy level joins the override gate: a raw copy (asked or by omission) is the owner's,
+  // a masked one stays on landscape.manage, and a less protective masking override is the owner's again.
+  assert.deepEqual(requiredCapabilitiesFor('env_copy', {}), ['landscape.retain_secrets']);
+  assert.deepEqual(requiredCapabilitiesFor('env_copy', { sanitize: 'raw' }), ['landscape.retain_secrets']);
+  assert.deepEqual(requiredCapabilitiesFor('env_copy', { sanitize: 'pseudonymize' }), ['landscape.manage']);
+  assert.deepEqual(requiredCapabilitiesFor('env_copy', { sanitize: 'pseudonymize', storedFiles: 'keep', maskingReason: 'x' }), ['landscape.retain_secrets']);
+  assert.deepEqual(requiredCapabilitiesFor('env_copy', { sanitize: 'pseudonymize', storedFiles: 'drop' }), ['landscape.manage']);
 
   const { dir, deps, dstPath } = scenario();
   try {

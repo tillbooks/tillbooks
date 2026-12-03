@@ -26,6 +26,28 @@ import { ATTENTION_PREFS } from './attention.js';
 import { NAV_PREFS } from './nav.js';
 import { BANK_PREFS } from './bank.js';
 import { MOTION_PREFS, OVERVIEW_PREFS } from './overview.js';
+import { AREA_PREFS } from './area.js';
+import { PAYMENTS_PREFS } from './payments.js';
+import { BANK_COLUMN_PREFS } from './bankColumns.js';
+import { FORM_PREFS } from './forms.js';
+import { SETTINGS_PREFS } from './settings.js';
+import { AGENT_MAY_SET_PREFS } from './agentAccess.js';
+import { LINES_PREFS } from './lines.js';
+import { MONEY_PREFS } from './money.js';
+import { FEEDBACK_PREFS } from './feedback.js';
+import { ITEMS_PREFS } from './items.js';
+import { SALES_ORDERS_PREFS } from './salesOrders.js';
+import { DEALS_PREFS } from './deals.js';
+import { RECURRING_PREFS } from './recurring.js';
+import { PAYROLL_PREFS } from './payroll.js';
+import { ASSETS_PREFS } from './assets.js';
+import { INVENTORY_PREFS } from './inventory.js';
+import { CASH_PREFS } from './cash.js';
+import { PURCHASING_PREFS, EINKAUF_LIST_PREFS } from './purchasing.js';
+import { PROJECTS_PREFS } from './projects.js';
+import { PAYABLES_PREFS } from './payables.js';
+import { SPESEN_PREFS } from './spesen.js';
+import { SETUP_PREFS } from './setup.js';
 import type { LocalisedText, PrefArea, PrefDef, PrefJsonSchema, PrefSchema, PrefScope, PrefValue } from './types.js';
 
 export type {
@@ -65,6 +87,50 @@ export const PREF_DEFS: readonly PrefDef[] = [
   ...MOTION_PREFS,
   // D178 points 12 and 13: the Übersicht's bank action, content and widget arrangement (N5).
   ...OVERVIEW_PREFS,
+  // D211 point 4: the arrangement of the area overview pages.
+  ...AREA_PREFS,
+  // D213 (R19): the payment confirmation, out of localStorage.
+  ...PAYMENTS_PREFS,
+  // D213 (R19): the bank table's column widths, out of localStorage (the Bank area, listed after its other prefs).
+  ...BANK_COLUMN_PREFS,
+  // D215 points 1, 4 and 5: the one transaction line on Bank, Pendenzen and the Übersicht.
+  ...LINES_PREFS,
+  // D214 point 8: setting choices as icons where one icon carries the meaning.
+  ...SETTINGS_PREFS,
+  // D216 points 7 and 15: how a signed amount reads in the lists (the currency code, the plus on money in).
+  ...MONEY_PREFS,
+  // D217: where the feedback dialog hands a report off (GitHub by default, or email).
+  ...FEEDBACK_PREFS,
+  // G23 (D230): a person's own hidden field groups of a form, on top of the workspace's form layout.
+  ...FORM_PREFS,
+  // D00 Artikel U1 (D228 point 8): how the Artikel page opens, lists and counts for one person.
+  ...ITEMS_PREFS,
+  // D03 Aufträge (D235 layout A): the to-do counts above the order list.
+  ...SALES_ORDERS_PREFS,
+  // C01 Pipeline (D235 W3): the next activity on the card, board or table, the table's columns.
+  ...DEALS_PREFS,
+  // D234 W3 (A12 §6b): the Wiederkehrend page's layout, columns and monthly total for one person.
+  ...RECURRING_PREFS,
+  // The Lohn page (owner pick 25.11.2026): A months with rows, C months left and month right.
+  ...PAYROLL_PREFS,
+  // D241 Anlagen (an-list-columns): the register's columns for one person.
+  ...ASSETS_PREFS,
+  // D243 Kasse (area 13, the owner's pick of 25.11.2026): the page layout and the closed days for one person.
+  ...CASH_PREFS,
+  // D236 Einkauf (slice D, ek-list-columns): the Bestellungen list's columns for one person.
+  ...PURCHASING_PREFS,
+  // D236 Einkauf (slice E): the Wareneingänge and Anforderungen columns, the person's Einkauf tab strip.
+  ...EINKAUF_LIST_PREFS,
+  // UI pass 25.11.2026 (Projekte und Zeit): the page layout (list or flow), the list columns, the Zeit view, the capacity bar, the unbilled grouping.
+  ...PROJECTS_PREFS,
+  // Lager (area 8, layout pick of 25.11.2026): the page layout, the stock list's columns and zero rows for one person.
+  ...INVENTORY_PREFS,
+  // UI pass 25.11.2026 area 7: the Kreditoren page's layout (A list, C side by side), columns and aging tiles.
+  ...PAYABLES_PREFS,
+  // E02 Spesen und Personal (area 10, pick of 25.11.2026): the page layout, the line columns and the line VAT.
+  ...SPESEN_PREFS,
+  // The Einrichten hub (owner pick 02.12.2026): the layout, the steps shown, the Übersicht row, the menu row, the next step.
+  ...SETUP_PREFS,
 ];
 
 const KEY_SHAPE = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
@@ -165,6 +231,13 @@ export function assertPrefDefs(rows: readonly PrefDef[]): void {
 }
 
 assertPrefDefs(PREF_DEFS);
+
+// D213 (R5): every key an agent may set for a person names a registered preference.
+for (const key of AGENT_MAY_SET_PREFS) {
+  if (!PREF_DEFS.some((d) => d.key === key)) throw new Error(`preference registry: AGENT_MAY_SET_PREFS names '${key}', which is not a preference`);
+}
+
+export { AGENT_MAY_SET_PREFS } from './agentAccess.js';
 
 const BY_KEY: ReadonlyMap<string, PrefDef> = new Map(PREF_DEFS.map((d) => [d.key, d]));
 

@@ -34,6 +34,7 @@ import {
   suggestPrefKey,
 } from '../../dist/core/customization/index.js';
 import { OVERVIEW_TILE_IDS } from '../../dist/core/customization/prefDefs/overview.js';
+import { AGENT_MAY_SET_PREFS } from '../../dist/core/customization/prefDefs/agentAccess.js';
 import { CAPABILITY_FOR_ACTION, requiredCapabilitiesFor, isUngated } from '../../dist/core/access/actionCapabilities.js';
 import { NOT_AUTOMATABLE, NOT_AUTOMATABLE_LEGS } from '../../dist/core/automation/denylist.js';
 import { WAY_BACK } from '../../dist/core/agent/wayBack.js';
@@ -117,8 +118,8 @@ function world() {
 
 test('the live registry is well formed: the appearance area carries the colour scheme and the density', () => {
   assertPrefDefs(PREF_DEFS);
-  // Pinned, literally (critic N4 L3): appearance (E0), then attention (N4), then the rail's nav (N6), then bank (N2), then overview (N5). A later area file appends here.
-  assert.deepEqual(PREF_AREAS.map((a) => a.id), ['appearance', 'attention', 'nav', 'bank', 'overview']);
+  // Pinned, literally (critic N4 L3): appearance (E0), then attention (N4), then the rail's nav (N6), then bank (N2), then overview (N5), then the area pages (D211), then the payments (D213), then the transaction lines (D215), then the settings pages (D214 point 8). A later area file appends here.
+  assert.deepEqual(PREF_AREAS.map((a) => a.id), ['appearance', 'attention', 'nav', 'bank', 'overview', 'area', 'payments', 'lines', 'settings', 'search', 'money', 'feedback', 'forms', 'items', 'sales_orders', 'deals', 'forecast', 'recurring', 'retainers', 'payroll', 'assets', 'cash', 'purchasing', 'goods_receipts', 'requisitions', 'projects', 'time', 'billing', 'inventory', 'payables', 'spesen', 'setup']);
   const theme = prefDef('appearance.theme');
   assert.deepEqual(theme.schema, { type: 'enum', values: ['light', 'dark', 'system'] });
   assert.equal(theme.default, 'system');
@@ -150,6 +151,29 @@ test('D201: the Übersicht is arranged in place by default, its doors and the ol
   assert.ok(OVERVIEW_TILE_IDS.includes('bank_inbox'));
 });
 
+test('D211: groups stay open, the area pages show their figures, and one arrangement holds every area page', () => {
+  const groupOpen = prefDef('nav.group_open');
+  assert.deepEqual(groupOpen.schema, { type: 'enum', values: ['many', 'one'] });
+  assert.equal(groupOpen.default, 'many');
+  assert.equal(groupOpen.scope, 'person');
+  assert.equal(groupOpen.area.id, 'nav');
+  const figures = prefDef('overview.area_figures');
+  assert.deepEqual(figures.schema, { type: 'enum', values: ['shown', 'hidden'] });
+  assert.equal(figures.default, 'shown');
+  assert.equal(figures.scope, 'person');
+  assert.equal(figures.area.id, 'overview');
+  const layout = prefDef('area.layout');
+  assert.deepEqual(layout.schema, { type: 'json', root: 'object', maxBytes: 8192 });
+  assert.deepEqual(layout.default, {});
+  assert.equal(layout.scope, 'person');
+  // The largest arrangement the Studio writes: nine areas, sixty pages, every field set, fits the cap.
+  const full = {};
+  for (let a = 0; a < 9; a += 1) {
+    full[`area-number-${a}`] = Array.from({ length: 14 }, (_, i) => ({ id: `inventory-valuation-runs-${i}`, on: i % 2 === 0, size: 'large' }));
+  }
+  assert.equal(prefValueFits(layout.schema, full), true, 'every area, every page, every field fits');
+});
+
 test('D180: the Übersicht arranges its key figures and its cards; a full arrangement of either fits its byte cap', () => {
   const tiles = prefDef('overview.tiles');
   // D186: an entry is `{ id, on, w?, compare?, trend? }` over the whole key-figure library, so the cap is 4096.
@@ -171,7 +195,171 @@ test('D180: the Übersicht arranges its key figures and its cards; a full arrang
   assert.equal(prefValueFits(widgets.schema, allCards), true, 'six full-width cards fit');
   // The two existing keys keep their keys and values (no migration).
   assert.deepEqual(prefDef('overview.content').schema, { type: 'enum', values: ['bexio', 'trends', 'figures'] });
-  assert.deepEqual(prefDef('overview.bank_action').schema, { type: 'enum', values: ['tile', 'card', 'bar'] });
+  // D214 point 6: the bank action gains `footer`; the tile stays the default.
+  assert.deepEqual(prefDef('overview.bank_action').schema, { type: 'enum', values: ['tile', 'card', 'bar', 'footer'] });
+  assert.equal(prefDef('overview.bank_action').default, 'tile');
+});
+
+test('D214: the Übersicht fits its content, the card finish and the menu footer are person settings with the picked defaults', () => {
+  const pinned = {
+    'overview.layout': [['grid', 'zones', 'figures_first', 'sections', 'strip'], 'grid', 'overview'],
+    // D215 point 9 amends D214 point 1: `row_filled` is the new default, `content` and `row` stay values.
+    'overview.item_height': [['row_filled', 'content', 'row'], 'row_filled', 'overview'],
+    'overview.suggestions_frame': [['card', 'none'], 'card', 'overview'],
+    'overview.tile_date': [['shown', 'hover', 'hidden'], 'shown', 'overview'],
+    'overview.unset_tiles': [['hide', 'setup'], 'hide', 'overview'],
+    'attention.row_actions': [['column', 'over_date', 'column_hover'], 'column', 'attention'],
+    'appearance.card_depth': [['soft', 'flat'], 'soft', 'appearance'],
+    'appearance.card_radius': [['large', 'medium', 'small'], 'large', 'appearance'],
+    'appearance.row_hover': [['inset', 'full'], 'inset', 'appearance'],
+    'nav.theme_toggle': [['footer', 'status_menu'], 'footer', 'nav'],
+  };
+  for (const [key, [values, fallback, area]] of Object.entries(pinned)) {
+    const d = prefDef(key);
+    assert.ok(d !== undefined, `${key} is registered`);
+    assert.deepEqual(d.schema, { type: 'enum', values }, `${key}: its values`);
+    assert.equal(d.default, fallback, `${key}: its default`);
+    assert.equal(d.scope, 'person', `${key}: a person's choice, kept across mandates`);
+    assert.equal(d.area.id, area);
+    for (const v of values) assert.ok(d.valueLabels[v].en !== '' && d.valueLabels[v]['de-CH'] !== '', `${key}=${v}: both locales`);
+  }
+});
+
+test('D215: the Übersicht round 3 and the opened menu are person settings with the picked defaults', () => {
+  const pinned = {
+    'overview.bank_button': [['beside', 'below'], 'beside', 'overview'],
+    'overview.figures_toggle': [['icon', 'heading', 'segments'], 'icon', 'overview'],
+    'overview.loading': [['skeleton', 'keep_dim', 'instant'], 'skeleton', 'overview'],
+    'nav.peek_footer': [['row', 'column'], 'row', 'nav'],
+    'nav.peek_groups': [['in_place', 'flyout'], 'in_place', 'nav'],
+    'nav.favourite_repeats': [['hide', 'show'], 'hide', 'nav'],
+    // D215 points 1, 3, 4, 5, 7 and 8: the one Buchungszeile on Bank, Pendenzen and the Übersicht.
+    'lines.layout': [['ledger', 'fields', 'sheet'], 'ledger', 'lines'],
+    'lines.rare_actions': [['icons', 'menu'], 'icons', 'lines'],
+    'lines.rule_save': [['dropdown', 'star'], 'dropdown', 'lines'],
+    'bank.rule_name': [['effect', 'label'], 'effect', 'bank'],
+    'bank.list_scroll': [['page', 'box'], 'page', 'bank'],
+    'attention.open_line': [['full', 'compact'], 'full', 'attention'],
+    'attention.todo_actions': [['row', 'text'], 'row', 'attention'],
+  };
+  for (const [key, [values, fallback, area]] of Object.entries(pinned)) {
+    const d = prefDef(key);
+    assert.ok(d !== undefined, `${key} is registered`);
+    assert.deepEqual(d.schema, { type: 'enum', values }, `${key}: its values`);
+    assert.equal(d.default, fallback, `${key}: its default`);
+    assert.equal(d.scope, 'person', `${key}: a person's choice, kept across mandates`);
+    assert.equal(d.area.id, area);
+    for (const v of values) assert.ok(d.valueLabels[v].en !== '' && d.valueLabels[v]['de-CH'] !== '', `${key}=${v}: both locales`);
+  }
+  // The folded key figures are remembered per person, open by default.
+  const folded = prefDef('overview.figures_folded');
+  assert.deepEqual(folded.schema, { type: 'boolean' });
+  assert.equal(folded.default, false);
+  assert.equal(folded.scope, 'person');
+  assert.equal(folded.area.id, 'overview');
+});
+
+test('D216: the line and lists of round 4 are person settings with the picked defaults', () => {
+  const pinned = {
+    'lines.columns': [['content', 'ratio'], 'content', 'lines'],
+    'lines.spare_space': [['end', 'before_amount', 'text'], 'end', 'lines'],
+    'lines.rare_place': [['actions_column', 'menu', 'bottom_left'], 'actions_column', 'lines'],
+    'lines.phone_actions': [['under_amount', 'centred'], 'under_amount', 'lines'],
+    'lines.phone_select': [['mode', 'always'], 'mode', 'lines'],
+    'lines.stale_mark': [['glyph', 'word'], 'glyph', 'lines'],
+    'lines.rule_note': [['ask', 'off'], 'ask', 'lines'],
+    'lines.open_fields': [['text_wide', 'row_line'], 'text_wide', 'lines'],
+    'money.incoming_plus': [['green', 'ink'], 'green', 'money'],
+    'money.currency_code': [['every_row', 'head_or_foreign'], 'every_row', 'money'],
+    'feedback.channel': [['github', 'email'], 'github', 'feedback'],
+    'appearance.list_date': [['short', 'full'], 'short', 'appearance'],
+    'attention.todo_chevron': [['off', 'on'], 'off', 'attention'],
+    'attention.gap_import': [['row', 'heading'], 'row', 'attention'],
+    'bank.status_chip': [['icons', 'words'], 'icons', 'bank'],
+  };
+  for (const [key, [values, fallback, area]] of Object.entries(pinned)) {
+    const d = prefDef(key);
+    assert.ok(d !== undefined, `${key} is registered`);
+    assert.deepEqual(d.schema, { type: 'enum', values }, `${key}: its values`);
+    assert.equal(d.default, fallback, `${key}: its default`);
+    assert.equal(d.scope, 'person', `${key}: a person's choice, kept across mandates`);
+    assert.equal(d.area.id, area);
+    for (const v of values) assert.ok(d.valueLabels[v].en !== '' && d.valueLabels[v]['de-CH'] !== '', `${key}=${v}: both locales`);
+  }
+});
+
+test('D257 item 6: the Studio language is a person setting, de-CH by default, English selectable, and the agent may not set it', () => {
+  const d = prefDef('appearance.language');
+  assert.ok(d !== undefined, 'appearance.language is registered');
+  assert.deepEqual(d.schema, { type: 'enum', values: ['de-CH', 'en'] });
+  assert.equal(d.default, 'de-CH');
+  assert.equal(d.scope, 'person', 'one language for the person in every workspace');
+  assert.equal(d.valueLabels['de-CH']['de-CH'], 'Deutsch');
+  assert.equal(d.valueLabels.en['de-CH'], 'English', 'each language named in itself');
+  assert.equal(AGENT_MAY_SET_PREFS.has('appearance.language'), false, 'default deny: the person picks their own language');
+});
+
+test('D257 item 7: the header primary is outlined by default, the accent fill a person setting', () => {
+  const d = prefDef('appearance.header_primary');
+  assert.ok(d !== undefined, 'appearance.header_primary is registered');
+  assert.deepEqual(d.schema, { type: 'enum', values: ['outline', 'filled'] });
+  assert.equal(d.default, 'outline', 'brass only where something posts or issues');
+  assert.equal(d.scope, 'person');
+  for (const v of ['outline', 'filled']) assert.ok(d.valueLabels[v].en !== '' && d.valueLabels[v]['de-CH'] !== '', v);
+});
+
+test('UI pilot 21.11.2026: the Vorschläge view choices are person settings with the owner\'s picks as defaults', () => {
+  const pinned = {
+    'lines.multi_view': [['steps', 'list', 'statement'], 'steps'],
+    'lines.multi_start': [['first_with_fields', 'all'], 'first_with_fields'],
+    'lines.part_fields': [['fields', 'read'], 'fields'],
+    'lines.vat_mark': [['pct', 'chip', 'hover'], 'pct'],
+    'lines.account_names': [['once', 'always'], 'once'],
+    'lines.details_place': [['left', 'right', 'top'], 'left'],
+    'lines.bank_text': [['clean', 'raw'], 'clean'],
+    'lines.part_names': [['text', 'kind'], 'text'],
+  };
+  for (const [key, [values, fallback]] of Object.entries(pinned)) {
+    const d = prefDef(key);
+    assert.ok(d !== undefined, `${key} is registered`);
+    assert.deepEqual(d.schema, { type: 'enum', values }, `${key}: its values`);
+    assert.equal(d.default, fallback, `${key}: its default`);
+    assert.equal(d.scope, 'person', `${key}: a person's choice, kept across mandates`);
+    assert.equal(d.area.id, 'lines');
+    for (const v of values) assert.ok(d.valueLabels[v].en !== '' && d.valueLabels[v]['de-CH'] !== '', `${key}=${v}: both locales`);
+  }
+  // D212: each is findable in the settings search by its own words, in both locales.
+  assert.equal(prefDef('lines.multi_view').label['de-CH'], 'Buchung mit mehreren Teilen');
+  assert.equal(prefDef('lines.vat_mark').label['de-CH'], 'MWST-Anteil');
+  assert.equal(prefDef('lines.details_place').label['de-CH'], 'Angaben der Bankzeile');
+});
+
+test('D224: the Bank line view and the receipt filter are person settings with the owner\'s pick as default', () => {
+  const pinned = {
+    'bank.line_view': [['pendenzen', 'ledger'], 'pendenzen'],
+    'bank.receipt_filter': [['open_and_booked', 'booked_only'], 'open_and_booked'],
+  };
+  for (const [key, [values, fallback]] of Object.entries(pinned)) {
+    const d = prefDef(key);
+    assert.ok(d !== undefined, `${key} is registered`);
+    assert.deepEqual(d.schema, { type: 'enum', values }, `${key}: its values`);
+    assert.equal(d.default, fallback, `${key}: its default`);
+    assert.equal(d.scope, 'person', `${key}: a person's choice, kept across mandates`);
+    assert.equal(d.area.id, 'bank');
+    for (const v of values) assert.ok(d.valueLabels[v].en !== '' && d.valueLabels[v]['de-CH'] !== '', `${key}=${v}: both locales`);
+  }
+  assert.equal(prefDef('bank.line_view').label['de-CH'], 'Bankzeile');
+});
+
+test('D214 point 8: setting choices show as icons by default, words stay a value', () => {
+  const d = prefDef('settings.choice_style');
+  assert.ok(d !== undefined, 'settings.choice_style is registered');
+  assert.deepEqual(d.schema, { type: 'enum', values: ['icons', 'words'] });
+  assert.equal(d.default, 'icons');
+  assert.equal(d.scope, 'person', "a person's choice, kept across mandates");
+  assert.equal(d.area.id, 'settings');
+  assert.deepEqual(d.valueLabels.icons, { en: 'Icons', 'de-CH': 'Symbole' });
+  assert.deepEqual(d.valueLabels.words, { en: 'Words', 'de-CH': 'Wörter' });
 });
 
 test('a malformed def is a crash on load, one refusal per shape', () => {
@@ -236,7 +424,7 @@ test('a preference with no stored value reads its default, and prefs_list says s
     assert.deepEqual(p.value, p.default);
     assert.equal(p.updatedAt, null);
   }
-  assert.deepEqual(listed.areas.map((a) => a.id), ['appearance', 'attention', 'nav', 'bank', 'overview']);
+  assert.deepEqual(listed.areas.map((a) => a.id), ['appearance', 'attention', 'nav', 'bank', 'overview', 'area', 'payments', 'lines', 'settings', 'search', 'money', 'feedback', 'forms', 'items', 'sales_orders', 'deals', 'forecast', 'recurring', 'retainers', 'payroll', 'assets', 'cash', 'purchasing', 'goods_receipts', 'requisitions', 'projects', 'time', 'billing', 'inventory', 'payables', 'spesen', 'setup']);
   const got = w.call('prefs_get', { workspaceId: w.a, key: 'appearance.theme' });
   assert.equal(got.pref.value, 'system');
   assert.deepEqual(got.pref.valueLabels.dark, { en: 'Dark', 'de-CH': 'Dunkel' });
@@ -287,7 +475,7 @@ test('an unknown key is refused with the key it most likely meant; an unknown ar
   assert.equal(suggestPrefKey('theme'), 'appearance.theme', 'a bare name finds its key');
   assert.equal(suggestPrefKey('completely.unrelated.thing'), null, 'nothing close, no guess');
   const area = w.call('prefs_list', { workspaceId: w.a, area: 'apperance' });
-  assert.deepEqual([area.error, area.known], ['unknown_pref_area', ['appearance', 'attention', 'nav', 'bank', 'overview']]);
+  assert.deepEqual([area.error, area.known], ['unknown_pref_area', ['appearance', 'attention', 'nav', 'bank', 'overview', 'area', 'payments', 'lines', 'settings', 'search', 'money', 'feedback', 'forms', 'items', 'sales_orders', 'deals', 'forecast', 'recurring', 'retainers', 'payroll', 'assets', 'cash', 'purchasing', 'goods_receipts', 'requisitions', 'projects', 'time', 'billing', 'inventory', 'payables', 'spesen', 'setup']]);
   assert.equal(w.call('prefs_reset', { workspaceId: w.a, area: 'nope' }).error, 'unknown_pref_area');
   assert.equal(w.call('prefs_get', { workspaceId: w.a, key: '' }).error, 'invalid_input');
 });
@@ -309,18 +497,64 @@ test('a value that does not fit is refused invalid_pref_value naming the schema,
 test('actor isolation: a person reads and writes only their own preferences, never another actor`s', () => {
   const w = world();
   w.call('prefs_set', { workspaceId: w.a, key: 'appearance.theme', value: 'dark' }, 'studio');
-  // The agent seat is its own actor: it sees the default, and its own set does not move the person's.
+  // The agent seat reads its own rows by default: it sees the default, not the person's value.
   assert.equal(w.call('prefs_get', { workspaceId: w.a, key: 'appearance.theme' }, 'agent').pref.value, 'system');
-  w.call('prefs_set', { workspaceId: w.a, key: 'appearance.theme', value: 'light' }, 'agent');
-  assert.equal(w.call('prefs_get', { workspaceId: w.a, key: 'appearance.theme' }, 'studio').pref.value, 'dark');
-  // A reset of the whole area by the agent removes the agent's row only.
-  const reset = w.call('prefs_reset', { workspaceId: w.a, area: 'appearance' }, 'agent');
-  assert.deepEqual(reset.reset, ['appearance.theme']);
+  // D213 (R5): an agent's write to its own rows is refused (nobody sees them), naming the persons it may name.
+  const own = w.call('prefs_set', { workspaceId: w.a, key: 'appearance.theme', value: 'light' }, 'agent');
+  assert.equal(own.ok, false);
+  assert.equal(own.error, 'pref_not_yours');
+  assert.equal(own.reason, 'name_the_person');
+  assert.ok(own.persons.includes('studio'), JSON.stringify(own.persons));
+  assert.equal(w.call('prefs_reset', { workspaceId: w.a, area: 'appearance' }, 'agent').error, 'pref_not_yours');
   assert.equal(w.call('prefs_get', { workspaceId: w.a, key: 'appearance.theme' }, 'studio').pref.value, 'dark');
   assert.deepEqual(w.rows('person_pref').map((r) => [r.actor, r.key, r.value_json]), [['studio', 'appearance.theme', '"dark"']]);
   // No verb takes an actor: an input naming one is ignored, the session actor decides.
   w.call('prefs_set', { workspaceId: w.a, key: 'appearance.density', value: 'kompakt', actor: 'studio' }, 'agent');
   assert.equal(w.call('prefs_get', { workspaceId: w.a, key: 'appearance.density' }, 'studio').pref.value, 'komfortabel');
+  // A person never sets another person's preference.
+  const other = w.call('prefs_set', { workspaceId: w.a, key: 'appearance.theme', value: 'light', forPerson: 'agent' }, 'studio');
+  assert.deepEqual([other.error, other.reason], ['pref_not_yours', 'another_person']);
+});
+
+test('D213 (R5): an agent arranges the person it names, while agent.may_set_person_prefs is on, never a personOnly preference', () => {
+  const w = world();
+  // Reads: the agent sees the person's value when it names them.
+  w.call('prefs_set', { workspaceId: w.a, key: 'appearance.theme', value: 'dark' }, 'studio');
+  assert.equal(w.call('prefs_get', { workspaceId: w.a, key: 'appearance.theme', forPerson: 'studio' }, 'agent').pref.value, 'dark');
+  assert.equal(
+    w.call('prefs_list', { workspaceId: w.a, area: 'appearance', forPerson: 'studio' }, 'agent').prefs.find((p) => p.key === 'appearance.theme').value,
+    'dark',
+  );
+  // Writes: on by default, so the person's own value moves, and the answer says so truthfully.
+  const set = w.call('prefs_set', { workspaceId: w.a, key: 'appearance.theme', value: 'light', forPerson: 'studio' }, 'agent');
+  assert.deepEqual([set.ok, set.changed, set.previousValue, set.value], [true, true, 'dark', 'light']);
+  assert.equal(w.call('prefs_get', { workspaceId: w.a, key: 'appearance.theme' }, 'studio').pref.value, 'light');
+  assert.deepEqual(w.rows('person_pref').filter((r) => r.actor === 'agent'), [], 'nothing on the agent row');
+  // Opt-in (AGENT_MAY_SET_PREFS): the payment confirmation and what shows as waiting stay the person's.
+  const confirm = w.call('prefs_set', { workspaceId: w.a, key: 'payments.confirm_post', value: false, forPerson: 'studio' }, 'agent');
+  assert.deepEqual([confirm.error, confirm.reason], ['pref_not_yours', 'person_only']);
+  for (const [key, value] of [['overview.waiting_list', 'hidden'], ['bank.focus_list_hidden', true], ['attention.filters', {}]]) {
+    const hidden = w.call('prefs_set', { workspaceId: w.a, key, value, forPerson: 'studio' }, 'agent');
+    assert.deepEqual([hidden.error, hidden.reason], ['pref_not_yours', 'person_only'], `${key}: ${JSON.stringify(hidden)}`);
+  }
+  assert.deepEqual([w.call('prefs_reset', { workspaceId: w.a, area: 'payments', forPerson: 'studio' }, 'agent').reason], ['person_only']);
+  // Someone who is not a person of this workspace is refused, with who is.
+  const stranger = w.call('prefs_set', { workspaceId: w.a, key: 'appearance.theme', value: 'dark', forPerson: 'nobody' }, 'agent');
+  assert.deepEqual([stranger.error, stranger.reason], ['pref_not_yours', 'not_a_person']);
+  // A person-scope preference follows the person into every workspace: one that says off closes it here too.
+  assert.equal(w.call('settings_set', { workspaceId: w.b, key: 'agent.may_set_person_prefs', value: 'off', reason: 'Nicht in diesem Mandat', idempotencyKey: 'r5-off-b' }, 'studio').ok, true);
+  const elsewhere = w.call('prefs_set', { workspaceId: w.a, key: 'appearance.theme', value: 'dark', forPerson: 'studio' }, 'agent');
+  assert.deepEqual([elsewhere.reason, elsewhere.workspaces], ['not_granted', [w.b]]);
+  assert.equal(w.call('settings_set', { workspaceId: w.b, key: 'agent.may_set_person_prefs', value: 'on', reason: 'Doch', idempotencyKey: 'r5-on-b' }, 'studio').ok, true);
+  // A plugin call never names another person, not even to read.
+  const viaPlugin = withinPluginCall('studio', () => prefsGet(ctxFor(w.deps, w.a, 'studio'), { key: 'appearance.theme', forPerson: 'agent' }));
+  assert.deepEqual([viaPlugin.error, viaPlugin.reason], ['pref_not_yours', 'another_person']);
+  // The owner switches it off: a write is refused with the setting that would allow it; a read still answers.
+  assert.equal(w.call('settings_set', { workspaceId: w.a, key: 'agent.may_set_person_prefs', value: 'off', reason: 'Ich ordne selbst', idempotencyKey: 'r5-off' }, 'studio').ok, true);
+  const off = w.call('prefs_set', { workspaceId: w.a, key: 'appearance.theme', value: 'dark', forPerson: 'studio' }, 'agent');
+  assert.deepEqual([off.error, off.reason, off.setting], ['pref_not_yours', 'not_granted', 'agent.may_set_person_prefs']);
+  assert.equal(w.call('prefs_get', { workspaceId: w.a, key: 'appearance.theme', forPerson: 'studio' }, 'agent').pref.value, 'light');
+  assert.equal(w.call('prefs_get', { workspaceId: w.a, key: 'appearance.theme' }, 'studio').pref.value, 'light');
 });
 
 test('scope: a person preference follows the actor across workspaces, a workspace one stays in its workspace', () => {

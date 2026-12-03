@@ -3,6 +3,8 @@ import { render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { axe } from 'jest-axe';
 import { MemoryRouter } from 'react-router-dom';
+import { PrefsProvider } from '../../lib/prefs';
+import { seededPrefs, SHEET_VIEW } from './testPrefs';
 
 import { TillClientProvider } from '../../lib/client-context';
 import { TillClient, type RestResponse, type Transport } from '../../lib/client';
@@ -107,8 +109,10 @@ function renderItems(canned: Canned, workspaceId: string | null = 'ws_test') {
       <I18nProvider>
         <WorkspaceProvider initialId={workspaceId}>
           <MemoryRouter>
+            <PrefsProvider store={seededPrefs(SHEET_VIEW)}>
             <Items />
-          </MemoryRouter>
+          </PrefsProvider>
+            </MemoryRouter>
         </WorkspaceProvider>
       </I18nProvider>
     </TillClientProvider>,
@@ -151,7 +155,9 @@ describe('Items, five states', () => {
         <I18nProvider>
           <WorkspaceProvider initialId="ws_test">
             <MemoryRouter>
+            <PrefsProvider store={seededPrefs(SHEET_VIEW)}>
               <Items />
+            </PrefsProvider>
             </MemoryRouter>
           </WorkspaceProvider>
         </I18nProvider>

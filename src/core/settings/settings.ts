@@ -19,19 +19,30 @@
  */
 
 import type { WorkspaceContext } from '../context.js';
+import type { SqliteStore } from '../store/sqlite-store.js';
 import { ok, err } from '../result.js';
 import type { Err, Result } from '../result.js';
 import { afterBelegnummerSettingChange, refuseBelegnummerSetting } from '../ledger/entryNumber.js';
+// A10 US-A10.15: the start numbers of the document series (forward only, a reason after a migration or a gap).
+import { numberStartLapsed, recordNumberStart, refuseNumberStartSetting, refuseZoneChangeBackdates } from '../sales/documentNumbering.js';
 import { capabilityFor, isGovernedSeat } from '../access/capability.js';
 import { AGENT_ACTOR } from '../access/actors.js';
 import { isPluginCallActor } from '../plugins/callScope.js';
 import { approvingActionIds } from '../agent/approving.js';
 import { briefSectionsProblem } from '../hausbuch/sections.js';
+import { personOnlySkipsAdded, setupListProblem } from '../onboarding/setupRules.js';
+import { SETUP_SKIPPED_STEPS_KEY } from '../onboarding/setupSettings.js';
+import { isPersonOnlyQuestionKey, PERSON_ONLY_QUESTION_REFUSAL } from '../onboarding/setupCatalog.js';
 import { SETTINGS_AREA_DEFS, parseSettingsSections, settingsSectionsProblem, type SettingsArea } from './areas.js';
 import { ownerWordExcludedProblem } from '../agent/ownerWordExcluded.js';
+import { grantFamiliesProblem } from '../agent/grantFamilies.js';
+// Verkauf S1a (D232): the bank account per currency, checked against this book's accounts (a leaf module).
+import { accountMappingProblem } from '../sales/accountMapping.js';
+import { reservedBalanceAccountReason } from '../accruals/lines.js';
 import { presentationOf, type SettingPresentation } from './presentation.js';
 import {
   SETTINGS,
+  retiredSetting,
   settingDef,
   valueFitsSchema,
   type LocalisedText,
@@ -97,7 +108,7 @@ export type SettingsListOk = {
   /** D202: the ten areas, in the order the Einstellungen home shows them. */
   areas: SettingsAreaView[];
 };
-export type SettingsGetOk = { setting: SettingView };
+export type SettingsGetOk = { setting: SettingView; aliasOf?: string };
 export type SettingsSetOk = {
   key: string;
   value: SettingValue;
@@ -114,9 +125,13 @@ interface StoredRow {
 }
 
 function storedRow(ctx: WorkspaceContext, key: string): StoredRow | undefined {
-  return ctx.store.db
+  const row = ctx.store.db
     .prepare('SELECT value_json, updated_at, updated_by FROM workspace_setting WHERE workspace_id = ? AND key = ?')
     .get(ctx.workspaceId, key) as StoredRow | undefined;
+  // A key whose stored value holds only for a while (a start number holds for the year it was set in, A10
+  // US-A10.15) reads a lapsed row as absent: the default is in force, and setting the old value again is a change.
+  if (row !== undefined && SETTING_RULES[key]?.lapsed?.(ctx, key) === true) return undefined;
+  return row;
 }
 
 /** The stored value when it parses and fits the schema; undefined otherwise (the default applies). */
@@ -140,6 +155,26 @@ export function getSetting<T extends SettingValue = SettingValue>(ctx: Workspace
   const def = settingDef(key);
   if (def === undefined) throw new Error(`getSetting: '${key}' is not in the settings registry (src/core/settings/registry.ts)`);
   return (storedValue(def, storedRow(ctx, key)) ?? def.default) as T;
+}
+
+/**
+ * D257 item 5: does ANY workspace of this book hold `value` for `key`? For the one setting that governs a property
+ * of a door rather than of a workspace: the HTTP door's tool list (`agent.http_tools`), because the MCP handshake
+ * names no workspace. It deliberately reads across the book's active (not archived) workspaces and answers one
+ * boolean: no row, value or workspace id leaves it. The one bit it shares is the length of a tool list, which the
+ * setting's description states (it applies to the whole book). A stored value that does not fit the schema
+ * counts as the default, as everywhere. Throws on a key the registry does not know (a programming error).
+ */
+export function anyWorkspaceHoldsSetting(store: SqliteStore, key: string, value: SettingValue): boolean {
+  const def = settingDef(key);
+  if (def === undefined) throw new Error(`anyWorkspaceHoldsSetting: '${key}' is not in the settings registry (src/core/settings/registry.ts)`);
+  // An archived mandate takes no writes, so its value could not be reset there: it does not hold the door (critic note 5).
+  const rows = store.db
+    .prepare(
+      'SELECT s.value_json, s.updated_at, s.updated_by FROM workspace_setting s JOIN workspace w ON w.id = s.workspace_id WHERE s.key = ? AND w.archived = 0',
+    )
+    .all(key) as StoredRow[];
+  return rows.some((row) => storedValue(def, row) === value);
 }
 
 /**
@@ -272,7 +307,14 @@ export function settingsGet(ctx: WorkspaceContext, input: { key?: unknown }): Re
   if (!capable.ok) return capable;
   if (typeof input.key !== 'string' || input.key.length === 0) return err('invalid_input', { field: 'key' });
   const def = settingDef(input.key);
-  if (def === undefined) return err('unknown_setting', { key: input.key });
+  if (def === undefined) {
+    // G23 U2: a retired key is never unknown. With a successor it reads as the successor (`aliasOf`).
+    const retired = retiredSetting(input.key);
+    if (retired === undefined) return err('unknown_setting', { key: input.key });
+    const next = retired.successor === null ? undefined : settingDef(retired.successor);
+    if (next === undefined) return err('retired_setting', { key: retired.key, successor: null, decision: retired.decision });
+    return ok<SettingsGetOk>({ setting: viewOf(ctx, next), aliasOf: retired.key });
+  }
   return ok<SettingsGetOk>({ setting: viewOf(ctx, def) });
 }
 
@@ -298,9 +340,18 @@ export interface SettingsResetInput {
  * only reached when a rule runs (the ledger reads its settings through `getSetting` in this file).
  */
 interface SettingRule {
-  refuse(ctx: WorkspaceContext, key: string, value: SettingValue): Err | null;
-  /** Runs after an accepted change (`changed: true`), inside the change's own transaction and memo. */
-  afterChange(ctx: WorkspaceContext): void;
+  /** `reason` is the change's own reason, trimmed ('' when none): a rule may require one (A10 US-A10.15). */
+  refuse(ctx: WorkspaceContext, key: string, value: SettingValue, reason: string): Err | null;
+  /**
+   * Runs after an accepted change (`changed: true`), inside the change's own transaction and memo. Optional
+   * (G23): a key whose rule HAS one acts on its own book and is `portable: 'book'` (asserted below).
+   */
+  afterChange?(ctx: WorkspaceContext, key: string): void;
+  /**
+   * Optional: has the stored value of `key` lapsed? A lapsed row reads as absent everywhere (the default is in
+   * force, `overridden: false`), and its history rows stay. A10 US-A10.15: a start holds for its own stored year.
+   */
+  lapsed?(ctx: WorkspaceContext, key: string): boolean;
 }
 
 const BELEGNUMMER_RULE: SettingRule = {
@@ -318,7 +369,6 @@ const BRIEF_SECTIONS_RULE: SettingRule = {
     const problem = briefSectionsProblem(value);
     return problem === null ? null : err('invalid_setting_value', { key, value, ...problem });
   },
-  afterChange: () => undefined,
 };
 
 /** D202: the agent's areas are a comma-separated list of closed area names; empty is allowed (none). */
@@ -327,7 +377,6 @@ const SETTINGS_SECTIONS_RULE: SettingRule = {
     const problem = settingsSectionsProblem(value);
     return problem === null ? null : err('invalid_setting_value', { key, value, ...problem });
   },
-  afterChange: () => undefined,
 };
 
 /** D209 amendment: the owner's-word exclusions are a comma-separated list of dial families; empty is allowed. */
@@ -336,11 +385,143 @@ const OWNER_WORD_EXCLUDED_RULE: SettingRule = {
     const problem = ownerWordExcludedProblem(value);
     return problem === null ? null : err('invalid_setting_value', { key, value, ...problem });
   },
-  afterChange: () => undefined,
+};
+
+/** D213 R3: the grant's families are a comma-separated list of grant families, or `none`. */
+const GRANT_FAMILIES_RULE: SettingRule = {
+  refuse: (_ctx, key, value) => {
+    const problem = grantFamiliesProblem(value);
+    return problem === null ? null : err('invalid_setting_value', { key, value, ...problem });
+  },
+};
+
+/** Verkauf S1a (D232, A11 US-A11.14): every account the mapping names exists here, is open, fits its currency and is CH/LI. */
+const ACCOUNT_MAPPING_RULE: SettingRule = {
+  refuse: (ctx, _key, value) => accountMappingProblem(ctx, value),
+};
+
+/**
+ * A11 US-A11.15 (D232, S3a): the default revenue account names an ACTIVE class-3 (Betriebsertrag) account of
+ * this workspace (§H-TENANT). Anything else would let every free line post to an account no sale belongs on.
+ */
+const DEFAULT_REVENUE_ACCOUNT_RULE: SettingRule = {
+  refuse: (ctx, key, value) => {
+    const number = String(value);
+    const row = ctx.store.db
+      .prepare('SELECT type, archived FROM account WHERE workspace_id = ? AND number = ?')
+      .get(ctx.workspaceId, number) as { type: string; archived: number } | undefined;
+    if (row !== undefined && row.archived === 0 && row.type === 'income' && number.startsWith('3')) return null;
+    return err('invalid_account', {
+      key,
+      account: number,
+      reason: row === undefined ? 'no account with this number' : row.archived === 1 ? 'the account is archived' : 'not a class-3 income account',
+    }) as Err;
+  },
+};
+
+/**
+ * A10 US-A10.14 (D232, S3a, orchestrator option b): `new_rate` waits for S3b, which must first pin the priced
+ * date on a credit note; until then a partial credit would book 7.7 % on Ziffer 302 against an 8.1 % invoice.
+ */
+const PERIOD_ACROSS_RATE_CHANGE_RULE: SettingRule = {
+  refuse: (_ctx, key, value) =>
+    value === 'new_rate'
+      ? (err('invalid_input', {
+          key,
+          value,
+          reason: 'needs_s3b',
+          hint: 'new_rate becomes available once credit notes pin the date an invoice line was priced at (slice S3b)',
+        }) as Err)
+      : null,
+};
+
+/**
+ * D03 US-D03.34 (D235, owner decision 24.11.2026): the year-end accrual account of delivered, uninvoiced orders names
+ * an ACTIVE asset (balance-sheet Aktiv) account of this workspace (§H-TENANT). Anything else would let the Abgrenzung
+ * debit an account no accrual belongs on.
+ */
+const SO_YEAR_END_ACCRUAL_ACCOUNT_RULE: SettingRule = {
+  refuse: (ctx, key, value) => {
+    const number = String(value);
+    const row = ctx.store.db
+      .prepare('SELECT id, type, archived FROM account WHERE workspace_id = ? AND number = ?')
+      .get(ctx.workspaceId, number) as { id: string; type: string; archived: number } | undefined;
+    // D235 security finding: the same reserved set A38's accrual_create refuses (control, VAT, cash, bank accounts).
+    const reserved = row === undefined ? null : reservedBalanceAccountReason(ctx, { id: row.id, number });
+    if (row !== undefined && row.archived === 0 && row.type === 'asset' && reserved === null) return null;
+    return err('invalid_account', {
+      key,
+      account: number,
+      reason:
+        row === undefined
+          ? 'no account with this number'
+          : row.archived === 1
+            ? 'the account is archived'
+            : row.type !== 'asset'
+              ? 'not a balance-sheet asset account'
+              : `a reserved account (${reserved})`,
+    }) as Err;
+  },
+};
+
+/**
+ * A10 US-A10.15 (owner, 02.12.2026): a document series' start only moves forward past the highest number used this
+ * year (`number_start_below_issued`), and carries a reason after a migration or past a gap (`reason_required`).
+ */
+const NUMBER_START_RULE: SettingRule = {
+  refuse: (ctx, key, value, reason) => refuseNumberStartSetting(ctx, key, value, reason),
+  // The year a start holds for is stored when it is set, in the zone of that moment (critic r2 S1).
+  afterChange: (ctx, key) => recordNumberStart(ctx, key),
+  // A start holds only for the year it was set in (coordinator decision 02.12.2026): a new year begins at 0001.
+  lapsed: (ctx, key) => numberStartLapsed(ctx, key),
+};
+
+/**
+ * A10 US-A10.15 (critic r2 S1b): the book's zone never moves today earlier than the latest document issue day
+ * (`zone_change_backdates`), so a zone switch never dates a new document before one already issued.
+ */
+const TIME_ZONE_RULE: SettingRule = {
+  refuse: (ctx, key, value) => refuseZoneChangeBackdates(ctx, key, value),
+};
+
+/** The Einrichten hub: a list answer (`setup.channels`, `setup.connect`) and the steps set aside name closed values. */
+const SETUP_LIST_RULE: SettingRule = {
+  refuse: (ctx, key, value) => {
+    const problem = setupListProblem(key, value);
+    if (problem !== null) return err('invalid_setting_value', { key, value, reason: problem });
+    // Security review (02.12.2026): an agent seat never sets the MWST steps aside; that would silence the VAT path a
+    // person must decide (D257). Steps a person already set aside may stay in the list the agent writes.
+    if (key === SETUP_SKIPPED_STEPS_KEY && isGovernedSeat(ctx.store, ctx.actor)) {
+      const added = personOnlySkipsAdded(getSetting(ctx, key), value);
+      if (added.length > 0) {
+        return err('human_only', {
+          key,
+          steps: added,
+          reason: 'vat_step_person_only',
+          message: 'only a person may set the VAT steps aside; ask your person',
+        }) as Err;
+      }
+    }
+    return null;
+  },
 };
 
 const SETTING_RULES: Readonly<Record<string, SettingRule>> = {
+  'time.zone': TIME_ZONE_RULE,
+  'documents.number_start.invoice': NUMBER_START_RULE,
+  'documents.number_start.quote': NUMBER_START_RULE,
+  'documents.number_start.order': NUMBER_START_RULE,
+  'documents.number_start.credit_note': NUMBER_START_RULE,
+  'setup.channels': SETUP_LIST_RULE,
+  'setup.connect': SETUP_LIST_RULE,
+  'setup.skipped_steps': SETUP_LIST_RULE,
+  'sales_orders.year_end_accrual_account': SO_YEAR_END_ACCRUAL_ACCOUNT_RULE,
+  'invoices.bank_account_by_currency': ACCOUNT_MAPPING_RULE,
+  'invoices.default_revenue_account': DEFAULT_REVENUE_ACCOUNT_RULE,
+  'billing.time_revenue_account': DEFAULT_REVENUE_ACCOUNT_RULE, // D239 pj-acct-revenue: the same active class-3 rule
+  'invoices.period_across_rate_change': PERIOD_ACROSS_RATE_CHANGE_RULE,
   'agent.settings_sections': SETTINGS_SECTIONS_RULE,
+  'agent.decide_proposals_families': GRANT_FAMILIES_RULE,
   'agent.owner_word_excluded': OWNER_WORD_EXCLUDED_RULE,
   'ledger.belegnummer_mode': BELEGNUMMER_RULE,
   'ledger.belegnummer_start': BELEGNUMMER_RULE,
@@ -348,6 +529,21 @@ const SETTING_RULES: Readonly<Record<string, SettingRule>> = {
   'ledger.belegnummer_split_voucher': BELEGNUMMER_RULE,
   'hausbuch.brief_sections': BRIEF_SECTIONS_RULE,
 };
+
+// G23 (D230) principle 2: a key whose rule acts on the book after a change never travels in a package.
+for (const [key, rule] of Object.entries(SETTING_RULES)) {
+  if (rule.afterChange !== undefined && settingDef(key)?.portable !== 'book') {
+    throw new Error(`settings: '${key}' has an afterChange rule, so its registry row must say portable: 'book' (G23)`);
+  }
+}
+
+/**
+ * G23: the key's own rule on `value` (the value it would leave in force), or null. The configuration package
+ * screens every portable item with it; no portable key has an `afterChange`, so the rule is all that runs.
+ */
+export function settingRuleProblem(ctx: WorkspaceContext, key: string, value: SettingValue): Err | null {
+  return SETTING_RULES[key]?.refuse(ctx, key, value, '') ?? null;
+}
 
 /**
  * N02/N04 (D183): a `humanOnly` setting refuses a governed seat (`isGovernedSeat`: the local agent, a
@@ -361,9 +557,22 @@ export function refuseHumanOnly(ctx: WorkspaceContext, key: unknown): Err | null
   const def = settingDef(key);
   if (def === undefined || def.humanOnly !== true) return null;
   if (!isGovernedSeat(ctx.store, ctx.actor)) return null;
+  if (isPersonOnlyQuestionKey(def.key)) return personOnlyQuestionRefusal(def.key);
   return err('human_only', {
     key: def.key,
     reason: 'only a person may change this setting; the agent proposes it and a person approves',
+  }) as Err;
+}
+
+/**
+ * Critic B1 (02.12.2026): the MWST question is a person's alone. A governed seat neither answers nor proposes it;
+ * the refusal says so on every route (the agent seam, execution, the approval of an old Vorschlag).
+ */
+export function personOnlyQuestionRefusal(key: string): Err {
+  return err(PERSON_ONLY_QUESTION_REFUSAL, {
+    key,
+    reason: 'person_only',
+    message: 'only a person answers this question, on the Einrichten page; an agent neither answers nor proposes it. Tell your person instead.',
   }) as Err;
 }
 
@@ -417,7 +626,8 @@ export function screenSettingsChange(
     return { refusal: err('invalid_setting_value', { key: def.key, value: input.value === undefined ? null : input.value, schema: def.schema }) as Err };
   }
   const judged = verb === 'settings_set' ? (input.value as SettingValue) : def.default;
-  const refused = SETTING_RULES[def.key]?.refuse(ctx, def.key, judged) ?? null;
+  const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
+  const refused = SETTING_RULES[def.key]?.refuse(ctx, def.key, judged, reason) ?? null;
   if (refused !== null) return { refusal: refused };
   return { def };
 }
@@ -499,6 +709,7 @@ function applyChange(
   kind: 'set' | 'reset',
   next: SettingValue | undefined,
   reason: string,
+  options: { pin?: boolean; how?: ChangeProvenance; runAfterChange?: boolean } = {},
 ): SettingsSetOk {
   const row = storedRow(ctx, def.key);
   const before = storedValue(def, row);
@@ -513,7 +724,7 @@ function applyChange(
       : before !== undefined
         ? before === next
         : // A41: answering an ask-first setting with its suggestion IS an answer, so it is stored.
-          row === undefined && next === def.default && def.askFirst !== true;
+          row === undefined && next === def.default && def.askFirst !== true && options.pin !== true;
   if (unchanged) {
     return { key: def.key, value: previousValue, previousValue, overridden: before !== undefined, changed: false, changeId: null };
   }
@@ -530,7 +741,7 @@ function applyChange(
     ctx.store.db.prepare('DELETE FROM workspace_setting WHERE workspace_id = ? AND key = ?').run(ctx.workspaceId, def.key);
   }
   const changeId = ctx.ids.next('wsc');
-  const how = provenanceOf(ctx, def);
+  const how = options.how ?? provenanceOf(ctx, def);
   ctx.store.db
     .prepare(
       `INSERT INTO workspace_setting_change
@@ -558,9 +769,28 @@ function applyChange(
   ctx.audit.record({ entityKind: 'workspace_setting', entityId: def.key, action: 'update', actor: ctx.actor, at: now });
   // The key's own consequence, in this same transaction (a replay never reaches here, and an unchanged
   // value returned above): for the Belegnummer, the owed catch-up when numbering is on again.
-  SETTING_RULES[def.key]?.afterChange(ctx);
+  if (options.runAfterChange !== false) SETTING_RULES[def.key]?.afterChange?.(ctx, def.key);
   const value = kind === 'set' ? (next as SettingValue) : def.default;
   return { key: def.key, value, previousValue, overridden: kind === 'set', changed: true, changeId };
+}
+
+/**
+ * G23 (D230): the configuration package's writer of ONE setting row. No capability check and no rule here:
+ * the package screened every item first (`settingRuleProblem`, the item's owning capability) and runs this
+ * inside its own transaction and memo. `pin` writes the explicit row even when the value equals the default
+ * (the value then no longer follows a later default). The provenance is the package's, passed in. A portable
+ * key has no `afterChange`; one is never run here.
+ */
+export function writeSettingFromPackage(
+  ctx: WorkspaceContext,
+  def: SettingDef,
+  value: SettingValue,
+  mode: 'set' | 'pin',
+  how: ChangeProvenance,
+  reason: string,
+): SettingsSetOk {
+  if (def.portable !== undefined) throw new Error(`writeSettingFromPackage: '${def.key}' is not portable (${def.portable})`);
+  return applyChange(ctx, def, 'set', value, reason, { pin: mode === 'pin', how, runAfterChange: false });
 }
 
 /**
@@ -577,7 +807,7 @@ export function settingsSet(ctx: WorkspaceContext, input: SettingsSetInput): Res
     return err('invalid_setting_value', { key: def.key, value: input.value === undefined ? null : input.value, schema: def.schema });
   }
   const next = input.value;
-  const refused = SETTING_RULES[def.key]?.refuse(ctx, def.key, next) ?? null;
+  const refused = SETTING_RULES[def.key]?.refuse(ctx, def.key, next, reason) ?? null;
   if (refused !== null) return refused;
   return ctx.store.rememberIdempotent(ctx.workspaceId, idempotencyKey, 'settings_set', () =>
     ok<SettingsSetOk>(applyChange(ctx, def, 'set', next, reason)),
@@ -593,7 +823,7 @@ export function settingsReset(ctx: WorkspaceContext, input: SettingsResetInput):
   // `settingsSet` keeps); a reset leaves the default in force, so that is the value a rule judges.
   const replayed = ctx.store.recallIdempotent<Result<SettingsSetOk>>(ctx.workspaceId, idempotencyKey, 'settings_reset');
   if (replayed !== undefined) return replayed;
-  const refused = SETTING_RULES[def.key]?.refuse(ctx, def.key, def.default) ?? null;
+  const refused = SETTING_RULES[def.key]?.refuse(ctx, def.key, def.default, reason) ?? null;
   if (refused !== null) return refused;
   return ctx.store.rememberIdempotent(ctx.workspaceId, idempotencyKey, 'settings_reset', () =>
     ok<SettingsSetOk>(applyChange(ctx, def, 'reset', undefined, reason)),

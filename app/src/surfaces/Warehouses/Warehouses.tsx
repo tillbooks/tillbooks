@@ -180,7 +180,8 @@ interface LocationDraft {
 }
 const EMPTY_LOC: LocationDraft = { code: '', name: '', locationType: '', parentId: '', description: '' };
 
-export function Warehouses() {
+/** `embedded`: mounted as the Lager page's Lagerorte tab (area 8); the page head is the Lager head. */
+export function Warehouses({ embedded = false }: { embedded?: boolean } = {}) {
   const t = useT();
   const client = useClient();
   const workspaceId = useWorkspaceId();
@@ -533,12 +534,16 @@ export function Warehouses() {
 
   return (
     <div className="wh">
-      <SurfaceHeader
-        title={t('warehouses.title')}
-        help={<SurfaceHelp surface="Warehouses" />}
-        actions={headerActions}
-        count={shownWarehouses.length}
-      />
+      {embedded ? (
+        <div className="wh__toolbar">{headerActions}</div>
+      ) : (
+        <SurfaceHeader
+          title={t('warehouses.title')}
+          help={<SurfaceHelp surface="Warehouses" />}
+          actions={headerActions}
+          count={shownWarehouses.length}
+        />
+      )}
 
       <FilterBar
         searchValue={search}

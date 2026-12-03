@@ -7,7 +7,7 @@
  * `test/sales/currency-picker-fixture.test.mjs` pins to the live engine, keys and kinds. Nothing
  * here is a shape anyone believed the engine returns.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
@@ -391,6 +391,82 @@ describe('CurrencyPicker, the payment-part consequence (M13/ST3)', () => {
     await userEvent.click(screen.getByRole('option', { name: 'Muster AG' }));
     await userEvent.type(screen.getByLabelText('Einzelpreis 1'), '150');
     await waitFor(() => expect(screen.getByRole('button', { name: 'Ausstellen' })).toBeEnabled());
+  });
+
+  it('D250: with one active EUR account the same EUR draft promises SCOR on that account, never the warning', async () => {
+    // The SIX sample plain IBAN, held in EUR. The engine names it (`invoices.currency_account_fallback` = use);
+    // the editor reads the same leaf rule, so it predicts the bill the issue writer will make.
+    const eurAccount = { id: 'ba_eur', name: 'EUR Konto', iban: 'CH5800791123000889012', currency: 'EUR', isQrIban: false, archived: false };
+    const answers = (fallback: string) =>
+      base({
+        get_exchange_rate: verbatim(rateFixture.resolved),
+        list_bank_accounts: ok({ bankAccounts: [eurAccount] }),
+        settings_get: (input) =>
+          input.key === 'invoices.currency_account_fallback' ? ok({ setting: { key: input.key, value: fallback } }) : ok({ setting: { key: input.key, value: '' } }),
+      });
+    const { unmount } = renderEditor(answers('use'));
+    await userEvent.clear(await screen.findByLabelText('Datum'));
+    await userEvent.type(screen.getByLabelText('Datum'), '2026-11-20');
+    await pickEur();
+    await waitFor(() => expect(currencyInfo()).toHaveAccessibleDescription(/mit einer SCOR-Referenz/));
+    expect(screen.queryByText(/Ab dem 14.11.2026 trägt eine QR-IBAN nur noch CHF/)).toBeNull();
+    unmount();
+    // `off`: the profile QR-IBAN only, so the warning is back.
+    renderEditor(answers('off'));
+    await userEvent.clear(await screen.findByLabelText('Datum'));
+    await userEvent.type(screen.getByLabelText('Datum'), '2026-11-20');
+    await pickEur();
+    expect(await screen.findByText(/Ab dem 14.11.2026 trägt eine QR-IBAN nur noch CHF/)).toBeInTheDocument();
+  });
+
+  describe('D232/D250: a mapped account the engine would refuse is predicted as a refused issue', () => {
+    const PLAIN = 'CH5800791123000889012';
+    const mapped = (account: Record<string, unknown>) =>
+      base({
+        get_exchange_rate: verbatim(rateFixture.resolved),
+        // A plain EUR account is on the book too: the engine does NOT fall through to it from a refused mapping.
+        list_bank_accounts: ok({ bankAccounts: [{ id: 'ba_other', name: 'EUR Konto', iban: PLAIN, currency: 'EUR', isQrIban: false, archived: false }] }),
+        settings_get: (input) =>
+          ok({ setting: { key: input.key, value: input.key === 'invoices.bank_account_by_currency' ? 'EUR=ba_map' : '' } }),
+        get_bank_account: ok({ bankAccount: { id: 'ba_map', name: 'Zuordnung', ...account } }),
+      });
+    const pick = async (answers: Canned) => {
+      renderEditor(answers);
+      await userEvent.clear(await screen.findByLabelText('Datum'));
+      await userEvent.type(screen.getByLabelText('Datum'), '2026-11-20');
+      await pickEur();
+    };
+
+    it('an archived mapped account says the issue will be refused, with the way out', async () => {
+      await pick(mapped({ iban: PLAIN, currency: 'EUR', isQrIban: false, archived: true }));
+      expect(await screen.findByText(/Das Konto für EUR ist archiviert, darum wird das Ausstellen abgelehnt/)).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'Bankkonten öffnen' })).toHaveAttribute('href', '/bank-accounts');
+      expect(currencyInfo()).not.toHaveAccessibleDescription(/SCOR-Referenz/);
+    });
+
+    it('a mapped account held in another currency says the issue will be refused', async () => {
+      await pick(mapped({ iban: PLAIN, currency: 'CHF', isQrIban: false, archived: false }));
+      expect(await screen.findByText(/Das Konto für EUR führt eine andere Währung, darum wird das Ausstellen abgelehnt/)).toBeInTheDocument();
+    });
+
+    it('control: an active mapped account of the right currency still predicts SCOR', async () => {
+      await pick(mapped({ iban: PLAIN, currency: 'EUR', isQrIban: false, archived: false }));
+      await waitFor(() => expect(currencyInfo()).toHaveAccessibleDescription(/mit einer SCOR-Referenz/));
+      expect(screen.queryByText(/wird das Ausstellen abgelehnt/)).toBeNull();
+    });
+  });
+
+  describe('D250: the bill is judged by the day the engine stamps (today), never by a stated Datum', () => {
+    afterEach(() => vi.useRealTimers());
+    it('a Datum before the cutover, issued after it, still warns: the engine dates the bill today', async () => {
+      vi.useFakeTimers({ toFake: ['Date'], shouldAdvanceTime: true });
+      vi.setSystemTime(new Date('2026-11-20T09:00:00.000Z'));
+      renderEditor(base({ get_exchange_rate: verbatim(rateFixture.resolved) }));
+      await userEvent.clear(await screen.findByLabelText('Datum'));
+      await userEvent.type(screen.getByLabelText('Datum'), '2026-11-13');
+      await pickEur();
+      expect(await screen.findByText(/Ab dem 14.11.2026 trägt eine QR-IBAN nur noch CHF/)).toBeInTheDocument();
+    });
   });
 });
 

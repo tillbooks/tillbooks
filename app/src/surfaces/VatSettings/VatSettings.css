@@ -4,11 +4,21 @@
    background step, never a shadow or a gradient. The accent is reserved for focus and the single
    primary action, and success rides --t-success, so neither ever recolours the config. */
 
+/* The full width like every settings page (D214 rules): no 760px cap on the surface. A paragraph keeps a
+   readable measure, and a plain field keeps a field's width instead of stretching across the page. */
 .vat-surface {
   display: flex;
   flex-direction: column;
   gap: var(--t-space-3);
-  max-width: 760px;
+  min-width: 0;
+}
+
+:where(.vat-surface) p {
+  max-width: 72ch;
+}
+
+.vat-surface .form-row:not([class*='form-row--']) {
+  max-width: 22rem;
 }
 
 .vat-subtitle {

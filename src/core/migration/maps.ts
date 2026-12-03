@@ -36,6 +36,8 @@ import type { LocalePack } from './locale/registry.js';
 import { sourceAdapterDef } from './adapters/registry.js';
 import type { SourceAdapterDef } from './adapters/registry.js';
 import { applySavedView } from '../customization/views.js';
+import { allCrudFieldIds } from './crudCommit.js';
+import { isAssetImportHeader } from '../assets/importExport.js';
 
 // --- §H-ENUM: the closed sets, each with its single source here --------------------------------
 
@@ -229,6 +231,12 @@ function validateEntry(ctx: WorkspaceContext, kind: MapKind, e: MapEntry): Resul
       return err('unknown_tax_code', { sourceCode: e.source, targetCode: target });
     }
   }
+  if (kind === 'column' && target !== null && !isKnownColumnTarget(target)) {
+    // A column target is a FIELD ID some class reads, never free text: a target no class knows would be
+    // read by nobody, and a reader keyed on the target (the payroll preview's masking) must be able to
+    // trust it. The alias tables, the neutral GL fields and the asset register's header words are the set.
+    return err('unknown_column_target', { source: e.source, target, hint: 'name a field id a data class reads, or leave the column unmapped' });
+  }
   if (kind === 'currency' && target !== null && !/^[A-Z]{3}$/.test(target)) {
     return err('invalid_currency', { sourceCurrency: e.source, target });
   }
@@ -330,6 +338,11 @@ const NEUTRAL_FIELDS: ReadonlySet<string> = new Set([
   'reference',
   'balance',
 ]);
+
+/** Whether a column-map target is a field id some data class reads (see `validateEntry`). */
+function isKnownColumnTarget(target: string): boolean {
+  return NEUTRAL_FIELDS.has(target) || allCrudFieldIds().has(target) || isAssetImportHeader(target);
+}
 
 function proposeFromPairs(
   headers: readonly string[],

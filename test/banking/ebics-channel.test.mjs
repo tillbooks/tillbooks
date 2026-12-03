@@ -324,10 +324,10 @@ test('one live connection per subscriber in the database: another workspace is l
 
 function generatedBatch(ctx, t, bankAccountId, seed) {
   const vendor = must(createContact(ctx, { partyRole: 'vendor', name: `Lief ${seed}`, idempotencyKey: `v-${seed}` }), 'vendor').contact.id;
-  const bill = must(createVendorBill(ctx, { vendorId: vendor, billDate: '2026-03-01', vendorReference: `LG-${seed}`, amountMinor: 100000, expenseAccountId: t.acc('6500'), idempotencyKey: `bill-${seed}` }), 'bill');
+  const bill = must(createVendorBill(ctx, { taxCode: 'none', vendorId: vendor, billDate: '2026-03-01', vendorReference: `LG-${seed}`, amountMinor: 100000, expenseAccountId: t.acc('6500'), idempotencyKey: `bill-${seed}` }), 'bill');
   must(postVendorBill(ctx, { vendorBillId: bill.vendorBillId, idempotencyKey: `post-${seed}` }), 'post');
   must(setCreditorBankProfile(ctx, { vendorId: vendor, iban: PLAIN_IBAN, idempotencyKey: `cbp-${seed}` }), 'cbp');
-  const batch = must(createPaymentBatch(ctx, { bankAccountId, itemIds: [bill.vendorBillId], executionDate: '2026-03-20', idempotencyKey: `batch-${seed}` }), 'batch');
+  const batch = must(createPaymentBatch(ctx, { bankAccountId, itemIds: [bill.vendorBillId], executionDate: '2027-01-11', idempotencyKey: `batch-${seed}` }), 'batch');
   must(generatePain001(ctx, { batchId: batch.batchId, idempotencyKey: `gen-${seed}` }), 'gen');
   return batch.batchId;
 }
@@ -350,10 +350,10 @@ test('generate_pain001 tells the truth for an EBICS-routed account: upload_in_eb
   const bank = mockBank();
   const ch = activeChannel(t, bank);
   const vendor = must(createContact(ch.ctx, { partyRole: 'vendor', name: 'Lief G', idempotencyKey: 'v-g' }), 'vendor').contact.id;
-  const bill = must(createVendorBill(ch.ctx, { vendorId: vendor, billDate: '2026-03-01', vendorReference: 'LG-g', amountMinor: 5000, expenseAccountId: t.acc('6500'), idempotencyKey: 'bill-g' }), 'bill');
+  const bill = must(createVendorBill(ch.ctx, { taxCode: 'none', vendorId: vendor, billDate: '2026-03-01', vendorReference: 'LG-g', amountMinor: 5000, expenseAccountId: t.acc('6500'), idempotencyKey: 'bill-g' }), 'bill');
   must(postVendorBill(ch.ctx, { vendorBillId: bill.vendorBillId, idempotencyKey: 'post-g' }), 'post');
   must(setCreditorBankProfile(ch.ctx, { vendorId: vendor, iban: PLAIN_IBAN, idempotencyKey: 'cbp-g' }), 'cbp');
-  const routed = must(createPaymentBatch(ch.ctx, { bankAccountId: ch.accountIds[0], itemIds: [bill.vendorBillId], executionDate: '2026-03-20', idempotencyKey: 'batch-g' }), 'batch');
+  const routed = must(createPaymentBatch(ch.ctx, { bankAccountId: ch.accountIds[0], itemIds: [bill.vendorBillId], executionDate: '2027-01-11', idempotencyKey: 'batch-g' }), 'batch');
   const generated = must(generatePain001(ch.ctx, { batchId: routed.batchId, idempotencyKey: 'gen-g' }), 'generate');
   assert.deepEqual([generated.transmitted, generated.reason], [false, 'upload_in_ebanking'], 'the file goes to the bank through eBanking');
   assert.ok(typeof generated.xmlBase64 === 'string' && generated.xmlBase64.length > 0, 'the file is there to download');

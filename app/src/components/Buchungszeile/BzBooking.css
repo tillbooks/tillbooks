@@ -1,0 +1,404 @@
+/* UI pilot (owner, 21.11.2026, round 3): the open booking of a Pendenzen line (BzBooking.tsx). Soll an Haben on fixed
+   tracks, every column as wide as its content, the spare space between Haben and MWST so MWST and Betrag keep the
+   right edge (aligned with the row's amount; the plus and remove slot reaches into the actions column). One ground
+   (the open line's), fields on --t-bg-elev, one ink plus the support ink, 13 / 12 px. */
+
+.bzb-wrap {
+  display: grid;
+  /* The tab row never widens the booking (it fits itself, `StepTabs`). */
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--t-space-1);
+  min-width: 0;
+}
+
+.bzb {
+  --bzb-gap: 10px;
+  --bzb-slot: 28px;
+  display: grid;
+  column-gap: var(--bzb-gap);
+  row-gap: 4px;
+  align-items: center;
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+  grid-template-columns:
+    [lab] max-content [soll] minmax(0, max-content) [an] auto [haben] minmax(0, max-content)
+    [gap] minmax(0, 1fr) [mwst] minmax(0, max-content) [betr] minmax(84px, max-content) [slot] var(--bzb-slot) [end];
+  /* The slot sits in the actions column, so Betrag ends where the row's amount ends. */
+  margin-right: calc(-1 * (var(--bzb-slot) + var(--bzb-gap)));
+  min-width: 0;
+}
+
+.bzb--stm {
+  grid-template-columns: [lab] minmax(8rem, max-content) [betr] max-content [acc] minmax(0, 1fr) [mwst] minmax(0, max-content) [end];
+  margin-right: 0;
+}
+
+.bzb-block,
+.bzb-row {
+  display: contents;
+}
+
+.bzb-c {
+  min-width: 0;
+}
+
+.bzb-lh {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  font-weight: 500;
+}
+
+.bzb-headfirst {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.bzb-headfirst .btn--icon {
+  width: 22px;
+  height: 22px;
+  min-width: 22px;
+  min-height: 22px;
+  padding: 0;
+  color: var(--t-text-dim);
+}
+
+.bzb-lab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.bzb-note {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--t-text);
+  max-width: 16rem;
+}
+
+.bzb-dim {
+  color: var(--t-text-dim);
+}
+
+.bzb-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.bzb-step__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bzb-k {
+  width: 18px;
+  height: 18px;
+  border-radius: var(--t-radius-full);
+  box-shadow: inset 0 0 0 1.5px var(--t-border-strong);
+  display: inline-grid;
+  place-items: center;
+  font-size: var(--t-font-xs);
+  font-weight: 600;
+  flex: 0 0 auto;
+}
+
+/* An account read: its number dim, its name in ink, cut with an ellipsis only when the row is full. */
+.bzb-acc {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--t-text);
+  padding: 7px 0;
+}
+
+.bzb-field .tooltip-wrap,
+.bzb-field .select,
+.bzb-field .bz-k {
+  display: block;
+  width: 100%;
+  min-width: 0;
+}
+
+.bzb-field--vat {
+  min-width: 8rem;
+}
+
+/* Critic F5: the engine refuses what the person chose for this part; the reason is the tooltip. */
+.bzb-warn {
+  display: inline-flex;
+  flex: none;
+  color: var(--t-warn);
+}
+
+.bzb-an {
+  display: inline-flex;
+  justify-content: center;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-md);
+}
+
+.bzb-vatcode {
+  color: var(--t-text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bzb-num {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+.bzb-num--chip {
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.bzb-num--field input {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  width: 8rem;
+}
+
+.bzb-num--signed {
+  flex-direction: row;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 2px;
+}
+
+.bzb-num--signed .bzb-num {
+  display: inline-flex;
+}
+
+.bzb-sign--plus {
+  color: var(--t-success);
+}
+
+.bzb-sign--minus {
+  color: var(--t-danger);
+}
+
+/* The VAT share: a % mark and its figure under the amount (or a badge before it). */
+.bzb-vat {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: 14px;
+}
+
+.bzb-vat--chip {
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--t-radius-full);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-card);
+}
+
+.bzb-vat__pct {
+  font-weight: 600;
+}
+
+.bzb-slot {
+  display: inline-flex;
+  justify-content: center;
+}
+
+.bzb-slot .btn--icon {
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  padding: 0;
+  color: var(--t-text-dim);
+}
+
+/* The step "Alle": each step's heading, one hairline above it (none above the first). */
+.bzb-row--group .bzb-group {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  padding-top: 8px;
+  margin-top: 4px;
+  border-top: 1px solid var(--t-border);
+}
+
+.bzb-row--head + .bzb-block .bzb-group {
+  border-top: 0;
+  margin-top: 0;
+  padding-top: 4px;
+}
+
+.bzb-group__sum {
+  margin-left: auto;
+  margin-right: calc(var(--bzb-slot) + var(--bzb-gap));
+}
+
+.bzb-note-line {
+  grid-column: 1 / -1;
+  color: var(--t-text-dim);
+}
+
+.bzb-row--total .bzb-c {
+  border-top: 1px solid var(--t-border-strong);
+  padding-top: 4px;
+}
+
+.bzb-total {
+  font-weight: 600;
+}
+
+/* The tab row of the steps: each with its number (a check once seen), its name and its sum; the last "Alle". */
+.bzb-tabs {
+  display: flex;
+  flex-wrap: nowrap;
+  min-width: 0;
+  align-items: center;
+  gap: 2px;
+}
+
+.bzb-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 8px 0 4px;
+  border: 0;
+  border-radius: var(--t-radius-md);
+  background: none;
+  color: var(--t-text-dim);
+  font: inherit;
+  font-size: var(--t-font-md);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.bzb-tab:hover {
+  background: color-mix(in srgb, var(--t-text) 5%, transparent);
+  color: var(--t-text);
+}
+
+.bzb-tab[aria-selected='true'] {
+  background: var(--t-bg-elev);
+  color: var(--t-text);
+  box-shadow: var(--t-shadow-card);
+}
+
+.bzb-tab:focus-visible {
+  outline: 2px solid var(--t-accent);
+  outline-offset: 2px;
+}
+
+.bzb-tab__k {
+  width: 20px;
+  height: 20px;
+  border-radius: var(--t-radius-full);
+  display: inline-grid;
+  place-items: center;
+  font-size: var(--t-font-xs);
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1.5px var(--t-border-strong);
+}
+
+.bzb-tab--seen .bzb-tab__k,
+.bzb-tab--all .bzb-tab__k {
+  box-shadow: none;
+}
+
+.bzb-tab--seen .bzb-tab__k {
+  color: var(--t-success);
+}
+
+.bzb-tab__n {
+  font-variant-numeric: tabular-nums;
+}
+
+/* A phone (side-by-side round 1, item 2): every field its own full line, so a select never wraps. The label, then
+   Soll, then "an" with Haben, then MWST with Betrag at the right. */
+@container bz-list (max-width: 719px) {
+  .bzb {
+    grid-template-columns: [lab soll an] auto [haben mwst] minmax(0, 1fr) [betr] max-content [end];
+    margin-right: 0;
+    row-gap: 2px;
+  }
+
+  .bzb-lab,
+  .bzb-row--head .bzb-lab,
+  .bzb-soll {
+    grid-column: 1 / -1;
+  }
+
+  .bzb-an {
+    grid-column: an;
+  }
+
+  .bzb-haben {
+    grid-column: haben / end;
+  }
+
+  .bzb-row--head .bzb-lh:not(.bzb-lab),
+  .bzb-gap {
+    display: none;
+  }
+
+  .bzb-vatcode,
+  .bzb-field--vat {
+    grid-column: lab / betr;
+    min-width: 0;
+  }
+
+  .bzb-num {
+    grid-column: betr;
+  }
+
+  .bzb-slot {
+    grid-column: 1 / -1;
+    justify-content: flex-end;
+  }
+
+  .bzb-slot:empty {
+    display: none;
+  }
+
+  .bzb-tab__n {
+    display: none;
+  }
+
+  .bzb--stm {
+    grid-template-columns: [lab] minmax(0, 1fr) [betr] max-content [end];
+  }
+
+  .bzb--stm .bzb-acc,
+  .bzb--stm .bzb-field,
+  .bzb--stm .bzb-vatcode {
+    grid-column: 1 / -1;
+  }
+}
+
+/* Side-by-side round 1, item 3: the tab row stays ONE line (it never wraps "Alle" under the steps). `StepTabs` measures
+   it: when every step with its sum does not fit the booking's width, the sums of the steps not shown step back to the
+   hover (`data-fit="1"`); when that is still too wide, their names too (`2`, the phone's look). The shown step and
+   "Alle" keep their words. */
+.bzb-tabs[data-fit='1'] .bzb-tab[aria-selected='false']:not(.bzb-tab--all) .bzb-tab__n,
+.bzb-tabs[data-fit='2'] .bzb-tab[aria-selected='false']:not(.bzb-tab--all) .bzb-tab__n,
+.bzb-tabs[data-fit='2'] .bzb-tab[aria-selected='false']:not(.bzb-tab--all) .bzb-tab__name {
+  display: none;
+}

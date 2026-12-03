@@ -1,7 +1,7 @@
 /**
  * G09, the DATA-CLASS REGISTRY: the heart of Pattern P3 in the migration family.
  *
- * Sixteen classes, each a row declaring its owner spec, the verb its commit routes to, whether it is
+ * Seventeen classes, each a row declaring its owner spec, the verb its commit routes to, whether it is
  * money-path, its MATCH KEY (US-G09.9), and whether it is in first scope. G09 ORCHESTRATES; the
  * owning verb WRITES. This is the one thing that keeps an imported row subject to exactly the same
  * validation, VAT resolution and audit stamping as a hand-entered one: a second writer would be P3's
@@ -19,7 +19,7 @@
  * (US-G09.2 boundary: "a class whose commit belongs to another spec routes there and says so").
  */
 
-/** The sixteen data classes. §H-ENUM: this array is the single source, guarded by a case-plus-test. */
+/** The seventeen data classes. §H-ENUM: this array is the single source, guarded by a case-plus-test. */
 export const DATA_CLASSES = [
   'contacts',
   'items',
@@ -37,6 +37,7 @@ export const DATA_CLASSES = [
   'fixed_assets',
   'inventory',
   'payroll',
+  'payroll_master',
 ] as const;
 
 export type DataClass = (typeof DATA_CLASSES)[number];
@@ -106,10 +107,20 @@ export const DATA_CLASS_REGISTRY: readonly DataClassDef[] = [
   // only for first-scope classes, and a class whose importer is BUILT but unreachable would make the
   // scope surface name G13 as unavailable while the registry said otherwise (G13 spec §0 correction 6).
   { dataClass: 'gl_history', owner: 'G13', commitVerb: 'gl_archive_import', commitBuilt: true, matchKey: ['source_entry_id'], moneyPath: false, firstScope: true },
-  // --- Later-wave seams: declared so the scope step names them in unavailable[] with their owner ---
-  { dataClass: 'fixed_assets', owner: 'H01/H02', commitVerb: null, commitBuilt: false, matchKey: ['asset_number'], moneyPath: true, firstScope: false },
-  { dataClass: 'inventory', owner: 'J02', commitVerb: null, commitBuilt: false, matchKey: ['item+location+lot'], moneyPath: true, firstScope: false },
+  // --- Sub-ledger opening positions (owner 02.12.2026): migrated rows that post NOTHING -----------
+  // Both are money-path (the six-leg gate, approval and backup included) although neither posts: the
+  // GL effect is A04's opening entry, and the G11 `stock_control` / `asset_control` kinds tie the
+  // sub-ledger to it at zero tolerance (`subledgerOpening.ts`). A step whose rows break the tie never
+  // commits. `inventory` lands J02 `opening` movements; `fixed_assets` lands H01 assets with a
+  // non-posting H07 opening that names A04's entry (`core/assets/migratedOpening.ts`).
+  { dataClass: 'fixed_assets', owner: 'H01/H07', commitVerb: 'asset_create', commitBuilt: true, matchKey: ['asset_number'], moneyPath: true, firstScope: true },
+  { dataClass: 'inventory', owner: 'J02', commitVerb: 'inventory_move', commitBuilt: true, matchKey: ['item+location'], moneyPath: true, firstScope: true },
+  // --- Later-wave seam: declared so the scope step names it in unavailable[] with its owner --------
   { dataClass: 'payroll', owner: 'A34', commitVerb: 'wage_journal_post', commitBuilt: false, matchKey: ['period'], moneyPath: true, firstScope: false },
+  // --- Lohnstammdaten (owner 02.12.2026): people and their payroll profile, no money moves ---------
+  // Distinct from `payroll` (the A34 wage history, still a seam): every row goes through E02's upsert,
+  // Q04's profile verb and Q02's payout verb (`payrollMaster.ts`), so it is non-money master data.
+  { dataClass: 'payroll_master', owner: 'E02/Q04/Q02', commitVerb: 'hr_employee_upsert', commitBuilt: true, matchKey: ['ahv', 'personnel_number', 'first_name+last_name+starts_on'], moneyPath: false, firstScope: true },
 ];
 
 const BY_CLASS: ReadonlyMap<string, DataClassDef> = new Map(DATA_CLASS_REGISTRY.map((d) => [d.dataClass, d]));

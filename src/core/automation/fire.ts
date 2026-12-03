@@ -439,7 +439,12 @@ export function dispatchAutomationEvent(
       entityKind: def.entityKind,
       entityId: rawId,
       payload,
-      eventRef: occurrenceKey(def.event, rawId, input),
+      // D239: an event may name its occurrence by several paths (events.ts `occurrenceIdPaths`).
+      eventRef: occurrenceKey(
+        def.event,
+        def.occurrenceIdPaths === undefined ? rawId : def.occurrenceIdPaths.map((p) => String(readPath(payload, p) ?? '')).join(':'),
+        input,
+      ),
     };
     for (const rule of rules) evaluateAndFire(ctx, invoke, rule, ev);
   }

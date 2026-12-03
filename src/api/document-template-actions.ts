@@ -59,7 +59,7 @@ export function documentTemplateActions(h: DocumentTemplateActionHelpers): reado
     ctxAction(
       'create_document_template',
       'write:correctable:internal',
-      'Create a document template (invoice, credit_note, quote or dunning_run): footer text per locale, render language (fixed or per contact), an ordered set of OPTIONAL non-legal line-item columns, and an E00 logo file linked via entityKind document_template. Always saved as a NON-default draft: going live is a separate set_default_document_template call a human confirms. Presentation only: the Swiss QR-bill payload, VAT figures and legal content are produced by the document itself and pass through byte-identical under every template.',
+      'Create a document template (invoice, credit_note, quote, dunning_run, order_confirmation for the Auftragsbestätigung, delivery_note for the Lieferschein, or proforma for the Proformarechnung of an order): footer text per locale, render language (fixed or per contact), an ordered set of OPTIONAL non-legal line-item columns, and an E00 logo file linked via entityKind document_template. Always saved as a NON-default draft: going live is a separate set_default_document_template call a human confirms. Presentation only: the Swiss QR-bill payload, VAT figures and legal content are produced by the document itself and pass through byte-identical under every template.',
       ctxSchema(
         {
           documentKind: STR,

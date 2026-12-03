@@ -29,6 +29,11 @@ import { resetPrefsModuleForTests } from '../../lib/prefs';
 import listAccountsFixture from '../Accounts/list-accounts.fixture.json';
 import { Attention } from './index';
 import { bankVorschlag, draftedBankLine, groupedOf, linesRow } from './testing';
+import { prefsStore as compactPrefs } from '../Bank/test-prefs';
+import { PrefsProvider } from '../../lib/prefs';
+
+/** D215 point 8: this suite pins D208's compact line, now the setting value `attention.open_line = compact`. */
+const COMPACT_LINE = { 'attention.open_line': 'compact' } as const;
 
 type Handler = (input: Record<string, unknown>) => RestResponse | Promise<RestResponse>;
 type Canned = Record<string, RestResponse | Handler>;
@@ -61,7 +66,7 @@ function renderHub(canned: Canned, caps?: Capabilities) {
   render(
     <TillClientProvider client={new TillClient(transport)}>
       <I18nProvider>
-        <WorkspaceProvider initialId="ws_test">{caps !== undefined ? <CapabilitiesContext.Provider value={caps}>{tree}</CapabilitiesContext.Provider> : tree}</WorkspaceProvider>
+        <WorkspaceProvider initialId="ws_test"><PrefsProvider store={compactPrefs(COMPACT_LINE)}>{caps !== undefined ? <CapabilitiesContext.Provider value={caps}>{tree}</CapabilitiesContext.Provider> : tree}</PrefsProvider></WorkspaceProvider>
       </I18nProvider>
     </TillClientProvider>,
   );
@@ -262,7 +267,7 @@ describe('D207: Freigeben und künftig automatisch, one click', () => {
     expect(writes.map((c) => c.action)).toEqual(['approve_drafted_action', 'set_bank_standard']);
     expect(writes[0]?.input).toEqual({ workspaceId: 'ws_test', actionId: 'a1' });
     // Critic F1: the line gives the counterparty; the legs are the APPROVED Vorschlag's, sent explicitly.
-    expect(writes[1]?.input).toMatchObject({ workspaceId: 'ws_test', fromBankTxnId: 'btx_a1', legs: [{ accountId: 'acc_51', taxCode: null, amount: { kind: 'rest' } }] });
+    expect(writes[1]?.input).toMatchObject({ workspaceId: 'ws_test', fromBankTxnId: 'btx_a1', legs: [{ accountId: 'acc_57', taxCode: null, amount: { kind: 'rest' } }] });
     // Critic F3: the slot was read empty before booking, and the save pins that.
     expect(writes[1]?.input.expectSlotStandardId).toBeNull();
     expect(calls.findIndex((c) => c.action === 'list_bank_inbox')).toBeLessThan(calls.findIndex((c) => c.action === 'approve_drafted_action'));
@@ -275,18 +280,18 @@ describe('D207: Freigeben und künftig automatisch, one click', () => {
   });
 
   it('the approved MWST code is the rule\'s code (critic F1): a coded single leg sends that code, never a re-read', async () => {
-    const coded = { ...BANK_LINE, payload: { ...(BANK_LINE.payload as Record<string, unknown>), target: { kind: 'accounts', legs: [{ accountId: 'acc_51', amountMinor: -4275, taxCode: 'VST-M' }] } } };
+    const coded = { ...BANK_LINE, payload: { ...(BANK_LINE.payload as Record<string, unknown>), target: { kind: 'accounts', legs: [{ accountId: 'acc_57', amountMinor: -4275, taxCode: 'VST-M' }] } } };
     const { canned } = bookingWorld({ list_drafted_actions: ok({ actions: [coded] }) });
     const { calls } = renderHub(canned);
     fireEvent.click(await readyAutomate());
     expect(await screen.findByText('Gebucht. Regel gespeichert.')).toBeInTheDocument();
-    expect(calls.find((c) => c.action === 'set_bank_standard')?.input.legs).toEqual([{ accountId: 'acc_51', taxCode: 'VST-M', amount: { kind: 'rest' } }]);
+    expect(calls.find((c) => c.action === 'set_bank_standard')?.input.legs).toEqual([{ accountId: 'acc_57', taxCode: 'VST-M', amount: { kind: 'rest' } }]);
   });
 
   for (const [name, legs] of [
-    ['one account under two codes', [{ accountId: 'acc_51', amountMinor: -2565, taxCode: 'VST-M' }, { accountId: 'acc_51', amountMinor: -1710, taxCode: 'VST-M26' }]],
-    ['an account with a coded and an uncoded part', [{ accountId: 'acc_51', amountMinor: -1283, taxCode: 'VST-M' }, { accountId: 'acc_51', amountMinor: -2992 }]],
-    ['two accounts', [{ accountId: 'acc_51', amountMinor: -2275 }, { accountId: 'acc_50', amountMinor: -2000 }]],
+    ['one account under two codes', [{ accountId: 'acc_57', amountMinor: -2565, taxCode: 'VST-M' }, { accountId: 'acc_57', amountMinor: -1710, taxCode: 'VST-M26' }]],
+    ['an account with a coded and an uncoded part', [{ accountId: 'acc_57', amountMinor: -1283, taxCode: 'VST-M' }, { accountId: 'acc_57', amountMinor: -2992 }]],
+    ['two accounts', [{ accountId: 'acc_57', amountMinor: -2275 }, { accountId: 'acc_56', amountMinor: -2000 }]],
   ] as const) {
     it(`a split (${name}) carries no third icon: Freigeben only (critic F1)`, async () => {
       const split = { ...BANK_LINE, payload: { ...(BANK_LINE.payload as Record<string, unknown>), target: { kind: 'accounts', legs } } };
@@ -313,7 +318,7 @@ describe('D207: Freigeben und künftig automatisch, one click', () => {
     expect(await screen.findByText('Gebucht. Regel gespeichert.')).toBeInTheDocument();
     const saves = calls.filter((c) => c.action === 'set_bank_standard');
     expect(saves).toHaveLength(2);
-    for (const save of saves) expect(save.input.legs).toEqual([{ accountId: 'acc_51', taxCode: null, amount: { kind: 'rest' } }]);
+    for (const save of saves) expect(save.input.legs).toEqual([{ accountId: 'acc_57', taxCode: null, amount: { kind: 'rest' } }]);
   });
 
   it('one key per click (critic F5): a save whose answer was lost, retried, answers its real outcome with Rückgängig', async () => {
@@ -516,10 +521,12 @@ describe('D207: Freigeben und künftig automatisch, one click', () => {
       <TillClientProvider client={new TillClient(transport)}>
         <I18nProvider>
           <WorkspaceProvider initialId="ws_a">
+            <PrefsProvider store={compactPrefs(COMPACT_LINE)}>
             <MemoryRouter initialEntries={['/attention']}>
               <Switcher />
               <Attention />
             </MemoryRouter>
+            </PrefsProvider>
           </WorkspaceProvider>
         </I18nProvider>
       </TillClientProvider>,

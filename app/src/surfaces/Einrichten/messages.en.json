@@ -1,0 +1,159 @@
+{
+  "nav": {
+    "einrichten": "Setup"
+  },
+  "attention": {
+    "queue": {
+      "setupVatHint": "Check the VAT duty"
+    },
+    "queueLabel": {
+      "setup_vat_hint": "Check the VAT duty"
+    },
+    "item": {
+      "setupVatHint": {
+        "title": "Turnover {year} nears the VAT duty",
+        "titleRolling": "Turnover of the last 12 months nears the VAT duty",
+        "titleNoRate": "VAT threshold: CHF to {currency} rate missing"
+      }
+    }
+  },
+  "einrichten": {
+    "title": "Setup",
+    "noWorkspace": "Choose a book first.",
+    "total": {
+      "count": "{done} of {of}",
+      "tip": "Done or default, of what your business needs"
+    },
+    "areas": {
+      "label": "Areas"
+    },
+    "goals": {
+      "label": "Goals",
+      "more": "Further steps",
+      "missing": "Still missing",
+      "ready": "Already works"
+    },
+    "area": {
+      "count": "{done} of {of}"
+    },
+    "state": {
+      "done": "Done",
+      "default": "Default in force",
+      "open": "Open",
+      "unavailable": "Not possible yet",
+      "not_relevant": "Not relevant",
+      "locked": "You lack the read right for this"
+    },
+    "evidence": {
+      "count": "{n}",
+      "vatRegistered": "Registered"
+    },
+    "asked": {
+      "tip": "Question from the agent",
+      "one": "1 question",
+      "many": "{n} questions"
+    },
+    "menu": {
+      "label": "Actions for {step}",
+      "open": "Open the page",
+      "skip": "Not needed",
+      "unskip": "Bring back"
+    },
+    "save": "Save",
+    "field": {
+      "choose": "Choose"
+    },
+    "legalForm": {
+      "einzelfirma": "Sole proprietorship",
+      "gmbh": "GmbH",
+      "ag": "AG"
+    },
+    "act": {
+      "S1": "Create a backup"
+    },
+    "strip": {
+      "title": "What works",
+      "count": "{ready} of {all}",
+      "more": "Show {n} more",
+      "less": "Show less",
+      "lessShort": "Less"
+    },
+    "outcome": {
+      "ready": "Works",
+      "unavailable": "Not possible yet",
+      "missing": "Missing: {steps}"
+    },
+    "business": {
+      "title": "Your business",
+      "open": "{n} open",
+      "kind": "What kind of business?",
+      "kindFailed": "Not applied. Settings, Areas does it too."
+    },
+    "question": {
+      "none": "None of these",
+      "suggested": {
+        "betriebsart": "Inferred from the kind of business",
+        "areas": "Inferred from the areas"
+      },
+      "choose": "choose",
+      "reset": "Leave open"
+    },
+    "proposal": {
+      "one": "1 answer from the agent",
+      "many": "{n} answers from the agent",
+      "tip": "An answer from the agent, waiting for you",
+      "confirm": "Confirm",
+      "reject": "Reject",
+      "rejectReason": "Rejected on the Setup page",
+      "pair": "{topic}: {value}"
+    },
+    "aside": {
+      "title": "Not relevant"
+    },
+    "value": {
+      "calendarYear": "Calendar year",
+      "fromDay": "from {day}",
+      "kmu": "KMU chart",
+      "accounts": "{n} accounts",
+      "contactsOne": "1 contact",
+      "contactsMany": "{n} contacts",
+      "template": "Standard template",
+      "templates": "{n} templates",
+      "days": "{n} days",
+      "levels": "{n} levels",
+      "bankOne": "1 bank account",
+      "bankMany": "{n} bank accounts",
+      "openingYear": "as of {year}",
+      "vatEffektiv": "Effective",
+      "vatSaldo": "Net tax rate",
+      "lastAt": "last {date}"
+    },
+    "cue": {
+      "tip": "What this step makes possible"
+    },
+    "later": "Later",
+    "tabs": {
+      "label": "View",
+      "steps": "Steps",
+      "business": "Your business"
+    },
+    "betriebsart": {
+      "dienstleistung": "Services",
+      "handel": "Trade",
+      "gastronomie": "Hospitality",
+      "handwerk_bau": "Trades and construction",
+      "verein": "Club",
+      "alle": "All areas",
+      "custom": "Own choice"
+    },
+    "next": "Suggested next"
+  },
+  "help": {
+    "Einrichten": {
+      "title": "Setup",
+      "body": "Setup shows what is in place in your books, what is still open, and what each step makes possible. At the top you see what already works. Below, open an area and finish a step right there or on its own page.\n\nOn the right you answer the questions about your business; they decide which steps you need. Answers from the agent take one click to confirm. Only you answer the VAT question.\n\nSetup is never finished and blocks nothing. In the gear you choose the view by area or by goal.",
+      "concepts": [],
+      "docsPath": "introduction"
+    }
+  }
+}

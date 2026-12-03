@@ -1,0 +1,101 @@
+{
+  "nav": {
+    "supplierReturns": "Rücksendungen"
+  },
+  "supplierReturns": {
+    "title": "Rücksendungen",
+    "noWorkspace": "Wähle einen Arbeitsbereich, um die Rücksendungen zu sehen.",
+    "listLabel": "Rücksendungen",
+    "linesLabel": "Zurückgesandte Positionen",
+    "creditsLabel": "Verknüpfte Gutschriften",
+    "detailLabel": "Rücksendung im Detail",
+    "expandLabel": "Rücksendung {number}",
+    "new": "Neue Rücksendung",
+    "save": "Speichern",
+    "close": "Schliessen",
+    "noReceipts": "Noch kein gebuchter Wareneingang.",
+    "nothingReturnable": "Alles aus diesem Wareneingang ist schon zurückgesandt.",
+    "empty": {
+      "title": "Noch keine Rücksendungen."
+    },
+    "error": {
+      "transport": "Die Rücksendungen liessen sich nicht laden."
+    },
+    "col": {
+      "number": "Nummer",
+      "date": "Datum",
+      "supplier": "Lieferant",
+      "receipt": "Wareneingang",
+      "status": "Status",
+      "expected": "Gutschrift erwartet",
+      "credited": "Gutgeschrieben"
+    },
+    "line": {
+      "description": "Position",
+      "qty": "Menge",
+      "reason": "Grund",
+      "taxCode": "MWST-Code",
+      "net": "Netto",
+      "vat": "MWST"
+    },
+    "kind": {
+      "bonus": "Jahresbonus"
+    },
+    "status": {
+      "draft": "Entwurf",
+      "sent": "Gutschrift ausstehend",
+      "credited": "Gutgeschrieben",
+      "closed": "Erledigt",
+      "cancelled": "Verworfen",
+      "reversed": "Storniert"
+    },
+    "reason": {
+      "defective": "Defekt",
+      "wrong_item": "Falsch geliefert",
+      "excess": "Zu viel",
+      "quality": "Qualität"
+    },
+    "action": {
+      "send": "Rücksendung senden",
+      "cancel": "Entwurf verwerfen",
+      "linkCredit": "Gutschrift verknüpfen",
+      "close": "Rücksendung abschliessen",
+      "reopen": "Rücksendung wieder öffnen",
+      "reverse": "Rücksendung stornieren",
+      "download": "Rücksendung als PDF"
+    },
+    "form": {
+      "receipt": "Wareneingang",
+      "date": "Rücksendedatum",
+      "reason": "Grund",
+      "noReason": "Kein Grund",
+      "max": "höchstens {qty}",
+      "qtyOf": "Zurückzusendende Menge von {line}",
+      "creditRef": "Nummer der Gutschrift",
+      "creditAmount": "Betrag inkl. MWST"
+    },
+    "errors": {
+      "return_exceeds_received": "Mehr, als diese Position noch zurückgeben kann.",
+      "nothing_returnable": "Alles aus diesem Wareneingang ist schon zurückgesandt.",
+      "receipt_not_posted": "Zurücksenden geht nur aus einem gebuchten Wareneingang.",
+      "line_not_received": "Diese Position kam nicht ins Lager.",
+      "return_before_receipt": "Das Rücksendedatum liegt vor dem Wareneingang.",
+      "unknown_reason": "Dieser Grund steht nicht auf der Liste in den Einstellungen.",
+      "return_has_credit": "Eine Gutschrift ist verknüpft, die Rücksendung bleibt.",
+      "credit_already_linked": "Diese Gutschrift ist schon verknüpft.",
+      "correction_exceeds_credit": "Die Korrektur ist grösser als die Gutschrift.",
+      "insufficient_stock": "Die Ware ist nicht mehr im Lager.",
+      "period_locked": "Die Periode des Rücksendedatums ist gesperrt.",
+      "invalid_transition": "Im jetzigen Stand der Rücksendung nicht möglich."
+    }
+  },
+  "help": {
+    "SupplierReturns": {
+      "title": "Rücksendungen",
+      "body": "Die Rücksendungen: Ware, die du einem Lieferanten aus einem gebuchten Wareneingang zurückschickst, mit Grund und der Gutschrift, die du dafür erwartest. Auch ein Jahresbonus ohne Ware steht hier.\n\nEine Rücksendung öffnet sich unter ihrer Zeile, mit den zurückgesandten Positionen und den verknüpften Gutschriften. Mehr zurückschicken, als eingegangen ist, geht nicht. Die Ware verlässt das Lager zu den Kosten, zu denen sie kam.\n\nDie Rücksendung selbst bucht kein Geld. Erst die Gutschrift des Lieferanten mindert die Schuld und die Vorsteuer.",
+      "concepts": [
+        "vorsteuer"
+      ]
+    }
+  }
+}

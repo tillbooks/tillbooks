@@ -35,6 +35,7 @@ import {
   lastEndedPeriod,
   lastEndedYears,
   MONTH_CLOSE_TEMPLATE_ID,
+  LOHN_MONAT_TEMPLATE_ID,
   parsePeriods,
   parseRun,
   parseRunList,
@@ -146,7 +147,7 @@ export function Checklists() {
   const periodsFor = useCallback(
     (templateId: TemplateId): PeriodOption[] => {
       if (templateId === VAT_PERIOD_TEMPLATE_ID) return vatPeriods.filter((p) => p.periodEnd < today);
-      if (templateId === MONTH_CLOSE_TEMPLATE_ID) return lastEndedMonths(today, 6);
+      if (templateId === MONTH_CLOSE_TEMPLATE_ID || templateId === LOHN_MONAT_TEMPLATE_ID) return lastEndedMonths(today, 6);
       return lastEndedYears(today, 3);
     },
     [vatPeriods, today],

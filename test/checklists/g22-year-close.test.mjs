@@ -144,7 +144,8 @@ function bankBalance1020(w) {
 // --- The template's shape ------------------------------------------------------------------------
 
 test('year_close ships: every row names a real kind, check, probe, validation, prerequisite and inclusion; three rows are undeletable; no rule may start it', () => {
-  assert.deepEqual(CHECKLIST_TEMPLATES.map((t) => t.templateId), ['vat_period', 'month_close', 'year_close']);
+  // D243 R02 adds the two Kasse templates after the three and Lohn's two (Q04) money-close ones.
+  assert.deepEqual(CHECKLIST_TEMPLATES.map((t) => t.templateId), ['vat_period', 'month_close', 'year_close', 'lohn_monat', 'lohn_jahr', 'kasse_monat', 'kasse_jahr']);
   const t = YEAR_CLOSE_TEMPLATE;
   assert.equal(t.periodKind, 'year');
   assert.equal(t.anchor, 'statements');

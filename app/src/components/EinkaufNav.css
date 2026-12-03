@@ -1,0 +1,61 @@
+/* D236 Einkauf (ek-list-nav): the area strip. The shared Tabs treatment (Tabs.css): quiet tabs, the current one a
+   tinted accent-soft pill, one hairline under the strip. Only --t-* tokens. On a narrow window it scrolls sideways
+   instead of wrapping, so the strip keeps one line. */
+
+.einkauf-nav {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  margin-bottom: var(--t-space-2);
+  padding: 0 0 var(--t-space-0-5);
+  border-bottom: 1px solid var(--t-border);
+}
+
+/* D236 slice E (purchasing.order_tabs): the gear sits at the strip's end, the tabs scroll beside it. */
+.einkauf-nav-list {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: var(--t-space-0-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.einkauf-nav-tab {
+  display: inline-flex;
+  align-items: center;
+  height: var(--t-control-h);
+  padding: 0 var(--t-space-2);
+  border: 1px solid transparent;
+  border-radius: var(--t-radius-sm);
+  color: var(--t-text-dim);
+  font-size: var(--t-font-body);
+  line-height: var(--t-lh-body);
+  font-weight: 500;
+  white-space: nowrap;
+  text-decoration: none;
+  transition:
+    background-color var(--t-motion-hover) var(--t-ease-out),
+    color var(--t-motion-hover) var(--t-ease-out),
+    border-color var(--t-motion-hover) var(--t-ease-out);
+}
+
+.einkauf-nav-tab:hover {
+  background: var(--t-bg-soft);
+  color: var(--t-text);
+}
+
+.einkauf-nav-tab--active,
+.einkauf-nav-tab--active:hover {
+  background: var(--t-accent-soft);
+  color: var(--t-accent);
+}
+
+.einkauf-nav-tab:focus-visible {
+  outline: none;
+  border-color: var(--t-focus-border);
+  box-shadow: var(--t-focus-ring);
+}

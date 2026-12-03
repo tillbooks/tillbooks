@@ -1,0 +1,59 @@
+{
+  "tagesumsatz": {
+    "title": "Tagesumsatz",
+    "addShort": "Tagesumsatz",
+    "add": "Tagesumsatz erfassen",
+    "addContext": "Ein Tag, brutto pro MWST-Satz und nach Zahlungsart",
+    "reportDay": "Tag des Berichts",
+    "empty": "Noch kein Tagesumsatz gebucht.",
+    "rates": "Brutto pro MWST-Satz",
+    "tenders": "Zahlungsarten",
+    "addRate": "MWST-Satz hinzufügen",
+    "addTender": "Zahlungsart hinzufügen",
+    "grossFor": "Brutto zu {rate}",
+    "amountFor": "Betrag {tender}",
+    "diffHint": "Die Zahlungsarten ergeben nicht den Bruttoumsatz",
+    "post": "Buchen",
+    "col": {
+      "day": "Tag",
+      "rate": "MWST-Satz",
+      "gross": "Brutto",
+      "net": "Netto",
+      "tax": "MWST",
+      "tenders": "Zahlungsart",
+      "status": "Zustand"
+    },
+    "status": {
+      "posted": "Gebucht",
+      "reversed": "Storniert"
+    },
+    "tender": {
+      "cash": "Bar",
+      "card": "Karte",
+      "twint": "TWINT",
+      "voucher": "Gutschein"
+    },
+    "voucher": {
+      "sell": "Gutschein verkaufen",
+      "context": "Wertgutschein ohne MWST, Leistungsgutschein mit MWST",
+      "number": "Gutscheinnummer",
+      "amount": "Betrag",
+      "kind": "Art",
+      "value": "Wertgutschein",
+      "service": "Leistungsgutschein",
+      "sellButton": "Verkaufen"
+    },
+    "report": {
+      "title": "Tagesumsatz {day}"
+    },
+    "refusal": {
+      "tenders_do_not_match": "Die Zahlungsarten ergeben nicht den Bruttoumsatz.",
+      "takings_off": "Der Tagesumsatz ist in den Einstellungen ausgeschaltet.",
+      "takings_span_month": "Ein ganzer Monat in einer Zahl braucht eine Begründung.",
+      "vouchers_off": "Gutscheine sind in den Einstellungen ausgeschaltet.",
+      "saldo_activity_unknown": "Das Ertragskonto gehört zu keiner bewilligten Tätigkeit.",
+      "rate_unknown_on_day": "Für diesen Satz gibt es an diesem Tag keinen MWST-Code."
+    },
+    "emptyHint": "Der Umsatz eines Tages nach Satz und Zahlart."
+  }
+}

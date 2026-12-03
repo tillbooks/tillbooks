@@ -32,6 +32,8 @@ import { baseCurrencyOf } from '../fx/index.js';
 import { addDays, addMonths } from './deadlines.js';
 import { fiscalYearBounds, fiscalYearStartOf, monthsBetween, type ChecklistPeriod } from './periods.js';
 import type { ChecklistValidationKey } from './types.js';
+import { getSetting } from '../settings/settings.js';
+import { lineMonthAmounts, type LineMonthsRow } from '../assets/depreciationSpan.js';
 
 export type ValidationOutcome = 'pass' | 'fail' | 'unavailable';
 
@@ -102,7 +104,7 @@ function openItemsCreditors(ctx: WorkspaceContext, period: ChecklistPeriod): Val
   return finish(key, differenceMinor === 0 ? 'pass' : 'fail', figures, `open bills ${openMinor} less on-account ${onAccountMinor} vs 2000 ${ledgerMinor}: difference ${differenceMinor}`);
 }
 
-interface ChargedRow {
+interface ChargedLineRow extends LineMonthsRow {
   asset_id: string;
   number: string;
   depreciation_method: string;
@@ -110,45 +112,77 @@ interface ChargedRow {
   residual_value_rappen: number;
   useful_life_months: number | null;
   declining_rate_bp: number | null;
-  charged: number;
-  accumulated_before: number;
-  months: number;
+  accumulated_before_rappen: number;
 }
 
 /**
  * Per asset charged in the period: the charge may not exceed the asset's own resolved rate on the
  * right base, pro rata to the months charged. Declining balance: `declining_rate_bp` on the Buchwert
- * at the first charged month; straight line: `12 / useful_life_months` on the Anschaffungswert (the
- * Merkblatt A 1995 halving rule, applied to a rate that is already the straight-line one). A charge
- * above that is what the H04 override path or a hand-posted line produces, and it warns. The
+ * the engine takes (`assets.declining_base`: the value at the start of the calendar year by default,
+ * else the value before each month); straight line: `12 / useful_life_months` on the Anschaffungswert
+ * (the Merkblatt A 1995 halving rule, applied to a rate that is already the straight-line one). A
+ * charge above that is what the H04 override path or a hand-posted line produces, and it warns. The
  * tolerance is one percent plus one Rappen for rounding.
+ *
+ * A run line is read by its MONTHS (`lineMonthAmounts`, critic 25.11 P1), never by the run's name: a
+ * catch-up line of November to February puts two months into each year, a quarterly or a yearly run
+ * (`2026-Q1`, `2026`) counts in the windows its months fall in, and the month count is months, not
+ * lines.
  */
 function depreciationWithinLimit(ctx: WorkspaceContext, period: ChecklistPeriod): ValidationResult {
   const key = 'depreciation_within_limit';
   const months = monthsBetween(period.periodStart, period.periodEnd);
+  const first = months[0] ?? period.periodStart.slice(0, 7);
+  const last = months[months.length - 1] ?? period.periodEnd.slice(0, 7);
+  const yearOpening = getSetting<string>(ctx, 'assets.declining_base') !== 'book_value';
+  // Every posted line up to the window's end: the earlier ones give the accumulated value each month
+  // (and each year) opened on. §H-TENANT on every join.
   const rows = ctx.store.db
     .prepare(
       `SELECT l.asset_id, a.number, a.depreciation_method, a.acquisition_cost_rappen, a.residual_value_rappen,
-              a.useful_life_months, a.declining_rate_bp,
-              SUM(l.amount_rappen) AS charged, MIN(l.accumulated_before_rappen) AS accumulated_before, COUNT(*) AS months
+              a.useful_life_months, a.declining_rate_bp, l.amount_rappen, l.accumulated_before_rappen,
+              l.from_period, l.months, l.month_amounts, r.period, r.period_end
          FROM asset_depreciation_line l
-         JOIN asset_depreciation_run r ON r.id = l.run_id
-         JOIN asset a ON a.id = l.asset_id
-        WHERE r.workspace_id = ? AND r.status = 'posted' AND r.period >= ? AND r.period <= ?
-        GROUP BY l.asset_id ORDER BY a.number ASC`,
+         JOIN asset_depreciation_run r ON r.id = l.run_id AND r.workspace_id = l.workspace_id
+         JOIN asset a ON a.id = l.asset_id AND a.workspace_id = l.workspace_id
+        WHERE l.workspace_id = ? AND r.status = 'posted' AND COALESCE(l.from_period, r.period_end, r.period) <= ?
+        ORDER BY a.number ASC, l.accumulated_before_rappen ASC, l.id ASC`,
     )
-    .all(ctx.workspaceId, months[0] ?? period.periodStart.slice(0, 7), months[months.length - 1] ?? period.periodEnd.slice(0, 7)) as ChargedRow[];
-  const assets: Array<{ assetNumber: string; method: string; chargedMinor: number; limitMinor: number | null; exceeds: boolean }> = [];
+    .all(ctx.workspaceId, last) as ChargedLineRow[];
+  const byAsset = new Map<string, { row: ChargedLineRow; charges: { month: string; amount: number; accumBefore: number }[] }>();
   for (const r of rows) {
+    let entry = byAsset.get(r.asset_id);
+    if (entry === undefined) {
+      entry = { row: r, charges: [] };
+      byAsset.set(r.asset_id, entry);
+    }
+    let accum = r.accumulated_before_rappen;
+    for (const [month, amount] of lineMonthAmounts(r)) {
+      entry.charges.push({ month, amount, accumBefore: accum });
+      accum += amount;
+    }
+  }
+  const assets: Array<{ assetNumber: string; method: string; chargedMinor: number; limitMinor: number | null; exceeds: boolean }> = [];
+  for (const { row: r, charges } of byAsset.values()) {
+    charges.sort((x, y) => (x.month < y.month ? -1 : x.month > y.month ? 1 : x.accumBefore - y.accumBefore));
+    const inWindow = charges.filter((c) => c.month >= first && c.month <= last);
+    if (inWindow.length === 0) continue;
+    const charged = inWindow.reduce((t, c) => t + c.amount, 0);
     let limit: number | null = null;
     if (r.depreciation_method === 'declining_balance' && r.declining_rate_bp !== null) {
-      const nbvStart = r.acquisition_cost_rappen - r.accumulated_before;
-      limit = Math.round((nbvStart * r.declining_rate_bp * r.months) / (10_000 * 12));
+      // The base of each month: the book value the year opened on (its first charged month), or the
+      // book value before that month.
+      let baseMonths = 0;
+      for (const c of inWindow) {
+        const opener = yearOpening ? charges.find((x) => x.month.slice(0, 4) === c.month.slice(0, 4)) ?? c : c;
+        baseMonths += r.acquisition_cost_rappen - opener.accumBefore;
+      }
+      limit = Math.round((baseMonths * r.declining_rate_bp) / (10_000 * 12));
     } else if (r.depreciation_method === 'straight_line' && r.useful_life_months !== null && r.useful_life_months > 0) {
-      limit = Math.round(((r.acquisition_cost_rappen - r.residual_value_rappen) * r.months) / r.useful_life_months);
+      limit = Math.round(((r.acquisition_cost_rappen - r.residual_value_rappen) * inWindow.length) / r.useful_life_months);
     }
-    const exceeds = limit !== null && r.charged > Math.round(limit * 1.01) + 1;
-    assets.push({ assetNumber: r.number, method: r.depreciation_method, chargedMinor: r.charged, limitMinor: limit, exceeds });
+    const exceeds = limit !== null && charged > Math.round(limit * 1.01) + 1;
+    assets.push({ assetNumber: r.number, method: r.depreciation_method, chargedMinor: charged, limitMinor: limit, exceeds });
   }
   const exceeding = assets.filter((a) => a.exceeds).map((a) => a.assetNumber);
   const figures = { months, assets, exceeding };

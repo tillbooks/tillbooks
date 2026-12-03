@@ -22,6 +22,10 @@
  * the MWST code, the star keeps it as a Buchungsregel. No frame: the card is its heading on the page ground, no
  * radius, no border, no rule between rows.
  *
+ * D214 point 2 (owner, 20.11.2026, pick A): on the Übersicht the card is a CARD again, with the ground, radius,
+ * edge and padding every tile has (`overview.suggestions_frame = card`, the default); `none` keeps D208's
+ * frameless look. Pendenzen, where the list is the page, stays frameless.
+ *
  * Rows are acted on where they appear: a decided row leaves at once with the Arrive and leave moment, and
  * the hub, the rail count and this card read again (`announceAttentionChanged`). A refused act claims no
  * outcome: the row stays and says the engine's reason under its subject.
@@ -31,7 +35,7 @@
  * drops the card from the grid instead. A workspace switch resets everything (D153).
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
 import { isErr } from '../../lib/client';
@@ -46,16 +50,24 @@ import { parseVorschlaege, recordRouteOf, rowFacts, type VorschlagItem } from '.
 import { accountsPhrase, readbackRows } from '../Agent/vorschlagDetails';
 import { PendenzLine, type LineCommit, type OpenLineSpec } from '../Attention/PendenzLine';
 import { booksLike, draftLegs, editableLeg, missingBeleg, prefillText, ruleWords, shownSlotOf, slotRuleOf, sourceOf, textRuleOf, useLineContext, type RuleInfo, type ShownSlot } from '../Attention/lineContext';
+import { leftOpenWords } from '../Bank/payoutWarning';
 import { commitOpenLine, lineKeysFor, type LineKeys } from '../Attention/openLineCommit';
 import { useAttentionSettings } from '../Attention/useAttentionSettings';
 import { useAccountNames } from '../Agent/useAccountNames';
 import { ATTENTION_CHANGED_EVENT, announceAttentionChanged } from '../Attention/attentionSummary';
 import { RuleConfirm, clearSavedRule, newRuleKey, planAccountsWords, readRuleSlot, repinAfterSlotChange, rulePlanOf, ruleRefusalText, saveRuleFromBooking, useAutoRuleConfirm, type RuleOutcome, type RulePlan } from '../Attention/autoRule';
 import type { Err } from '../../lib/client';
+import { usePref } from '../../lib/prefs';
+import { cardFacts } from './suggestionFacts';
+import { Fill } from './Fill';
+import { BzGrid, BzLookScope, useBzColumnsFrom, useNarrowBox } from '../../components/Buchungszeile/Buchungszeile';
 import './SuggestionsCard.css';
 
 /** How many suggestions the card lists; "Alle ansehen" opens the rest in Pendenzen. */
 export const SUGGESTION_ROWS = 5;
+
+/** D215 point 9: at most this many further rows fill a card its row made taller; the ones that fit whole show. */
+export const SUGGESTION_FILL_ROWS = 10;
 
 export type SuggestionsLoad =
   | { state: 'loading' }
@@ -122,10 +134,16 @@ export function SuggestionsCard({
   reload,
   workspaceId,
   tools,
+  frame = 'card',
+  fill = false,
 }: {
   load: SuggestionsLoad;
   reload: () => void;
   workspaceId: string;
+  /** D215 point 9 (`overview.item_height = row_filled`): a card its row made taller shows further rows in the room. */
+  fill?: boolean;
+  /** D214 point 2 (`overview.suggestions_frame`): a card like every tile (the default), or D208's frameless look. */
+  frame?: 'card' | 'none';
   /** D208 point 2: the card's own tools (Ausblenden, Grösse ändern, Mehr), square in its heading, shown on hover. */
   tools?: ReactNode;
 }) {
@@ -157,8 +175,18 @@ export function SuggestionsCard({
   active.current = workspaceId;
   const listRef = useRef<HTMLUListElement | null>(null);
   const settings = useAttentionSettings(workspaceId);
+  // D214 point 3 (pick B): the row's action glyphs in their own column, dimmed at rest (`column`, the default),
+  // over the date on hover (`over_date`), or in their own column on hover only (`column_hover`).
+  const [rowActionsPref] = usePref<string>('attention.row_actions');
+  const rowActions = rowActionsPref === 'over_date' || rowActionsPref === 'column_hover' ? rowActionsPref : 'column';
   const readyIds = load.state === 'ready' ? load.items.map((i) => i.actionId).join(',') : '';
-  const lineCtx = useLineContext(readyIds !== '', workspaceId, readyIds);
+  // D215 point 8: the card's line is the full Buchungszeile by default (`attention.open_line`), which reads more.
+  const [openLinePref] = usePref<string>('attention.open_line');
+  const [suggestionRowsPref] = usePref<string>('overview.suggestion_rows');
+  const [openInPref] = usePref<string>('overview.open_in_card');
+  const navigate = useNavigate();
+  const openLineStyle = openLinePref === 'compact' ? 'compact' : 'full';
+  const lineCtx = useLineContext(readyIds !== '', workspaceId, readyIds, openLineStyle === 'full');
   // D208 point 10: the bank line the last approval booked (Rückgängig reopens it), for attention.undo_seconds.
   const [undoLine, setUndoLine] = useState<string | null>(null);
   const [lineNote, setLineNote] = useState<{ tone: 'success' | 'error' | 'info' | 'warn'; message: string } | null>(null);
@@ -182,8 +210,16 @@ export function SuggestionsCard({
   }, [workspaceId]);
 
   const items = load.state === 'ready' ? load.items.filter((item) => !gone.has(item.actionId)) : [];
-  const shown = items.slice(0, SUGGESTION_ROWS);
+  // D219: `overview.suggestion_rows`: by room (5, and up to 10 more where the row makes the card taller), or always
+  // 5 or 10. `overview.open_in_card`: a row opens below itself in the card, or on Pendenzen at that row.
+  const rowCount = suggestionRowsPref === '10' ? 10 : SUGGESTION_ROWS;
+  const shown = items.slice(0, rowCount);
+  const further = fill && suggestionRowsPref !== '5' && suggestionRowsPref !== '10' ? items.slice(rowCount, rowCount + SUGGESTION_FILL_ROWS) : [];
   useArriveLeave(listRef, shown.map((item) => item.actionId));
+  // D216 Z1: the further rows' region (size-contained) takes the main grid's columns, while it is bound.
+  const cardRef = useRef<HTMLElement | null>(null);
+  const cardNarrow = useNarrowBox(cardRef);
+  useBzColumnsFrom(cardRef, '.uebersicht-sugg__grid', '.uebersicht-sugg__further', further.length > 0 && !further.some((item) => open.has(item.actionId)), `${shown.length}:${further.length}`);
   const showSkeleton = useSkeletonHold(load.state === 'loading');
 
   /** One decision; `withRule` is the D207 one click: the rule is saved only once the booking landed. */
@@ -226,7 +262,7 @@ export function SuggestionsCard({
   /** D208 point 4: the open line's commit (unchanged and no star: the plain Freigeben). */
   const commitLine = async (item: VorschlagItem, v: LineCommit, rule: RuleInfo | null, shown: ShownSlot | { known: true; id: string | null }) => {
     if (busy !== null) return;
-    if (!v.changed && !v.star) {
+    if (!v.changed && !v.star && v.target === undefined) {
       void decide(item, 'approve_drafted_action');
       return;
     }
@@ -252,17 +288,17 @@ export function SuggestionsCard({
     const r = out.rule;
     if (r !== null && r.kind === 'saved') setRuleNote({ kind: 'saved', standardId: r.standardId });
     else {
-      setLineNote({
-        tone: r?.kind === 'failed' ? 'warn' : 'success',
-        message:
+      // D216 W3/F4: a payout line booked another way than its breakdown leaves the payout's events open: said here.
+      const leftOpen = out.leftOpen === null ? null : leftOpenWords(t, out.leftOpen);
+      const said =
           r === null
-            ? t(v.changed ? 'attention.line.done.booked' : 'attention.act.done.approve')
+            ? t(v.target?.kind === 'ignore' ? 'attention.line.done.ignored' : v.target?.kind === 'existing_entry' ? 'attention.line.done.matched' : v.changed ? 'attention.line.done.booked' : 'attention.act.done.approve')
             : r.kind === 'failed'
               ? t('attention.autoRule.failed', { reason: ruleRefusalText(t, r.refusal) })
               : r.kind === 'noted'
                 ? t('attention.line.done.noted')
-                : t(`attention.autoRule.${r.kind}`),
-      });
+                : t(`attention.autoRule.${r.kind}`);
+      setLineNote({ tone: r?.kind === 'failed' || leftOpen !== null ? 'warn' : 'success', message: leftOpen === null ? said : `${said} ${leftOpen}` });
       if (out.booked) setUndoLine(out.bankTxnId);
     }
     setGone((g) => new Set(g).add(item.actionId));
@@ -327,7 +363,7 @@ export function SuggestionsCard({
     if (busy !== null) return;
     const ws = workspaceId;
     setBusy(item.actionId);
-    const slot = await readRuleSlot(client, ws, plan.bankTxnId, t);
+    const slot = await readRuleSlot(client, ws, plan.bankTxnId, t, plan.payout);
     if (active.current !== ws) return;
     setBusy(null);
     if (!slot.ok) {
@@ -373,6 +409,7 @@ export function SuggestionsCard({
               <RuleConfirm
                 counterparty={ruleNote.plan.counterparty}
                 accounts={planAccountsWords(t, ruleNote.reconfirm, accountNames)}
+                payout={ruleNote.reconfirm.payout?.processor ?? null}
                 replaces={ruleNote.reconfirm.replaces}
                 busy={busy !== null}
                 onConfirm={() => void retryRule(ruleNote.reconfirm as RulePlan)}
@@ -402,29 +439,21 @@ export function SuggestionsCard({
       </ActionFeedback>
     );
 
-  const count = load.state === 'ready' ? items.length : null;
-  let body;
-  if (load.state === 'loading') {
-    body = showSkeleton ? <Skeleton rows={3} height={32} /> : <div className="uebersicht-widget__pending" aria-busy="true" />;
-  } else if (load.state === 'error') {
-    body = load.denied ? <PermissionDenied body={t('dashboard.suggestions.denied')} /> : <ErrorBanner context="read" message={t('dashboard.suggestions.error')} onRetry={reload} />;
-  } else if (items.length === 0) {
-    body = <Status kind="success" label={t('dashboard.suggestions.none')} className="uebersicht-sugg__none" />;
-  } else {
-    body = (
-      <ul className="uebersicht-sugg__list" ref={listRef} aria-label={t('dashboard.suggestions.title')}>
-        {shown.map((item) => {
+  /** One Vorschlag row (D214 point 3: one column template for every row). */
+  const renderRow = (item: VorschlagItem): ReactNode => {
           const plan = rulePlanOf(item, counterpartyOf(item));
           const canAutomate = plan !== null;
           const pinned = asking.get(item.actionId) ?? null;
           const refusal = refusals.get(item.actionId) ?? null;
-          const facts = { ...rowFacts(t, locale, item, accountNames), certainty: null };
+          // D214 U6, U7: the account Pendenzen names and a VAT row's period (`suggestionFacts.ts`).
+          const facts = cardFacts(t, item, { ...rowFacts(t, locale, item, accountNames), certainty: null }, lineCtx.rules, accountNames);
           const source = sourceOf(item, lineCtx);
           const bankTxnId = typeof item.payload.bankTxnId === 'string' ? item.payload.bankTxnId : null;
           const booking = item.actionTool === 'book_bank_line' && bankTxnId !== null;
           const leg = booking ? editableLeg(item) : null;
           // A text rule that proposed the line is the one the star adapts (critic D208, 6).
-          const rule = source?.kind === 'rule' ? source.rule : booking ? textRuleOf(item, lineCtx) : null;
+          // Critic D215 M1: a changed draft is credited to no rule (the star adapts none, the line names none).
+          const rule = item.changedSinceProposal === true ? null : source?.kind === 'rule' ? source.rule : booking ? textRuleOf(item, lineCtx) : null;
           const slotRule = booking && rule === null ? slotRuleOf(item, lineCtx) : null;
           const shownSlot = shownSlotOf(item, lineCtx);
           const draft = draftLegs(item);
@@ -440,17 +469,19 @@ export function SuggestionsCard({
                   incoming: (item.lineFacts?.amountMinor ?? 0) > 0,
                   rule,
                   ruleNote: rule?.note ?? keptSlot?.note ?? null,
-                  replaces: slotRule === null ? null : ruleWords(t, slotRule),
+                  // Critic D215 F3: a rule-sourced line's new rule supersedes THAT rule: it is named, never replaced silently.
+                  replaces: (rule ?? slotRule) === null ? null : ruleWords(t, (rule ?? slotRule) as RuleInfo),
                   starOffered: leg !== null,
                   lineHref: `/bank?line=${encodeURIComponent(bankTxnId)}`,
                   ruleHref: `/bank?${new URLSearchParams({ line: bankTxnId, rule: 'save' }).toString()}`,
                   bankTxnId,
+                  context: lineCtx,
                   onEdit: () => dropLineAsk(item.actionId),
                   onCommit: (v) => {
                     // D210 (critic r1 MEDIUM-2, mirrored from Pendenzen): the open row's star is one click, so
                     // `attention.auto_rule_confirm` asks first, failing closed (anything but `never` asks).
                     if (v.star && autoRuleConfirm !== 'never') {
-                      const named = rule ?? slotRule;
+                      const named = plan?.payout != null ? null : (rule ?? slotRule);
                       setLineAsk((cur) => new Map(cur).set(item.actionId, { v, slot: null, replaces: named === null ? null : ruleWords(t, named) }));
                       return;
                     }
@@ -477,7 +508,7 @@ export function SuggestionsCard({
                   onCommit: (v) => void commitLine(item, v, null, { known: false }),
                 };
           return (
-            <li key={item.actionId} className="uebersicht-sugg__row" data-arrive-key={item.actionId}>
+            <li key={item.actionId} className="uebersicht-sugg__row bz-sub" data-arrive-key={item.actionId}>
               <PendenzLine
                 action={item}
                 facts={facts}
@@ -487,6 +518,10 @@ export function SuggestionsCard({
                 status={refusal !== null ? { tone: 'error', text: refusal } : null}
                 open={open.has(item.actionId)}
                 onOpenChange={(on) => {
+                  if (on && openInPref === 'pendenzen') {
+                    navigate('/attention', { state: { from: '/overview', openRow: item.actionId } });
+                    return;
+                  }
                   setOpen((cur) => toggle(cur, item.actionId, on));
                   if (!on) ask(item.actionId, null);
                   if (!on) dropLineAsk(item.actionId);
@@ -498,6 +533,7 @@ export function SuggestionsCard({
                         <RuleConfirm
                           counterparty={counterpartyOf(item)}
                           accounts={[lineAsking.v.accountId === null ? '' : (accountNames.get(lineAsking.v.accountId) ?? ''), lineAsking.v.taxCode ?? ''].filter((x) => x !== '').join(' ')}
+                          payout={plan?.payout?.processor ?? null}
                           replaces={lineAsking.replaces}
                           busy={busy !== null}
                           onConfirm={() => {
@@ -516,7 +552,8 @@ export function SuggestionsCard({
                       onStar: () => {
                         if (plan !== null) void startAutomate(item, plan);
                       },
-                      starReplaces: slotRule === null ? null : ruleWords(t, slotRule),
+                      // D221: a payout's slot is its source's payout rule, read and named on the click.
+                      starReplaces: slotRule === null || plan?.payout != null ? null : ruleWords(t, slotRule),
                     }
                   : {})}
                 {...(lineAsking === null && canAutomate && pinned !== null
@@ -525,6 +562,7 @@ export function SuggestionsCard({
                         <RuleConfirm
                           counterparty={counterpartyOf(item)}
                           accounts={accountsPhrase(t, item, accountNames, false) ?? ''}
+                          payout={pinned.payout?.processor ?? null}
                           replaces={pinned.replaces}
                           busy={busy !== null}
                           onConfirm={() => {
@@ -539,13 +577,43 @@ export function SuggestionsCard({
               />
             </li>
           );
-        })}
-      </ul>
+  };
+
+  const count = load.state === 'ready' ? items.length : null;
+  let body;
+  if (load.state === 'loading') {
+    body = showSkeleton ? <Skeleton rows={3} height={32} /> : <div className="uebersicht-widget__pending" aria-busy="true" />;
+  } else if (load.state === 'error') {
+    body = load.denied ? <PermissionDenied body={t('dashboard.suggestions.denied')} /> : <ErrorBanner context="read" message={t('dashboard.suggestions.error')} onRetry={reload} />;
+  } else if (items.length === 0) {
+    body = <Status kind="success" label={t('dashboard.suggestions.none')} className="uebersicht-sugg__none" />;
+  } else {
+    body = (
+      // D214 point 3, D216 Z1: ONE grid for the card's rows (`BzGrid`), every row a subgrid of it, so the dates and
+      // amounts line up and each column is as wide as its longest entry; `attention.row_actions` still read below.
+      <BzGrid role={null} className="uebersicht-sugg__grid" actsWidth={92}>
+        <ul className="uebersicht-sugg__list bz-sub" ref={listRef} aria-label={t('dashboard.suggestions.title')} data-row-actions={rowActions} data-open-line={openLineStyle}>
+          {shown.map(renderRow)}
+        </ul>
+      </BzGrid>
     );
+    // D215 point 9: the further rows, in the room a taller row gives the card; a row opened here lifts the
+    // room's bound, so its editor is never cut. D216: the region is size-contained (it may not be a subgrid), so
+    // it is a grid of its own on the main grid's columns (`useBzColumnsFrom`).
+    if (further.length > 0) {
+      body = (
+        <BzLookScope narrow={cardNarrow}>
+          {body}
+          <Fill as="ul" align="start" open={further.some((item) => open.has(item.actionId))} className="uebersicht-sugg__list uebersicht-sugg__further bz-grid" data={{ 'data-row-actions': rowActions, 'data-open-line': openLineStyle }}>
+            {further.map(renderRow)}
+          </Fill>
+        </BzLookScope>
+      );
+    }
   }
 
   return (
-    <section className="uebersicht-widget uebersicht-sugg" aria-labelledby="uebersicht-sugg-title">
+    <section ref={cardRef} className={`uebersicht-widget uebersicht-sugg uebersicht-sugg--${frame === 'none' ? 'bare' : 'card'}`} aria-labelledby="uebersicht-sugg-title">
       <header className="uebersicht-widget__head">
         <span className="uebersicht-widget__titlebar">
           <AgentMarkGlyph size={16} className="uebersicht-sugg__mark" aria-hidden="true" />
@@ -562,7 +630,8 @@ export function SuggestionsCard({
           {tools !== undefined && <span className="uebersicht-sugg__tools">{tools}</span>}
           {count !== null && count > 0 ? (
             <Link to="/attention" className="uebersicht-sugg__all">
-              {count > SUGGESTION_ROWS ? t('dashboard.suggestions.allCount', { count }) : t('dashboard.suggestions.all')}
+              {/* D216 U7: in a narrow card the chevron alone, its words for a reader (the head keeps one line). */}
+              <span className="uebersicht-sugg__all-word">{count > SUGGESTION_ROWS ? t('dashboard.suggestions.allCount', { count }) : t('dashboard.suggestions.all')}</span>
               <ChevronRightGlyph size={16} />
             </Link>
           ) : null}

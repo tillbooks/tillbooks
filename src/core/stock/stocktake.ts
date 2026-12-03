@@ -18,6 +18,8 @@ import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { findItem, findLocation } from './shared.js';
 import { insertMovement } from './movements.js';
+import { countCommitConflicts } from '../inventory/stocktake.js';
+import { guardItemMovement, guardLocationInbound, inboundUnitCost } from '../inventory/movement.js';
 
 interface SessionRow {
   id: string;
@@ -28,6 +30,7 @@ interface SessionRow {
   inventar_document_id: string | null;
   idempotency_key: string;
   committed_at: string | null;
+  created_at: string;
 }
 
 interface LineRow {
@@ -42,7 +45,7 @@ function findSession(ctx: WorkspaceContext, sessionId: unknown): SessionRow | un
   if (typeof sessionId !== 'string' || sessionId.length === 0) return undefined;
   return ctx.store.db
     .prepare(
-      'SELECT id, frozen_at, location_id, status, committed_by, inventar_document_id, idempotency_key, committed_at FROM stocktake_session WHERE workspace_id = ? AND id = ?',
+      'SELECT id, frozen_at, location_id, status, committed_by, inventar_document_id, idempotency_key, committed_at, created_at FROM stocktake_session WHERE workspace_id = ? AND id = ?',
     )
     .get(ctx.workspaceId, sessionId) as SessionRow | undefined;
 }
@@ -108,15 +111,34 @@ export function stocktakeOpen(ctx: WorkspaceContext, input: StocktakeOpenInput):
     locClause = 'AND m.location_id = ?';
     params.push(input.locationId);
   }
+  // Critic B1 (24.11.2026): an archived location is not frozen (nothing may be booked into it, and a
+  // count surplus would be), and the join keeps the scan inside this workspace's own locations.
   const pairs = ctx.store.db
     .prepare(
       `SELECT m.item_id AS itemId, m.location_id AS locationId, COALESCE(SUM(m.qty), 0) AS bookQty
          FROM stock_movement m
-        WHERE m.workspace_id = ? AND m.moved_at <= ? ${locClause}
+         JOIN stock_location l ON l.workspace_id = m.workspace_id AND l.id = m.location_id
+        WHERE m.workspace_id = ? AND m.moved_at <= ? AND l.archived = 0 ${locClause}
         GROUP BY m.item_id, m.location_id
         ORDER BY m.item_id, m.location_id`,
     )
     .all(...params) as { itemId: string; locationId: string; bookQty: number }[];
+
+  // Critic B1, re-critic round 2: a D01 session counts quantity per item x location and cannot name a
+  // lot or a serial. A lot or serial item is LEFT OUT of the session (one such item must not refuse a
+  // whole location's count) and reported in `skippedItems` with J02's code (lot_required,
+  // serial_required) and a `stocktake_items_skipped` warning: it is counted in the J04 stocktake, which
+  // counts per lot and serial. A lot mode set after the open is still refused at the commit.
+  const skippedItems: { itemId: string; reason: string }[] = [];
+  for (const itemId of [...new Set(pairs.map((p) => p.itemId))]) {
+    const refused = guardItemMovement(ctx, itemId, null, null);
+    if (refused !== undefined && !refused.ok && (refused.error === 'lot_required' || refused.error === 'serial_required')) {
+      skippedItems.push({ itemId, reason: refused.error });
+    }
+  }
+  const skipped = new Set(skippedItems.map((s) => s.itemId));
+  const counted = pairs.filter((p) => !skipped.has(p.itemId));
+  const skippedReport = skippedItems.length === 0 ? {} : { skippedItems, warnings: ['stocktake_items_skipped'] };
 
   return ctx.store.tx(() => {
     const sessionId = ctx.ids.next('stktake');
@@ -130,11 +152,11 @@ export function stocktakeOpen(ctx: WorkspaceContext, input: StocktakeOpenInput):
       `INSERT INTO stocktake_line (id, workspace_id, session_id, item_id, location_id, book_qty, counted_qty, created_at)
        VALUES (?, ?, ?, ?, ?, ?, NULL, ?)`,
     );
-    for (const p of pairs) {
+    for (const p of counted) {
       insertLine.run(ctx.ids.next('stktakeln'), ctx.workspaceId, sessionId, p.itemId, p.locationId, p.bookQty, ctx.clock.now());
     }
     const row = findSession(ctx, sessionId) as SessionRow;
-    return ok({ session: mapSession(row), lines: linesOf(ctx, sessionId) });
+    return ok({ session: mapSession(row), lines: linesOf(ctx, sessionId), ...skippedReport });
   });
 }
 
@@ -229,20 +251,49 @@ export function stocktakeCommit(ctx: WorkspaceContext, input: StocktakeCommitInp
   const periodOpen = ctx.periods.assertOpen(session.frozen_at.slice(0, 10));
   if (!periodOpen.ok) return periodOpen;
 
+  // lg-cnt-two / lg-cnt-moved: J04's one count-commit guard, so the two engines cannot book one shelf
+  // twice and a back-dated movement is not counted again. Before any mint (a refusal writes nothing).
+  const conflict = countCommitConflicts(
+    ctx,
+    { id: session.id, createdAt: session.created_at, freezeAt: session.frozen_at, byLot: false },
+    lines.map((l) => ({ lineId: l.id, itemId: l.item_id, locationId: l.location_id, lotId: null, serialId: null, bookQty: l.book_qty })),
+  );
+  if (conflict !== undefined) return conflict;
+
+  // Critic B1 (24.11.2026): every line that books runs the movement guards `recordStockMove` runs, ALL
+  // of them before the first mint, so a refusal writes nothing: J02's item guard (stockable, no lot or
+  // serial item: the tracking mode may have changed since the open), and for a surplus the archived
+  // location guard and the one cost snapshot (`inboundUnitCost`: the item's cost price now, or
+  // `missing_cost` under stock.missing_cost=refuse). A shrink is outbound and carries no cost.
+  const planned: { line: (typeof lines)[number]; diff: number; unitCostMinor: number | null }[] = [];
+  for (const l of lines) {
+    const diff = (l.counted_qty as number) - l.book_qty;
+    if (diff === 0) continue;
+    const itemGuard = guardItemMovement(ctx, l.item_id, null, null);
+    if (itemGuard !== undefined) return itemGuard;
+    let unitCostMinor: number | null = null;
+    if (diff > 0) {
+      const archived = guardLocationInbound(ctx, l.location_id);
+      if (archived !== undefined) return archived;
+      const cost = inboundUnitCost(ctx, l.item_id, null);
+      if (!cost.ok) return cost.err;
+      unitCostMinor = cost.unitCostMinor;
+    }
+    planned.push({ line: l, diff, unitCostMinor });
+  }
+
   return ctx.store.rememberIdempotent<Result>(ctx.workspaceId, input.idempotencyKey, 'stocktake_commit', () => {
     const movementIds: string[] = [];
-    for (const l of lines) {
-      const diff = (l.counted_qty as number) - l.book_qty;
-      if (diff === 0) continue;
+    for (const { line: l, diff, unitCostMinor } of planned) {
       // Minted through the SAME movement path (spec §2 D01.6, §7): no direct insert of business
       // logic, no ledger reach. The adjustment brings on-hand exactly to the counted qty (>= 0), so
-      // it can never drive on-hand negative.
+      // it can never drive on-hand negative. The guards above ran first.
       const m = insertMovement(ctx, {
         itemId: l.item_id,
         locationId: l.location_id,
         qty: diff,
         reason: 'adjust',
-        unitCostMinor: null,
+        unitCostMinor,
         movedAt: session.frozen_at,
         refKind: 'stocktake',
         refId: session.id,

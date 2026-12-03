@@ -37,6 +37,7 @@ import { useLocation } from 'react-router-dom';
 import { importLegacyPref, PREF_CACHE_KEY, usePref, type PrefValue } from '../lib/prefs';
 import type { Err } from '../lib/client';
 import {
+  bookHiddenRows,
   isCanonicalMenuLayout,
   normalizeMenuLayout,
   personalNavTree,
@@ -55,6 +56,8 @@ import {
   type RailLocation,
 } from './nav';
 import { useWorkspaceId } from './workspace';
+import { useBookAreas } from './book-areas';
+import { useEinrichtenMenuHidden } from '../surfaces/Einrichten/visibility';
 
 // --- The preference keys and the legacy browser keys ----------------------------------------------
 
@@ -69,6 +72,15 @@ export const NAV_PREF = {
   rail: 'nav.rail',
   sectionHeaders: 'nav.section_headers',
   menuScope: 'nav.menu_scope',
+  groupOpen: 'nav.group_open',
+  groupRemember: 'nav.group_remember',
+  groupCue: 'nav.group_cue',
+  favouritesView: 'nav.favourites_view',
+  counts: 'nav.counts',
+  foldedCount: 'nav.folded_count',
+  iconWords: 'nav.icon_words',
+  phone: 'nav.phone',
+  phoneBar: 'nav.phone_bar',
 } as const;
 
 /** The D118 browser key prefixes, read once per workspace by the legacy import and then cleared. */
@@ -80,10 +92,23 @@ export const NAV_RAIL_KEY_PREFIX = 'till-nav-rail:';
 export type FavouriteStyle = 'icon_star' | 'star_only' | 'icon_only';
 /** How a section or group header is set (D178 point 17). */
 export type GroupHeaderStyle = 'text_14_bold' | 'icon_14' | 'label_12';
+/** D211: several top-level groups open at once (`many`), or D135's accordion (`one`). */
+export type GroupOpen = 'many' | 'one';
+/** D222: how the pages of an open group show they belong to it. */
+export type GroupCue = 'indent' | 'line' | 'tint' | 'flush';
+/** D222: the Favoriten section: a list that folds to icons, a list that folds to its title, or icons. */
+export type FavouritesView = 'fold' | 'list' | 'icons';
+/** D222: which rows carry the count of what waits for them. */
+export type NavCounts = 'all' | 'pending_only' | 'none';
+export const GROUP_CUES: readonly GroupCue[] = ['indent', 'line', 'tint', 'flush'];
+export const FAVOURITES_VIEWS: readonly FavouritesView[] = ['fold', 'list', 'icons'];
+export const NAV_COUNTS: readonly NavCounts[] = ['all', 'pending_only', 'none'];
 
 const FAVOURITE_STYLES: readonly FavouriteStyle[] = ['icon_star', 'star_only', 'icon_only'];
 const ACTIVE_RULES: readonly ActiveRule[] = ['favourite', 'tree', 'both_soft'];
 const HEADER_STYLES: readonly GroupHeaderStyle[] = ['text_14_bold', 'icon_14', 'label_12'];
+const GROUP_OPEN: readonly GroupOpen[] = ['many', 'one'];
+const GROUP_REMEMBER = ['session', 'stored'] as const;
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -158,8 +183,12 @@ function serialiseSections(sections: NavSections): Record<string, boolean> {
 /** The rail's width bounds and its snapping widths (A4). */
 export const RAIL_MIN_WIDTH = 200;
 export const RAIL_MAX_WIDTH = 400;
-export const RAIL_DEFAULT_WIDTH = 240;
+/** D222: 256px (it was 240), so the longest page name of the menu, "Kreditorenzahlungen", reads in full with its
+ *  group's indent. A width the person dragged stays theirs. */
+export const RAIL_DEFAULT_WIDTH = 256;
 export const RAIL_ICON_WIDTH = 56;
+/** D222: the folded rail with each icon's word under it (`nav.icon_words = on`, the default). */
+export const RAIL_WORDS_WIDTH = 80;
 
 /** The persisted rail geometry: the last EXPANDED width (kept while collapsed) and the icon mode. */
 export interface RailPrefs {
@@ -287,18 +316,41 @@ export function useNavLook(): {
   favouriteStyle: FavouriteStyle;
   activeRule: ActiveRule;
   groupHeaderStyle: GroupHeaderStyle;
+  /** The Favoriten title (D222: on by default, `nav.section_headers` = `favourites` or `shown`). */
   sectionHeaders: boolean;
+  /** The Menü title (only `nav.section_headers` = `shown`). */
+  menuHeader: boolean;
+  groupCue: GroupCue;
+  favouritesView: FavouritesView;
+  counts: NavCounts;
+  foldedCount: 'sum' | 'none';
+  iconWords: boolean;
+  phone: 'bar' | 'drawer';
   menuScope: MenuScope;
+  groupOpen: GroupOpen;
+  /** Whether opened groups are saved (`stored`) or kept for this visit only (`session`, the default). */
+  groupRemember: 'session' | 'stored';
 } {
+  const headers = useLook(NAV_PREF.sectionHeaders, ['favourites', 'hidden', 'shown'] as const, 'favourites');
   return {
     // D210: the icon alone is the default; the gold star spent the accent on decoration.
     favouriteStyle: useLook(NAV_PREF.favouriteStyle, FAVOURITE_STYLES, 'icon_only'),
     activeRule: useLook(NAV_PREF.activeRule, ACTIVE_RULES, 'favourite'),
     // D201: `icon_14` (an icon on every row, group headers included) is the default.
     groupHeaderStyle: useLook(NAV_PREF.groupHeaderStyle, HEADER_STYLES, 'icon_14'),
-    // D210: no "Favoriten" / "Menü" headings by default, and the compact menu.
-    sectionHeaders: useLook(NAV_PREF.sectionHeaders, ['hidden', 'shown'] as const, 'hidden') === 'shown',
+    // D222: the Favoriten title by default (D210's `hidden` and both titles stay values), and the compact menu.
+    sectionHeaders: headers !== 'hidden',
+    menuHeader: headers === 'shown',
+    groupCue: useLook(NAV_PREF.groupCue, GROUP_CUES, 'indent'),
+    favouritesView: useLook(NAV_PREF.favouritesView, FAVOURITES_VIEWS, 'fold'),
+    counts: useLook(NAV_PREF.counts, NAV_COUNTS, 'all'),
+    foldedCount: useLook(NAV_PREF.foldedCount, ['sum', 'none'] as const, 'sum'),
+    iconWords: useLook(NAV_PREF.iconWords, ['on', 'off'] as const, 'on') === 'on',
+    phone: useLook(NAV_PREF.phone, ['bar', 'drawer'] as const, 'bar'),
     menuScope: useLook(NAV_PREF.menuScope, MENU_SCOPES, 'compact'),
+    // D211: groups stay open until the person closes them; `one` is D135's accordion.
+    groupOpen: useLook(NAV_PREF.groupOpen, GROUP_OPEN, 'many'),
+    groupRemember: useLook(NAV_PREF.groupRemember, GROUP_REMEMBER, 'session'),
   };
 }
 
@@ -421,19 +473,39 @@ const NO_GROUPS: readonly string[] = [];
 /**
  * The rail's expand/collapse state. A stored override wins; otherwise a node is open exactly when it is
  * in `autoExpand` (the ancestors of the lit tree row, which `resolveRailActive` names), and collapsed
- * everywhere else. The top-level headed groups (`topLevel`) are an accordion held at render: at most ONE
- * is open (`resolveOpenTopGroup`: the lit row's group unless closed by hand, else the first opened).
- * `toggle(navId)` stores the opposite of the RESOLVED state, so a group shown closed because another
- * holds the lit row opens on the first click; opening a top-level group closes its siblings.
+ * everywhere else. The top-level headed groups passed as `topLevel` are an accordion held at render: at
+ * most ONE is open (`resolveOpenTopGroup`: the lit row's group unless closed by hand, else the first
+ * opened). `toggle(navId)` stores the opposite of the RESOLVED state, so a group shown closed because
+ * another holds the lit row opens on the first click; opening a top-level group closes its siblings.
+ *
+ * D211: the rail passes `topLevel` only under `nav.group_open = one`. Under `many` (the default) it passes
+ * none, so a top-level group resolves like a nested node and opening one never closes another.
  */
 export function useNavExpansion(
   autoExpand: ReadonlySet<string>,
   topLevel: readonly string[] = NO_GROUPS,
+  remember: 'session' | 'stored' = 'session',
 ): {
   isExpanded: (navId: string) => boolean;
   toggle: (navId: string, exclusiveWith?: readonly string[]) => void;
 } {
-  const { value: overrides, set } = useNavPref(NAV_PREF.expanded, parseNavOverrides, serialiseOverrides);
+  const stored = useNavPref(NAV_PREF.expanded, parseNavOverrides, serialiseOverrides);
+  // `nav.group_remember = session` (the default): the opened groups live for this visit only, so the menu starts
+  // collapsed every time; a workspace switch starts it collapsed again. `stored` reads and writes `nav.expanded`.
+  const workspaceId = useWorkspaceId();
+  const [session, setSession] = useState<{ ws: string | null; overrides: NavOverrides }>({ ws: workspaceId, overrides: {} });
+  const sessionOverrides = session.ws === workspaceId ? session.overrides : {};
+  const overrides = remember === 'stored' ? stored.value : sessionOverrides;
+  const set = useCallback(
+    (fn: (current: NavOverrides) => NavOverrides): void => {
+      if (remember === 'stored') {
+        stored.set(fn);
+        return;
+      }
+      setSession((cur) => ({ ws: workspaceId, overrides: fn(cur.ws === workspaceId ? cur.overrides : {}) }));
+    },
+    [remember, stored, workspaceId],
+  );
   const resolvedIn = useCallback(
     (current: NavOverrides, navId: string): boolean =>
       topLevel.includes(navId)
@@ -593,6 +665,8 @@ export interface RailState {
   /** The Menü header shows only above favourites (judge round 1 M3): alone, the menu needs no title. */
   menuHeader: boolean;
   menu: ReturnType<typeof useMenuLayout>;
+  /** D257: the rows the book leaves out (its switched-off areas); "Menü anpassen" does not offer them. */
+  bookHidden: ReadonlySet<string>;
   /** The visible personal tree, resolved (hidden rows and empty headers left out). */
   rail: readonly NavGroup[];
   /** The ONE active row (D178 point 16), for the expanded rail. */
@@ -627,15 +701,25 @@ function useRailModel(): RailState {
     [favourites.favourites],
   );
   // D210: with the headings off (the default) neither section has a header, so neither can be folded.
-  const menuHeader = look.sectionHeaders && resolvedFavourites.length > 0;
+  const menuHeader = look.menuHeader && resolvedFavourites.length > 0;
   // A Menü without a header cannot be unfolded, so it is never shown folded.
   const sections = useMemo<NavSections>(
     () => ({ favourites: look.sectionHeaders && stored.favourites, menu: stored.menu && menuHeader }),
     [look.sectionHeaders, stored.favourites, stored.menu, menuHeader],
   );
+  // D257: the book's switched-off areas leave the menu of every person in it; the person only hides more.
+  const railWorkspaceId = useWorkspaceId();
+  const areas = useBookAreas(railWorkspaceId);
+  // The Einrichten row (02.12.2026) shows per `setup.menu_entry`: while something is open (default), always, or off.
+  const setupHidden = useEinrichtenMenuHidden(railWorkspaceId);
+  const bookHidden = useMemo(() => {
+    const rows = bookHiddenRows(areas);
+    if (setupHidden) rows.add('einrichten');
+    return rows;
+  }, [areas, setupHidden]);
   const rail = useMemo(
-    () => resolveNavTree(personalNavTree(menu.layout, { visibleOnly: true, scope: look.menuScope })),
-    [menu.layout, look.menuScope],
+    () => resolveNavTree(personalNavTree(menu.layout, { visibleOnly: true, scope: look.menuScope, bookHidden })),
+    [menu.layout, look.menuScope, bookHidden],
   );
   const topLevel = useMemo(() => rail.filter((g) => g.labelKey !== null).map((g) => g.navId), [rail]);
   const pinned = useMemo(
@@ -657,7 +741,8 @@ function useRailModel(): RailState {
     () => resolveSectionLocation(active, resolveRailActive({ pathname, favourites: pinned, rail, rule: look.activeRule })),
     [active, pathname, pinned, rail, look.activeRule],
   );
-  const expansion = useNavExpansion(active.expand, topLevel);
+  // D211: the accordion holds only under `nav.group_open = one`; under `many` every group keeps its state.
+  const expansion = useNavExpansion(active.expand, look.groupOpen === 'one' ? topLevel : NO_GROUPS, look.groupRemember);
 
   return {
     look,
@@ -667,6 +752,7 @@ function useRailModel(): RailState {
     toggleSection,
     menuHeader,
     menu,
+    bookHidden,
     rail,
     active,
     location,

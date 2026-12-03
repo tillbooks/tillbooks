@@ -75,21 +75,18 @@ export function isMatchStatus(v: unknown): v is MatchStatus {
 }
 
 /**
- * The 3-way-match tolerance, spec §6b FIXED (a customizable formula would let a workspace widen its
- * own internal control past what OR 957a's Belegnachweis chain and MWSTG Art. 28's Vorsteuer trace
- * can defend). Two thresholds, EITHER passing suffices (spec §2 boundary): a percentage of the
- * expected value and an absolute Rappen floor for tiny orders where 2% rounds to nothing.
- *
- * 2% is the industry-standard AP price tolerance (a $10.15 invoice against a $10.00 PO passes at
- * 1.5%): see the sources cited in the D02 build. The absolute floor is CHF 1.00, so a variance of a
- * Rappen or two on a small order is not manufactured into an exception. Comparison is round-once
- * integer math (P2): `round(expected * 200 / 10000)` at the single rounding point, then integer <=.
+ * The 3-way-match tolerance DEFAULTS. Since D236 (ek-match-tolerance, decision e2) the tolerance is the
+ * workspace pair `purchasing.match_tolerance_bp` / `purchasing.match_tolerance_floor_rappen` in the settings
+ * registry, read by I04's one engine (`procurement/threeWayMatch.ts#readMatchPolicy`) for both match verbs;
+ * these constants are the registry defaults a new book starts with (2 %, at least CHF 1.00). Two thresholds,
+ * the larger applies: a percentage of the expected value and an absolute Rappen floor for tiny orders.
+ * Comparison is round-once integer math (P2): `round(expected * bp / 10000)`, then integer <=.
  */
-export const MATCH_TOLERANCE_BP = 200; // 2.00%, in basis points
-export const MATCH_TOLERANCE_RAPPEN_FLOOR = 100; // CHF 1.00
+export const MATCH_TOLERANCE_BP = 200; // 2.00%, in basis points (the registry default)
+export const MATCH_TOLERANCE_RAPPEN_FLOOR = 100; // CHF 1.00 (the registry default)
 
-/** The per-match tolerance in Rappen: round-once(expected * bp / 10000), floored at the absolute minimum. */
-export function toleranceRappenFor(expectedBaseRappen: number): number {
-  const pct = Math.round((Math.abs(expectedBaseRappen) * MATCH_TOLERANCE_BP) / 10000);
-  return Math.max(pct, MATCH_TOLERANCE_RAPPEN_FLOOR);
+/** The tolerance at the DEFAULT pair. The live rule with the workspace pair is `toleranceMinorFor` in I04. */
+export function toleranceRappenFor(expectedBaseRappen: number, bp: number = MATCH_TOLERANCE_BP, floor: number = MATCH_TOLERANCE_RAPPEN_FLOOR): number {
+  const pct = Math.round((Math.abs(expectedBaseRappen) * bp) / 10000);
+  return Math.max(pct, floor);
 }

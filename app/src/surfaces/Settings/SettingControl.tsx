@@ -115,7 +115,7 @@ export function SettingControl({ setting, value, areas, labelId, disabled, local
     return shape === 'segmented' ? (
       <Segmented className="settings-segmented" options={options} value={current} onChange={(v) => onChange(v)} labelledBy={labelId} disabled={disabled} />
     ) : (
-      <Select className="settings-select" value={current} options={options} onChange={(v) => onChange(v)} ariaLabel={label} disabled={disabled} />
+      <Select className="settings-select" value={current} options={options} onChange={(v) => onChange(v)} ariaLabel={label} disabled={disabled} fitLongest />
     );
   }
 
@@ -152,11 +152,13 @@ export function SettingControl({ setting, value, areas, labelId, disabled, local
     );
   }
 
-  return <TypedField setting={setting} value={value} labelId={labelId} disabled={disabled} onChange={onChange} unitLabel={unitWord(schema, t)} />;
+  return <TypedField setting={setting} value={value} labelId={labelId} disabled={disabled} onChange={onChange} unitLabel={unitWord(schema, t, value)} />;
 }
 
-function unitWord(schema: SettingSchema, t: (key: string) => string): string {
+function unitWord(schema: SettingSchema, t: (key: string) => string, value: unknown): string {
   if (schema.type !== 'integer' || schema.unit === undefined || schema.unit === 'items') return '';
+  // D216 E3: one day is "1 Tag".
+  if (schema.unit === 'days' && Number(value) === 1) return t('settingsHub.unit.day');
   return t(`settingsHub.unit.${schema.unit}`);
 }
 
@@ -195,8 +197,8 @@ function TypedField({
     if (event.key === 'Escape') setDraft(String(value));
   };
   return (
-    <span className="settings-typed">
-      {unitLabel !== '' && <span className="settings-unit">{unitLabel}</span>}
+    // D216 E3: a number with its unit inside the field ("30 Tage"), right-aligned, 96px; a text the full 240px.
+    <span className={unitLabel !== '' ? 'settings-typed settings-typed--unit' : 'settings-typed'}>
       <input
         className={numeric ? 'field settings-number' : 'field settings-text'}
         inputMode={numeric ? 'numeric' : undefined}
@@ -209,6 +211,7 @@ function TypedField({
         onBlur={commit}
         onKeyDown={onKeyDown}
       />
+      {unitLabel !== '' && <span className="settings-unit">{unitLabel}</span>}
     </span>
   );
 }

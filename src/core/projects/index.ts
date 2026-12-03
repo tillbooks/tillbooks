@@ -12,11 +12,13 @@ export {
   readProject,
   mapProject,
   registerCloseGuard,
+  reopenProject,
+  projectReferences,
 } from './projects.js';
 export type { CreateProjectInput, ProjectPatch, ProjectRow, CloseGuard } from './projects.js';
-export { addPhase, updatePhase, phaseDone } from './phases.js';
+export { addPhase, updatePhase, phaseDone, deletePhase, reorderPhases } from './phases.js';
 export type { AddPhaseInput, PhasePatch } from './phases.js';
-export { mapPhase } from './shared.js';
+export { mapPhase, budgetMinutesOf, hoursOfMinutes } from './shared.js';
 export type { PhaseRow } from './shared.js';
 export { projectBudgetActual, registerCostSource } from './budgetActual.js';
 export type { CostSource } from './budgetActual.js';

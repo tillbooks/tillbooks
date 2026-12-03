@@ -76,6 +76,51 @@ describe('TaxCodePicker, the five states', () => {
     expect(screen.getByText('UST81')).toBeInTheDocument();
   });
 
+  it('D232 S3a: direction="sales" hides every input-side code; the default offers all of them', async () => {
+    const { unmount } = renderPicker({ direction: 'sales' });
+    await userEvent.click(screen.getByRole('combobox', { name: 'Tax code 1' }));
+    expect(screen.getByRole('option', { name: /UST81/ })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /EXPORT0/ })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: /VST-M/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: /BEZUG/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('group', { name: 'Input VAT' })).not.toBeInTheDocument();
+    unmount();
+
+    renderPicker();
+    await userEvent.click(screen.getByRole('combobox', { name: 'Tax code 1' }));
+    expect(screen.getByRole('option', { name: /VST-M/ })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /BEZUG/ })).toBeInTheDocument();
+  });
+
+  it('D232 S3a (critic minor 6): a draft still holding an input code on a sales line shows it as the flagged selected value, by itself', async () => {
+    renderPicker({ direction: 'sales', value: 'VST-M', id: 'p2' });
+    const select = screen.getByRole('combobox', { name: 'Tax code 1' });
+    expect(select).toHaveTextContent('VST-M');
+    expect(select).toHaveAttribute('aria-invalid', 'true');
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('A purchase code: choose a sales code.');
+    expect(select).toHaveAttribute('aria-describedby', alert.id);
+    await userEvent.click(select);
+    // It stays selectable as a stray, while the other purchase codes stay hidden.
+    expect(screen.getByRole('option', { name: 'VST-M' })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: /BEZUG/ })).not.toBeInTheDocument();
+  });
+
+  it('D232 S3a: AUSLAND0 carries its 221/230 hint, and warns (never refuses) for a customer in Switzerland', async () => {
+    const codes: VatCode[] = [...CODES, { code: 'AUSLAND0', kind: 'zero', rateBp: 0, formLine: '221', label: 'Leistungen im Ausland', active: true }];
+    const { unmount } = renderPicker({ codes, direction: 'sales' });
+    await userEvent.click(screen.getByRole('combobox', { name: 'Tax code 1' }));
+    expect(screen.getByText(/Ziffer 230/)).toBeInTheDocument();
+    unmount();
+
+    renderPicker({ codes, direction: 'sales', value: 'AUSLAND0', domesticCustomer: true, id: 'p3' });
+    const select = screen.getByRole('combobox', { name: 'Tax code 1' });
+    const note = screen.getByRole('note');
+    expect(note).toHaveTextContent('Customer in Switzerland');
+    expect(select).toHaveAttribute('aria-describedby', note.id);
+    expect(select).not.toHaveAttribute('aria-invalid', 'true');
+  });
+
   it('has no axe violations in the success state', async () => {
     const { container } = renderPicker({ id: 'p1' });
     expect(await axe(container)).toHaveNoViolations();

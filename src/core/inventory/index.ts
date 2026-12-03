@@ -188,6 +188,7 @@ export {
   inventoryStocktakeCancel,
   inventoryStocktakeGet,
   inventoryStocktakeList,
+  countStocktakeSessions,
   STOCKTAKE_SESSION_TYPES,
   STOCKTAKE_SESSION_STATUSES,
   STOCKTAKE_LINE_STATUSES,

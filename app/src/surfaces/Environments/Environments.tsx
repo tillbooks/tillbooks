@@ -42,6 +42,7 @@ import { CopyRefreshDialog } from './CopyRefreshDialog';
 import { ResetDialog } from './ResetDialog';
 import { DeleteDialog } from './DeleteDialog';
 import { EnvironmentDetail } from './EnvironmentDetail';
+import { useMaskedCopies } from './useMaskedCopies';
 import './Environments.css';
 
 /** Above this many named environments the filter row appears (E5b: still one screen at 15-20). */
@@ -73,6 +74,8 @@ export function Environments() {
   const capabilities = useCapabilities();
   const canRead = capabilities.can(CAP.landscapeRead);
   const canManage = capabilities.can(CAP.landscapeManage);
+  // D258: the masked copy levels are offered only while the workspace switched them on.
+  const maskedCopies = useMaskedCopies();
 
   const [state, setState] = useState<ListState>({ kind: 'loading' });
   const [dialog, setDialog] = useState<Dialog>(null);
@@ -342,6 +345,7 @@ export function Environments() {
           target={dialog.target}
           environments={rows}
           canRetainSecrets={canManage}
+          maskedCopies={maskedCopies}
           onClose={() => setDialog(null)}
           onDone={(source, target) => onDone(t('env.feedback.copied', { source, target }))}
         />
@@ -365,6 +369,7 @@ export function Environments() {
           name={dialog.name}
           activeName={activeName}
           canManage={canManage}
+          maskedCopies={maskedCopies}
           onClose={() => setDialog(null)}
           onRefresh={(name) => setDialog({ kind: 'copy', target: name })}
           onSwitched={(name) => onDone(t('env.feedback.switched', { name }))}

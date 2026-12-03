@@ -34,7 +34,10 @@
         "variance": "Abweichung",
         "reversed": "Storniert",
         "nothing_received": "Nichts erhalten",
-        "no_candidate_po": "Keine passende Bestellung"
+        "no_candidate_po": "Keine passende Bestellung",
+        "already_matched": "Bereits abgeglichen",
+        "in_tolerance": "Innerhalb der Toleranz",
+        "none": "Keine Bestellung"
       },
       "done": {
         "matched": "Abgleich erfasst. Die Rechnung ist zur Zahlung freigegeben.",
@@ -59,9 +62,51 @@
         "bill_not_convertible": "Diese Fremdwährungsrechnung hat noch keinen CHF-Wert: zuerst buchen.",
         "out_of_tolerance": "Die Abweichung liegt ausserhalb der Toleranz. Mit Begründung übersteuern.",
         "match_already_exists": "Diese Rechnung hat bereits einen aktiven Abgleich.",
-        "reason_required": "Eine Begründung mit mindestens fünf Zeichen ist erforderlich."
+        "reason_required": "Eine Begründung mit mindestens fünf Zeichen ist erforderlich.",
+        "bill_not_matchable": "Eine stornierte Rechnung kann nicht abgeglichen werden.",
+        "match_not_reversible": "Dieser Abgleich ist bereits zurückgenommen.",
+        "match_variance_held": "Die Rechnung weicht über die Toleranz hinaus von der Bestellung ab. Übersteuere den Abgleich oder korrigiere die Rechnung, bevor du sie bezahlst.",
+        "variance_exceeded": "Die Rechnung weicht über die Toleranz hinaus von der Bestellung ab.",
+        "already_matched": "Diese Rechnung ist mit dieser Bestellung bereits abgeglichen.",
+        "invalid_reference": "Rechnung und Bestellung gehören nicht zum selben Lieferanten.",
+        "invalid_transition": "Die Bestellung ist weder versendet noch erhalten.",
+        "not_found": "Die Rechnung oder die Bestellung gibt es nicht mehr.",
+        "invalid_input": "Eine Angabe fehlt oder ist ungültig.",
+        "needs_account": "Wähle ein Aufwandkonto für die Rechnung.",
+        "permission_denied": "Dir fehlt das Recht für diesen Schritt."
       },
-      "search": "Lieferanten suchen"
+      "search": "Lieferanten suchen",
+      "po": "Bestellung",
+      "saved": "Gespeicherter Abgleich",
+      "bill": "Rechnung",
+      "reverse": "Abgleich zurücknehmen",
+      "reverseTitle": "Diesen Abgleich zurücknehmen?",
+      "reverseBody": "Die verrechneten Mengen gehen an die Bestellung zurück. Der Abgleich bleibt als storniert erhalten.",
+      "reverseConfirm": "Zurücknehmen",
+      "pending": "Vorschau bis zur Buchung der Rechnung",
+      "charges": "Fracht abgezogen",
+      "chargesInput": "Fracht und Zuschläge (netto)",
+      "chargesInvalid": "Gib den Betrag für Fracht und Zuschläge als Zahl ein.",
+      "chargesLandedCost": "Fracht als Bezugskosten vorgeschlagen",
+      "proposal": "Vorschlag: {number}",
+      "adoptProposal": "Vorschlag übernehmen",
+      "proposalBasis": { "reference": "Nach der Referenz der Rechnung", "amount": "Nach dem Betrag", "supplier": "Offene Bestellung des Lieferanten" },
+      "tolerance": "Toleranz",
+      "openBill": "Rechnung öffnen",
+      "openPo": "Bestellung öffnen",
+      "vat": {
+        "mismatch": "MWST-Code weicht von der Bestellung ab",
+        "mixed": "Bestellung mit mehreren MWST-Codes"
+      },
+      "gate": {
+        "hold": "Zahlung angehalten"
+      },
+      "doneReversed": "Abgleich zurückgenommen.",
+      "colBill": "Rechnung",
+      "colPo": "Bestellung",
+      "billDraft": "Rechnung erfassen",
+      "toBills": "Zu den Rechnungen",
+      "clearSearch": "Suche leeren"
     }
   },
   "help": {

@@ -125,8 +125,16 @@ function legsSignature(legs: Legs, via: string | undefined): string {
 function signatureOf(ctx: WorkspaceContext, row: BankTxnRow, target: BankProposalTarget | null): string | null {
   if (target === null) return null;
   switch (target.kind) {
-    case 'accounts':
-      return legsSignature(target.legs, target.viaAccountId);
+    case 'accounts': {
+      const legs = legsSignature(target.legs, target.viaAccountId);
+      // D221 (critic r1 CR-1): a payout breakdown is its plan AND the parts it moves: an agent's own account moves on
+      // the engine's legs are another booking, never the engine's `sure`. The moves' reasons are signed too (critic r2
+      // R2-4): a reason is written to the books' record of each move, so an agent's own words are never bulk-approved.
+      const s = target.settlement;
+      if (s === undefined) return legs;
+      const moves = (s.overrides ?? []).map((o) => `${o.leg}>${o.accountId}>${JSON.stringify(o.reason ?? '')}`).sort().join(',');
+      return `${legs}:payout:${s.system}|${s.processor}|${s.payoutEventId}|${s.planSha256}:${moves}`;
+    }
     case 'rule': {
       // Expanded on THIS line with ITS asks: a rule is the legs and amounts it books, never only its id. A
       // rule that cannot be expanded as it stands (an ask still open) is a booking of its own, equal to

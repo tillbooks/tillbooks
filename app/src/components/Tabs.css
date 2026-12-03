@@ -10,6 +10,17 @@
   margin-bottom: var(--t-space-2);
 }
 
+/* Class j (26.11.2026): a strip wider than its column (five status tabs with counts on a 390px phone)
+   scrolls inside itself instead of widening the page. The strip keeps the room the 2px focus halo
+   needs, since a scroll container clips what lies outside it, and a focused tab scrolls into view. */
+.tabs-list:not(.tabs--vertical > .tabs-list) {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  padding-inline: 2px;
+  padding-top: 2px;
+}
+
 /* A tab is a quiet button: the control height of the density band (36px Komfortabel, 32px Kompakt),
    body type at 500, dim ink at rest and a neutral background step on hover. The transparent 1px
    border is where the focus cue lands (K-10): the ring turns it brass without moving the label. */

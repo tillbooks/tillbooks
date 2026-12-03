@@ -41,7 +41,14 @@ export const WAY_BACK_SELF = 'self';
  * without one is refused.
  */
 export const SELF_CORRECTABLE: readonly string[] = [
+  // D237: a second correction books a fresh correcting entry that moves the bill back (to the old account, or
+  // to the old VAT code), so the verb undoes itself; the void reverses all of them.
+  'reclassify_vendor_bill',
+  'correct_vendor_bill_vat',
   'vat_configure',
+  // Q04 (D242): each call appends a new version; the earlier one stays readable (`history`).
+  'payroll_profile_set',
+  'payroll_absence_detail_set',
   'comment_entry',
   'propose_dunning_run',
   'liquidity_plan_propose',
@@ -53,6 +60,7 @@ export const SELF_CORRECTABLE: readonly string[] = [
   'pipeline_stages_upsert',
   'update_recurring_schedule',
   'delivery_note_create',
+  'sales_order_update',
   'attach_receipt',
   'capture_extract',
   'supplier_price_upsert',
@@ -60,11 +68,18 @@ export const SELF_CORRECTABLE: readonly string[] = [
   'inventory_valuation_set_item_method',
   'inventory_valuation_create',
   'payroll_handoff_export',
+  'wage_file_upload',
+  // Q05 (D242): a later declaration of the year's AHV wage supersedes the earlier one, which stays readable.
+  'payroll_ahv_declared_set',
+  'payroll_payout_profile_set',
+  'payroll_slip_file',
   'project_set_status',
   'time_update',
   'rate_card_upsert',
   'hr_employee_upsert',
   'expense_line_upsert',
+  'expense_category_upsert',
+  'hr_employee_archive',
   'asset_transfer',
   'asset_depreciation_run_create',
   'migration_set_scope',
@@ -76,6 +91,12 @@ export const SELF_CORRECTABLE: readonly string[] = [
   'implementation_parallel_declare',
   'voice_build',
   'transition_document',
+  // D243 R04: a reprint is one more recorded copy of a frozen receipt.
+  'pos_receipt_reprint',
+  // D236 Einkauf (supplier slice): a re-imported price list adds a newer price row; the earlier one stays.
+  'supplier_price_import',
+  // D236 Einkauf (A55 supplier returns): a correcting link adds a negative credit row; the earlier link stays.
+  'supplier_return_link_credit',
 ];
 
 /**
@@ -83,7 +104,7 @@ export const SELF_CORRECTABLE: readonly string[] = [
  * file), the only writes that carry an explicit empty way back. N02 (D183): a drop link is the same shape:
  * nobody redeeming it lets it expire (`files.drop_link_hours`), and it never stored a file.
  */
-export const LAPSES_BY_ITSELF: readonly string[] = ['files_upload_begin', 'files_upload_chunk', 'files_drop_link'];
+export const LAPSES_BY_ITSELF: readonly string[] = ['files_upload_begin', 'files_upload_chunk', 'files_drop_link', 'items_import_preview'];
 
 /**
  * Where the reviewed map contradicts a D161 ruling, what it said and why the entry here differs. The parity
@@ -95,12 +116,17 @@ export const MAP_RESOLUTIONS: Readonly<Record<string, { readonly map: readonly s
   inventory_valuation_create: { map: [], why: 'a correctable write needs a way back: a fresh draft run; the earlier draft stays listed and a stale one refuses to post' },
   asset_depreciation_run_create: { map: [], why: 'a correctable write needs a way back: a create over corrected asset data is a new run (the selection hash covers every amount); the draft stays listed' },
   migration_check_step: { map: [], why: 'a correctable write needs a way back: every check is an append-only snapshot, so a re-run adds one; or the control is waived' },
+  wage_file_upload: { map: [], why: 'a correctable write needs a way back: every upload is its own payroll_wage_file record with an audit row, so a corrected file is a new upload' },
   payroll_handoff_export: { map: [], why: 'a correctable write needs a way back: every export is its own payroll_handoff record with an audit row, so a corrected export is a new one' },
   time_update: { map: [], why: 'a correctable write needs a way back: a second patch while the entry is open or submitted (no edit history is kept: a reviewer may prefer reversible)' },
   migration_set_scope: { map: [], why: 'a correctable write needs a way back: re-including a class recreates its step at the discovery default map, which migration_set_map refines' },
   review_bank_txn: { map: [], why: 'the signal stands; the line it flagged is resolved by booking or ignoring it' },
   reject_drafted_action: { map: [], why: 'the rejection stands in the trace; the agent\'s next proposal of the same call is approved instead' },
   reject_drafted_actions: { map: [], why: 'every rejection stands in the trace; the agent\'s next proposal of the same call is approved instead' },
+  // D240 (sp-rep-cancel, a Fix row): a draft is cancelled, never rejected (reject refuses a draft), and a line
+  // is deleted from its draft.
+  expense_claim_create: { map: ['expense_claim_reject'], why: 'D240: reject refuses a draft; a draft nobody needs is cancelled (expense_claim_cancel)' },
+  expense_line_upsert: { map: ['expense_line_upsert', 'expense_claim_reject'], why: 'D240: a draft line is edited again or deleted (expense_line_delete); reject refuses a draft' },
 };
 
 /**
@@ -197,11 +223,15 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   set_bank_csv_mapping: ['self'],
   // D185: a settlement entry is corrected by its reversal; a template by saving it again.
   import_settlement: ['reverse_entry'],
+  // D243 R03 / R05: the Tagesumsatz and a voucher sale are corrected by reversing their entry.
+  post_cash_takings: ['reverse_entry'],
+  sell_voucher: ['reverse_entry'],
   set_settlement_template: ['self'],
   // A43 §2: a table mapping by saving it again.
   set_settlement_table_mapping: ['self'],
   // D198: a pulled entry is corrected by its reversal; a source by saving it again.
   pull_settlement: ['reverse_entry'],
+  book_settlement_payout: ['reverse_entry'],
   set_settlement_source: ['self'],
   // D198 stateless check S5: a test answer is undone by the other one (not_test, reopen_test).
   resolve_settlement_event: ['self'],
@@ -224,6 +254,11 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   generate_pain001: ['discard_payment_batch'],
   mark_batch_paid: ['reverse_payment'],
   discard_payment_batch: ['create_payment_batch'],
+  // D237: a decided IBAN is changed again through the one IBAN writer; the payment options are a setter; a
+  // bill taken out of a run goes into a new run.
+  confirm_creditor_iban: ['set_creditor_bank_profile'],
+  set_creditor_payment_options: ['self'],
+  remove_payment_batch_item: ['create_payment_batch'],
   liquidity_skonto_set: ['self'],
   liquidity_flow_set: ['self'],
   liquidity_plan_propose: ['self'],
@@ -234,7 +269,10 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   unarchive_contact: ['archive_contact'],
   create_document: ['transition_document'],
   update_document: ['self'],
-  convert_document: ['update_document', 'transition_document', 'create_document'],
+  // C02 S5.2: a converted quote stays converted after its target is cancelled; the way out is a new
+  // draft with the same lines (duplicate_document), to send and accept again.
+  convert_document: ['update_document', 'transition_document', 'create_document', 'duplicate_document'],
+  duplicate_document: ['transition_document'],
   issue_invoice: ['issue_credit_note', 'transition_document'],
   create_credit_note: ['transition_document'],
   issue_credit_note: ['transition_document'],
@@ -250,6 +288,9 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   deals_mark: ['self', 'deals_move'],
   deals_log_activity: ['contacts_log_activity'],
   deals_to_quote: ['transition_document', 'quotes_create'],
+  deals_archive: ['deals_unarchive'],
+  deals_unarchive: ['deals_archive'],
+  deals_duplicate: ['deals_archive'],
   pipelines_upsert: ['self'],
   pipeline_stages_upsert: ['self'],
   quotes_create: ['transition_document'],
@@ -258,7 +299,7 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   quotes_decline: ['quotes_revise'],
   quotes_expire_sweep: ['quotes_revise'],
   quotes_revise: ['quotes_send'],
-  quotes_convert: ['update_document', 'transition_document', 'create_document'],
+  quotes_convert: ['update_document', 'transition_document', 'create_document', 'duplicate_document'],
   sign_requests_create: ['sign_requests_delete_draft'],
   sign_requests_record_event: ['sign_requests_create', 'sign_requests_send'],
   sign_requests_withdraw: ['sign_requests_create', 'sign_requests_send'],
@@ -269,22 +310,67 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   pause_recurring_schedule: ['resume_recurring_schedule'],
   resume_recurring_schedule: ['pause_recurring_schedule'],
   end_recurring_schedule: ['create_recurring_schedule'],
+  skip_recurring_period: ['create_document'],
+  // D234 W3 (US-A12.16): a copy is deleted while it never ran, else ended; a never-run Serie deleted is set up again.
+  duplicate_recurring_schedule: ['delete_recurring_schedule', 'end_recurring_schedule'],
+  delete_recurring_schedule: ['create_recurring_schedule'],
   run_due_recurring: ['issue_credit_note', 'transition_document'],
   retainer_create: ['retainer_close'],
   retainer_update: ['self'],
   retainer_close: ['retainer_create'],
-  retainer_generate_invoice: ['update_document', 'transition_document'],
-  retainer_run_due: ['update_document', 'transition_document'],
+  // Critic 0424 round 4 (minor 1): a Mandat invoice is locked against delete, cancel and line edits; its way
+  // back is the credit note.
+  retainer_generate_invoice: ['create_credit_note', 'issue_credit_note'],
+  retainer_run_due: ['create_credit_note', 'issue_credit_note'],
   sales_order_create: ['sales_order_cancel'],
-  sales_order_from_quote: ['sales_order_cancel'],
+  sales_order_from_quote: ['sales_order_cancel', 'duplicate_document'],
   sales_order_cancel: ['sales_order_create', 'sales_order_confirm'],
   sales_order_invoice: ['update_document', 'transition_document'],
   delivery_note_create: ['self'],
+  sales_order_update: ['self'],
+  sales_order_close_remainder: ['sales_order_update', 'sales_order_create'],
+  sales_order_duplicate: ['sales_order_cancel'],
+  sales_order_hold: ['sales_order_release'],
+  sales_order_release: ['sales_order_hold'],
   create_vendor_bill: ['void_vendor_bill'],
   record_expense: ['void_vendor_bill'],
   post_vendor_bill: ['void_vendor_bill'],
   attach_receipt: ['self'],
   void_vendor_bill: ['create_vendor_bill', 'post_vendor_bill'],
+  // D237: a draft edit is undone by another edit or by retiring the draft; the reference and the hold are
+  // absolute setters (call again); a migrated write-off is corrected by a manual entry booking it back.
+  update_vendor_bill_draft: ['void_vendor_bill'],
+  update_vendor_bill_reference: ['self'],
+  set_vendor_bill_hold: ['self'],
+  write_off_migrated_vendor_bill: ['post_entry'],
+  // D237: a reclass is undone by reclassifying back; a VAT correction by correcting to the old code; a void
+  // reverses the posting and every correction together.
+  approve_vendor_bill: ['void_vendor_bill'],
+  import_vendor_bills: ['void_vendor_bill'],
+  link_bill_line: ['self'],
+  create_bill_series: ['pause_bill_series'],
+  pause_bill_series: ['self'],
+  run_due_bill_series: ['void_vendor_bill'],
+  resolve_bill_series_missed: ['void_vendor_bill'],
+  reject_vendor_bill: ['self'],
+  reclassify_vendor_bill: ['self', 'void_vendor_bill'],
+  correct_vendor_bill_vat: ['self', 'void_vendor_bill'],
+  // A49: a draft or a posted credit is voided; a set-off is released by voiding the credit; a refund is
+  // reversed as an entry (the credit then reopens); a void is undone by recording the credit again.
+  create_vendor_credit: ['void_vendor_credit'],
+  post_vendor_credit: ['void_vendor_credit'],
+  apply_vendor_credit: ['void_vendor_credit'],
+  refund_vendor_credit: ['reverse_entry'],
+  void_vendor_credit: ['create_vendor_credit', 'post_vendor_credit'],
+  release_payment_batch: ['discard_payment_batch'],
+  // A status report that took a bill out of a run or reversed its payment: the bill is batched again.
+  import_pain002: ['create_payment_batch'],
+  // A47: an Anzahlung is voided; a set-off and a refund are reversed as entries (the record follows the ledger).
+  create_supplier_prepayment: ['void_supplier_prepayment'],
+  apply_supplier_prepayment: ['reverse_entry'],
+  release_bill_retention: ['void_vendor_bill'],
+  refund_supplier_prepayment: ['reverse_entry'],
+  void_supplier_prepayment: ['create_supplier_prepayment'],
   capture_document: ['capture_discard'],
   capture_extract: ['self', 'capture_discard'],
   capture_commit: ['void_vendor_bill', 'expense_line_upsert'],
@@ -293,7 +379,7 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   po_upsert: ['po_cancel'],
   po_send: ['po_revise', 'po_cancel'],
   po_cancel: ['po_upsert', 'po_send'],
-  po_revise: ['po_send'],
+  po_revise: ['po_amendment_cancel', 'po_send'],
   supplier_price_upsert: ['self'],
   po_amendment_start: ['po_amendment_cancel'],
   po_amendment_update_lines: ['self'],
@@ -301,6 +387,16 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   po_amendment_apply: ['po_amendment_start', 'po_amendment_update_lines', 'po_amendment_submit'],
   po_amendment_cancel: ['po_amendment_start'],
   po_amendment_reject: ['po_amendment_start'],
+  // D236 Einkauf, slice PO: the new purchase-order writes. `po_revise` now opens an amendment (the I01 facade), so
+  // its way back is that amendment's cancel as well as the old re-send.
+  po_confirm_record: ['self'],
+  po_reopen: ['po_close_short'],
+  po_duplicate: ['po_cancel', 'po_delete'],
+  po_submit: ['po_approve', 'po_upsert'],
+  po_approve: ['po_upsert'],
+  po_overdue_scan: ['self'],
+  // D236 Einkauf (W3PO): a drop-ship draft goes away as any draft does.
+  po_draft_from_sales_order: ['po_cancel', 'po_delete'],
   requisition_upsert: ['requisition_cancel'],
   requisition_submit: ['requisition_return', 'requisition_cancel'],
   requisition_approve: ['requisition_cancel'],
@@ -319,16 +415,32 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   goods_receipt_set_config: ['self'],
   landed_cost_allocate_confirm: ['landed_cost_reverse'],
   landed_cost_reverse: ['landed_cost_voucher_create', 'landed_cost_allocate_confirm'],
+  // D236 Einkauf (slice LC): a discarded draft is made again; the eVV number is set again.
+  landed_cost_voucher_cancel: ['landed_cost_voucher_create'],
+  landed_cost_set_evv: ['self'],
+  // D236 Einkauf (slice C2): the flag is set back; the Verfügung is filed again.
+  item_set_margin_scheme: ['self'],
+  evv_file: ['self'],
   match_three_way_create: ['match_three_way_reverse'],
   match_three_way_override: ['match_three_way_reverse'],
   match_three_way_reverse: ['match_three_way_create', 'match_three_way_override'],
+  // D236 Einkauf, match slice: a bill drafted from an order is voided like any draft bill.
+  po_bill_draft: ['void_vendor_bill'],
   create_item: ['delete_item', 'archive_item'],
   update_item: ['self'],
   archive_item: ['unarchive_item'],
   unarchive_item: ['archive_item'],
   item_categories_upsert: ['self', 'item_categories_delete'],
   price_lists_upsert: ['self', 'price_lists_delete'],
+  item_components_set: ['self'],
   price_lists_set_price: ['price_lists_unset_price'],
+  // D00 S5a: a bulk act goes back through revertOf (the verb again, restoring the recorded before values); a bulk
+  // archive also through unarchive_item.
+  items_bulk_update: ['self', 'unarchive_item'],
+  // D00 S6: an upsert or an import goes back through the bulk revert, and its created rows through archive_item.
+  items_upsert: ['items_bulk_update', 'archive_item'],
+  items_import_commit: ['items_bulk_update', 'archive_item'],
+  items_import_preview: [],
   stock_location_upsert: ['location_archive'],
   stock_move: ['inventory_adjust', 'inventory_move'],
   stock_stocktake_count: ['self'],
@@ -382,30 +494,82 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   // D171: a reversed wage journal is never un-reversed (the mirror is owned); the corrected journal is
   // posted again from the payroll system.
   wage_journal_reverse: ['wage_journal_post'],
+  // Q01 (D242): a wrong wage file is replaced by a new upload; a settlement is undone by its mirror.
+  wage_file_upload: ['self'],
+  payroll_settlement_post: ['reverse_entry'],
+  payroll_accrual_post: ['accrual_reverse'],
+  // Q05 (D242): a mapping is saved again or archived; an archived mapping's name takes a new mapping; a declared
+  // AHV wage is declared again (append-only, the newest counts); an imported employee is corrected by E02's upsert.
+  payroll_mapping_save: ['self', 'payroll_mapping_archive'],
+  payroll_mapping_archive: ['payroll_mapping_save'],
+  payroll_ahv_declared_set: ['self'],
+  payroll_bexio_employees_import: ['hr_employee_upsert'],
+  // Q04 (D242): a wrong profile or absence detail is corrected by a new version; the past stays readable.
+  payroll_profile_set: ['self'],
+  payroll_absence_detail_set: ['self'],
+  // Q02 (D242): a run or an advance is taken back by reversing its entry (the month is then free again); a
+  // profile or a slip by recording a new version.
+  payroll_net_pay: ['reverse_entry'],
+  payroll_advance_post: ['reverse_entry'],
+  payroll_payout_profile_set: ['self'],
+  payroll_slip_file: ['self'],
   project_create: ['project_delete'],
   project_update: ['self'],
   project_set_status: ['self'],
   project_phase_add: ['project_phase_update', 'project_delete'],
   project_phase_update: ['self'],
+  // D239 (B00): a reopen is closed again by status; a copy, a project from a quote or a deleted phase go by
+  // deleting the draft or adding the phase again; order, members and activities are set again.
+  project_reopen: ['project_set_status'],
+  project_duplicate: ['project_delete'],
+  project_from_quote: ['project_delete'],
+  project_phase_delete: ['project_phase_add'],
+  project_phase_reorder: ['self'],
+  project_member_set: ['self'],
+  project_activity_set: ['self'],
+  project_import_commit: ['project_delete'],
   time_start: ['time_delete'],
   time_stop: ['time_update', 'time_delete'],
   time_log: ['time_delete'],
   time_update: ['self'],
   time_submit: ['time_update', 'time_delete'],
+  time_reject: ['time_submit'],
+  time_reopen: ['time_submit', 'time_approve'],
+  time_import_commit: ['time_delete'],
   rate_card_upsert: ['self', 'rate_card_end'],
   rate_card_end: ['rate_card_upsert'],
+  time_project_rate_basis_set: ['self'],
+  // D239 (B03): the planning setters are absolute; the same verb with the old values (or null) is the way back.
+  costing_budget_plan_set: ['self'],
+  costing_capacity_set: ['self'],
   billing_generate_invoice: ['billing_release_time', 'transition_document'],
   billing_release_time: ['billing_generate_invoice'],
+  // D239 (area 09): a released credit-note hour is billed again; a fee draft is cancelled.
+  billing_release_credited_time: ['billing_generate_invoice'],
+  billing_generate_fixed_fee: ['transition_document'],
+  billing_generate_milestone: ['transition_document'],
   hr_employee_upsert: ['self'],
   hr_absence_record: ['hr_absence_cancel'],
   hr_absence_cancel: ['hr_absence_record'],
-  expense_claim_create: ['expense_claim_reject'],
-  expense_line_upsert: ['self', 'expense_claim_reject'],
+  expense_claim_create: ['expense_claim_cancel'],
+  expense_line_upsert: ['self', 'expense_line_delete'],
   expense_claim_submit: ['expense_claim_reject'],
   expense_claim_approve: ['expense_claim_reverse'],
   expense_claim_reject: ['expense_claim_create'],
   expense_claim_reimburse: ['reverse_payment'],
   expense_claim_reverse: ['expense_claim_create'],
+  expense_claim_cancel: ['expense_claim_create'],
+  expense_line_delete: ['expense_line_upsert'],
+  expense_line_split: ['expense_line_upsert', 'expense_line_delete'],
+  expense_claim_duplicate: ['expense_claim_cancel'],
+  expense_category_upsert: ['self'],
+  expense_claim_return: ['expense_claim_submit'],
+  // D240: an archived person comes back with archived:false; an ended absence is cancelled and recorded anew;
+  // an advance is taken back by reversing its payment; a bulk approval by reversing each claim.
+  hr_employee_archive: ['self'],
+  hr_absence_end: ['hr_absence_cancel', 'hr_absence_record'],
+  expense_advance_pay: ['reverse_payment'],
+  expense_claim_approve_many: ['expense_claim_reverse'],
   asset_category_create: ['asset_category_archive'],
   asset_category_update: ['self'],
   asset_category_archive: ['asset_category_create'],
@@ -424,6 +588,23 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   asset_depreciation_run_reverse: ['asset_depreciation_run_create', 'asset_depreciation_run_post'],
   asset_dispose: ['asset_transaction_reverse'],
   asset_opening_balance: ['asset_transaction_reverse'],
+  // D241 an-io-import: every imported asset is an asset_create plus an asset_opening_balance, so each
+  // opening is taken back the way a single one is.
+  asset_import: ['asset_transaction_reverse'],
+  // D241: an extra depreciation is undone by the register's undo verb; a bill capitalisation through the
+  // bill (Kreditoren); a method change by the next change (self).
+  asset_capitalise_from_bill: ['void_vendor_bill'],
+  asset_drafts_from_bills: ['asset_archive'],
+  asset_extra_depreciation: ['asset_transaction_reverse'],
+  // D241 an-ch-private-use: a posting is undone by its reverse verb; a reversal by booking the period again.
+  // D241 an-stamm-split: the register's undo on the split_out row merges the part back.
+  asset_split: ['asset_transaction_reverse'],
+  asset_private_share_post: ['asset_private_share_reverse'],
+  asset_private_share_reverse: ['asset_private_share_post'],
+  asset_method_change: ['self'],
+  // D241 an-run-auto: a prepared draft posts nothing; one over data corrected since is a new create (its selection
+  // hash covers every amount), the run_create reasoning.
+  asset_depreciation_run_prepare: ['asset_depreciation_run_create'],
   // D170: a reversed baseline closes the asset; the corrected purchase is a fresh one.
   asset_transaction_reverse: ['asset_create'],
   asset_maintenance_log_create: ['asset_maintenance_log_cancel'],
@@ -506,6 +687,12 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   // default; a reset goes back by setting the value it removed.
   settings_set: ['self', 'settings_reset'],
   settings_reset: ['settings_set'],
+  // G23 (D230): a form layout goes back by setting the previous layout (forms_history names it) or by a reset;
+  // a reset by setting the layout it removed. A package goes back item by item through each item's own verb,
+  // with the from its preview listed (a field def it added is archived).
+  forms_set: ['self', 'forms_reset'],
+  forms_reset: ['forms_set'],
+  config_apply: ['settings_set', 'settings_reset', 'forms_set', 'forms_reset', 'define_field', 'archive_field'],
   // D178 point 7: a preference goes back by setting the previous value (the answer names it) or by a reset
   // to the default; a reset goes back by setting the value it removed.
   prefs_set: ['self', 'prefs_reset'],
@@ -530,6 +717,62 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   release_beleg: ['assign_beleg'],
   assign_beleg_file: ['release_beleg'],
   confirm_capture_figures: ['capture_extract'],
+  // P00 (D229): a connection goes back by a disconnect; shop data and rule collections by setting them again or
+  // deleting the collection. A push and a disconnect are final (the shop holds what was sent; a new connect is a
+  // fresh act), so they have no entry.
+  shop_connect_shopify: ['shop_disconnect'],
+  shop_item_set: ['self'],
+  shop_collection_upsert: ['self', 'shop_collection_delete'],
+  // D243 R01: a cash entry (and each imported row) is a posting, corrected by its reversal; a Grund is set again
+  // or archived, an archived one comes back through set_cash_reason.
+  book_cash_entry: ['reverse_entry'],
+  import_cash_book: ['reverse_entry'],
+  set_cash_reason: ['self', 'archive_cash_reason'],
+  archive_cash_reason: ['set_cash_reason'],
+  // D243 R02: a count goes back by reverse_cash_count (D248: its difference reversed on its own day; a new count
+  // corrects the count). A close goes back by a reopen with a reason, a reopen by closing again. A confirmation and a
+  // count's reversal are final (no entry).
+  record_cash_count: ['reverse_cash_count'],
+  close_cash_day: ['reopen_cash_day'],
+  reopen_cash_day: ['close_cash_day'],
+  // D243 R04: a counter sale goes back by its same-day void or a refund; a refund and a void by a new sale (each
+  // stays visible, append-only); a reprint is one more copy. The e-mail, the fiscal signature and the payment
+  // Quittung are final (sent, or frozen once), so they have no entry.
+  pos_sale_post: ['pos_sale_void', 'pos_refund_post'],
+  pos_refund_post: ['pos_sale_post'],
+  pos_sale_void: ['pos_sale_post'],
+  pos_receipt_reprint: ['self'],
+  // D243 R06: a Kasse goes back by archiving it (once empty), an archive by bringing it back, a change by
+  // setting the previous values; a transfer is corrected by reversing its entry.
+  create_cash_register: ['archive_cash_register'],
+  update_cash_register: ['self'],
+  archive_cash_register: ['unarchive_cash_register'],
+  unarchive_cash_register: ['archive_cash_register'],
+  transfer_cash: ['reverse_entry'],
+  // D236 Einkauf (supplier slice): a ranking is set again; an imported price is superseded by a newer one;
+  // an imported draft order is cancelled.
+  supplier_price_rank_set: ['self'],
+  supplier_price_import: ['self', 'supplier_price_upsert'],
+  po_import: ['po_cancel'],
+  // D236 Einkauf (REQ): a reorder draft or an alternative is a D02 draft, taken back by cancelling it; a policy by
+  // setting it again; the scheduler step's drafts and requisitions by cancelling each; a closed comparison's
+  // cancelled drafts stay cancelled, the kept and chosen ones go back by po_cancel.
+  po_draft_from_candidates: ['po_cancel'],
+  reorder_policy_set: ['self'],
+  procurement_run_due: ['po_cancel', 'requisition_cancel'],
+  po_alternative_create: ['po_cancel'],
+  po_alternative_choose: ['po_cancel'],
+  // D236 Einkauf (A55 supplier returns): a draft is cancelled, a sent return reversed (and sent again as a new one),
+  // a wrong credit figure corrected by a negative link (the earlier link stays), a close reopened.
+  supplier_return_create: ['supplier_return_cancel'],
+  supplier_return_update: ['self'],
+  supplier_return_send: ['supplier_return_reverse'],
+  supplier_return_cancel: ['supplier_return_create'],
+  supplier_return_reverse: ['supplier_return_create', 'supplier_return_send'],
+  supplier_return_link_credit: ['self'],
+  supplier_return_close: ['supplier_return_reopen'],
+  supplier_return_reopen: ['supplier_return_close'],
+  supplier_bonus_agreement_set: ['self'],
 };
 
 /** The registry facts `wayBackProblems` needs about one verb (an `ActionDef` satisfies it). */

@@ -148,13 +148,39 @@ function run(w, cases, label) {
   return out;
 }
 
+/*
+ * The sweep runs in chunks, each on a fresh world whose store is closed when the chunk is done.
+ * One world for the whole sweep made every list_bank_inbox call rescan the growing booking history
+ * (historyIndex: quadratic over ~4000 cases) and kept every native statement live until exit (4.9 GB
+ * peak), which ran past the 900 s timeout under gate load. Nothing the sweep asserts reads that
+ * history: the Studio request and compose_entry use the line's dates and amount, and the booking is
+ * compared with its own composition, so every case and assertion is unchanged.
+ */
+const CHUNK = 200;
+function runChunked(method, cases, label) {
+  const out = { booked: 0, refused: 0, reasons: {}, failures: [], studioDiff: [] };
+  for (let k = 0; k < cases.length; k += CHUNK) {
+    const w = world(method);
+    try {
+      const r = run(w, cases.slice(k, k + CHUNK), `${label}-c${k / CHUNK}`);
+      out.booked += r.booked;
+      out.refused += r.refused;
+      for (const [reason, n] of Object.entries(r.reasons)) out.reasons[reason] = (out.reasons[reason] ?? 0) + n;
+      out.failures.push(...r.failures);
+      out.studioDiff.push(...r.studioDiff);
+    } finally {
+      w.store.close();
+    }
+  }
+  return out;
+}
+
 test('critic sweep: compose_entry(first-principles request) === book_bank_line rows; Studio request === first-principles request', (t) => {
   const g = rng(0xc0ffee);
   let booked = 0;
   for (const method of ['effektiv', 'saldo']) {
-    const w = world(method);
     const cases = Array.from({ length: PER_METHOD }, () => randomCase(g));
-    const r = run(w, cases, `cs-${method}`);
+    const r = runChunked(method, cases, `cs-${method}`);
     t.diagnostic(`${method}: booked ${r.booked} refused ${r.refused} ${JSON.stringify(r.reasons)}`);
     assert.deepEqual(r.studioDiff.slice(0, 5), [], `${method}: ${r.studioDiff.length} Studio request differences`);
     assert.deepEqual(r.failures.slice(0, 5), [], `${method}: ${r.failures.length} mismatches`);
@@ -165,7 +191,6 @@ test('critic sweep: compose_entry(first-principles request) === book_bank_line r
 
 test('critic fixed: every code on every era boundary, both directions, both natural and mirrored sides', () => {
   for (const method of ['effektiv', 'saldo']) {
-    const w = world(method);
     const cases = [];
     for (const code of CODES)
       for (const d of DATES)
@@ -175,7 +200,7 @@ test('critic fixed: every code on every era boundary, both directions, both natu
             // mirrored: a fee netted out on the same line, the taxed leg running against the line
             cases.push({ lineMinor: dir * amt, legs: [{ acc: '6900', amountMinor: amt + 500 }, { acc: '6500', amountMinor: -500, taxCode: code }], ...d });
           }
-    const r = run(w, cases, `fx-${method}`);
+    const r = runChunked(method, cases, `fx-${method}`);
     assert.deepEqual(r.studioDiff.slice(0, 3), [], `${method}: ${r.studioDiff.length} Studio request differences`);
     assert.deepEqual(r.failures.slice(0, 3), [], `${method}: ${r.failures.length} mismatches of ${cases.length}; refused ${JSON.stringify(r.reasons)}`);
   }

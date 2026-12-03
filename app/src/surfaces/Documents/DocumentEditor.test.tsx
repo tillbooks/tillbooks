@@ -1001,6 +1001,25 @@ describe('DocumentEditor, folded A10 findings', () => {
     expect(screen.getByLabelText('Notiz')).toHaveValue('alte Notiz geändert');
   });
 
+  // C02 S5a (critic, 23.11.2026): a draft QUOTE saved from this editor keeps its optional positions.
+  it('carries an optional quote position through a save unchanged', async () => {
+    const updateSpy = vi.fn<CannedHandler>(() => ok({ document: savedDraft.document }));
+    const quoteDraft = {
+      ...savedDraft,
+      document: { ...savedDraft.document, type: 'quote' },
+      lines: [
+        { description: 'Konzept', quantityMilli: 1000, unitPriceMinor: 15000, taxCode: 'UST81', optional: false },
+        { description: 'Option: Wartung', quantityMilli: 1000, unitPriceMinor: 3000, taxCode: 'UST81', optional: true },
+      ],
+    };
+    renderNew({ ...base(), get_document: ok(quoteDraft), update_document: updateSpy }, '/documents/doc_1');
+    await userEvent.type(await screen.findByLabelText('Notiz'), '!');
+    await userEvent.click(screen.getByRole('button', { name: 'Entwurf speichern' }));
+    await waitFor(() => expect(updateSpy).toHaveBeenCalled());
+    const patch = updateSpy.mock.calls[0][0].patch as { lines: Record<string, unknown>[] };
+    expect(patch.lines.map((l) => l.optional === true)).toEqual([false, true]);
+  });
+
   it('clears the unsaved marker once the draft is saved (A10-G9)', async () => {
     renderNew(
       { ...base(), get_document: ok(savedDraft), update_document: ok({ document: savedDraft.document }) },

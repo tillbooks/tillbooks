@@ -43,13 +43,15 @@ import { Field } from '../../components/Field';
 import { DataTable, type DataTableColumn } from '../../components/DataTable';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { DetailDrawer } from '../../components/DetailDrawer';
-import { Select } from '../../components/Select';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { Status, type StatusKind } from '../../components/Status';
-import { IconButton } from '../../components/IconButton';
 import { FilterBar, type FilterFacet } from '../../components/FilterBar';
 import { useAskReason } from '../../lib/useAskReason';
+import { QuoteEditor } from './QuoteEditor';
 import './Quotes.css';
+
+// D00 S1's quote line payload lives with the quote form now (S5a); re-exported where its tests import it.
+export { quoteLinePayload } from './QuoteEditor';
 
 /** A fresh key per write, so a retry after a transport failure is a retry and not a second write. */
 const newKey = () => crypto.randomUUID();
@@ -81,6 +83,13 @@ const STATUS_KIND: Record<string, StatusKind> = {
   superseded: 'inactive',
   expired: 'warn',
 };
+
+/** D235 (US-D03.16): the value of `sales_orders.quote_converts_to` in a `settings_get` answer, else the default. */
+export function convertsToOf(body: unknown): 'sales_order' | 'document_order' {
+  const setting = body !== null && typeof body === 'object' ? (body as { setting?: unknown }).setting : undefined;
+  const value = setting !== null && typeof setting === 'object' ? (setting as { value?: unknown }).value : undefined;
+  return value === 'document_order' ? 'document_order' : 'sales_order';
+}
 
 function parseQuotes(body: unknown): QuoteView[] | null {
   if (body === null || typeof body !== 'object') return null;
@@ -128,25 +137,51 @@ function parseContacts(body: unknown): Map<string, string> {
   return out;
 }
 
-/** Francs text to integer Rappen; null when it is not a readable amount. */
-function toMinor(value: string): number | null {
-  const parsed = Number.parseFloat(value.replace(/'/g, '').replace(',', '.'));
-  if (Number.isNaN(parsed) || parsed < 0) return null;
-  return Math.round(parsed * 100);
-}
-
-interface LineDraft {
+/** One position of the open quote, as `quotes_get` answers it (US-C02.11). */
+interface DetailLine {
+  position: number;
   description: string;
-  price: string;
+  lineTotalMinor: number;
+  optional: boolean;
 }
 
-interface QuoteDraft {
-  contactId: string;
-  validUntil: string;
-  lines: LineDraft[];
+/** What the drawer reads beside the list row: the positions and the figures (S5.5, S5.10). */
+interface QuoteDetail {
+  quoteId: string;
+  lines: DetailLine[];
+  grossMinor: number | null;
+  optionsTotalMinor: number;
+  accepted: { pickedOptions: number[]; totalMinor: number; grossMinor: number | null } | null;
 }
 
-const EMPTY_DRAFT: QuoteDraft = { contactId: '', validUntil: '', lines: [{ description: '', price: '' }] };
+function parseDetail(quoteId: string, body: unknown): QuoteDetail | null {
+  if (body === null || typeof body !== 'object') return null;
+  const raw = body as { lines?: unknown; figures?: Record<string, unknown> };
+  const lines = Array.isArray(raw.lines)
+    ? (raw.lines as Record<string, unknown>[]).map((l) => ({
+        position: typeof l.position === 'number' ? l.position : 0,
+        description: typeof l.description === 'string' ? l.description : '',
+        lineTotalMinor: typeof l.lineTotalMinor === 'number' ? l.lineTotalMinor : 0,
+        optional: l.optional === true,
+      }))
+    : [];
+  const f = raw.figures ?? {};
+  const acc = f.accepted as { pickedOptions?: unknown; totalMinor?: unknown; grossMinor?: unknown } | undefined;
+  return {
+    quoteId,
+    lines,
+    grossMinor: typeof f.offeredGrossMinor === 'number' ? f.offeredGrossMinor : null,
+    optionsTotalMinor: typeof f.optionsTotalMinor === 'number' ? f.optionsTotalMinor : 0,
+    accepted:
+      acc === undefined
+        ? null
+        : {
+            pickedOptions: Array.isArray(acc.pickedOptions) ? (acc.pickedOptions as number[]) : [],
+            totalMinor: typeof acc.totalMinor === 'number' ? acc.totalMinor : 0,
+            grossMinor: typeof acc.grossMinor === 'number' ? acc.grossMinor : null,
+          },
+  };
+}
 
 export function Quotes() {
   const t = useT();
@@ -165,9 +200,13 @@ export function Quotes() {
   const [failed, setFailed] = useState(false);
   const [denied, setDenied] = useState(false);
   const [writeError, setWriteError] = useState<Err | null>(null);
-  const [creating, setCreating] = useState(false);
-  const [draft, setDraft] = useState<QuoteDraft>(EMPTY_DRAFT);
+  /** The quote form: `null` closed, `'new'` a new quote, otherwise the id of the draft being edited. */
+  const [editing, setEditing] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
+  const [detail, setDetail] = useState<QuoteDetail | null>(null);
+  /** US-C02.11: the options picked in the accept step, and the positions ticked for a convert. */
+  const [accepting, setAccepting] = useState<number[] | null>(null);
+  const [convertPositions, setConvertPositions] = useState<number[] | null>(null);
   const [decliningId, setDecliningId] = useState<string | null>(null);
   const [declineReason, setDeclineReason] = useState('');
   const askReason = useAskReason();
@@ -175,6 +214,7 @@ export function Quotes() {
       never shows a stale link that belongs to a different quote. */
   const [acceptLink, setAcceptLink] = useState<{ quoteId: string; url: string } | null>(null);
 
+  const [orderPath, setOrderPath] = useState<'sales_order' | 'document_order'>('sales_order');
   const canWrite = can(CAP.issue);
   const canSend = can(CAP.send);
 
@@ -186,7 +226,7 @@ export function Quotes() {
     setLoading(true);
     setFailed(false);
     setDenied(false);
-    const [listed, savedViews, contactList] = await Promise.all([
+    const [listed, savedViews, contactList, convertsTo] = await Promise.all([
       client.call('quotes_list', {
         workspaceId,
         ...(viewId === '' ? {} : { savedViewId: viewId }),
@@ -194,7 +234,10 @@ export function Quotes() {
       }),
       client.call('list_saved_views', { workspaceId, entityKind: 'quote' }),
       client.call('list_contacts', { workspaceId }),
+      client.call('settings_get', { workspaceId, key: 'sales_orders.quote_converts_to' }),
     ]);
+    // D235 (US-D03.16): which order the one "In Auftrag umwandeln" makes; a refused read keeps the default.
+    setOrderPath(convertsToOf(convertsTo.body));
     if (isErr(listed.body)) {
       if (listed.body.error === 'permission_denied' || listed.status === 403) setDenied(true);
       else setFailed(true);
@@ -233,21 +276,32 @@ export function Quotes() {
     [client, workspaceId, load],
   );
 
-  const create = useCallback(async () => {
-    const lines = draft.lines
-      .filter((l) => l.description.trim() !== '' || l.price.trim() !== '')
-      .map((l) => ({ description: l.description, unitPriceMinor: toMinor(l.price) ?? -1 }));
-    const body = await write('quotes_create', {
-      contactId: draft.contactId,
-      ...(draft.validUntil === '' ? {} : { validUntil: draft.validUntil }),
-      lines,
-      idempotencyKey: newKey(),
-    });
-    if (body !== null) {
-      setCreating(false);
-      setDraft(EMPTY_DRAFT);
-    }
-  }, [write, draft]);
+  // The open quote's positions and figures (US-C02.11): read when the drawer opens and after a write.
+  const loadDetail = useCallback(
+    async (quoteId: string) => {
+      if (workspaceId === null) return;
+      const { body } = await client.call('quotes_get', { workspaceId, quoteId });
+      if (!isErr(body)) setDetail(parseDetail(quoteId, body));
+    },
+    [client, workspaceId],
+  );
+  useEffect(() => {
+    setDetail(null);
+    setAccepting(null);
+    setConvertPositions(null);
+    if (openId !== null) void loadDetail(openId);
+  }, [openId, loadDetail, quotes]);
+
+  /** Convert to a target; a ticked subset of the convertible positions travels as `positions`. */
+  const convert = useCallback(
+    (quoteId: string, action: 'quotes_convert' | 'sales_order_from_quote', to?: 'order' | 'invoice') => {
+      const convertible = detail?.quoteId === quoteId ? convertibleOf(detail) : [];
+      const subset =
+        convertPositions !== null && convertPositions.length !== convertible.length ? { positions: convertPositions } : {};
+      return write(action, { quoteId, ...(to === undefined ? {} : { to }), ...subset, idempotencyKey: newKey() });
+    },
+    [write, detail, convertPositions],
+  );
 
   const send = useCallback(
     async (quoteId: string) => {
@@ -295,8 +349,7 @@ export function Quotes() {
 
   const openCreate = useCallback(() => {
     setWriteError(null);
-    setDraft(EMPTY_DRAFT);
-    setCreating(true);
+    setEditing('new');
   }, []);
 
   const errorMessage = (error: Err): string => {
@@ -308,6 +361,10 @@ export function Quotes() {
       'invalid_token',
       'illegal_transition',
       'invalid_reference',
+      'already_converted',
+      'unknown_position',
+      'option_not_picked',
+      'invalid_input',
     ];
     return refusalText(t, error, { own: 'quotes.error', known, keys: { permission_denied: 'quotes.error.permissionDenied.write' } });
   };
@@ -388,7 +445,18 @@ export function Quotes() {
   };
 
   const detailActions: ReactNode[] = [];
+  const shownDetail = selected !== undefined && detail?.quoteId === selected.id ? detail : null;
+  const options = shownDetail?.lines.filter((l) => l.optional) ?? [];
+  const convertible = shownDetail === null ? [] : convertibleOf(shownDetail);
+  const ticked = convertPositions ?? convertible.map((l) => l.position);
   if (selected !== undefined && canWrite) {
+    if (selected.status === 'draft') {
+      detailActions.push(
+        <button key="edit" type="button" className="btn btn--secondary" onClick={() => setEditing(selected.id)}>
+          {t('quotes.action.edit')}
+        </button>,
+      );
+    }
     if (selected.status === 'draft' && canSend) {
       detailActions.push(
         <button key="send" type="button" className="btn btn--primary" onClick={() => void send(selected.id)}>
@@ -402,7 +470,17 @@ export function Quotes() {
           key="accept"
           type="button"
           className="btn btn--primary"
-          onClick={() => void write('quotes_accept', { quoteId: selected.id, actor: 'Studio', idempotencyKey: newKey() })}
+          onClick={() =>
+            // US-C02.11: a quote with options asks which ones the customer takes before accepting.
+            options.length > 0 && accepting === null
+              ? setAccepting([])
+              : void write('quotes_accept', {
+                  quoteId: selected.id,
+                  actor: 'Studio',
+                  ...(accepting === null ? {} : { pickedOptions: accepting }),
+                  idempotencyKey: newKey(),
+                })
+          }
         >
           {t('quotes.action.mark_accepted')}
         </button>,
@@ -429,11 +507,15 @@ export function Quotes() {
     }
     if (selected.status === 'accepted') {
       detailActions.push(
+        // D235 (US-D03.16, use-two-orders): ONE "In Auftrag umwandeln". `sales_orders.quote_converts_to` names the
+        // path: the D03 order that ships and bills (default), or the A10 order document. Over MCP both verbs stay.
         <button
           key="convert-order"
           type="button"
           className="btn btn--secondary"
-          onClick={() => void write('quotes_convert', { quoteId: selected.id, to: 'order', idempotencyKey: newKey() })}
+          onClick={() =>
+            void (orderPath === 'document_order' ? convert(selected.id, 'quotes_convert', 'order') : convert(selected.id, 'sales_order_from_quote'))
+          }
         >
           {t('quotes.action.convert_order')}
         </button>,
@@ -441,20 +523,22 @@ export function Quotes() {
           key="convert-invoice"
           type="button"
           className="btn btn--primary"
-          onClick={() => void write('quotes_convert', { quoteId: selected.id, to: 'invoice', idempotencyKey: newKey() })}
+          onClick={() => void convert(selected.id, 'quotes_convert', 'invoice')}
         >
           {t('quotes.action.convert_invoice')}
         </button>,
-        // D03 reserved cross-touch: raise a fulfilment sales order (order -> delivery -> invoice)
-        // from the accepted quote via `sales_order_from_quote`. Distinct from `quotes_convert to
-        // order` (an A10 order document); this seeds the D03 Aufträge surface. One affordance only.
+      );
+    }
+    // US-A10.18: a new draft with the same lines; the way out of a converted quote (S5.2).
+    if (selected.status !== 'draft') {
+      detailActions.push(
         <button
-          key="sales-order"
+          key="duplicate"
           type="button"
           className="btn btn--secondary"
-          onClick={() => void write('sales_order_from_quote', { quoteId: selected.id, idempotencyKey: newKey() })}
+          onClick={() => void write('duplicate_document', { documentId: selected.id, idempotencyKey: newKey() })}
         >
-          {t('quotes.action.to_sales_order')}
+          {t('quotes.action.duplicate')}
         </button>,
       );
     }
@@ -504,102 +588,17 @@ export function Quotes() {
         />
       )}
 
-      {creating && canWrite && (
-        <DetailDrawer
-          open
-          onClose={() => setCreating(false)}
-          title={t('quotes.action.create')}
-          closeLabel={t('quotes.drawer.close')}
-          footer={
-            <>
-              <button type="button" className="btn btn--secondary" onClick={() => setCreating(false)}>
-                {t('quotes.editor.discard')}
-              </button>
-              <button type="submit" form="quotes-create-form" className="btn btn--primary">
-                {t('quotes.editor.save')}
-              </button>
-            </>
-          }
-        >
-          {writeError !== null && <ErrorBanner message={errorMessage(writeError)} />}
-          <form
-            id="quotes-create-form"
-            className="quotes-editor"
-            aria-label={t('quotes.action.create')}
-            onSubmit={(e) => {
-              e.preventDefault();
-              void create();
-            }}
-          >
-            <Field label={t('quotes.field.contact')}>
-              <Select
-                value={draft.contactId}
-                onChange={(value) => setDraft({ ...draft, contactId: value })}
-                options={[
-                  { value: '', label: t('quotes.field.contactPick') },
-                  ...[...contacts.entries()].map(([id, name]) => ({ value: id, label: name })),
-                ]}
-                ariaLabel={t('quotes.field.contact')}
-              />
-            </Field>
-            <Field label={t('quotes.field.valid_until')} size="date">
-              <input
-                type="date"
-                className="field"
-                value={draft.validUntil}
-                onChange={(e) => setDraft({ ...draft, validUntil: e.target.value })}
-              />
-            </Field>
-            <fieldset className="quotes-lines">
-              <legend>{t('quotes.field.lineDesc')}</legend>
-              {draft.lines.map((line, index) => (
-                <div key={index} className="quotes-line-row">
-                  <input
-                    type="text"
-                    className="field quotes-line-desc"
-                    aria-label={t('quotes.field.lineDesc')}
-                    value={line.description}
-                    placeholder={t('quotes.field.lineDesc')}
-                    onChange={(e) => {
-                      const lines = draft.lines.slice();
-                      lines[index] = { ...lines[index], description: e.target.value };
-                      setDraft({ ...draft, lines });
-                    }}
-                  />
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    className="field quotes-line-price t-num"
-                    aria-label={t('quotes.field.linePrice')}
-                    value={line.price}
-                    placeholder="1'500.00"
-                    onChange={(e) => {
-                      const lines = draft.lines.slice();
-                      lines[index] = { ...lines[index], price: e.target.value };
-                      setDraft({ ...draft, lines });
-                    }}
-                  />
-                  {draft.lines.length > 1 && (
-                    <IconButton
-                      icon="remove"
-                      small
-                      name={t('quotes.action.removeLine')}
-                      context={String(index + 1)}
-                      onClick={() => setDraft({ ...draft, lines: draft.lines.filter((_, i) => i !== index) })}
-                    />
-                  )}
-                </div>
-              ))}
-              <button
-                type="button"
-                className="btn btn--secondary btn--sm"
-                onClick={() => setDraft({ ...draft, lines: [...draft.lines, { description: '', price: '' }] })}
-              >
-                {t('quotes.action.addLine')}
-              </button>
-            </fieldset>
-          </form>
-        </DetailDrawer>
+      {editing !== null && canWrite && (
+        <QuoteEditor
+          quoteId={editing === 'new' ? null : editing}
+          contacts={contacts}
+          errorText={errorMessage}
+          onClose={() => setEditing(null)}
+          onSaved={() => {
+            setEditing(null);
+            void load();
+          }}
+        />
       )}
 
       {selected !== undefined && (
@@ -620,6 +619,30 @@ export function Quotes() {
             <dd>
               <span className="t-money">{formatMoney(selected.totalMinor, selected.currency)}</span>
             </dd>
+            {shownDetail !== null && shownDetail.grossMinor !== null && (
+              <>
+                <dt>{t('quotes.field.gross')}</dt>
+                <dd>
+                  <span className="t-money">{formatMoney(shownDetail.grossMinor, selected.currency)}</span>
+                </dd>
+              </>
+            )}
+            {shownDetail !== null && shownDetail.optionsTotalMinor > 0 && (
+              <>
+                <dt>{t('quotes.field.optionsTotal')}</dt>
+                <dd>
+                  <span className="t-money">{formatMoney(shownDetail.optionsTotalMinor, selected.currency)}</span>
+                </dd>
+              </>
+            )}
+            {shownDetail?.accepted != null && (
+              <>
+                <dt>{t('quotes.field.acceptedTotal')}</dt>
+                <dd>
+                  <span className="t-money">{formatMoney(shownDetail.accepted.totalMinor, selected.currency)}</span>
+                </dd>
+              </>
+            )}
             <dt>{t('quotes.field.status')}</dt>
             <dd>{statusChip(selected)}</dd>
             {selected.validUntil !== null && (
@@ -629,6 +652,44 @@ export function Quotes() {
               </>
             )}
           </dl>
+
+          {accepting !== null && options.length > 0 && (
+            <fieldset className="quotes-pick" aria-label={t('quotes.accept.pick')}>
+              <legend>{t('quotes.accept.pick')}</legend>
+              {options.map((line) => (
+                <label key={line.position} className="quotes-pick-row">
+                  <input
+                    type="checkbox"
+                    checked={accepting.includes(line.position)}
+                    onChange={(e) =>
+                      setAccepting(e.target.checked ? [...accepting, line.position] : accepting.filter((p) => p !== line.position))
+                    }
+                  />
+                  <span>{line.description}</span>
+                  <span className="t-money">{formatMoney(line.lineTotalMinor, selected.currency)}</span>
+                </label>
+              ))}
+            </fieldset>
+          )}
+
+          {selected.status === 'accepted' && convertible.length > 1 && (
+            <fieldset className="quotes-pick" aria-label={t('quotes.convert.positions')}>
+              <legend>{t('quotes.convert.positions')}</legend>
+              {convertible.map((line) => (
+                <label key={line.position} className="quotes-pick-row">
+                  <input
+                    type="checkbox"
+                    checked={ticked.includes(line.position)}
+                    onChange={(e) =>
+                      setConvertPositions(e.target.checked ? [...ticked, line.position].sort((a, b) => a - b) : ticked.filter((p) => p !== line.position))
+                    }
+                  />
+                  <span>{line.description}</span>
+                  <span className="t-money">{formatMoney(line.lineTotalMinor, selected.currency)}</span>
+                </label>
+              ))}
+            </fieldset>
+          )}
 
           {acceptLink !== null && acceptLink.quoteId === selected.id && (
             <div className="quotes-cloud-note" role="note">
@@ -680,4 +741,10 @@ export function Quotes() {
     </section>
   );
 }
+/** The positions a convert can take (S5.1): every required line plus the picked options. */
+function convertibleOf(detail: QuoteDetail): DetailLine[] {
+  const picked = new Set(detail.accepted?.pickedOptions ?? []);
+  return detail.lines.filter((l) => !l.optional || picked.has(l.position));
+}
+
 export default Quotes;

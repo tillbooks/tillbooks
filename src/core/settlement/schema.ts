@@ -22,7 +22,8 @@
  * counts): the watermark and the last result are read from it, never stored twice. `settlement_feed_event`
  * keeps every event a pull SAW, the kinds the template skips included (`bank_payout`, `reserve`), unique per
  * external id: `settlement_event` records only events with an entry, and the payout link (`payoutLink.ts`)
- * and the pre-filing check (`vatFindings.ts`) need the payouts too. All three history tables are immutable
+ * and the pre-filing check (`vatFindings.ts`) need the payouts too. Its `description` (the producer's words for
+ * the event, the first sighting's) names a payout's part in the Studio and is read for nothing else. All three history tables are immutable
  * by trigger. `settlement_feed_payout_ref` keeps every `refs.payoutId` an event was seen with, on ANY
  * sighting (critic r1 F5: a producer may add the payout to an event on a later, overlapping pull, and the
  * first-sighting row is immutable), so the exact composition reads every stated link.
@@ -43,7 +44,10 @@
  *    `handled_outside` / `withdraw_handled`, latest row per event wins): handled outside the import, so the
  *    import books nothing for it and the check does not list it missing. It books nothing and links to no
  *    entry. `amendments_seen` is how many `restated` rows the event had when the row was written, so a
- *    restatement arriving later lists the event `override_check`.
+ *    restatement arriving later lists the event `override_check`. D216 W3: `entry_id` names the entry that booked
+ *    the event when TILL booked it with its payout (a bank line or a 0.00 payout, `payoutBreakdown.ts`); such an
+ *    override is active only while that entry stands (a reversal brings the event back to the import), and a
+ *    person cannot withdraw it while it does. NULL for a person's own override (every row from before).
  *  - `settlement_event_inclusion`: A42, the Umsatz review's answer per event (`ignored` | `included`, latest
  *    row per event wins, a reason optional and never asked, D203). `ignored` acts like the
  *    override above (the import skips the event, reason `ignored`, and the check does not list it missing);
@@ -129,6 +133,8 @@ CREATE TABLE IF NOT EXISTS settlement_source (
   feed_path        TEXT,
   from_date        TEXT NOT NULL,
   token_ref        TEXT,
+  -- D213 R2: the full feed address token_ref was saved for; the pull sends the token nowhere else.
+  token_address    TEXT,
   updated_by       TEXT NOT NULL,
   updated_at       TEXT NOT NULL
 );
@@ -196,7 +202,8 @@ CREATE TABLE IF NOT EXISTS settlement_feed_event (
   test             INTEGER NOT NULL DEFAULT 0,
   refs_json        TEXT,
   pull_id          TEXT,
-  created_at       TEXT NOT NULL
+  created_at       TEXT NOT NULL,
+  description      TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS settlement_feed_event_one_per_external_id
   ON settlement_feed_event (workspace_id, source_system, source_processor, event_id);
@@ -309,7 +316,8 @@ CREATE TABLE IF NOT EXISTS settlement_event_override (
   amendments_seen  INTEGER NOT NULL,
   reason           TEXT NOT NULL,
   actor            TEXT NOT NULL,
-  at               TEXT NOT NULL
+  at               TEXT NOT NULL,
+  entry_id         TEXT REFERENCES journal_entry(id)
 );
 CREATE INDEX IF NOT EXISTS settlement_event_override_by_event
   ON settlement_event_override (workspace_id, source_system, source_processor, event_id);
@@ -369,4 +377,120 @@ CREATE TRIGGER IF NOT EXISTS settlement_table_mapping_change_no_update
 CREATE TRIGGER IF NOT EXISTS settlement_table_mapping_change_no_delete
   BEFORE DELETE ON settlement_table_mapping_change
   BEGIN SELECT RAISE(ABORT, 'settlement_table_mapping_change is append-only'); END;
+
+-- UI pilot unit 2 (D172 per-call override): one row per payout leg a person or an approved agent booked on another
+-- account or MWST code than the payout's plan (book_bank_line, target.settlement.overrides), written in the
+-- booking's own transaction: the plan's account, code and stated VAT, the booked ones (the VAT recomputed from the
+-- leg's gross when the code changed), the gross, the reason (the person's edit by default), who and when. The
+-- amounts never change. Append-only by trigger, like the entry it explains; undoing the booking reverses the entry
+-- and leaves these rows as the record of what was booked.
+CREATE TABLE IF NOT EXISTS settlement_payout_leg_override (
+  id               TEXT PRIMARY KEY,
+  workspace_id     TEXT NOT NULL REFERENCES workspace(id),
+  bank_txn_id      TEXT NOT NULL,
+  link_id          TEXT NOT NULL,
+  entry_id         TEXT NOT NULL REFERENCES journal_entry(id),
+  source_system    TEXT NOT NULL,
+  source_processor TEXT NOT NULL,
+  payout_event_id  TEXT NOT NULL,
+  plan_sha256      TEXT NOT NULL,
+  leg_index        INTEGER NOT NULL,
+  event_id         TEXT NOT NULL,
+  gross_minor      INTEGER NOT NULL,
+  plan_account_id  TEXT NOT NULL,
+  plan_tax_code    TEXT,
+  plan_tax_minor   INTEGER NOT NULL,
+  account_id       TEXT NOT NULL,
+  tax_code         TEXT,
+  tax_minor        INTEGER NOT NULL,
+  reason           TEXT NOT NULL,
+  actor            TEXT NOT NULL,
+  at               TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS settlement_payout_leg_override_by_line
+  ON settlement_payout_leg_override (workspace_id, bank_txn_id);
+CREATE TRIGGER IF NOT EXISTS settlement_payout_leg_override_no_update
+  BEFORE UPDATE ON settlement_payout_leg_override
+  BEGIN SELECT RAISE(ABORT, 'settlement_payout_leg_override is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS settlement_payout_leg_override_no_delete
+  BEFORE DELETE ON settlement_payout_leg_override
+  BEGIN SELECT RAISE(ABORT, 'settlement_payout_leg_override is append-only'); END;
+
+-- D221: the PAYOUT RULE of one settlement source ("Freigeben und künftig automatisch" on a payout's bank line,
+-- core/settlement/payoutRule.ts). A later payout of the same source (system, processor) is booked with all its
+-- parts through the source's template, as always, and the rule adds two things only: the account changes the
+-- person made, kept per part KIND and the account the template books it on (overrides_json, a canonical array of
+-- { kind, fromAccountId, accountId }), and the rule's certainty (bank.buchungsregel_mode). It never names an
+-- amount, a leg or a VAT code. APPEND-ONLY like bank_standard: a new rule supersedes the live one of its source
+-- (superseded_at, superseded_by = the actor), a clear only stamps the supersession, replaces_id chains the
+-- versions; one live row per source by the partial unique index; every column but the stamp frozen by trigger.
+CREATE TABLE IF NOT EXISTS settlement_payout_rule (
+  id                 TEXT PRIMARY KEY,
+  workspace_id       TEXT NOT NULL REFERENCES workspace(id),
+  source_system      TEXT NOT NULL,
+  source_processor   TEXT NOT NULL,
+  counterparty_key   TEXT,
+  counterparty_label TEXT,
+  label              TEXT,
+  overrides_json     TEXT NOT NULL,
+  from_bank_txn_id   TEXT NOT NULL,
+  set_by             TEXT,
+  set_at             TEXT NOT NULL,
+  superseded_at      TEXT,
+  superseded_by      TEXT,
+  replaces_id        TEXT REFERENCES settlement_payout_rule(id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS settlement_payout_rule_one_live
+  ON settlement_payout_rule (workspace_id, source_system, source_processor) WHERE superseded_at IS NULL;
+CREATE TRIGGER IF NOT EXISTS settlement_payout_rule_no_delete
+  BEFORE DELETE ON settlement_payout_rule
+  BEGIN SELECT RAISE(ABORT, 'settlement_payout_rule rows are never deleted: supersede the rule instead'); END;
+CREATE TRIGGER IF NOT EXISTS settlement_payout_rule_supersede_only
+  BEFORE UPDATE ON settlement_payout_rule
+  WHEN OLD.superseded_at IS NOT NULL
+    OR NEW.superseded_at IS NULL
+    OR NEW.id IS NOT OLD.id
+    OR NEW.workspace_id IS NOT OLD.workspace_id
+    OR NEW.source_system IS NOT OLD.source_system
+    OR NEW.source_processor IS NOT OLD.source_processor
+    OR NEW.counterparty_key IS NOT OLD.counterparty_key
+    OR NEW.counterparty_label IS NOT OLD.counterparty_label
+    OR NEW.label IS NOT OLD.label
+    OR NEW.overrides_json IS NOT OLD.overrides_json
+    OR NEW.from_bank_txn_id IS NOT OLD.from_bank_txn_id
+    OR NEW.set_by IS NOT OLD.set_by
+    OR NEW.set_at IS NOT OLD.set_at
+    OR NEW.replaces_id IS NOT OLD.replaces_id
+  BEGIN SELECT RAISE(ABORT, 'settlement_payout_rule: only the supersession stamp may be written, and only once'); END;
+
+-- D213 R2: the one-time paste page for a settlement feed token (core/secrets/pasteSession.ts). The URL token
+-- is stored HASHED (sha256), never in clear; the row holds no secret (the token the person pastes goes to the
+-- host's Keychain under locator, and only the reference keychain:till-settlement-feed/<locator> is ever
+-- recorded). Bound to one workspace, one source and the address it was minted for; single-use; expires at
+-- expires_at (secrets.paste_page_minutes). attach = 1 when a PERSON minted it for a saved source: the paste
+-- then records the reference on that source, if its address is still the one minted for. Ephemeral: a used
+-- or expired row is deleted when the next session of the workspace is minted.
+CREATE TABLE IF NOT EXISTS secret_paste_session (
+  id               TEXT PRIMARY KEY,
+  workspace_id     TEXT NOT NULL REFERENCES workspace(id),
+  token_hash       TEXT NOT NULL,
+  purpose          TEXT NOT NULL CHECK (purpose IN ('settlement_feed')),
+  source_system    TEXT NOT NULL,
+  source_processor TEXT NOT NULL,
+  base_url         TEXT NOT NULL,
+  feed_path        TEXT,
+  locator          TEXT NOT NULL,
+  attach           INTEGER NOT NULL DEFAULT 0,
+  created_by       TEXT NOT NULL,
+  created_at       TEXT NOT NULL,
+  expires_at       TEXT NOT NULL,
+  used_at          TEXT,
+  attempts         INTEGER NOT NULL DEFAULT 0,
+  -- Security review (20.11.2026): the redeemed binding is single-use and revocable. Set when a save first
+  -- names the minted reference, or when the source stops naming it (cleared, replaced, moved).
+  consumed_at      TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS secret_paste_session_token ON secret_paste_session (token_hash);
+CREATE INDEX IF NOT EXISTS secret_paste_session_by_source
+  ON secret_paste_session (workspace_id, source_system, source_processor);
 `;

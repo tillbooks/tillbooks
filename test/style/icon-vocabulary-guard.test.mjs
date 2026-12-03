@@ -174,7 +174,6 @@ const FROZEN_ICON_ONLY_BUTTONS = Object.freeze({
   'app/src/components/Modal.tsx': 1,
   'app/src/components/ThemeToggle.tsx': 1,
   'app/src/surfaces/Agent/Agent.tsx': 2,
-  'app/src/surfaces/Bank/InfoCard.tsx': 1,
   'app/src/surfaces/Documents/DocumentEditor.tsx': 1,
   'app/src/surfaces/Journal/ComposerParts.tsx': 2,
   'app/src/surfaces/OpenItems/ReconciliationBand.tsx': 1,

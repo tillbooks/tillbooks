@@ -1,0 +1,57 @@
+{
+  "nav": {
+    "kasse": "Cash"
+  },
+  "kasse": {
+    "title": "Cash",
+    "tabs": "Cash areas",
+    "tab": {
+      "kassenbuch": "Cash book",
+      "kassensturz": "Count",
+      "tagesumsatz": "Daily takings",
+      "verkauf": "Counter sale",
+      "kassen": "Registers"
+    },
+    "onBank": {
+      "title": "Cash registers",
+      "open": "Open the cash registers"
+    },
+    "download": "Download the cash book",
+    "downloadContext": "The month shown, as a CSV for Excel",
+    "pos": {
+      "off": {
+        "title": "The counter sale is off.",
+        "hint": "Switch it on in Settings › Sales.",
+        "action": "Switch on"
+      }
+    },
+    "statement": {
+      "caption": "Cash book as a statement",
+      "span": "Opening {from} · Closing {to}",
+      "count": "Count",
+      "zReport": "Z report",
+      "entry": "Entry",
+      "registers": "Registers",
+      "registersContext": "Manage the registers and transfer between them",
+      "state": {
+        "open": "Open",
+        "confirm": "Awaiting confirmation",
+        "closed": "Closed"
+      },
+      "tile": {
+        "none": "Not counted yet",
+        "short": "{day} shortfall {amount}",
+        "over": "{day} surplus {amount}",
+        "even": "{day} no difference"
+      }
+    }
+  },
+  "help": {
+    "Kasse": {
+      "title": "Cash",
+      "body": "The cash book shows every cash receipt and payment with the running balance. You enter a line at the top; a row of the list opens below itself with its booking and receipt.\n\nIn the cash count you count the register and book a difference with its reason; the daily takings book a day's receipts by rate and tender. The gear chooses whether the page shows tabs or one running statement.",
+      "concepts": [],
+      "docsPath": "introduction"
+    }
+  }
+}

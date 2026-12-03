@@ -5,7 +5,7 @@
  *
  * Covered:
  *  - three-way-match integrity / NO over-match (billed_qty never exceeds received_qty; same bill twice);
- *  - NO over-receipt (a receipt cannot exceed the open PO qty), refused with a structured error;
+ *  - NO over-receipt under the `refuse` posture (D236: the I02 setting decides), refused with a structured error;
  *  - STOCK RECEIPT ONCE (receipt mints exactly one D01 movement; a retry mints nothing more);
  *  - TX-ATOMICITY (a REFUSED receipt/match writes ZERO rows and moves ZERO stock: the C02/D03 bug class);
  *  - §H-TENANT (a cross-tenant PO/bill is refused);
@@ -52,10 +52,14 @@ function sentPo(s, key, qty, unit) {
   return { poId: po.poId, lineId };
 }
 
-/** A CHF vendor bill for `netRappen` (amountIsGross false, no VAT), for the SAME vendor. */
+/**
+ * A POSTED CHF vendor bill for `netRappen` (amountIsGross false, no VAT), for the SAME vendor. D236 (decision
+ * e16): `match_bill` is I04's facade and only a posted bill's match consumes at once (a draft previews).
+ */
 function chfBill(s, key, netRappen) {
-  return must(
+  const id = must(
     call(s.deps, 'create_vendor_bill', {
+      taxCode: 'none',
       workspaceId: s.workspaceId,
       vendorId: s.vendor,
       billDate: '2026-03-05',
@@ -66,6 +70,8 @@ function chfBill(s, key, netRappen) {
     }),
     'create_vendor_bill',
   ).vendorBillId;
+  must(call(s.deps, 'post_vendor_bill', { workspaceId: s.workspaceId, vendorBillId: id, idempotencyKey: `${key}-bill-post` }), 'post_vendor_bill');
+  return id;
 }
 
 test('D02 happy path: PO -> send -> receive moves D01 stock exactly once -> match closes the PO', () => {
@@ -73,7 +79,7 @@ test('D02 happy path: PO -> send -> receive moves D01 stock exactly once -> matc
   const { poId, lineId } = sentPo(s, 'happy', 10, 10000); // net total 100'000
 
   assert.equal(count(s.deps, 'stock_movement', s.workspaceId), 0, 'no stock before the receipt');
-  must(call(s.deps, 'receipt_record', { workspaceId: s.workspaceId, poId, locationId: s.location, lines: [{ poLineId: lineId, qty: 10 }], idempotencyKey: 'happy-r' }), 'receipt_record');
+  const rec = must(call(s.deps, 'receipt_record', { workspaceId: s.workspaceId, poId, locationId: s.location, lines: [{ poLineId: lineId, qty: 10 }], idempotencyKey: 'happy-r' }), 'receipt_record');
 
   // Stock rose by exactly 10, through ONE movement, at the PO's CHF base unit cost.
   assert.equal(count(s.deps, 'stock_movement', s.workspaceId), 1, 'exactly one movement minted');
@@ -82,8 +88,10 @@ test('D02 happy path: PO -> send -> receive moves D01 stock exactly once -> matc
   const mv = s.deps.store.db.prepare('SELECT reason, unit_cost_minor, ref_kind, ref_id FROM stock_movement WHERE workspace_id = ?').get(s.workspaceId);
   assert.equal(mv.reason, 'receipt');
   assert.equal(mv.unit_cost_minor, 10000, 'the D01 unit cost is the PO line CHF base cost');
-  assert.equal(mv.ref_kind, 'po');
-  assert.equal(mv.ref_id, poId);
+  // D236 (ek-use-two-receipts): receipt_record is a facade over I02, so the movement names the I02 document.
+  assert.equal(mv.ref_kind, 'goods_receipt');
+  assert.equal(mv.ref_id, rec.receipt.id);
+  assert.equal(rec.goodsReceipt.status, 'posted', 'the facade made and posted an I02 receipt document');
 
   // The PO is now fully received.
   assert.equal(call(s.deps, 'po_get', { workspaceId: s.workspaceId, poId }).po.status, 'received');
@@ -95,8 +103,10 @@ test('D02 happy path: PO -> send -> receive moves D01 stock exactly once -> matc
   assert.equal(matched.match.priceVarianceRappen, 0);
   assert.equal(call(s.deps, 'po_get', { workspaceId: s.workspaceId, poId }).po.status, 'closed');
   // The A17 bill is LINKED, and D02 posted nothing: there is no posted_entry_id anywhere in D02.
-  const link = s.deps.store.db.prepare('SELECT bill_id FROM po_match WHERE workspace_id = ?').get(s.workspaceId);
+  // D236 (ek-use-two-matches): the facade writes I04's one table, never po_match.
+  const link = s.deps.store.db.prepare('SELECT bill_id FROM three_way_match WHERE workspace_id = ?').get(s.workspaceId);
   assert.equal(link.bill_id, billId, 'the match links the A17 bill id, the ledger link lives on the bill');
+  assert.equal(count(s.deps, 'po_match', s.workspaceId), 0, 'match_bill writes no po_match row any more');
 });
 
 test('D02 STOCK ONCE: receipt_record is idempotent, a retry mints NO second movement', () => {
@@ -114,13 +124,16 @@ test('D02 STOCK ONCE: receipt_record is idempotent, a retry mints NO second move
 test('D02 NO OVER-RECEIPT + TX-ATOMICITY: a receipt over the open qty writes zero rows and moves zero stock', () => {
   const s = seed('over');
   const { poId, lineId } = sentPo(s, 'over', 4, 10000);
+  // D236 (ek-gr-over, ek-use-two-receipts): the I02 posture decides; a hard ceiling is the `refuse` setting.
+  must(call(s.deps, 'settings_set', { workspaceId: s.workspaceId, key: 'goods_receipts.over_receipt', value: 'refuse', idempotencyKey: 'over-set' }), 'settings_set');
   const refused = call(s.deps, 'receipt_record', { workspaceId: s.workspaceId, poId, locationId: s.location, lines: [{ poLineId: lineId, qty: 5 }], idempotencyKey: 'over-r' });
   assert.equal(refused.ok, false);
-  assert.equal(refused.error, 'over_receipt');
-  assert.equal(refused.openQty, 4, 'the structured error names the open qty');
+  assert.equal(refused.error, 'qty_exceeds_open');
+  assert.equal(refused.open, 4, 'the structured error names the open qty');
   // TX-ATOMICITY: the refusal left NOTHING behind.
   assert.equal(count(s.deps, 'stock_movement', s.workspaceId), 0, 'no stock moved on a refused receipt');
   assert.equal(count(s.deps, 'goods_receipt', s.workspaceId), 0, 'no receipt header written on a refusal');
+  assert.equal(count(s.deps, 'goods_receipt_doc', s.workspaceId), 0, 'no I02 receipt document written on a refusal');
   assert.equal(count(s.deps, 'goods_receipt_line', s.workspaceId), 0, 'no receipt line written on a refusal');
   assert.equal(call(s.deps, 'po_get', { workspaceId: s.workspaceId, poId }).lines[0].receivedQty, 0, 'received_qty untouched');
 });
@@ -152,7 +165,7 @@ test('D02 NO OVER-MATCH: billed_qty never exceeds received_qty, and the same bil
   assert.equal(nothing.error, 'nothing_received');
 });
 
-test('D02 tolerance boundary: AT tolerance passes; ONE Rappen over blocks and PERSISTS the variance', () => {
+test('D02 tolerance boundary: AT tolerance passes; ONE Rappen over blocks and writes ZERO rows (D236)', () => {
   // expected 100'000, tolerance = round(100000 * 2%) = 2000. Bill net 102'000 is exactly at tolerance.
   const atTol = seed('tolok');
   const a = sentPo(atTol, 'tolok', 10, 10000);
@@ -162,7 +175,7 @@ test('D02 tolerance boundary: AT tolerance passes; ONE Rappen over blocks and PE
   assert.equal(okMatch.match.status, 'matched', 'a variance exactly AT tolerance passes (<=)');
   assert.equal(okMatch.match.priceVarianceRappen, 2000);
 
-  // ONE Rappen over: 102'001 -> variance 2001 > 2000 -> blocked and persisted, no billing, no stock touched.
+  // ONE Rappen over: 102'001 -> variance 2001 > 2000 -> blocked, no billing, no stock touched.
   const over = seed('tolno');
   const b = sentPo(over, 'tolno', 10, 10000);
   must(call(over.deps, 'receipt_record', { workspaceId: over.workspaceId, poId: b.poId, locationId: over.location, lines: [{ poLineId: b.lineId, qty: 10 }], idempotencyKey: 'tolno-r' }), 'receipt');
@@ -172,24 +185,27 @@ test('D02 tolerance boundary: AT tolerance passes; ONE Rappen over blocks and PE
   assert.equal(blocked.ok, false);
   assert.equal(blocked.error, 'variance_exceeded');
   assert.equal(blocked.priceVarianceRappen, 2001);
-  // The exception PERSISTS as a visible po_match row (status variance), but nothing was billed or moved.
-  const vrow = over.deps.store.db.prepare("SELECT status FROM po_match WHERE workspace_id = ?").get(over.workspaceId);
-  assert.equal(vrow.status, 'variance', 'a blocked variance persists as a visible po_match exception');
+  // D236: the refusal writes ZERO rows; the exception is the live I04 exceptions list.
+  assert.equal(count(over.deps, 'po_match', over.workspaceId), 0, 'a blocked variance writes no po_match row');
+  assert.equal(count(over.deps, 'three_way_match', over.workspaceId), 0, 'a blocked variance writes no match row');
+  const exc = must(call(over.deps, 'match_three_way_exceptions', { workspaceId: over.workspaceId }), 'exceptions').exceptions;
+  assert.equal(exc.length, 1, 'the blocked bill is listed as an open exception');
+  assert.equal(exc[0].billId, billOver);
   assert.equal(call(over.deps, 'po_get', { workspaceId: over.workspaceId, poId: b.poId }).lines[0].billedQty, 0, 'no billing on a blocked variance');
   assert.equal(count(over.deps, 'stock_movement', over.workspaceId), stockBefore, 'a blocked match moves zero stock');
-  // Re-attempting the same blocked match does NOT stack a second variance row (idempotent exception).
+  // Re-attempting the same blocked match still writes nothing.
   call(over.deps, 'match_bill', { workspaceId: over.workspaceId, poId: b.poId, billId: billOver, idempotencyKey: 'tolno-m2' });
-  assert.equal(count(over.deps, 'po_match', over.workspaceId), 1, 'a re-attempt does not stack a second variance row');
+  assert.equal(count(over.deps, 'three_way_match', over.workspaceId), 0, 'a re-attempt writes nothing either');
 });
 
-test('D02 override gate: a variance override needs the `post` capability', () => {
+test('D02 override gate: a variance override needs the `purchasing.match_override` capability (D236 ek-match-override)', () => {
   const s = seed('ovr');
   const { poId, lineId } = sentPo(s, 'ovr', 10, 10000);
   must(call(s.deps, 'receipt_record', { workspaceId: s.workspaceId, poId, locationId: s.location, lines: [{ poLineId: lineId, qty: 10 }], idempotencyKey: 'ovr-r' }), 'receipt');
   const billId = chfBill(s, 'ovr', 130000); // 30% over: well past tolerance
 
-  // Seat the agent on a role holding manage_master_data but NOT post (the D02 write gate, minus the
-  // override authority). The invite performs the D50 flip (seats both D13 actors as owners), then
+  // Seat the agent on a role holding manage_master_data but NOT purchasing.match_override (the D02 write
+  // gate, minus the override authority). The invite performs the D50 flip (seats both D13 actors as owners), then
   // set_role narrows the agent's seat onto the custom bundle.
   must(call(s.deps, 'invite_member', { workspaceId: s.workspaceId, email: 'einkauf@muster.ch', role: 'bookkeeper', idempotencyKey: 'ovr-inv' }), 'invite');
   const role = must(call(s.deps, 'define_role', { workspaceId: s.workspaceId, name: 'Nur Einkauf', capabilities: ['manage_master_data', 'read_master_data'], idempotencyKey: 'ovr-role' }), 'define_role');
@@ -197,17 +213,17 @@ test('D02 override gate: a variance override needs the `post` capability', () =>
   must(call(s.deps, 'set_role', { workspaceId: s.workspaceId, memberId: seat.memberId, role: role.roleId }), 'set_role');
   s.deps.actor = 'agent';
 
-  // Without `post`, the override is denied and nothing is billed.
+  // Without the override right, the override is denied and nothing is billed.
   const denied = call(s.deps, 'match_bill', { workspaceId: s.workspaceId, poId, billId, override: true, idempotencyKey: 'ovr-m1' });
   assert.equal(denied.ok, false);
   assert.equal(denied.error, 'permission_denied', JSON.stringify(denied));
-  assert.equal(count(s.deps, 'po_match', s.workspaceId), 0, 'a denied override writes no match row');
+  assert.equal(count(s.deps, 'three_way_match', s.workspaceId), 0, 'a denied override writes no match row');
 
-  // The owner (holds post) can force the overridden match.
+  // The owner (holds purchasing.match_override) can force the overridden match.
   s.deps.actor = 'studio';
   const forced = must(call(s.deps, 'match_bill', { workspaceId: s.workspaceId, poId, billId, override: true, idempotencyKey: 'ovr-m2' }), 'override match');
   assert.equal(forced.match.status, 'overridden');
-  const row = s.deps.store.db.prepare('SELECT overridden_by FROM po_match WHERE workspace_id = ?').get(s.workspaceId);
+  const row = s.deps.store.db.prepare('SELECT overridden_by FROM three_way_match WHERE workspace_id = ?').get(s.workspaceId);
   assert.equal(row.overridden_by, 'studio', 'the override records who forced it (audit trail)');
 });
 
@@ -226,7 +242,7 @@ test('D02 §H-TENANT: a PO and a bill cannot be reached across the workspace bou
   assert.equal(crossReceipt.error, 'not_found');
 
   // A bill created in B cannot be matched against a PO in A: the bill read under A returns nothing.
-  const billB = must(call(a.deps, 'create_vendor_bill', { workspaceId: wsB, vendorId: vendorB, billDate: '2026-03-05', amountMinor: 50000, amountIsGross: false, expenseAccountId: accB('6500'), idempotencyKey: 'tb-bill' }), 'bill B').vendorBillId;
+  const billB = must(call(a.deps, 'create_vendor_bill', { taxCode: 'none', workspaceId: wsB, vendorId: vendorB, billDate: '2026-03-05', amountMinor: 50000, amountIsGross: false, expenseAccountId: accB('6500'), idempotencyKey: 'tb-bill' }), 'bill B').vendorBillId;
   const crossMatch = call(a.deps, 'match_bill', { workspaceId: a.workspaceId, poId, billId: billB, idempotencyKey: 'ta-xm' });
   assert.equal(crossMatch.ok, false);
   assert.equal(crossMatch.error, 'invalid_reference', JSON.stringify(crossMatch));
@@ -257,42 +273,45 @@ test('D02 resolveSupplierPrice: latest valid_from wins, and the item_cost fallba
   assert.equal(bad.ok, false);
 });
 
-test('D02 po_revise: snapshot is append-only, receipts survive, and qty_below_received is refused', () => {
+test('D02 po_revise (D236 ek-amd-revise): a sent order is never reopened as a draft; revise opens ONE versioned amendment', () => {
   const s = seed('rev');
   const { poId, lineId } = sentPo(s, 'rev', 10, 10000);
-  // Receive 4 of 10, then revise (sent -> draft).
+  // Receive 4 of 10, then revise: the order stays SENT and an I01 amendment opens.
   must(call(s.deps, 'receipt_record', { workspaceId: s.workspaceId, poId, locationId: s.location, lines: [{ poLineId: lineId, qty: 4 }], idempotencyKey: 'rev-r' }), 'receipt');
   const revised = must(call(s.deps, 'po_revise', { workspaceId: s.workspaceId, poId, reason: 'Preiskorrektur', idempotencyKey: 'rev-1' }), 'revise');
-  assert.equal(revised.revision, 2);
-  assert.equal(call(s.deps, 'po_get', { workspaceId: s.workspaceId, poId }).po.status, 'draft');
-  assert.equal(count(s.deps, 'po_revision', s.workspaceId), 1, 'one snapshot written');
-  // received_qty survived the revision untouched (belongs to receipts, not the edit).
-  assert.equal(call(s.deps, 'po_get', { workspaceId: s.workspaceId, poId }).lines[0].receivedQty, 4);
+  assert.equal(typeof revised.amendmentId, 'string');
+  assert.equal(revised.reused, false);
+  assert.equal(call(s.deps, 'po_get', { workspaceId: s.workspaceId, poId }).po.status, 'sent', 'the sent order is not sent back to draft');
+  assert.equal(count(s.deps, 'po_revision', s.workspaceId), 0, 'no unversioned revision snapshot');
+  // A second revise while the amendment is open returns the same one (an open change is always found again).
+  const again = must(call(s.deps, 'po_revise', { workspaceId: s.workspaceId, poId, idempotencyKey: 'rev-1b' }), 'revise again');
+  assert.equal(again.amendmentId, revised.amendmentId);
+  assert.equal(again.reused, true);
 
-  // Editing the revised draft: RAISING qty is fine and preserves received_qty.
-  const raised = must(call(s.deps, 'po_upsert', { workspaceId: s.workspaceId, poId, lines: [{ itemId: s.item, qty: 12, unitPriceRappen: 11000 }], idempotencyKey: 'rev-edit1' }), 'raise qty');
-  assert.equal(raised.lines[0].receivedQty, 4, 'received_qty carried onto the edited line');
-  assert.equal(raised.lines[0].qty, 12);
+  // THE SENT-PO FREEZE BITES: an upsert on the sent order is refused and writes ZERO rows.
+  const linesBefore = count(s.deps, 'po_line', s.workspaceId);
+  const totalBefore = call(s.deps, 'po_get', { workspaceId: s.workspaceId, poId }).po.totalRappen;
+  const frozen = call(s.deps, 'po_upsert', { workspaceId: s.workspaceId, poId, lines: [{ itemId: s.item, qty: 12, unitPriceRappen: 11000 }], idempotencyKey: 'rev-edit1' });
+  assert.equal(frozen.ok, false);
+  assert.equal(frozen.error, 'invalid_transition');
+  assert.equal(count(s.deps, 'po_line', s.workspaceId), linesBefore, 'zero rows written');
+  assert.equal(call(s.deps, 'po_get', { workspaceId: s.workspaceId, poId }).po.totalRappen, totalBefore, 'the total did not move');
 
-  // LOWERING qty below the 4 already received is refused (minted D01 movements never orphaned).
-  const below = call(s.deps, 'po_upsert', { workspaceId: s.workspaceId, poId, lines: [{ itemId: s.item, qty: 3, unitPriceRappen: 11000 }], idempotencyKey: 'rev-edit2' });
+  // Through the amendment: lowering below the 4 received is refused at apply; raising applies as version 2.
+  must(call(s.deps, 'po_amendment_update_lines', { workspaceId: s.workspaceId, amendmentId: revised.amendmentId, changes: [{ op: 'change', poLineId: lineId, qty: 3 }], idempotencyKey: 'rev-u1' }), 'update below');
+  const below = call(s.deps, 'po_amendment_apply', { workspaceId: s.workspaceId, amendmentId: revised.amendmentId, idempotencyKey: 'rev-a1' });
   assert.equal(below.ok, false);
-  assert.equal(below.error, 'qty_below_received', JSON.stringify(below));
-
-  // REMOVING the received line entirely is refused too.
-  const removed = call(s.deps, 'po_upsert', { workspaceId: s.workspaceId, poId, lines: [], idempotencyKey: 'rev-edit3' });
-  assert.equal(removed.ok, false);
-  assert.equal(removed.error, 'qty_below_received');
-
-  // A second revise leaves the FIRST snapshot byte-for-byte unchanged (append-only immutability).
-  const firstSnap = s.deps.store.db.prepare('SELECT snapshot_json FROM po_revision WHERE workspace_id = ? AND revision = 1').get(s.workspaceId).snapshot_json;
-  // Send again, then revise again.
-  must(call(s.deps, 'po_upsert', { workspaceId: s.workspaceId, poId, lines: [{ itemId: s.item, qty: 12, unitPriceRappen: 11000 }], idempotencyKey: 'rev-edit4' }), 're-edit');
-  must(call(s.deps, 'po_send', { workspaceId: s.workspaceId, poId, idempotencyKey: 'rev-send2' }), 'send 2');
-  must(call(s.deps, 'po_revise', { workspaceId: s.workspaceId, poId, idempotencyKey: 'rev-2' }), 'revise 2');
-  const firstSnapAfter = s.deps.store.db.prepare('SELECT snapshot_json FROM po_revision WHERE workspace_id = ? AND revision = 1').get(s.workspaceId).snapshot_json;
-  assert.equal(firstSnapAfter, firstSnap, 'a second revise never mutates the first snapshot');
-  assert.equal(count(s.deps, 'po_revision', s.workspaceId), 2, 'two snapshots now');
+  assert.equal(below.error, 'qty_below_received');
+  must(call(s.deps, 'po_amendment_update_lines', { workspaceId: s.workspaceId, amendmentId: revised.amendmentId, changes: [{ op: 'change', poLineId: lineId, qty: 12, unitPriceRappen: 11000 }], idempotencyKey: 'rev-u2' }), 'update raise');
+  const applied = must(call(s.deps, 'po_amendment_apply', { workspaceId: s.workspaceId, amendmentId: revised.amendmentId, reason: 'Mehr und teurer', idempotencyKey: 'rev-a2' }), 'apply');
+  assert.equal(applied.newVersion.versionNumber, 2);
+  const after = call(s.deps, 'po_get', { workspaceId: s.workspaceId, poId });
+  assert.equal(after.lines[0].qty, 12);
+  assert.equal(after.lines[0].receivedQty, 4, 'received_qty carried onto the amended line');
+  assert.equal(after.po.totalRappen, 12 * 11000);
+  const listed = must(call(s.deps, 'po_amendment_list', { workspaceId: s.workspaceId, poId }), 'list');
+  assert.equal(listed.amendments[0].reason, 'Mehr und teurer', 'the reason typed at apply is kept');
+  assert.equal(listed.openAmendmentId, null);
 });
 
 test('D02 po_cancel: refused once anything is received (has_receipts), allowed on a receipt-free PO', () => {

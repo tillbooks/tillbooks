@@ -57,6 +57,10 @@ import { readLineFee } from './statementFacts.js';
 import { duplicatePendingIds } from './statementDedupe.js';
 import type { BankLineLeg } from './bankLines.js';
 import { derivedCounterpartyOf } from './derivedCounterparty.js';
+import { payoutsMatching } from '../settlement/payoutLink.js';
+import { payoutBookingModeOf, planPayout } from '../settlement/payoutBreakdown.js';
+import type { PayoutPlan } from '../settlement/payoutBreakdown.js';
+import { payoutRuleEffect } from '../settlement/payoutRule.js';
 import { methodOn } from '../vat/saldoGenerations.js';
 import type { DerivedCounterpartyKind } from './derivedCounterparty.js';
 
@@ -88,6 +92,10 @@ export const BANK_PROPOSAL_REASONS = [
   // target { kind: 'rule', standardId, asks: {} }, `check` by default, `sure` under
   // `bank.buchungsregel_computed_mode` = `bulk`; `reasonParams.computed` names each computed leg.
   'rule_computed',
+  // D212 phase B (D216 W3): a processor payout the settlement feed explains: its bank line booked with all its
+  // parts (`settlement/payoutBreakdown.ts`), always `check`. `reasonParams.mode` names the setting
+  // `settlement.book_with_bank_line`; `refused` names why no booking is proposed (the target is then null).
+  'payout_breakdown',
   'history',
   'journal_history',
   'model_suggested',
@@ -1157,6 +1165,38 @@ function qrProposal(ctx: WorkspaceContext, row: BankTxnRow): BankLineProposal | 
   if (!scored.ok || scored.match.invoiceId === null || scored.match.confidence === 'none') return null;
   const m = scored.match;
   const exact = m.confidence === 'high';
+  // US-A14.13 (row pay-fee-camt, D233): with `payments.camt_charges` = `propose`, a credit short of its invoice by
+  // exactly the charges its statement names as deducted (camt `Chrgs`, included in the amount) proposes that
+  // shortfall as Bankspesen (`remainder: 'fee'`). It stays `check`: the amount differs, so a person confirms.
+  let feeMinor: number | null = null;
+  if (!exact && getSetting<string>(ctx, 'payments.camt_charges') === 'propose') {
+    const stated = readLineFee(ctx, row.id);
+    const shortfall = (m.invoiceOpenMinor ?? 0) - row.amount_minor;
+    // Integration critic r2: only the bank's structured charge records (origin `charges`) name a fee; a fee read
+    // from the payer-written remittance text never proposes Bankspesen (the booking caps it the same way).
+    if (stated !== null && stated.origin === 'charges' && stated.included === true && stated.currency === row.currency && shortfall > 0 && stated.amountMinor === shortfall) {
+      feeMinor = shortfall;
+    }
+  }
+  if (feeMinor !== null) {
+    return {
+      target: { kind: 'open_item', documentId: m.invoiceId as string, remainder: 'fee' },
+      certainty: 'check',
+      reasonCode: 'qr_reference_amount_differs',
+      reasonParams: {
+        documentId: m.invoiceId,
+        documentNumber: m.invoiceNumber,
+        contactName: m.contactName,
+        openMinor: m.invoiceOpenMinor,
+        dunningFeeMinor: m.dunningFeeMinor,
+        totalDueMinor: m.totalDueMinor,
+        deltaMinor: m.deltaMinor,
+        scoreReason: m.reason,
+        bankFeeMinor: feeMinor,
+      },
+      vatCode: null,
+    };
+  }
   return {
     target: { kind: 'open_item', documentId: m.invoiceId as string },
     certainty: exact && row.reversal_ind !== 1 ? 'sure' : 'check',
@@ -1434,10 +1474,106 @@ function ruleLadder(ctx: WorkspaceContext, pc: ProposalContext, row: BankTxnRow,
   if (b !== null) return reversalCap(b);
   const c = ownAccountProposal(ctx, pc, row, detail);
   if (c !== null) return reversalCap(c);
+  // (c1) D212 phase B: a processor payout the settlement feed explains, before any Buchungsregel (the owner's
+  // answer of 19.11.2026: a payout books with its whole content, never as a transfer by a rule).
+  const c1 = payoutProposal(ctx, pc, row);
+  if (c1 !== null) return reversalCap(c1);
   // (c2) D167/D175: the person's Buchungsregel, before any history.
   const c2 = standardProposal(ctx, pc, row, detail);
   if (c2 !== null) return reversalCap(c2);
   return null;
+}
+
+/**
+ * (c1) D212 phase B (D216 W3): a line coming in, in the workspace currency, that is exactly ONE observed payout
+ * (`payoutsMatching`). Under `settlement.book_with_bank_line` = `breakdown` or `members_via_clearing` it proposes
+ * the plan (`planPayout`): an `accounts` target whose legs are the members the import would book now, each with its
+ * stated VAT, plus the one clearing leg, and `settlement` naming the payout and the plan's digest; under
+ * `transfer_only` the rung is silent (today's ladder: a Buchungsregel books the line bank to clearing). A plan that refuses (a residual under `block`, no
+ * template) proposes nothing bookable and says why (`refused`). Always `check`: money with VAT is a person's look.
+ * Silent for several payouts of the same amount and day window (the person picks).
+ */
+function payoutProposal(ctx: WorkspaceContext, pc: ProposalContext, row: BankTxnRow): BankLineProposal | null {
+  if (row.credit_debit !== 'CRDT' || row.reversal_ind === 1 || row.currency !== baseCurrencyOfPc(ctx, pc)) return null;
+  const day = lineBookingDate(row);
+  const matches = payoutsMatching(ctx, { amountMinor: row.amount_minor, day }, null);
+  if (matches.length !== 1) return null;
+  const m = matches[0]!;
+  const params: BankProposalParams = {
+    system: m.row.source_system,
+    processor: m.row.source_processor,
+    payoutEventId: m.row.event_id,
+    payoutId: m.row.payout_ref,
+    clearingAccountId: m.clearingAccountId,
+  };
+  // `transfer_only` keeps today's ladder exactly: the rung is silent, and a Buchungsregel (bank to clearing)
+  // or the history proposes the line as before.
+  const mode = payoutBookingModeOf(ctx);
+  if (mode === 'transfer_only') return null;
+  const ledger = pc.ledgerOf.get(row.bank_account_id)?.ledgerAccountId;
+  if (ledger === undefined) return null;
+  const planned = planPayout(ctx, {
+    system: m.row.source_system,
+    processor: m.row.source_processor,
+    payoutEventId: m.row.event_id,
+    line: { bankTxnId: row.id, ledgerAccountId: ledger, date: day, amountMinor: row.amount_minor },
+  });
+  if (!planned.ok) {
+    const refusal = planned as unknown as { error: string; residualMinor?: unknown };
+    return {
+      target: null,
+      certainty: 'check',
+      reasonCode: 'payout_breakdown',
+      reasonParams: { ...params, mode, refused: refusal.error, ...(typeof refusal.residualMinor === 'number' ? { residualMinor: refusal.residualMinor } : {}) },
+      vatCode: null,
+    };
+  }
+  const plan = planned as unknown as PayoutPlan;
+  const booked = plan.members.filter((x) => x.outcome === 'booked').length;
+  // D221: the source's payout rule ("Freigeben und künftig automatisch" on an earlier payout): its kept account
+  // changes as this plan's per-call overrides (checked by the booking's own chokepoint), and `sure` under
+  // `bank.buchungsregel_mode` = bulk while the plan is clean (`payoutRule.ts`). The legs and amounts stay the plan's.
+  const rule = payoutRuleEffect(ctx, plan, ruleModeOf(ctx, pc));
+  return {
+    target: {
+      kind: 'accounts',
+      legs: plan.legs.map((l) => ({
+        accountId: l.accountId,
+        amountMinor: l.amountMinor,
+        ...(l.taxCode !== undefined ? { taxCode: l.taxCode } : {}),
+        ...(l.taxAmountMinor !== undefined ? { taxAmountMinor: l.taxAmountMinor } : {}),
+      })),
+      settlement: {
+        system: plan.system,
+        processor: plan.processor,
+        payoutEventId: plan.payoutEventId ?? m.row.event_id,
+        planSha256: plan.planSha256,
+        ...(rule !== undefined && rule.overrides.length > 0 ? { overrides: rule.overrides } : {}),
+      },
+    },
+    certainty: rule !== undefined && rule.sure ? 'sure' : 'check',
+    reasonCode: 'payout_breakdown',
+    reasonParams: {
+      ...params,
+      mode,
+      basis: plan.basis,
+      residualMinor: plan.residualMinor,
+      clearingMinor: plan.clearingMinor,
+      membersBooked: booked,
+      membersOnClearing: plan.members.length - booked,
+      entries: plan.entries.filter((e) => e.lines.length > 0).length,
+      planSha256: plan.planSha256,
+      ...(rule !== undefined
+        ? {
+            payoutRuleId: rule.ruleId,
+            payoutRuleOverrides: rule.overrides.length,
+            ...(rule.check !== null ? { payoutRuleCheck: rule.check } : {}),
+            ...(rule.refused !== null ? { payoutRuleRefused: rule.refused } : {}),
+          }
+        : {}),
+    },
+    vatCode: null,
+  };
 }
 
 function ladderForLine(

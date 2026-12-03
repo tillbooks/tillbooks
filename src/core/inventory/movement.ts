@@ -37,6 +37,7 @@
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
+import { getSetting } from '../settings/settings.js';
 
 /**
  * §H-ENUM, the movement types (spec §4). Core types are fixed and validated at the verb boundary,
@@ -281,6 +282,10 @@ export interface InventoryMovement {
   createdAt: string;
   createdBy: string | null;
   idempotencyKey: string;
+  /** D01 §11: on a cancelling return, the issue it cancels (null otherwise). */
+  cancelsMovementId: string | null;
+  /** D01 §11: on an outbound movement, the quantity its linked returns cancel (0 otherwise). */
+  cancelledQty: number;
 }
 
 interface MovementDbRow {
@@ -303,6 +308,7 @@ interface MovementDbRow {
   created_at: string;
   created_by: string | null;
   idempotency_key: string;
+  cancelled_qty: number;
 }
 
 /**
@@ -342,12 +348,24 @@ function mapMovement(r: MovementDbRow): InventoryMovement {
     createdAt: r.created_at,
     createdBy: r.created_by,
     idempotencyKey: r.idempotency_key,
+    // D01 §11: the Studio history shows the cancelling pair ("storniert"). Only a `return` the engine linked
+    // to an issue carries the link (a `landed_cost` row's ref names a receipt and is not a cancellation).
+    cancelsMovementId: type === 'return' && r.qty > 0 ? r.ref_movement_id : null,
+    cancelledQty: r.qty < 0 ? (r.cancelled_qty ?? 0) : 0,
   };
 }
 
+/**
+ * D01 §11: the quantity of each outbound row its linked returns cancel, a correlated subquery on the unaliased
+ * `stock_movement` every MOVEMENT_COLUMNS query reads (§H-TENANT through the outer row's workspace).
+ */
 const MOVEMENT_COLUMNS = `id, item_id, location_id, lot_id, serial_id, qty, unit_cost_minor,
   cost_amount_minor, ref_movement_id, movement_type, reason, moved_at, ref_kind, ref_id,
-  transfer_group_id, description, created_at, created_by, idempotency_key`;
+  transfer_group_id, description, created_at, created_by, idempotency_key,
+  COALESCE((SELECT SUM(cx.qty) FROM stock_movement cx
+     WHERE cx.workspace_id = stock_movement.workspace_id AND cx.ref_movement_id = stock_movement.id
+       AND cx.reason = 'return' AND cx.qty > 0 AND cx.item_id = stock_movement.item_id
+       AND cx.location_id = stock_movement.location_id), 0) AS cancelled_qty`;
 
 function movementByKey(ctx: WorkspaceContext, key: string): InventoryMovement | undefined {
   const row = ctx.store.db
@@ -377,6 +395,8 @@ interface RawMovement {
   unitCostMinor: number | null;
   costAmountMinor: number | null;
   refMovementId: string | null;
+  /** The exact cost of the whole inbound quantity (`total_cost_minor`), null when `qty x unitCostMinor` says it. */
+  totalCostMinor?: number | null;
   effectiveDate: string;
   sourceDocumentType: string | null;
   sourceDocumentId: string | null;
@@ -394,8 +414,8 @@ function insertMovement(ctx: WorkspaceContext, m: RawMovement): InventoryMovemen
       `INSERT INTO stock_movement
          (id, workspace_id, item_id, location_id, lot_id, serial_id, qty, unit_cost_minor,
           cost_amount_minor, ref_movement_id, movement_type, reason, moved_at, ref_kind, ref_id,
-          transfer_group_id, description, created_at, created_by, idempotency_key)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          transfer_group_id, description, created_at, created_by, idempotency_key, total_cost_minor)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       id,
@@ -418,6 +438,7 @@ function insertMovement(ctx: WorkspaceContext, m: RawMovement): InventoryMovemen
       now,
       ctx.actor,
       m.idempotencyKey,
+      m.totalCostMinor ?? null,
     );
   updateSerialProjection(ctx, m);
   const row = ctx.store.db
@@ -513,6 +534,97 @@ function validateTracking(
   return undefined;
 }
 
+/**
+ * The item-level guards EVERY writer of `stock_movement` shares (Lager lg-use-two-engines, 24.11.2026):
+ * the item exists in this workspace (§H-TENANT), is stockable, and carries the lot / serial its
+ * tracking mode demands. `inventoryMove` runs exactly these checks inline below, and D01's
+ * `recordStockMove` calls this function, so the two engines refuse the same movements by the same codes
+ * (one chokepoint, not a copy). Returns the refusal, or `undefined` when the movement may proceed.
+ */
+export function guardItemMovement(
+  ctx: WorkspaceContext,
+  itemId: string,
+  lotId: string | null,
+  serialId: string | null,
+): Result | undefined {
+  const item = readItem(ctx, itemId);
+  if (item === undefined) return err('not_found', { itemId });
+  if (item.track_stock !== 1) return err('item_not_stockable', { itemId: item.id });
+  return validateTracking(ctx, item, lotId, serialId);
+}
+
+/**
+ * An expired or held lot is not issued without a word (Lager lg-lot-expiry, decision e9, 24.11.2026).
+ * For an `issue` that names a lot: a lot whose status is `held` or `expired`, or whose expiry date lies
+ * before the movement's date, answers a warning. Scrap and transfers are never checked (they are how
+ * such a lot leaves). The setting `stock.expired_lot` decides what the warning does: `warn` (default)
+ * books and answers it, `block` refuses the issue with the warning's code. §H-TENANT.
+ */
+export function lotIssueWarning(
+  ctx: WorkspaceContext,
+  movementType: string,
+  lotId: string | null,
+  effectiveDate: string,
+  options: { byDateOnly?: boolean } = {},
+): { code: 'lot_expired' | 'lot_held'; lotId: string; expiryDate: string | null; status: string } | null {
+  if (movementType !== 'issue' || lotId === null) return null;
+  const lot = ctx.store.db
+    .prepare('SELECT status, expiry_date FROM lot WHERE workspace_id = ? AND id = ?')
+    .get(ctx.workspaceId, lotId) as { status: string; expiry_date: string | null } | undefined;
+  if (lot === undefined) return null;
+  const expiryDate = lot.expiry_date === null ? null : lot.expiry_date.slice(0, 10);
+  // A replay (critic minor, 24.11.2026) judges the lot by the movement's own date only: the lot's status
+  // is today's (a person may have held or expired it since), its expiry date against the movement date
+  // is what held when the movement was booked.
+  if (options.byDateOnly === true) {
+    return expiryDate !== null && expiryDate < effectiveDate.slice(0, 10)
+      ? { code: 'lot_expired', lotId, expiryDate, status: lot.status }
+      : null;
+  }
+  if (lot.status === 'held') return { code: 'lot_held', lotId, expiryDate, status: lot.status };
+  if (lot.status === 'expired' || (expiryDate !== null && expiryDate < effectiveDate.slice(0, 10))) {
+    return { code: 'lot_expired', lotId, expiryDate, status: lot.status };
+  }
+  return null;
+}
+
+/**
+ * Nothing is booked INTO an archived location (Lager lg-loc-archived, 24.11.2026). The one guard every
+ * inbound writer of `stock_movement` calls: J02 `inventoryMove` (qty > 0), J02 `inventoryTransfer`'s
+ * destination and D01 `recordStockMove` (an inbound leg, a transfer's destination). Outbound movements
+ * are never refused here, so a location archived while it still held stock can be emptied. §H-TENANT.
+ */
+export function guardLocationInbound(ctx: WorkspaceContext, locationId: string): Result | undefined {
+  const row = ctx.store.db
+    .prepare('SELECT archived FROM stock_location WHERE workspace_id = ? AND id = ?')
+    .get(ctx.workspaceId, locationId) as { archived: number } | undefined;
+  if (row !== undefined && row.archived !== 0) return err('location_archived', { locationId });
+  return undefined;
+}
+
+/**
+ * THE ONE COST SNAPSHOT for an inbound movement (Lager lg-use-cost-snapshot, decision e5, 24.11.2026),
+ * called by J02 `inventoryMove` and D01 `recordStockMove`. An inbound movement that names no unit cost
+ * takes the item's cost price AT BOOKING TIME (setting `stock.missing_cost`, default `item_cost`), so a
+ * later change of the cost price never moves a past value; under `refuse` it is refused `missing_cost`.
+ * An item without a cost price stays uncosted under the default (J03 reports it as missing cost, as
+ * before). Outbound movements, transfer legs and cost-only movements are the caller's to exclude.
+ */
+export function inboundUnitCost(
+  ctx: WorkspaceContext,
+  itemId: string,
+  named: number | null,
+): { ok: true; unitCostMinor: number | null } | { ok: false; err: Result } {
+  if (named !== null) return { ok: true, unitCostMinor: named };
+  if (getSetting<string>(ctx, 'stock.missing_cost') === 'refuse') {
+    return { ok: false, err: err('missing_cost', { itemId, reason: 'stock.missing_cost is refuse: name unitCostMinor' }) };
+  }
+  const row = ctx.store.db
+    .prepare('SELECT cost_price_minor FROM item WHERE workspace_id = ? AND id = ?')
+    .get(ctx.workspaceId, itemId) as { cost_price_minor: number | null } | undefined;
+  return { ok: true, unitCostMinor: row?.cost_price_minor ?? null };
+}
+
 // --- inventoryMove: the one write path ---------------------------------------------------------
 
 export interface InventoryMoveInput {
@@ -525,6 +637,11 @@ export interface InventoryMoveInput {
   costAmountMinor?: number | null;
   /** I03: the original receipt movement a `landed_cost` movement adjusts. */
   refMovementId?: string | null;
+  /**
+   * The exact Rappen cost of the whole inbound quantity, when the writer knows one finer than
+   * `qty x unitCostMinor` (an I02 receipt line priced below one Rappen). Engine-only: J03 values the layer at it.
+   */
+  totalCostMinor?: number | null;
   effectiveDate?: string;
   lotId?: string | null;
   serialId?: string | null;
@@ -544,7 +661,7 @@ export function inventoryMove(ctx: WorkspaceContext, input: InventoryMoveInput):
 
   const guard = validateMoveInput(input);
   if (!guard.ok) return guard.err;
-  const { qty, movementType, unitCostMinor, costAmountMinor, refMovementId, effectiveDate, lotId, serialId, key } =
+  const { qty, movementType, unitCostMinor, costAmountMinor, refMovementId, totalCostMinor, effectiveDate, lotId, serialId, key } =
     guard.value;
 
   const item = readItem(ctx, input.itemId as string);
@@ -609,6 +726,23 @@ export function inventoryMove(ctx: WorkspaceContext, input: InventoryMoveInput):
   const periodOpen = ctx.periods.assertOpen(effectiveDate);
   if (!periodOpen.ok) return periodOpen;
 
+  // lg-use-cost-snapshot: an inbound quantity movement that names no cost freezes the item's cost now
+  // (or is refused under stock.missing_cost=refuse). Transfer legs keep the layer they carry.
+  if (qty > 0) {
+    const archived = guardLocationInbound(ctx, location.id);
+    if (archived !== undefined) return archived;
+  }
+  const lotWarning = lotIssueWarning(ctx, movementType, lotId, effectiveDate);
+  if (lotWarning !== null && getSetting<string>(ctx, 'stock.expired_lot') === 'block') {
+    return err(lotWarning.code, { lotId: lotWarning.lotId, expiryDate: lotWarning.expiryDate, status: lotWarning.status, effectiveDate });
+  }
+  let bookedUnitCost = unitCostMinor;
+  if (qty > 0 && !isCostOnlyType(movementType) && movementType !== 'transfer_in') {
+    const cost = inboundUnitCost(ctx, item.id, unitCostMinor);
+    if (!cost.ok) return cost.err;
+    bookedUnitCost = cost.unitCostMinor;
+  }
+
   const raw: RawMovement = {
     itemId: item.id,
     locationId: location.id,
@@ -616,9 +750,12 @@ export function inventoryMove(ctx: WorkspaceContext, input: InventoryMoveInput):
     serialId,
     qty,
     movementType,
-    unitCostMinor,
+    unitCostMinor: bookedUnitCost,
     costAmountMinor,
     refMovementId,
+    // Only beside a stated unit cost: a total on a movement whose cost the item master supplied would be a second,
+    // contradicting snapshot.
+    totalCostMinor: unitCostMinor === null ? null : totalCostMinor,
     effectiveDate,
     sourceDocumentType: input.sourceDocumentType ?? null,
     sourceDocumentId: input.sourceDocumentId ?? null,
@@ -660,6 +797,7 @@ export function inventoryMove(ctx: WorkspaceContext, input: InventoryMoveInput):
       return ok({
         movement,
         onHand: balanceFor(ctx, { itemId: item.id, locationId: location.id, lotId: null, serialId: null }),
+        ...(lotWarning === null ? {} : { warnings: [lotWarning] }),
       });
     });
   } catch (e) {
@@ -701,6 +839,8 @@ function sameMovement(
 }
 
 function replayResult(ctx: WorkspaceContext, movement: InventoryMovement): Record<string, unknown> {
+  // lg-lot-expiry: the replay answers the warning the first call answered (same field order).
+  const warning = lotIssueWarning(ctx, movement.movementType, movement.lotId, movement.effectiveDate, { byDateOnly: true });
   return {
     movement,
     onHand: balanceFor(ctx, {
@@ -709,6 +849,7 @@ function replayResult(ctx: WorkspaceContext, movement: InventoryMovement): Recor
       lotId: null,
       serialId: null,
     }),
+    ...(warning === null ? {} : { warnings: [warning] }),
   };
 }
 
@@ -718,6 +859,7 @@ interface ValidMove {
   unitCostMinor: number | null;
   costAmountMinor: number | null;
   refMovementId: string | null;
+  totalCostMinor: number | null;
   effectiveDate: string;
   lotId: string | null;
   serialId: string | null;
@@ -794,6 +936,17 @@ function validateMoveInput(input: InventoryMoveInput): { ok: true; value: ValidM
       return { ok: false, err: err('invalid_input', { field: 'unitCostMinor' }) };
     }
   }
+  // The exact total rides only on an ordinary INBOUND that states its unit cost: a transfer leg inherits its layer, a
+  // landed cost carries its own lump, and an outbound consumes layers rather than opening one.
+  const totalCostMinor = input.totalCostMinor ?? null;
+  if (totalCostMinor !== null) {
+    if (!Number.isInteger(totalCostMinor) || totalCostMinor < 0) {
+      return { ok: false, err: err('invalid_input', { field: 'totalCostMinor' }) };
+    }
+    if (costOnly || qty <= 0 || movementType === 'transfer_in' || movementType === 'transfer_out' || input.unitCostMinor === undefined || input.unitCostMinor === null) {
+      return { ok: false, err: err('invalid_input', { field: 'totalCostMinor', reason: 'only_a_costed_inbound_carries_it' }) };
+    }
+  }
   const effectiveDate = (input.effectiveDate ?? '').slice(0, 10);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(effectiveDate)) {
     return { ok: false, err: err('invalid_input', { field: 'effectiveDate' }) };
@@ -806,6 +959,7 @@ function validateMoveInput(input: InventoryMoveInput): { ok: true; value: ValidM
       unitCostMinor: input.unitCostMinor ?? null,
       costAmountMinor: costOnly ? (input.costAmountMinor as number) : null,
       refMovementId: costOnly ? (input.refMovementId as string) : null,
+      totalCostMinor,
       effectiveDate,
       lotId: costOnly ? null : input.lotId ?? null,
       serialId: costOnly ? null : serialId,
@@ -880,6 +1034,8 @@ export function inventoryTransfer(ctx: WorkspaceContext, input: InventoryTransfe
   if (from === undefined) return err('not_found', { locationId: input.fromLocationId });
   const to = readLocation(ctx, input.toLocationId);
   if (to === undefined) return err('not_found', { locationId: input.toLocationId });
+  const toArchived = guardLocationInbound(ctx, to.id);
+  if (toArchived !== undefined) return toArchived;
 
   const lotId = input.lotId ?? null;
   const trackingErr = validateTracking(ctx, item, lotId, serialId);

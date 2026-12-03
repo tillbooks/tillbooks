@@ -28,8 +28,11 @@
 import type { ActionDef, ActionInput, JsonSchema } from './registry.js';
 import type { WorkspaceContext } from '../core/context.js';
 import type { Result } from '../core/result.js';
-import { dashboardOverview, dashboardRevenueEstimate, dashboardSeries, dashboardTile, DASHBOARD_TILES, RUNWAY_MONTHS, SERIES_MAX_MONTHS, SERIES_TOP_DEFAULT, SERIES_TOP_MAX } from '../core/dashboards/index.js';
+import { AREA_FIGURE_AREAS, areaFigures, dashboardOverview, dashboardRevenueEstimate, dashboardSeries, dashboardTile, DASHBOARD_TILES, RUNWAY_MONTHS, SERIES_MAX_MONTHS, SERIES_TOP_DEFAULT, SERIES_TOP_MAX } from '../core/dashboards/index.js';
 import { getDeliveryRuntime } from './runtime-state.js';
+// D211: A03's period-lock list (a pure SELECT), handed to the area figures here because the dashboards
+// engine never imports the ledger module (`test/dashboards/read-only.test.mjs`).
+import { listPeriodLocks } from '../core/ledger/index.js';
 import type { ActionKind } from './actionKind.js';
 
 export interface DashboardActionHelpers {
@@ -102,6 +105,15 @@ export function dashboardActions(h: DashboardActionHelpers): readonly ActionDef[
       `Geschätzter Umsatz (D186): what booking the OPEN bank lines dated in [from, to] would add to the Nettoerlöse, before anyone books them (pure read, posts nothing). Each open line gets the proposal list_bank_inbox shows; where it books to accounts (an accounts or a rule target) the booking preview (compose_entry's bank-line path, the exact lines book_bank_line would post, rule factor and MWST split included) is summed on the Nettoerlöse accounts (A08 class 30 to 38), credit minus debit, in base Rappen: so the figure is net of MWST. lines[] names each counted line (bankTxnId, date, amountMinor, counterparty, basis rule|proposal, certainty, reasonCode, accountNumbers, revenueMinor); excluded counts the rest per reason: settles_document (the proposal pays an invoice or bill, whose turnover was booked at issue), ignored_by_rule, no_proposal, below_basis, not_bookable (the preview refuses: an amount still to ask, a rest of zero), no_revenue. basis rules (default) counts a Buchungsregel's proposal whatever its certainty plus the sure and learned ones; all also counts the ones to check. The estimate drops a line the moment it is booked. Needs read_books and read_sales.`,
       ctxSchema({ from: STR, to: STR, basis: STR }, ['from', 'to']),
       (ctx, input) => dashboardRevenueEstimate(ctx, as(input)),
+    ),
+    // D211: the area overview pages' key figures, one call per menu area. Per-figure RBAC in the engine,
+    // the dashboard_overview posture, so the boundary is ungated 'asserted_in_engine'.
+    ctxAction(
+      'area_figures',
+      'read',
+      `Die Kennzahlen eines Menübereichs (D211): one key figure per page of one menu area (area: '${AREA_FIGURE_AREAS.join("' | '")}'), for the area overview pages, so a client never recounts or sums (pure read, posts nothing). Each figure is { navId (the menu page), value ({kind:'money', minor, currency} | {kind:'count', n} | {kind:'percent', bp} | {kind:'period', period}), sub? ({code, n?, minor?, currency?, period?, tone?:'warn'}) }, read off the page's own source: the dashboard tiles (bank_inbox, bank_balance, ar_aging and ap_aging with their overdue part, mwst_due, result since 1 January, stock_value, project_margin, utilisation this month), the Pendenzen queues' true counts (qr_match, dunning_run, review_flag, checklist_items_due, the statement gaps), turnover_summary this month, forecast_weighted_pipeline, review_status, procurement_match_status, procurement_spend_summary, asset_nbv_summary, asset_reconciliation_check, inventory_alerts, inventory_valuation_status, list_period_locks, and COUNT helpers beside the lists (drafts, sent quotes, orders to deliver, captures to review, payable bills, requisitions awaiting approval, sent POs, draft receipts and landed costs, open stocktakes, the caller's open expense claims). sub.code is a stable machine code (overdue, proposals, drafts, open, to_deliver, unmatched, gap, ready, payable, to_review, awaiting_approval, exceptions, flagged, filed, unfiled, locked_through, none_locked, due, since_jan, this_month, billable, nothing_logged, critical, reconciled, drift, never_posted, difference). asOf (YYYY-MM-DD, default today) sets the day. A figure the caller's A24 role may not read is ABSENT (neither in figures nor in failed); a source that refuses or throws is in failed as {navId, code} with the source's own code (e.g. needs_projects, source_failed), never a zero. overview-cluster and master-data answer no figures. An unknown area answers unknown_area.`,
+      ctxSchema({ area: STR, asOf: STR }, ['area']),
+      (ctx, input) => areaFigures(ctx, as(input), { periodLocks: listPeriodLocks }),
     ),
   ];
 }

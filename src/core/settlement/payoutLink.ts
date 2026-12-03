@@ -50,9 +50,11 @@ export interface FeedEventRow {
   payout_ref: string | null;
   test: number;
   refs_json: string | null;
+  /** The producer's words for the event (first sighting), or null; absent where a reader selects without it. */
+  description?: string | null;
 }
 
-const EVENT_COLUMNS = 'rowid, source_system, source_processor, event_id, kind, day, amount_minor, net_minor, vat_minor, payout_ref, test, refs_json';
+const EVENT_COLUMNS = 'rowid, source_system, source_processor, event_id, kind, day, amount_minor, net_minor, vat_minor, payout_ref, test, refs_json, description';
 
 export interface CompositionEvent {
   eventId: string;
@@ -65,6 +67,12 @@ export interface CompositionEvent {
   test: boolean;
   coachVatRegistered: boolean | null;
   invoiceNumber: string | null;
+  /**
+   * The processor's own words for the event (the feed's `description`, e.g. the sale's product or the fee's name),
+   * or null when the feed stated none or the event was observed before TILL kept it. Display only: it names the
+   * payout's part in the Studio and is never booked and never part of a plan's digest.
+   */
+  description: string | null;
   /** True when the event states another payoutId too (it appears in both compositions). */
   conflict: boolean;
 }
@@ -118,6 +126,7 @@ function compositionEvent(r: FeedEventRow, test: boolean, conflict: boolean): Co
     test,
     coachVatRegistered: boolRef(refs, 'coachVatRegistered'),
     invoiceNumber: strRef(refs, 'invoiceNumber'),
+    description: typeof r.description === 'string' && r.description.length > 0 ? r.description : null,
     conflict,
   };
 }
@@ -286,6 +295,24 @@ export function payoutReachedBank(ctx: WorkspaceContext, payout: Pick<FeedEventR
     .prepare(
       `SELECT booking_date, value_date, created_at FROM bank_txn
         WHERE workspace_id = ? AND credit_debit = 'CRDT' AND currency = ? AND amount_minor = ?`,
+    )
+    .all(ctx.workspaceId, baseCurrencyOf(ctx), 0 - payout.amount_minor) as Pick<BankLineRow, 'booking_date' | 'value_date' | 'created_at'>[];
+  return rows.some((r) => daysApart(r.booking_date ?? r.value_date ?? r.created_at.slice(0, 10), payout.day) <= PAYOUT_MATCH_DAYS);
+}
+
+/**
+ * D216 critic F4: does an observed payout have a bank line that is still OPEN (no decision yet), the line its
+ * payout breakdown will book? A line booked any other way (a plain transfer by a person or a rule, an autobook,
+ * a match) no longer carries the payout's events: they are open events from then on. Same match as
+ * `payoutReachedBank` (money in, the workspace currency, the amount, `PAYOUT_MATCH_DAYS`), plus "undecided".
+ */
+export function payoutHasOpenBankLine(ctx: WorkspaceContext, payout: Pick<FeedEventRow, 'amount_minor' | 'day'>): boolean {
+  if (payout.amount_minor >= 0) return false;
+  const rows = ctx.store.db
+    .prepare(
+      `SELECT t.booking_date, t.value_date, t.created_at FROM bank_txn t
+        WHERE t.workspace_id = ? AND t.credit_debit = 'CRDT' AND t.currency = ? AND t.amount_minor = ?
+          AND NOT EXISTS (SELECT 1 FROM bank_line_decision d WHERE d.workspace_id = t.workspace_id AND d.bank_txn_id = t.id AND d.superseded_at IS NULL)`,
     )
     .all(ctx.workspaceId, baseCurrencyOf(ctx), 0 - payout.amount_minor) as Pick<BankLineRow, 'booking_date' | 'value_date' | 'created_at'>[];
   return rows.some((r) => daysApart(r.booking_date ?? r.value_date ?? r.created_at.slice(0, 10), payout.day) <= PAYOUT_MATCH_DAYS);

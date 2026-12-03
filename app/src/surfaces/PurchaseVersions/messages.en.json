@@ -46,6 +46,7 @@
       "qty": "Quantity",
       "unitPrice": "Unit price",
       "impactTitle": "Impact",
+      "fxRate": "Rate {currency}/CHF",
       "delta": "Committed-value change"
     },
     "violation": {
@@ -60,6 +61,20 @@
       "preview": "Preview",
       "submit": "Submit for approval",
       "apply": "Apply"
+    },
+    "d236": {
+      "bad": { "qty": "Enter a positive quantity.", "price": "Enter a price, for example 12.50.", "text": "A new line needs a text." },
+      "keepCode": "Keep the VAT code",
+      "noVat": "No VAT",
+      "reject": "Reject",
+      "pdf": "PDF of the new version",
+      "diffTitle": "Changes in version {n}",
+      "noChange": "No change.",
+      "added": "New",
+      "removed": "Removed",
+      "text": "Text",
+      "taxCode": "VAT code",
+      "line": "Line"
     },
     "search": "Search purchase orders"
   },

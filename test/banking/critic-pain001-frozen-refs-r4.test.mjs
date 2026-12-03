@@ -9,6 +9,7 @@
 //
 // SYNTHETIC DATA ONLY: invented IBANs with correct check digits, invented names, uuid ids.
 
+import { settingsSet } from '../../dist/core/settings/settings.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -22,7 +23,7 @@ import { makeContext } from '../../dist/core/context.js';
 import { fixedClock } from '../../dist/core/clock.js';
 import { systemIdGen } from '../../dist/core/ids.js';
 import { createWorkspace } from '../../dist/core/setup/index.js';
-import { createVendorBill, postVendorBill } from '../../dist/core/purchase/index.js';
+import { createVendorBill, postVendorBill, voidVendorBill } from '../../dist/core/purchase/index.js';
 import { createContact, anonymiseContact } from '../../dist/core/sales/index.js';
 import {
   createBankAccount,
@@ -34,6 +35,7 @@ import {
   discardPaymentBatch,
 } from '../../dist/core/banking/index.js';
 import { envCreate, envCopy } from '../../dist/core/landscape/index.js';
+import { withMaskedCopiesOn } from '../landscape/masked-copies-support.mjs';
 
 const AT = '2026-10-01T08:00:00.000Z';
 
@@ -60,6 +62,9 @@ function world({ location, clockAt = AT } = {}) {
   const ctx = makeContext(store, { workspaceId, actor: 'user_1', clock, ids });
   const acc = (number) => store.db.prepare('SELECT id FROM account WHERE workspace_id = ? AND number = ?').get(workspaceId, number)?.id;
   const bank = must(createBankAccount(ctx, { name: 'Zahlkonto', iban: DEBTOR_IBAN, ledgerAccountId: acc('1020'), idempotencyKey: 'bank' }), 'bank').bankAccountId;
+  // D237 (kr-ven-iban-approve): these probes predate the IBAN confirmation and change IBANs at will; a new
+  // book waits for a person, so the probes run with today's behaviour as a stored setting.
+  must(settingsSet(ctx, { key: 'vendors.iban_change_confirm', value: 'direct', idempotencyKey: 'iban-direct' }), 'iban direct');
   return { store, workspaceId, ctx, acc, bank, clock };
 }
 let n = 0;
@@ -68,12 +73,12 @@ function run(w, tag, count = 1) {
   for (let i = 0; i < count; i++) {
     const k = ++n;
     const v = must(createContact(w.ctx, { partyRole: 'vendor', name: `Erfunden ${tag}${i} AG`, idempotencyKey: `v-${tag}-${k}` }), 'contact').contact.id;
-    const b = must(createVendorBill(w.ctx, { vendorId: v, billDate: '2026-09-01', vendorReference: `SYN-${tag}${i}`, amountMinor: 30_000 + k, expenseAccountId: w.acc('6500'), idempotencyKey: `bill-${tag}-${k}` }), 'bill');
+    const b = must(createVendorBill(w.ctx, { taxCode: 'none', vendorId: v, billDate: '2026-09-01', vendorReference: `SYN-${tag}${i}`, amountMinor: 30_000 + k, expenseAccountId: w.acc('6500'), idempotencyKey: `bill-${tag}-${k}` }), 'bill');
     must(postVendorBill(w.ctx, { vendorBillId: b.vendorBillId, idempotencyKey: `post-${tag}-${k}` }), 'post');
     must(setCreditorBankProfile(w.ctx, { vendorId: v, iban: vendorIban(k), idempotencyKey: `cbp-${tag}-${k}` }), 'cbp');
     bills.push(b.vendorBillId);
   }
-  return must(createPaymentBatch(w.ctx, { bankAccountId: w.bank, itemIds: bills, executionDate: '2026-10-05', idempotencyKey: `batch-${tag}` }), 'batch').batchId;
+  return must(createPaymentBatch(w.ctx, { bankAccountId: w.bank, itemIds: bills, executionDate: '2027-01-11', idempotencyKey: `batch-${tag}` }), 'batch').batchId;
 }
 const gen = (w, id, key) => Buffer.from(must(generatePain001(w.ctx, { batchId: id, idempotencyKey: key }), 'gen').xmlBase64, 'base64').toString('utf8');
 const row = (w, id) => w.store.db.prepare('SELECT status, generated_at, ctrl_sum_minor, nb_of_txs, debtor_iban FROM payment_batch WHERE workspace_id = ? AND id = ?').get(w.workspaceId, id);
@@ -117,10 +122,10 @@ test('R4-F2: the generation-9 backfill stamps exactly the batches that had a fil
     const v = must(createContact(w.ctx, { partyRole: 'vendor', name: vendorName, idempotencyKey: 'v-shared' }), 'contact').contact.id;
     const mk = (tag) => {
       const k = ++n;
-      const bl = must(createVendorBill(w.ctx, { vendorId: v, billDate: '2026-09-01', vendorReference: `SYN-${tag}`, amountMinor: 40_000 + k, expenseAccountId: w.acc('6500'), idempotencyKey: `bill-${tag}` }), 'bill');
+      const bl = must(createVendorBill(w.ctx, { taxCode: 'none', vendorId: v, billDate: '2026-09-01', vendorReference: `SYN-${tag}`, amountMinor: 40_000 + k, expenseAccountId: w.acc('6500'), idempotencyKey: `bill-${tag}` }), 'bill');
       must(postVendorBill(w.ctx, { vendorBillId: bl.vendorBillId, idempotencyKey: `post-${tag}` }), 'post');
       if (k === n) must(setCreditorBankProfile(w.ctx, { vendorId: v, iban: vendorIban(k), idempotencyKey: `cbp-${tag}` }), 'cbp');
-      return must(createPaymentBatch(w.ctx, { bankAccountId: w.bank, itemIds: [bl.vendorBillId], executionDate: '2026-10-05', idempotencyKey: `batch-${tag}` }), 'batch').batchId;
+      return must(createPaymentBatch(w.ctx, { bankAccountId: w.bank, itemIds: [bl.vendorBillId], executionDate: '2027-01-11', idempotencyKey: `batch-${tag}` }), 'batch').batchId;
     };
     const generated = mk('g'); gen(w, generated, 'g');
     const paid = mk('p'); gen(w, paid, 'p'); must(markBatchPaid(w.ctx, { batchId: paid, confirmation: true, valueDate: '2026-10-05', idempotencyKey: 'p-paid' }), 'paid');
@@ -150,6 +155,13 @@ test('R4-F2: the generation-9 backfill stamps exactly the batches that had a fil
       assert.deepEqual(store.db.prepare('SELECT id, generated_at FROM payment_batch WHERE workspace_id = ? ORDER BY id').all(ws), before, 'idempotent');
 
       const ctx = makeContext(store, { workspaceId: ws, actor: 'user_1', clock: fixedClock(AT), ids: systemIdGen });
+      // K1 (US-C00.9, owner decision 8): an open vendor bill refuses the erasure, so every bill is settled
+      // first: the generated run is paid (it stays a filed batch), the two discarded runs' bills are voided.
+      must(markBatchPaid(ctx, { batchId: generated, confirmation: true, valueDate: '2026-10-05', idempotencyKey: 'f2-paid' }), 'paid g');
+      for (const id of [discAfter, discBefore]) {
+        const billId = store.db.prepare('SELECT vendor_bill_id AS b FROM payment_batch_item WHERE workspace_id = ? AND batch_id = ?').get(ws, id).b;
+        must(voidVendorBill(ctx, { vendorBillId: billId, reason: 'nie bezahlt', idempotencyKey: `f2-void-${id}` }), 'void');
+      }
       const erased = must(anonymiseContact(ctx, { contactId: v, idempotencyKey: 'f2-erase' }), 'erase');
       assert.equal(erased.paymentSnapshotsCleared.items, 1, 'only the never-filed item is cleared');
       assert.equal(erased.retained.find((r) => r.table === 'payment_batch_item').rows, 3);
@@ -167,7 +179,7 @@ test('R4-F2: the generation-9 backfill stamps exactly the batches that had a fil
 test('R4-F3: a scaling env_copy (structure_synthetic) of a book with a generated batch succeeds: the new freezes are suspended for the transform and restored after', () => {
   const dir = mkdtempSync(join(tmpdir(), 'critic-r4-f3-'));
   try {
-    const deps = {
+    const deps = withMaskedCopiesOn({
       supportDir: dir,
       environmentsRoot: join(dir, 'environments'),
       mainDbPath: join(dir, 'main', 'till.db'),
@@ -183,7 +195,7 @@ test('R4-F3: a scaling env_copy (structure_synthetic) of a book with a generated
         },
         minimal: (p) => new SqliteStore({ location: p }).close(),
       },
-    };
+    });
     must(envCreate(deps, { name: 'src', policy: 'synthetic', seed: 'paid', tierRank: 250, confirmed: true }), 'env src');
     must(envCreate(deps, { name: 'dst', policy: 'synthetic', seed: 'minimal', tierRank: 40, confirmed: true }), 'env dst');
     must(envCopy(deps, { source: 'src', target: 'dst', scope: 'instance', sanitize: 'structure_synthetic', confirmed: true }), 'env_copy structure_synthetic');

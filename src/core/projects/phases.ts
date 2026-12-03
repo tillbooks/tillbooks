@@ -12,9 +12,12 @@
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
+import { tillTables } from '../store/schemaShape.js';
 import { readProject } from './projects.js';
 import type { ProjectRow } from './projects.js';
-import { mapPhase } from './shared.js';
+import { mapPhase, budgetMinutesOf } from './shared.js';
+import { budgetMinutesFromHours } from './record.js';
+import { workDayOf } from '../time/day.js';
 import type { PhaseRow } from './shared.js';
 
 export type { PhaseRow } from './shared.js';
@@ -47,7 +50,14 @@ export interface AddPhaseInput {
   budgetMinor?: number;
   budgetHours?: number;
   milestoneOn?: string;
+  /** D239 pj-bill-milestone: the phase's fee in Rappen, billed when its milestone is done. */
+  feeMinor?: number | null;
   idempotencyKey?: string;
+}
+
+/** D239: a fee is a non-negative integer of Rappen or null (none). */
+function badFee(fee: unknown): boolean {
+  return fee !== undefined && fee !== null && (!Number.isInteger(fee) || (fee as number) < 0);
 }
 
 export function addPhase(ctx: WorkspaceContext, input: AddPhaseInput): Result {
@@ -61,8 +71,11 @@ export function addPhase(ctx: WorkspaceContext, input: AddPhaseInput): Result {
   if (!Number.isInteger(sort)) return err('invalid_input', { field: 'sort' });
   const budgetMinor = input.budgetMinor ?? 0;
   if (!Number.isInteger(budgetMinor) || budgetMinor < 0) return err('invalid_input', { field: 'budgetMinor' });
-  const budgetHours = input.budgetHours ?? 0;
-  if (!Number.isInteger(budgetHours) || budgetHours < 0) return err('invalid_input', { field: 'budgetHours' });
+  // D239 pj-bud-hours, pj-proj-package: decimal hours to the minute.
+  const budgetMinutes = budgetMinutesFromHours(input.budgetHours ?? 0);
+  if (budgetMinutes === null) return err('invalid_input', { field: 'budgetHours' });
+  const budgetHours = Math.floor(budgetMinutes / 60);
+  if (badFee(input.feeMinor)) return err('invalid_input', { field: 'feeMinor' });
   if (input.milestoneOn !== undefined && !isIsoDay(input.milestoneOn)) {
     return err('invalid_input', { field: 'milestoneOn' });
   }
@@ -84,6 +97,9 @@ export function addPhase(ctx: WorkspaceContext, input: AddPhaseInput): Result {
          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
       )
       .run(id, ctx.workspaceId, project.id, name, sort, budgetMinor, budgetHours, input.milestoneOn ?? null, now, now);
+    ctx.store.db
+      .prepare('UPDATE project_phase SET budget_minutes = ?, fee_minor = ? WHERE workspace_id = ? AND id = ?')
+      .run(budgetMinutes, input.feeMinor ?? null, ctx.workspaceId, id);
     return ok({ phase: mapPhase(readPhase(ctx, id) as PhaseRow), warnings: budgetWarnings(ctx, project) });
   };
 
@@ -99,6 +115,7 @@ export interface PhasePatch {
   budgetMinor?: number;
   budgetHours?: number;
   milestoneOn?: string | null;
+  feeMinor?: number | null;
 }
 
 export function updatePhase(
@@ -118,8 +135,15 @@ export function updatePhase(
     if (!Number.isInteger(sort)) return err('invalid_input', { field: 'sort' });
     const budgetMinor = patch.budgetMinor ?? current.budget_minor;
     if (!Number.isInteger(budgetMinor) || budgetMinor < 0) return err('invalid_input', { field: 'budgetMinor' });
-    const budgetHours = patch.budgetHours ?? current.budget_hours;
-    if (!Number.isInteger(budgetHours) || budgetHours < 0) return err('invalid_input', { field: 'budgetHours' });
+    let budgetMinutes = budgetMinutesOf(current);
+    if (patch.budgetHours !== undefined) {
+      const m = budgetMinutesFromHours(patch.budgetHours);
+      if (m === null) return err('invalid_input', { field: 'budgetHours' });
+      budgetMinutes = m;
+    }
+    const budgetHours = Math.floor(budgetMinutes / 60);
+    if (badFee(patch.feeMinor)) return err('invalid_input', { field: 'feeMinor' });
+    const feeMinor = patch.feeMinor !== undefined ? patch.feeMinor : (current.fee_minor ?? null);
     const milestoneOn = patch.milestoneOn !== undefined ? patch.milestoneOn : current.milestone_on;
     if (milestoneOn !== null && !isIsoDay(milestoneOn)) return err('invalid_input', { field: 'milestoneOn' });
 
@@ -130,6 +154,9 @@ export function updatePhase(
          WHERE workspace_id = ? AND id = ?`,
       )
       .run(name, sort, budgetMinor, budgetHours, milestoneOn, ctx.clock.now(), ctx.workspaceId, current.id);
+    ctx.store.db
+      .prepare('UPDATE project_phase SET budget_minutes = ?, fee_minor = ? WHERE workspace_id = ? AND id = ?')
+      .run(budgetMinutes, feeMinor, ctx.workspaceId, current.id);
     return ok({ phase: mapPhase(readPhase(ctx, current.id) as PhaseRow), warnings: budgetWarnings(ctx, project) });
   };
 
@@ -156,7 +183,8 @@ export function phaseDone(
     if (current.done_at !== null) {
       return ok({ phase: mapPhase(current), alreadyDone: true });
     }
-    const doneAt = input.doneAt ?? ctx.clock.now().slice(0, 10);
+    // D239 pj-te-timezone: today is the book's day (`time.zone`), not the UTC day.
+    const doneAt = input.doneAt ?? workDayOf(ctx, ctx.clock.now());
     ctx.store.db
       .prepare('UPDATE project_phase SET done_at = ?, updated_at = ? WHERE workspace_id = ? AND id = ?')
       .run(doneAt, ctx.clock.now(), ctx.workspaceId, current.id);
@@ -167,4 +195,79 @@ export function phaseDone(
     return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'project_phase_done', run);
   }
   return run();
+}
+
+/**
+ * D239 pj-proj-phase-edit: delete a phase. A phase that time, a fee line or a bill names is history and refuses
+ * `phase_referenced` (counted), so nothing is stranded; a closed project refuses `project_closed`.
+ */
+export function deletePhase(ctx: WorkspaceContext, input: { phaseId: string; idempotencyKey?: string }): Result {
+  const run = (): Result => {
+    const current = readPhase(ctx, input.phaseId);
+    if (current === undefined) return err('phase_not_found', { phaseId: input.phaseId });
+    const project = readProject(ctx, current.project_id) as ProjectRow;
+    if (project.status === 'closed') return err('project_closed', { projectId: project.id });
+    const refs = phaseReferences(ctx, current.id);
+    if (refs.length > 0) {
+      return err('phase_referenced', {
+        phaseId: current.id,
+        refs,
+        message: 'Auf dieser Phase liegt schon Zeit oder ein Honorar: sie bleibt.',
+      });
+    }
+    ctx.store.db.prepare('DELETE FROM project_phase WHERE workspace_id = ? AND id = ?').run(ctx.workspaceId, current.id);
+    return ok({ phaseId: current.id, deleted: true });
+  };
+  if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
+    return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'project_phase_delete', () => ctx.store.tx(run));
+  }
+  return ctx.store.tx(run);
+}
+
+/** Every table with a `phase_id` column that names this phase (tenant-scoped where the table carries one). */
+function phaseReferences(ctx: WorkspaceContext, phaseId: string): { ref: string; count: number }[] {
+  const db = ctx.store.db;
+  const tables = tillTables(db).map((name) => ({ name }));
+  const out: { ref: string; count: number }[] = [];
+  for (const { name } of tables) {
+    if (name === 'project_phase') continue;
+    const cols = (db.pragma(`table_info(${JSON.stringify(name)})`) as { name: string }[]).map((c) => c.name);
+    if (!cols.includes('phase_id')) continue;
+    const scoped = cols.includes('workspace_id');
+    const sql = `SELECT COUNT(*) AS n FROM ${JSON.stringify(name)} WHERE phase_id = ?${scoped ? ' AND workspace_id = ?' : ''}`;
+    const row = (scoped ? db.prepare(sql).get(phaseId, ctx.workspaceId) : db.prepare(sql).get(phaseId)) as { n: number };
+    if (row.n > 0) out.push({ ref: name, count: row.n });
+  }
+  return out;
+}
+
+/**
+ * D239 pj-proj-phase-edit: put a project's phases in the given order (sort 10, 20, 30, ...). The list must name every
+ * phase of the project exactly once (`phase_order_mismatch` otherwise), so a stale screen never drops one.
+ */
+export function reorderPhases(ctx: WorkspaceContext, input: { projectId: string; phaseIds?: string[]; idempotencyKey?: string }): Result {
+  const ids = Array.isArray(input.phaseIds) ? input.phaseIds : null;
+  if (ids === null || ids.some((x) => typeof x !== 'string')) return err('invalid_input', { field: 'phaseIds' });
+  const run = (): Result => {
+    const project = readProject(ctx, input.projectId);
+    if (project === undefined) return err('project_not_found', { projectId: input.projectId });
+    if (project.status === 'closed') return err('project_closed', { projectId: project.id });
+    const have = (ctx.store.db.prepare('SELECT id FROM project_phase WHERE workspace_id = ? AND project_id = ?').all(ctx.workspaceId, project.id) as { id: string }[]).map(
+      (r) => r.id,
+    );
+    const same = have.length === ids.length && new Set(ids).size === ids.length && ids.every((x) => have.includes(x));
+    if (!same) return err('phase_order_mismatch', { projectId: project.id, expected: have.length, given: ids.length });
+    const now = ctx.clock.now();
+    ids.forEach((id, i) => {
+      ctx.store.db.prepare('UPDATE project_phase SET sort = ?, updated_at = ? WHERE workspace_id = ? AND id = ?').run((i + 1) * 10, now, ctx.workspaceId, id);
+    });
+    const phases = ctx.store.db
+      .prepare('SELECT * FROM project_phase WHERE workspace_id = ? AND project_id = ? ORDER BY sort, name')
+      .all(ctx.workspaceId, project.id) as PhaseRow[];
+    return ok({ projectId: project.id, phases: phases.map(mapPhase) });
+  };
+  if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
+    return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'project_phase_reorder', () => ctx.store.tx(run));
+  }
+  return ctx.store.tx(run);
 }

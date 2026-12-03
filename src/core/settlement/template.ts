@@ -252,33 +252,33 @@ export function setSettlementTemplate(ctx: WorkspaceContext, input: SetSettlemen
   const json = canonical(template);
   const scopedKey = JSON.stringify(['set_settlement_template', system, processor, input.idempotencyKey]);
   return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'set_settlement_template', () => {
-    const now = ctx.clock.now();
-    const existing = ctx.store.db
-      .prepare('SELECT id, template_json FROM settlement_template WHERE workspace_id = ? AND source_system = ? AND source_processor = ?')
-      .get(ctx.workspaceId, system, processor) as { id: string; template_json: string } | undefined;
-    let templateId: string;
-    let changed = true;
-    if (existing === undefined) {
-      templateId = ctx.ids.next('stltpl');
-      ctx.store.db
-        .prepare('INSERT INTO settlement_template (id, workspace_id, source_system, source_processor, template_json, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-        .run(templateId, ctx.workspaceId, system, processor, json, ctx.actor, now);
-    } else {
-      templateId = existing.id;
-      changed = existing.template_json !== json;
+      const now = ctx.clock.now();
+      const existing = ctx.store.db
+        .prepare('SELECT id, template_json FROM settlement_template WHERE workspace_id = ? AND source_system = ? AND source_processor = ?')
+        .get(ctx.workspaceId, system, processor) as { id: string; template_json: string } | undefined;
+      let templateId: string;
+      let changed = true;
+      if (existing === undefined) {
+        templateId = ctx.ids.next('stltpl');
+        ctx.store.db
+          .prepare('INSERT INTO settlement_template (id, workspace_id, source_system, source_processor, template_json, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+          .run(templateId, ctx.workspaceId, system, processor, json, ctx.actor, now);
+      } else {
+        templateId = existing.id;
+        changed = existing.template_json !== json;
+        if (changed) {
+          ctx.store.db
+            .prepare('UPDATE settlement_template SET template_json = ?, updated_by = ?, updated_at = ? WHERE workspace_id = ? AND id = ?')
+            .run(json, ctx.actor, now, ctx.workspaceId, templateId);
+        }
+      }
       if (changed) {
         ctx.store.db
-          .prepare('UPDATE settlement_template SET template_json = ?, updated_by = ?, updated_at = ? WHERE workspace_id = ? AND id = ?')
-          .run(json, ctx.actor, now, ctx.workspaceId, templateId);
+          .prepare('INSERT INTO settlement_template_change (id, workspace_id, template_id, old_json, new_json, actor, at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+          .run(ctx.ids.next('stltchg'), ctx.workspaceId, templateId, existing?.template_json ?? null, json, ctx.actor, now);
+        ctx.audit.record({ entityKind: 'settlement_template', entityId: templateId, action: existing === undefined ? 'create' : 'update', actor: ctx.actor, at: now });
       }
-    }
-    if (changed) {
-      ctx.store.db
-        .prepare('INSERT INTO settlement_template_change (id, workspace_id, template_id, old_json, new_json, actor, at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-        .run(ctx.ids.next('stltchg'), ctx.workspaceId, templateId, existing?.template_json ?? null, json, ctx.actor, now);
-      ctx.audit.record({ entityKind: 'settlement_template', entityId: templateId, action: existing === undefined ? 'create' : 'update', actor: ctx.actor, at: now });
-    }
-    return ok<SetSettlementTemplateOk>({ templateId, system, processor, changed, template: describeTemplate(ctx, template) });
+      return ok<SetSettlementTemplateOk>({ templateId, system, processor, changed, template: describeTemplate(ctx, template) });
   });
 }
 

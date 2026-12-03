@@ -55,7 +55,8 @@
         "weighted": "Weighted open",
         "wonUninvoiced": "Won, not yet invoiced",
         "openQuotes": "Open quotes (without deal)",
-        "total": "Total"
+        "total": "Total",
+        "orders": "Confirmed orders"
       }
     },
     "excluded": {
@@ -79,12 +80,37 @@
       "invalid_period": "Invalid period: YYYY, YYYY-MM or YYYY-Qn are allowed.",
       "not_found": "This pipeline does not exist. Reset the filter.",
       "reset": "Reset"
+    },
+    "conversion": {
+      "title": "Stage conversion",
+      "col": {
+        "stage": "Stage",
+        "sample": "Deals that left",
+        "rate": "Forward"
+      },
+      "toClose": "Created to won"
+    },
+    "lost": {
+      "title": "Lost deals by reason",
+      "col": {
+        "reason": "Reason",
+        "count": "Deals",
+        "value": "Value"
+      }
+    },
+    "w5": {
+      "dateField": "Place by",
+      "expectedClose": "Expected close",
+      "closedAt": "Closed on",
+      "view": "Show as",
+      "viewTable": "Table",
+      "viewBoard": "Months"
     }
   },
   "help": {
     "Forecast": {
       "title": "Forecast",
-      "body": "The forecast is a read-only lens over your pipeline: weighted values per stage or period, sales indicators and the monthly revenue outlook, broken down by source. A forecast is not an accounting figure; only the actuals column in the comparison comes from posted revenue. When the data behind an indicator is too thin, it shows a dash rather than a fabricated zero.",
+      "body": "The forecast is a read-only view over your pipeline: weighted values per stage or period, sales KPIs, the revenue outlook per month broken down by source (open deals, won deals not yet invoiced, open quotes, confirmed orders not yet invoiced), where deals drop out per stage, and lost deals by reason. A forecast is not an accounting figure; only the actual column in the comparison comes from posted revenue. When the data does not suffice for a figure, it shows a dash instead of an invented zero.",
       "concepts": [],
       "docsPath": "introduction"
     }

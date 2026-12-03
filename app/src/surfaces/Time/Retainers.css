@@ -34,14 +34,16 @@
 /* The burn-down meter: a quantity, so the fill is the strong ink step on the soft track and never
    spends the accent (K-12). */
 .retainer-burn {
-  display: flex;
-  flex-direction: column;
-  gap: var(--t-space-0-5);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
   min-width: 12rem;
 }
 
 .retainer-burn-bar {
   position: relative;
+  flex: 0 0 5rem;
   height: 8px;
   border-radius: var(--t-radius-full);
   background: var(--t-bg-soft);
@@ -65,4 +67,12 @@
 
 .retainer-overcap {
   font-weight: 600;
+}
+
+/* D234 W0 (US-B04.11): the notice when a change would reach a closed period still waiting to be
+   billed; it spans the form row and stacks its two ways out. */
+.retainer-pending {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: var(--t-space-2);
 }

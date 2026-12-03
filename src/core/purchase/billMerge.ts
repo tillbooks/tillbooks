@@ -100,6 +100,8 @@ export const BILL_KEYS: ReadonlySet<string> = new Set([
   'vendor_name', 'vendor_uid', 'vendor_contact_id', 'vendor_address', 'iban', 'reference', 'reference_type',
   'amount', 'currency', 'payment_message', 'invoice_no', 'invoice_date', 'due_date', 'customer_reference',
   'vat_rate', 'vat_breakdown', 'import_vat', 'payment_conditions', 'vat_amount',
+  // D237 (kr-use-swico-31): the Leistungsdatum is a fact of the paper.
+  'supply_date',
 ]);
 /** The keys no bill states (a booking choice, not a fact of the paper): a bill never touches them. */
 export const TYPED_ONLY_KEYS: ReadonlySet<string> = new Set(['expense_account_id', 'tax_code', 'doc_type']);

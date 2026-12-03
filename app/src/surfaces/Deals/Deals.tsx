@@ -49,6 +49,7 @@ import { Status, type StatusKind } from '../../components/Status';
 import { IconButton } from '../../components/IconButton';
 import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, refusalText } from '../../components/states';
 import { optionalReason, useAskReason } from '../../lib/useAskReason';
+import { usePref } from '../../lib/prefs';
 import './Deals.css';
 
 /** A fresh key per write, so a retry after a transport failure is a retry and not a second write. */
@@ -60,6 +61,8 @@ export interface StageView {
   sort: number;
   probability: number;
   outcome: string | null;
+  /** D235 W5 (US-C01.15, pipe-rot): days before a card is marked idle; null is off. */
+  rotDays?: number | null;
 }
 
 export interface DealView {
@@ -76,15 +79,88 @@ export interface DealView {
   expectedCloseOn: string | null;
   lostReason: string | null;
   quoteId: string | null;
+  /** D235 W3 (US-C01.8, .9, .11, .12, .14): read riders; absent from an older engine. */
+  probabilityOverridden?: boolean;
+  closedAt?: string | null;
+  archivedAt?: string | null;
+  nextTask?: { id: string; title: string; dueAt: string | null; reminderAt: string | null } | null;
+  chain?: { quote: ChainDoc | null; orders: ChainDoc[]; invoices: ChainDoc[] };
+  timeline?: { id: string; kind: string; typeLabel?: string | null; body: string; occurredAt: string }[];
+  labels?: string[];
+  /** D235 W5 (US-C01.10, .15, .19): owner, source, idle days and the merge pointer. */
+  ownerId?: string | null;
+  source?: string | null;
+  idleDays?: number | null;
+  rotting?: boolean;
+  mergedInto?: string | null;
+}
+
+/** D235 W5: the Add now off options the engine reports, each off by default (D172). */
+interface BoardOptions {
+  moreFields: boolean;
+  allowDelete: boolean;
+  allowMerge: boolean;
+  leads: boolean;
+}
+
+const NO_OPTIONS: BoardOptions = { moreFields: false, allowDelete: false, allowMerge: false, leads: false };
+
+/** The five built-in activity labels of `deals.activity_types`' default: under them the composer stays as it was. */
+const BUILT_IN_TYPE_LABELS = new Set(['Notiz', 'Anruf', 'E-Mail', 'Termin', 'Aufgabe']);
+
+interface ChainDoc {
+  id: string;
+  number: string | null;
+  status: string;
+}
+
+interface HistoryRow {
+  verb: string;
+  field: string;
+  from: string | null;
+  to: string | null;
+  actor: string;
+  at: string;
+}
+
+/** D235 W3 (US-C01.13): the optional table columns (`deals.columns`), in display order. */
+export const DEAL_TABLE_COLUMNS = ['contact', 'stage', 'value', 'weighted', 'expectedClose', 'closedAt', 'nextTask'] as const;
+
+function downloadText(text: string, mime: string, filename: string): void {
+  const url = URL.createObjectURL(new Blob([text], { type: mime }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+interface DealEdit {
+  title: string;
+  contactId: string;
+  value: string;
+  expectedCloseOn: string;
+  probability: string;
+  /** D235 W3 (US-C01.10): the labels as typed, comma-separated. */
+  labels: string;
+  /** D235 W5 (US-C01.10): the source, from `deals.sources`; '' is none. */
+  source: string;
 }
 
 interface Board {
-  pipelines: { id: string; name: string }[];
+  pipelines: { id: string; name: string; weighted?: boolean; isLeadInbox?: boolean }[];
   pipelineId: string | null;
   stages: StageView[];
   deals: DealView[];
   weightedTotalMinor: number;
   baseCurrency: string;
+  lostReasons: string[];
+  lostReasonMode: string;
+  /** D235 W5: absent from an older engine, then everything stays off. */
+  lostReasonRequired: boolean;
+  sources: string[];
+  activityTypes: { label: string; kind: string }[];
+  options: BoardOptions;
 }
 
 /** Read the engine's board payload defensively: a shape this surface cannot read is a failed READ. */
@@ -103,6 +179,14 @@ function parseBoard(body: unknown): Board | null {
     deals: (b.deals as DealView[]).filter((d) => typeof d?.id === 'string'),
     weightedTotalMinor: b.weightedTotalMinor,
     baseCurrency: b.baseCurrency,
+    lostReasons: Array.isArray(b.lostReasons) ? (b.lostReasons as unknown[]).filter((r): r is string => typeof r === 'string') : [],
+    lostReasonMode: typeof b.lostReasonMode === 'string' ? b.lostReasonMode : 'free',
+    lostReasonRequired: b.lostReasonRequired === true,
+    sources: Array.isArray(b.sources) ? (b.sources as unknown[]).filter((r): r is string => typeof r === 'string') : [],
+    activityTypes: Array.isArray(b.activityTypes)
+      ? (b.activityTypes as { label?: unknown; kind?: unknown }[]).filter((x): x is { label: string; kind: string } => typeof x?.label === 'string' && typeof x?.kind === 'string')
+      : [],
+    options: typeof b.options === 'object' && b.options !== null ? { ...NO_OPTIONS, ...(b.options as Partial<BoardOptions>) } : NO_OPTIONS,
   };
 }
 
@@ -166,6 +250,8 @@ const EMPTY_DRAFT: DealDraft = { contactId: '', title: '', value: '', currency: 
 
 interface ActivityDraft {
   kind: string;
+  /** D235 W5 (US-C01.20): an own activity type's label; '' uses the kind. */
+  type?: string;
   body: string;
   reminderAt: string;
 }
@@ -198,9 +284,24 @@ export function Deals() {
   const askReason = useAskReason();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [newStage, setNewStage] = useState({ name: '', probability: '50' });
+  const [newPipeline, setNewPipeline] = useState('');
   const [viewName, setViewName] = useState('');
+  // D235 W3: archive filter, the edit form, the field history, the drag, and the person prefs.
+  const [showArchived, setShowArchived] = useState(false);
+  const [editing, setEditing] = useState<DealEdit | null>(null);
+  const [history, setHistory] = useState<HistoryRow[]>([]);
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [lostPick, setLostPick] = useState('');
+  // D235 W5: the merge form (US-C01.19) and the pipeline a lead moves into (US-C01.16).
+  const [merging, setMerging] = useState<{ mergedId: string; reason: string } | null>(null);
+  const [leadTarget, setLeadTarget] = useState('');
+  const [viewPref, setViewPref] = usePref<string>('deals.view');
+  const [columnsPref] = usePref<string[]>('deals.columns');
+  const [nextPref] = usePref<string>('deals.card_next_activity');
 
   const canWrite = can(CAP.dealsWrite);
+  // D235 W5 (US-C01.20): the composer shows own types only when the list is not the built-in default.
+  const ownTypes = (board?.activityTypes ?? []).some((ty) => !BUILT_IN_TYPE_LABELS.has(ty.label));
 
   const load = useCallback(async () => {
     if (workspaceId === null) {
@@ -216,6 +317,8 @@ export function Deals() {
         ...(viewId === '' ? {} : { savedViewId: viewId }),
         ...(pipelineId === '' ? {} : { pipelineId }),
         ...(showClosed ? { includeClosed: true } : {}),
+        ...(showArchived ? { archived: true } : {}),
+        includeTimeline: true,
       }),
       client.call('list_saved_views', { workspaceId, entityKind: 'deal' }),
       client.call('list_contacts', { workspaceId }),
@@ -237,7 +340,24 @@ export function Deals() {
     if (!isErr(savedViews.body)) setViews(parseViews(savedViews.body));
     if (!isErr(contactList.body)) setContacts(parseContacts(contactList.body));
     setLoading(false);
-  }, [client, workspaceId, viewId, pipelineId, showClosed]);
+  }, [client, workspaceId, viewId, pipelineId, showClosed, showArchived]);
+
+  // D235 W3 (US-C01.12): the open deal's field history, read when it opens and after each write.
+  useEffect(() => {
+    if (openId === null || workspaceId === null) {
+      setHistory([]);
+      return;
+    }
+    let live = true;
+    void client.call('deals_history', { workspaceId, dealId: openId }).then((res) => {
+      if (!live) return;
+      const rows = (res.body as { history?: unknown }).history;
+      setHistory(!isErr(res.body) && Array.isArray(rows) ? (rows as HistoryRow[]) : []);
+    });
+    return () => {
+      live = false;
+    };
+  }, [client, workspaceId, openId, board]);
 
   useEffect(() => {
     void load();
@@ -277,7 +397,8 @@ export function Deals() {
 
   const markLost = useCallback(
     async (dealId: string) => {
-      const reason = optionalReason(lostReason);
+      // D235 W3 (US-C01.17): a list entry, else the own text ("Anderer Grund" or the free mode).
+      const reason = lostPick !== '' && lostPick !== '__other' ? lostPick : optionalReason(lostReason);
       const body = await write('deals_mark', {
         dealId,
         status: 'lost',
@@ -287,22 +408,66 @@ export function Deals() {
       if (body !== null) {
         setLostFor(null);
         setLostReason('');
+        setLostPick('');
       }
     },
-    [write, lostReason],
+    [write, lostReason, lostPick],
   );
+
+  /** D235 W3 (US-C01.8): save the edit form; only changed fields are sent, an unchanged form saves nothing. */
+  const saveEdit = useCallback(
+    async (deal: DealView) => {
+      if (editing === null) return;
+      const patch: Record<string, unknown> = {};
+      if (editing.title.trim() !== deal.title) patch.title = editing.title;
+      if (editing.contactId !== deal.contactId) patch.contactId = editing.contactId;
+      const value = toMinor(editing.value);
+      if (value !== null && value !== deal.valueMinor) patch.valueMinor = value;
+      if (editing.expectedCloseOn !== (deal.expectedCloseOn ?? '')) patch.expectedCloseOn = editing.expectedCloseOn === '' ? null : editing.expectedCloseOn;
+      const probability = Number.parseInt(editing.probability, 10);
+      if (editing.probability.trim() !== '' && probability !== deal.probability) patch.probability = Number.isNaN(probability) ? -1 : probability;
+      const labels = editing.labels.split(',').map((l) => l.trim()).filter((l) => l !== '');
+      if (labels.join('\u0000') !== (deal.labels ?? []).join('\u0000')) patch.labels = labels;
+      if (editing.source !== (deal.source ?? '')) patch.source = editing.source === '' ? null : editing.source;
+      if (Object.keys(patch).length === 0) {
+        setEditing(null);
+        return;
+      }
+      const body = await write('deals_update', { dealId: deal.id, patch, idempotencyKey: newKey() });
+      if (body !== null) setEditing(null);
+    },
+    [editing, write],
+  );
+
+  const exportCsv = useCallback(async () => {
+    if (workspaceId === null) return;
+    const res = await client.call('deals_list', {
+      workspaceId,
+      ...(pipelineId === '' ? {} : { pipelineId }),
+      ...(showClosed ? { includeClosed: true } : {}),
+      ...(showArchived ? { archived: true } : {}),
+      format: 'csv',
+    });
+    if (isErr(res.body)) {
+      setWriteError(res.body);
+      return;
+    }
+    const csv = (res.body as { csv?: unknown }).csv;
+    if (typeof csv === 'string') downloadText(csv, 'text/csv', 'deals.csv');
+  }, [client, workspaceId, pipelineId, showClosed, showArchived]);
 
   /** D204: losing a deal saves at once, unless the workspace offers the optional note first. */
   const startLost = useCallback(
     (dealId: string) => {
-      if (askReason) {
+      // D235 W5 (US-C01.17): a required reason opens the dialog too.
+      if (askReason || board?.lostReasonRequired === true) {
         setLostFor(dealId);
         setLostReason('');
       } else {
         void markLost(dealId);
       }
     },
-    [askReason, markLost],
+    [askReason, markLost, board],
   );
 
   /** A stage pick: an open stage moves, the won stage marks, the lost stage marks lost (D204). */
@@ -326,14 +491,14 @@ export function Deals() {
       const reminder = activity.reminderAt === '' ? undefined : new Date(activity.reminderAt).toISOString();
       const body = await write('deals_log_activity', {
         dealId,
-        kind: activity.kind,
+        ...(ownTypes ? { type: activity.type !== undefined && activity.type !== '' ? activity.type : (board?.activityTypes[0]?.label ?? '') } : { kind: activity.kind }),
         body: activity.body,
         ...(reminder === undefined ? {} : { reminderAt: reminder }),
         idempotencyKey: newKey(),
       });
       if (body !== null) setActivity(EMPTY_ACTIVITY);
     },
-    [write, activity],
+    [write, activity, ownTypes, board],
   );
 
   const saveView = useCallback(async () => {
@@ -361,6 +526,10 @@ export function Deals() {
       'invalid_activity_kind',
       'needs_quotes_module',
       'pipeline_has_no_open_stage',
+      'stage_has_deals',
+      'has_links',
+      'merge_disabled',
+      'already_merged',
     ];
     return refusalText(t, error, { own: 'deals.error', known, keys: { permission_denied: 'deals.error.permissionDenied.write' } });
   };
@@ -374,10 +543,68 @@ export function Deals() {
   /** A contact's name for the screen; a contact the list did not return reads as such, never as its id (K-38). */
   const contactName = (contactId: string): string => contacts.get(contactId) ?? t('deals.unknownContact');
 
+  /**
+   * The lost dialog (D204: opened only where the workspace asks for a reason). D235 W3 (US-C01.17): under
+   * `deals.lost_reason_mode` list or list_or_free the reasons come from the workspace list; list_or_free adds
+   * "Anderer Grund" with its own text; free keeps today's text field.
+   */
+  const lostForm = (deal: DealView) => {
+    const mode = board?.lostReasonMode ?? 'free';
+    const list = mode === 'free' ? [] : (board?.lostReasons ?? []);
+    const showText = list.length === 0 || (mode === 'list_or_free' && lostPick === '__other');
+    return (
+      <form
+        className="deals-lost-form"
+        aria-label={t('deals.lost.label', { title: deal.title })}
+        onSubmit={(e) => {
+          e.preventDefault();
+          void markLost(deal.id);
+        }}
+      >
+        {list.length > 0 && (
+          <Field label={t('deals.w3.reasonPick')}>
+            <Select
+              value={lostPick}
+              onChange={setLostPick}
+              options={[
+                { value: '', label: '-' },
+                ...list.map((r) => ({ value: r, label: r })),
+                ...(mode === 'list_or_free' ? [{ value: '__other', label: t('deals.w3.reasonOther') }] : []),
+              ]}
+              ariaLabel={t('deals.w3.reasonPick')}
+            />
+          </Field>
+        )}
+        {showText && (
+          <Field label={list.length > 0 ? t('deals.w3.reasonText') : t('deals.lost.reason')}>
+            <input className="field" type="text" value={lostReason} onChange={(e) => setLostReason(e.target.value)} />
+          </Field>
+        )}
+        <div className="deals-form-actions">
+          <button type="submit" className="btn btn--secondary btn--sm">
+            {t('deals.action.markLost')}
+          </button>
+          <button type="button" className="btn btn--ghost btn--sm" onClick={() => setLostFor(null)}>
+            {t('deals.editor.discard')}
+          </button>
+        </div>
+      </form>
+    );
+  };
+
   const card = (deal: DealView) => {
     const live = deal.status === 'open';
     return (
-      <li key={deal.id} className="deals-card">
+      <li
+        key={deal.id}
+        className="deals-card"
+        draggable={live && canWrite}
+        onDragStart={(e) => {
+          e.dataTransfer.setData('text/plain', deal.id);
+          setDragId(deal.id);
+        }}
+        onDragEnd={() => setDragId(null)}
+      >
         <button type="button" className="deals-card-main" onClick={() => setOpenId(openId === deal.id ? null : deal.id)}>
           <span className="deals-card-title">{deal.title}</span>
           <span className="deals-card-contact">{contactName(deal.contactId)}</span>
@@ -387,7 +614,25 @@ export function Deals() {
             {deal.status !== 'open' && (
               <Status kind={dealStatusKind(deal.status)} label={t(`deals.status.${deal.status}`)} />
             )}
+            {/* D235 W5 (US-C01.15, pipe-rot): idle past the stage's rotDays. */}
+            {live && deal.rotting === true && <Status kind="warn" label={t('deals.w5.idle', { days: String(deal.idleDays ?? 0) })} />}
           </span>
+          {(deal.labels ?? []).length > 0 && (
+            <span className="deals-card-labels">
+              {(deal.labels ?? []).map((l) => (
+                <span key={l} className="deals-label">
+                  {l}
+                </span>
+              ))}
+            </span>
+          )}
+          {live && nextPref !== 'off' && deal.nextTask !== undefined && (
+            <span className="deals-card-next" aria-label={t('deals.w3.nextTask')}>
+              {deal.nextTask === null
+                ? t('deals.w3.nothingPlanned')
+                : `${deal.nextTask.title}${deal.nextTask.dueAt !== null ? ` · ${formatDate(deal.nextTask.dueAt.slice(0, 10))}` : ''}`}
+            </span>
+          )}
         </button>
         {live && canWrite && (
           <div className="deals-move">
@@ -400,28 +645,7 @@ export function Deals() {
             />
           </div>
         )}
-        {lostFor === deal.id && (
-          <form
-            className="deals-lost-form"
-            aria-label={t('deals.lost.label', { title: deal.title })}
-            onSubmit={(e) => {
-              e.preventDefault();
-              void markLost(deal.id);
-            }}
-          >
-            <Field label={t('deals.lost.reason')}>
-              <input className="field" type="text" value={lostReason} onChange={(e) => setLostReason(e.target.value)} />
-            </Field>
-            <div className="deals-form-actions">
-              <button type="submit" className="btn btn--secondary btn--sm">
-                {t('deals.action.markLost')}
-              </button>
-              <button type="button" className="btn btn--ghost btn--sm" onClick={() => setLostFor(null)}>
-                {t('deals.editor.discard')}
-              </button>
-            </div>
-          </form>
-        )}
+        {lostFor === deal.id && lostForm(deal)}
       </li>
     );
   };
@@ -436,7 +660,22 @@ export function Deals() {
   const column = (stage: StageView) => {
     const cards = (board?.deals ?? []).filter((deal) => deal.stageId === stage.id && dealMatches(deal));
     return (
-      <section key={stage.id} className="deals-column" aria-labelledby={`deals-col-${stage.id}`}>
+      <section
+        key={stage.id}
+        className={`deals-column${dragId !== null ? ' deals-column--droppable' : ''}`}
+        aria-labelledby={`deals-col-${stage.id}`}
+        onDragOver={(e) => {
+          if (dragId !== null) e.preventDefault();
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          const id = e.dataTransfer.getData('text/plain') || dragId;
+          setDragId(null);
+          const dropped = board?.deals.find((d) => d.id === id);
+          // D235 W3 (US-C01.13, list-drag): a drop is the stage picker's own call; a refusal snaps back.
+          if (dropped !== undefined && dropped.stageId !== stage.id) void pickStage(dropped, stage.id);
+        }}
+      >
         <h2 id={`deals-col-${stage.id}`} className="deals-column-title">
           {stage.name}
           <span className="deals-count t-num">{cards.length}</span>
@@ -480,14 +719,96 @@ export function Deals() {
       value: showClosed ? '1' : null,
       onChange: (value) => setShowClosed(value !== null),
     },
+    {
+      key: 'archived',
+      label: t('deals.w3.showArchived'),
+      options: [{ value: '1', label: t('deals.w3.showArchived') }],
+      value: showArchived ? '1' : null,
+      onChange: (value) => setShowArchived(value !== null),
+    },
+    {
+      key: 'layout',
+      label: t('deals.w3.viewLabel'),
+      options: [
+        { value: 'board', label: t('deals.w3.viewBoard') },
+        { value: 'list', label: t('deals.w3.viewList') },
+      ],
+      value: viewPref === 'list' ? 'list' : null,
+      onChange: (value) => void setViewPref(value === 'list' ? 'list' : 'board'),
+    },
   ];
 
-  const filtersActive = search.trim() !== '' || pipelineId !== '' || viewId !== '' || showClosed;
+  const filtersActive = search.trim() !== '' || pipelineId !== '' || viewId !== '' || showClosed || showArchived;
   const clearFilters = () => {
     setSearch('');
     setPipelineId('');
     setViewId('');
     setShowClosed(false);
+    setShowArchived(false);
+  };
+
+  /** D235 W3 (US-C01.13, list-deals-view): one table row per deal, the columns from `deals.columns`. */
+  const shownColumns = DEAL_TABLE_COLUMNS.filter((c) => (Array.isArray(columnsPref) ? columnsPref : []).includes(c));
+  const stageName = (id: string) => board?.stages.find((st) => st.id === id)?.name ?? '';
+  const cell = (deal: DealView, column: (typeof DEAL_TABLE_COLUMNS)[number]) => {
+    switch (column) {
+      case 'contact':
+        return contactName(deal.contactId);
+      case 'stage':
+        return stageName(deal.stageId);
+      case 'value':
+        return <span className="t-money">{formatMoney(deal.valueMinor, deal.currency)}</span>;
+      case 'weighted':
+        return board === null ? '-' : <span className="t-money">{formatMoney(deal.weightedMinor, board.baseCurrency)}</span>;
+      case 'expectedClose':
+        return deal.expectedCloseOn === null ? '' : formatDate(deal.expectedCloseOn);
+      case 'closedAt':
+        return deal.closedAt === null || deal.closedAt === undefined ? '' : formatDate(deal.closedAt.slice(0, 10));
+      case 'nextTask':
+        return deal.nextTask === null || deal.nextTask === undefined ? '' : deal.nextTask.title;
+    }
+  };
+  const table = () => (
+    <table className="deals-table">
+      <thead>
+        <tr>
+          <th scope="col">{t('deals.w3.col.title')}</th>
+          {shownColumns.map((c) => (
+            <th key={c} scope="col">
+              {t(`deals.w3.col.${c}`)}
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {(board?.deals ?? []).filter(dealMatches).map((deal) => (
+          <tr key={deal.id}>
+            <td>
+              <button type="button" className="link-inline" onClick={() => setOpenId(openId === deal.id ? null : deal.id)}>
+                {deal.title}
+              </button>
+            </td>
+            {shownColumns.map((c) => (
+              <td key={c}>{cell(deal, c)}</td>
+            ))}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+  const visibleCount = (board?.deals ?? []).filter(dealMatches).length;
+
+  /** A history value for the screen: a stage or contact by its name, money in francs, a day as a date, never an id (K-38). */
+  const historyValue = (field: string, value: string | null): string => {
+    if (value === null || value === '') return '-';
+    if (field === 'stageId') return stageName(value) || '-';
+    if (field === 'contactId') return contactName(value);
+    if (field === 'valueMinor') return formatMoney(Number(value), selected?.currency ?? board?.baseCurrency ?? 'CHF');
+    if (field === 'probability') return `${value}%`;
+    if (field === 'expectedCloseOn' || field === 'closedAt') return formatDate(value.slice(0, 10));
+    if (field === 'status') return t(`deals.status.${value}`);
+    if (field === 'archived' || field === 'probabilityPinned') return value === 'yes' ? '✓' : '-';
+    return value;
   };
 
   return (
@@ -500,6 +821,7 @@ export function Deals() {
         actions={
           canWrite ? (
             <>
+              <IconButton icon="download" name={t('deals.w3.export')} context={t('deals.route.title')} onClick={() => void exportCsv()} />
               <button type="button" className="btn btn--secondary" aria-label={t('deals.settings.open')} onClick={() => setSettingsOpen(!settingsOpen)}>
                 {t('deals.settings.open')}
               </button>
@@ -612,9 +934,77 @@ export function Deals() {
                 <span className="deals-settings-stage-meta t-num">
                   {stage.probability}%{stage.outcome !== null && ` · ${t(`deals.status.${stage.outcome === 'won' ? 'won' : 'lost'}`)}`}
                 </span>
+                {/* D235 W5 (US-C01.15, pipe-rot): days before a card here is marked idle; empty is off. */}
+                {stage.outcome === null && (
+                  <input
+                    className="field field--code t-num"
+                    type="number"
+                    min={1}
+                    max={3650}
+                    aria-label={t('deals.w5.rotDays', { stage: stage.name })}
+                    title={t('deals.w5.rotDays', { stage: stage.name })}
+                    defaultValue={stage.rotDays ?? ''}
+                    onBlur={(e) => {
+                      const raw = e.target.value.trim();
+                      const next = raw === '' ? null : Number.parseInt(raw, 10);
+                      if (next === (stage.rotDays ?? null)) return;
+                      void write('pipeline_stages_upsert', { pipelineId: board.pipelineId, stageId: stage.id, rotDays: next, idempotencyKey: newKey() });
+                    }}
+                  />
+                )}
+                {/* D235 W3 (US-C01.15, pipe-archive): an open stage archives; one holding open deals is refused. */}
+                {stage.outcome === null && (
+                  <IconButton
+                    icon="hide"
+                    small
+                    name={t('deals.w3.archiveStage')}
+                    context={stage.name}
+                    onClick={() => void write('pipeline_stages_upsert', { pipelineId: board.pipelineId, stageId: stage.id, archived: true, idempotencyKey: newKey() })}
+                  />
+                )}
               </li>
             ))}
           </ul>
+          {/* D235 W5 (US-C01.15, pipe-weighted): the pipeline sums weighted (default) or at full value. */}
+          {board.pipelineId !== null && (
+            <label className="check-line">
+              <input
+                type="checkbox"
+                checked={board.pipelines.find((p) => p.id === board.pipelineId)?.weighted !== false}
+                onChange={(e) => void write('pipelines_upsert', { pipelineId: board.pipelineId, weighted: e.target.checked, idempotencyKey: newKey() })}
+              />
+              {t('deals.w5.weighted')}
+            </label>
+          )}
+          {board.pipelines.length > 1 && board.pipelineId !== null && (
+            <IconButton
+              icon="hide"
+              name={t('deals.w3.archivePipeline')}
+              context={board.pipelines.find((p) => p.id === board.pipelineId)?.name ?? ''}
+              onClick={() => {
+                void write('pipelines_upsert', { pipelineId: board.pipelineId, archived: true, idempotencyKey: newKey() }).then((b) => {
+                  if (b !== null) setPipelineId('');
+                });
+              }}
+            />
+          )}
+          <form
+            className="form-line"
+            aria-label={t('deals.w3.addPipeline')}
+            onSubmit={(e) => {
+              e.preventDefault();
+              void write('pipelines_upsert', { name: newPipeline, idempotencyKey: newKey() }).then((b) => {
+                if (b !== null) setNewPipeline('');
+              });
+            }}
+          >
+            <Field label={t('deals.w3.pipelineName')} size="name">
+              <input className="field" type="text" value={newPipeline} onChange={(e) => setNewPipeline(e.target.value)} required />
+            </Field>
+            <button type="submit" className="btn btn--secondary btn--sm">
+              {t('deals.w3.addPipeline')}
+            </button>
+          </form>
           <form
             className="form-line"
             aria-label={t('deals.settings.addStage')}
@@ -679,12 +1069,18 @@ export function Deals() {
                 </div>
               ))}
             </div>
-          ) : failed ? null : board === null || board.deals.length === 0 ? (
+          ) : failed ? null : showArchived && (board === null || board.deals.length === 0) ? (
+            <EmptyState title={t('deals.w3.emptyArchived')} filtered={{ onClear: clearFilters }} />
+          ) : board === null || board.deals.length === 0 ? (
             <EmptyState
               title={t('deals.empty')}
               hint={t('deals.emptyHint')}
               {...(canWrite ? { action: { label: t('deals.action.create'), onClick: () => setCreating(true) } } : {})}
             />
+          ) : visibleCount === 0 ? (
+            <EmptyState title={t('deals.w3.emptySearch')} filtered={{ onClear: clearFilters }} />
+          ) : viewPref === 'list' ? (
+            table()
           ) : (
             <div className="deals-board">{board.stages.map(column)}</div>
           )}
@@ -694,8 +1090,122 @@ export function Deals() {
           <section className="deals-drawer" aria-labelledby="deals-drawer-title">
           <header className="deals-drawer-head">
             <h2 id="deals-drawer-title">{selected.title}</h2>
+            {canWrite && selected.status === 'open' && (
+              <IconButton
+                icon="edit"
+                small
+                name={t('deals.w3.edit')}
+                context={selected.title}
+                onClick={() =>
+                  setEditing({
+                    title: selected.title,
+                    contactId: selected.contactId,
+                    value: (selected.valueMinor / 100).toFixed(2),
+                    expectedCloseOn: selected.expectedCloseOn ?? '',
+                    probability: String(selected.probability),
+                    labels: (selected.labels ?? []).join(', '),
+                    source: selected.source ?? '',
+                  })
+                }
+              />
+            )}
+            {canWrite && (
+              <IconButton icon="copy" small name={t('deals.w3.duplicate')} context={selected.title} onClick={() => void write('deals_duplicate', { dealId: selected.id, idempotencyKey: newKey() })} />
+            )}
+            {canWrite && (
+              <IconButton
+                icon={selected.archivedAt ? 'restore' : 'hide'}
+                small
+                name={selected.archivedAt ? t('deals.w3.unarchive') : t('deals.w3.archive')}
+                context={selected.title}
+                onClick={() => {
+                  void write(selected.archivedAt ? 'deals_unarchive' : 'deals_archive', { dealId: selected.id, idempotencyKey: newKey() }).then((b) => {
+                    if (b !== null) setOpenId(null);
+                  });
+                }}
+              />
+            )}
+            {/* D235 W5 (US-C01.19): merge, under deals.allow_merge = on. */}
+            {canWrite && board?.options.allowMerge === true && selected.status === 'open' && !selected.archivedAt && (
+              <IconButton icon="link" small name={t('deals.w5.merge')} context={selected.title} onClick={() => setMerging(merging === null ? { mergedId: '', reason: '' } : null)} />
+            )}
+            {/* D235 W5 (US-C01.11): delete, under deals.allow_delete = on; a deal with links is refused has_links. */}
+            {canWrite && board?.options.allowDelete === true && (
+              <IconButton
+                icon="remove"
+                small
+                name={t('deals.w5.delete')}
+                context={selected.title}
+                onClick={() => {
+                  if (!window.confirm(t('deals.w5.deleteConfirm', { title: selected.title }))) return;
+                  void write('deals_delete', { dealId: selected.id, idempotencyKey: newKey() }).then((b) => {
+                    if (b !== null) setOpenId(null);
+                  });
+                }}
+              />
+            )}
             <IconButton icon="close" small name={t('deals.drawer.close')} context={selected.title} onClick={() => setOpenId(null)} />
           </header>
+          {merging !== null && canWrite && (
+            <form
+              className="form-line deals-merge"
+              aria-label={t('deals.w5.merge')}
+              onSubmit={(e) => {
+                e.preventDefault();
+                void write('deals_merge', { survivorId: selected.id, mergedId: merging.mergedId, reason: merging.reason, idempotencyKey: newKey() }).then((b) => {
+                  if (b !== null) setMerging(null);
+                });
+              }}
+            >
+              <Field label={t('deals.w5.mergeWith')} size="name">
+                <Select
+                  value={merging.mergedId}
+                  onChange={(value) => setMerging({ ...merging, mergedId: value })}
+                  options={[
+                    { value: '', label: '-' },
+                    ...(board?.deals ?? [])
+                      .filter((d) => d.id !== selected.id && d.contactId === selected.contactId && d.status === 'open' && !d.archivedAt)
+                      .map((d) => ({ value: d.id, label: d.title })),
+                  ]}
+                  ariaLabel={t('deals.w5.mergeWith')}
+                />
+              </Field>
+              <Field label={t('deals.w5.mergeReason')} size="name">
+                <input className="field" type="text" value={merging.reason} onChange={(e) => setMerging({ ...merging, reason: e.target.value })} required />
+              </Field>
+              <button type="submit" className="btn btn--secondary btn--sm" disabled={merging.mergedId === ''}>
+                {t('deals.w5.merge')}
+              </button>
+            </form>
+          )}
+          {/* D235 W5 (US-C01.16, lead-convert): a lead moves into a sales pipeline, its timeline staying on the deal. */}
+          {canWrite && selected.status === 'open' && board?.pipelines.find((p) => p.id === board.pipelineId)?.isLeadInbox === true && (
+            <form
+              className="form-line deals-lead-move"
+              aria-label={t('deals.w5.toPipeline')}
+              onSubmit={(e) => {
+                e.preventDefault();
+                void write('deals_move', { dealId: selected.id, pipelineId: leadTarget, idempotencyKey: newKey() }).then((b) => {
+                  if (b !== null) {
+                    setLeadTarget('');
+                    setOpenId(null);
+                  }
+                });
+              }}
+            >
+              <Field label={t('deals.w5.toPipeline')} size="name">
+                <Select
+                  value={leadTarget}
+                  onChange={setLeadTarget}
+                  options={[{ value: '', label: '-' }, ...(board?.pipelines ?? []).filter((p) => p.isLeadInbox !== true).map((p) => ({ value: p.id, label: p.name }))]}
+                  ariaLabel={t('deals.w5.toPipeline')}
+                />
+              </Field>
+              <button type="submit" className="btn btn--secondary btn--sm" disabled={leadTarget === ''}>
+                {t('deals.w5.convert')}
+              </button>
+            </form>
+          )}
           <dl className="deals-drawer-facts">
             <dt>{t('deals.field.contact')}</dt>
             <dd>{contactName(selected.contactId)}</dd>
@@ -719,10 +1229,58 @@ export function Deals() {
               <Status kind={dealStatusKind(selected.status)} label={t(`deals.status.${selected.status}`)} />
               {selected.lostReason !== null && <span className="deals-lost-reason"> ({selected.lostReason})</span>}
             </dd>
+            <dt>{t('deals.field.probability')}</dt>
+            <dd>
+              <span className="t-num">{selected.probability}%</span>
+              {selected.probabilityOverridden === true && (
+                <>
+                  <span className="deals-pinned"> ({t('deals.w3.pinned')})</span>
+                  {canWrite && selected.status === 'open' && (
+                    <IconButton
+                      icon="reset"
+                      small
+                      name={t('deals.w3.unpin')}
+                      context={selected.title}
+                      onClick={() => void write('deals_update', { dealId: selected.id, patch: { probability: null }, idempotencyKey: newKey() })}
+                    />
+                  )}
+                </>
+              )}
+            </dd>
+            {board?.options.moreFields === true && selected.source !== null && selected.source !== undefined && (
+              <>
+                <dt>{t('deals.w5.source')}</dt>
+                <dd>{selected.source}</dd>
+              </>
+            )}
             {selected.expectedCloseOn !== null && (
               <>
                 <dt>{t('deals.field.expectedClose')}</dt>
                 <dd>{formatDate(selected.expectedCloseOn)}</dd>
+              </>
+            )}
+            {selected.closedAt !== null && selected.closedAt !== undefined && selected.status !== 'open' && (
+              <>
+                <dt>{selected.status === 'won' ? t('deals.w3.closedWon') : t('deals.w3.closedLost')}</dt>
+                <dd>{formatDate(selected.closedAt.slice(0, 10))}</dd>
+              </>
+            )}
+            {selected.status === 'open' && selected.nextTask !== undefined && (
+              <>
+                <dt>{t('deals.w3.nextTask')}</dt>
+                <dd>{selected.nextTask === null ? t('deals.w3.nothingPlanned') : selected.nextTask.title}</dd>
+              </>
+            )}
+            {selected.chain !== undefined && (selected.chain.orders.length > 0 || selected.chain.invoices.length > 0) && (
+              <>
+                <dt>{t('deals.w3.orders')}</dt>
+                <dd>
+                  <Link className="link-inline" to="/sales-orders">
+                    {selected.chain.orders.map((o) => o.number ?? '-').join(', ') || '-'}
+                  </Link>
+                </dd>
+                <dt>{t('deals.w3.invoices')}</dt>
+                <dd>{selected.chain.invoices.map((i) => `${i.number ?? '-'} (${i.status})`).join(', ') || '-'}</dd>
               </>
             )}
             {selected.quoteId !== null && (
@@ -774,27 +1332,87 @@ export function Deals() {
               )}
             </div>
           )}
-          {lostFor === selected.id && (
+          {lostFor === selected.id && lostForm(selected)}
+          {editing !== null && canWrite && (
             <form
-              className="deals-lost-form"
-              aria-label={t('deals.lost.label', { title: selected.title })}
+              className="form-stack deals-edit"
+              aria-label={t('deals.w3.edit')}
               onSubmit={(e) => {
                 e.preventDefault();
-                void markLost(selected.id);
+                void saveEdit(selected);
               }}
             >
-              <Field label={t('deals.lost.reason')}>
-                <input className="field" type="text" value={lostReason} onChange={(e) => setLostReason(e.target.value)} />
+              <Field label={t('deals.field.title')}>
+                <input className="field" type="text" value={editing.title} onChange={(e) => setEditing({ ...editing, title: e.target.value })} required />
               </Field>
+              <Field label={t('deals.field.contact')}>
+                <Select
+                  value={editing.contactId}
+                  onChange={(value) => setEditing({ ...editing, contactId: value })}
+                  options={[...contacts.entries()].map(([id, name]) => ({ value: id, label: name }))}
+                  ariaLabel={t('deals.field.contact')}
+                />
+              </Field>
+              <div className="form-line">
+                <Field label={t('deals.field.value')} size="amount">
+                  <input className="field" type="text" inputMode="decimal" value={editing.value} onChange={(e) => setEditing({ ...editing, value: e.target.value })} />
+                </Field>
+                <Field label={t('deals.field.probability')} size="code">
+                  <input className="field" type="number" min={0} max={100} value={editing.probability} onChange={(e) => setEditing({ ...editing, probability: e.target.value })} />
+                </Field>
+              </div>
+              <Field label={t('deals.field.expectedClose')} size="date">
+                <input className="field" type="date" value={editing.expectedCloseOn} onChange={(e) => setEditing({ ...editing, expectedCloseOn: e.target.value })} />
+              </Field>
+              <Field label={t('deals.w3.labels')}>
+                <input className="field" type="text" value={editing.labels} onChange={(e) => setEditing({ ...editing, labels: e.target.value })} />
+              </Field>
+              {/* D235 W5 (US-C01.10): the source under deals.more_fields = shown (the stand-in for G23's deal.more). */}
+              {board?.options.moreFields === true && board.sources.length > 0 && (
+                <Field label={t('deals.w5.source')} size="name">
+                  <Select
+                    value={editing.source}
+                    onChange={(value) => setEditing({ ...editing, source: value })}
+                    options={[{ value: '', label: '-' }, ...board.sources.map((src) => ({ value: src, label: src }))]}
+                    ariaLabel={t('deals.w5.source')}
+                  />
+                </Field>
+              )}
               <div className="deals-form-actions">
-                <button type="submit" className="btn btn--secondary btn--sm">
-                  {t('deals.action.markLost')}
+                <button type="submit" className="btn btn--primary btn--sm">
+                  {t('deals.editor.save')}
                 </button>
-                <button type="button" className="btn btn--ghost btn--sm" onClick={() => setLostFor(null)}>
+                <button type="button" className="btn btn--ghost btn--sm" onClick={() => setEditing(null)}>
                   {t('deals.editor.discard')}
                 </button>
               </div>
             </form>
+          )}
+          <section className="deals-history" aria-label={t('deals.w3.timeline')}>
+            <h3>{t('deals.w3.timeline')}</h3>
+            {(selected.timeline ?? []).length === 0 ? (
+              <p className="deals-column-empty">{t('deals.w3.noActivity')}</p>
+            ) : (
+              <ul className="deals-history-list">
+                {(selected.timeline ?? []).map((a) => (
+                  <li key={a.id}>
+                    <span className="deals-history-at">{formatDate(a.occurredAt.slice(0, 10))}</span> {a.body}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+          {history.length > 0 && (
+            <section className="deals-history" aria-label={t('deals.w3.history')}>
+              <h3>{t('deals.w3.history')}</h3>
+              <ul className="deals-history-list">
+                {history.map((h, i) => (
+                  <li key={`${h.at}-${i}`}>
+                    <span className="deals-history-at">{formatDate(h.at.slice(0, 10))}</span> {t(`deals.w3.field.${h.field}`)}: {historyValue(h.field, h.from)} {'→'} {historyValue(h.field, h.to)}
+                  </li>
+                ))}
+              </ul>
+            </section>
           )}
           {canWrite && (
             <form
@@ -807,12 +1425,22 @@ export function Deals() {
             >
               <h3>{t('deals.activity.label')}</h3>
               <Field label={t('deals.activity.kind')} size="short">
-                <Select
-                  value={activity.kind}
-                  onChange={(value) => setActivity({ ...activity, kind: value })}
-                  options={ACTIVITY_KINDS.map((kind) => ({ value: kind, label: t(`deals.activity.kinds.${kind}`) }))}
-                  ariaLabel={t('deals.activity.kind')}
-                />
+                {ownTypes ? (
+                  // D235 W5 (US-C01.20): own activity types from deals.activity_types; the label is sent, its kind stored.
+                  <Select
+                    value={activity.type !== undefined && activity.type !== '' ? activity.type : (board?.activityTypes[0]?.label ?? '')}
+                    onChange={(value) => setActivity({ ...activity, type: value })}
+                    options={(board?.activityTypes ?? []).map((ty) => ({ value: ty.label, label: ty.label }))}
+                    ariaLabel={t('deals.activity.kind')}
+                  />
+                ) : (
+                  <Select
+                    value={activity.kind}
+                    onChange={(value) => setActivity({ ...activity, kind: value })}
+                    options={ACTIVITY_KINDS.map((kind) => ({ value: kind, label: t(`deals.activity.kinds.${kind}`) }))}
+                    ariaLabel={t('deals.activity.kind')}
+                  />
+                )}
               </Field>
               <Field label={t('deals.activity.body')}>
                 <textarea className="field" value={activity.body} onChange={(e) => setActivity({ ...activity, body: e.target.value })} required rows={2} />

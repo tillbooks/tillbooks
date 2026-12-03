@@ -85,7 +85,7 @@ test('R4 check: a payload that LOSES never moves the vendor match, and the winni
   assert.equal(captureExtract(t.ctx, { captureId, source: 'agent', qrPayload: withUid('Zweite Firma AG', '109322551', '70.00') }).ok, true);
   assert.equal(JSON.parse(live(t, captureId).vendor_contact_id.value), a.contact.id, 'a losing agent bill moved the vendor match');
   assert.deepEqual(JSON.parse(live(t, captureId).amount.value), { minor: 5000, currency: 'CHF' });
-  const commit = captureCommit(t.ctx, { captureId, target: { kind: 'vendor_bill', billDate: '2026-03-01', expenseAccountId: t.acc('6500') }, idempotencyKey: 'c' });
+  const commit = captureCommit(t.ctx, { captureId, target: { taxCode: 'none', kind: 'vendor_bill', billDate: '2026-03-01', expenseAccountId: t.acc('6500') }, idempotencyKey: 'c' });
   assert.equal(commit.ok, true, JSON.stringify(commit));
   const vb = getVendorBill(t.ctx, { vendorBillId: commit.targetId });
   assert.equal(vb.vendorBill.vendorId ?? vb.vendorBill.contactId, a.contact.id);

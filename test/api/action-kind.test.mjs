@@ -16,7 +16,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { ACTIONS, getAction, listUnclassifiedWrites, assertEveryWriteIsClassified, splitActionKind } from '../../dist/api/registry.js';
-import { toolFor, CONSEQUENCE_META_KEY, REVERSIBILITY_META_KEY, DESTRUCTIVE_DESPITE_CLASS } from '../../dist/api/mcp.js';
+import { toolFor, CONSEQUENCE_META_KEY, REVERSIBILITY_META_KEY, DESTRUCTIVE_DESPITE_CLASS, OPEN_WORLD_BEYOND_OUTBOUND } from '../../dist/api/mcp.js';
 import { LAPSES_BY_ITSELF, SELF_CORRECTABLE, WAY_BACK, WAY_BACK_SELF, wayBackProblems } from '../../dist/core/agent/wayBack.js';
 import { REVERSIBILITY_LEVELS } from '../../dist/core/agent/consequences.js';
 import { CONSEQUENCE_TAGS, EXEMPT_CONSEQUENCE_TAGS, GATED_CONSEQUENCE_TAGS } from '../../dist/core/agent/consequenceTag.js';
@@ -160,7 +160,7 @@ test('MCP: every write takes destructiveHint, the reversibility key and the cons
   for (const a of ACTIONS) {
     const tool = /** @type {any} */ (toolFor(a));
     if (a.kind === 'read') {
-      assert.deepEqual(tool.annotations, { title: tool.title, readOnlyHint: true }, `${a.name}: a read`);
+      assert.deepEqual(tool.annotations, { title: tool.title, readOnlyHint: true, openWorldHint: false }, `${a.name}: a read, local`);
       assert.equal(tool._meta, undefined, `${a.name}: a read carries no class and no consequence`);
       continue;
     }
@@ -173,6 +173,22 @@ test('MCP: every write takes destructiveHint, the reversibility key and the cons
     assert.ok(CONSEQUENCE_TAGS.includes(consequence.tag), `${a.name}: a closed tag`);
     if (consequence.en !== undefined) assert.equal(consequence.reversibility, a.reversibility, `${a.name}: the sentence rides with the declared class`);
   }
+});
+
+test('D213 (R15): openWorldHint is true exactly on the outbound writes and the named egress verbs, false (never absent) elsewhere', () => {
+  for (const [verb, why] of Object.entries(OPEN_WORLD_BEYOND_OUTBOUND)) {
+    assert.ok(getAction(verb) !== undefined, `${verb}: a registered verb`);
+    assert.ok(typeof why === 'string' && why.length > 20, `${verb}: what it reaches, in words`);
+  }
+  let open = 0;
+  for (const a of ACTIONS) {
+    const hint = /** @type {any} */ (toolFor(a)).annotations.openWorldHint;
+    assert.equal(typeof hint, 'boolean', `${a.name}: MCP reads a missing openWorldHint as true, so it is always stated`);
+    assert.equal(hint, a.consequenceTag === 'outbound' || OPEN_WORLD_BEYOND_OUTBOUND[a.name] !== undefined, `${a.name}: openWorldHint`);
+    if (hint) open += 1;
+  }
+  for (const verb of ['send_invoice', 'payment_batch_transmit', 'bank_sync', 'pull_settlement']) assert.equal(/** @type {any} */ (toolFor(/** @type {any} */ (getAction(verb)))).annotations.openWorldHint, true, verb);
+  assert.ok(open >= 29, `the egress verbs (${open})`);
 });
 
 test('DESTRUCTIVE_DESPITE_CLASS names only correctable writes, each with its reason, and transition_document is one (critic B1)', () => {

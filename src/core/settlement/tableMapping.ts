@@ -55,6 +55,8 @@ import { ok, err } from '../result.js';
 import type { Err, Result } from '../result.js';
 import { baseCurrencyOf } from '../fx/rates.js';
 import { computeLineTax } from '../vat/applyVat.js';
+import { getSetting } from '../settings/settings.js';
+import { netTurnoverWarnings } from './netTurnoverCheck.js';
 import { isGovernedSeat } from '../access/index.js';
 import { csvDate, readMoneyCell } from '../banking/csvStatement.js';
 import { SETTLEMENT_KINDS, SETTLEMENT_SCHEMA, SETTLEMENT_ID_MAX, SETTLEMENT_TEXT_MAX } from './format.js';
@@ -177,6 +179,9 @@ export const TABLE_ROW_REFUSALS: Readonly<Record<string, string>> = {
   id_too_long: `the id is longer than ${SETTLEMENT_ID_MAX} characters`,
   currency_mismatch: 'the row is in another currency than the workspace',
   rate_era_unknown: 'the tax code has no known rate on this day, so the VAT cannot be split from the gross',
+  // D243 R03 ka-use-rate-column: the row's stated VAT rate is held against the template (settlement.table_rate_check).
+  rate_mismatch: "the row states another VAT rate than the booking template's tax code for its kind, so it is held (settlement.table_rate_check)",
+  rate_unreadable: 'the VAT rate cell is not a rate in percent, so the row is held (settlement.table_rate_check)',
   // D206, the whole-day mode: a row is refused with its DAY.
   day_incomplete: 'another row of this day could not be read, so the day is not whole: nothing of it is booked until a file lists it whole',
   day_differs: 'the books already hold this day with other amounts: nothing of it is booked; book the difference by hand',
@@ -910,6 +915,41 @@ const DAY_NEUTRAL_REFUSALS: ReadonlySet<string> = new Set(['currency_mismatch', 
 
 const WARNING_ROWS_MAX = 50;
 
+// --- D243 R03 ka-use-rate-column: the stated rate against the template ---------------------------------
+
+/** The turnover kinds a row's rate cell speaks for (a fee or a payout row's rate is not the sale's). */
+const RATE_CHECKED_KINDS: ReadonlySet<SettlementKind> = new Set(['sale', 'refund']);
+
+/** A rate cell in percent (`8.1`, `8,1`, `8.10 %`, `2.6%`), or a fraction (`0.081`); null when it is no rate. */
+export function ratePercentOf(cell: string): number | null {
+  const v = cell.replace(/\s+/g, '').replace(/%$/, '').replace(',', '.');
+  if (!/^\d{1,3}(?:\.\d{1,4})?$/.test(v)) return null;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n > 100) return null;
+  // A fraction (0 < n < 1) is a rate written as 0.081; 0 stays 0 %.
+  return n > 0 && n < 1 ? Math.round(n * 100_000) / 1000 : n;
+}
+
+/**
+ * Null when the row's stated rate is the template's (the split `vat` carries the rate it used; none means 0 %), else
+ * what to say. Compared in basis points, so `8.1` and `8.10` agree.
+ */
+function rateCheckOf(
+  cell: string,
+  kind: SettlementKind,
+  template: SettlementTemplate,
+  vat: Record<string, unknown> | null,
+): { stated: string; code: string; templateRate: string; unreadable: boolean } | null {
+  const rule = template.kinds[kind] ?? TEMPLATE_KIND_DEFAULTS[kind];
+  const code = rule !== undefined && rule.action === 'book' && rule.taxCode !== null ? rule.taxCode : 'no tax code';
+  const templateBp = vat === null ? 0 : Math.round(Number(vat['rate']) * 100);
+  const templateRate = `${(templateBp / 100).toString()} %`;
+  const stated = ratePercentOf(cell);
+  if (stated === null) return { stated: JSON.stringify(cell.slice(0, 20)), code, templateRate, unreadable: true };
+  if (Math.round(stated * 100) === templateBp) return null;
+  return { stated: `${stated.toString()} %`, code, templateRate, unreadable: false };
+}
+
 /** Turn the table into one `till-settlement/v1` document through the mapping. Writes nothing. */
 export function tableToSettlement(
   ctx: WorkspaceContext,
@@ -955,6 +995,9 @@ export function tableToSettlement(
   const dayMode = idSpec.day !== undefined && idSpec.parts.length === 0;
   const dayKeys: { key: DayKey; order: number }[] = [];
   const rowDays = new Map<number, string>();
+  // D243 R03 ka-use-rate-column: read once per conversion, fail-closed (anything unreadable is the default refuse).
+  const rateCheckMode = getSetting<string>(ctx, 'settlement.table_rate_check') === 'warn' ? 'warn' : 'refuse';
+  const rateWarnings: string[] = [];
 
   table.records.forEach((record, i) => {
     const rowNumber = table.rowNumbers[i] ?? i + 2;
@@ -978,10 +1021,10 @@ export function tableToSettlement(
       if (read.currency !== undefined && read.currency !== currency) return 'foreign';
       return read.minor;
     };
-    const refuse = (code: string): void => {
+    const refuse = (code: string, reason?: string): void => {
       const cells: Record<string, string> = {};
       for (const hd of table.headers) cells[hd] = (record[hd] ?? '').slice(0, NAME_MAX);
-      refusedRows.push({ row: rowNumber, code, reason: TABLE_ROW_REFUSALS[code] ?? code, cells });
+      refusedRows.push({ row: rowNumber, code, reason: reason ?? TABLE_ROW_REFUSALS[code] ?? code, cells });
       parsed.set(rowNumber, { code });
     };
     if (col.kind !== undefined && typeCells.size < 200) {
@@ -1047,6 +1090,16 @@ export function tableToSettlement(
       if ('code' in split) return refuse(split.code);
       netMinor = split.netMinor;
       vat = split.vat;
+      // D243 R03 ka-use-rate-column (k17): a mapped rate cell is READ against the template's code for the kind.
+      const rateCell = cell(col.vatRate);
+      if (rateCell !== '' && template !== null && amount !== 0 && RATE_CHECKED_KINDS.has(kind)) {
+        const verdict = rateCheckOf(rateCell, kind, template, vat);
+        if (verdict !== null) {
+          const reason = `row ${rowNumber} states VAT rate ${verdict.stated} on ${day}, the booking template books ${kind} with ${verdict.code} (${verdict.templateRate})`;
+          if (rateCheckMode === 'refuse') return refuse(verdict.unreadable ? 'rate_unreadable' : 'rate_mismatch', `${reason}: held, nothing of it is booked`);
+          rateWarnings.push(`${reason}: booked at the template's code (settlement.table_rate_check warn)`);
+        }
+      }
     } else if (mapping.vat.mode === 'stated') {
       const vatCell = cell(col.vat);
       const netCell = cell(col.net);
@@ -1204,6 +1257,9 @@ export function tableToSettlement(
   for (const h of idTextAsNumber) {
     warnings.push(`Excel turned the id column ${JSON.stringify(h)} into a number: leading zeros or long ids may differ from the CSV export`);
   }
+  for (const w of rateWarnings.slice(0, WARNING_ROWS_MAX)) warnings.push(w.slice(0, SETTLEMENT_TEXT_MAX));
+  // D243 R03 ka-card-gross: a day booked net of the card fee (MWSTV Art. 46).
+  for (const w of netTurnoverWarnings(ctx, events).slice(0, WARNING_ROWS_MAX)) warnings.push(w.slice(0, SETTLEMENT_TEXT_MAX));
   for (const t of unknownTypes) warnings.push(`The type ${JSON.stringify(t)} is not in the mapping: its rows are kind other, which the template leaves to a person`);
   for (const r of refusedRows.slice(0, WARNING_ROWS_MAX)) warnings.push(`Table row ${r.row} refused: ${r.code}`);
   if (refusedRows.length > WARNING_ROWS_MAX) warnings.push(`and ${refusedRows.length - WARNING_ROWS_MAX} more table rows refused`);

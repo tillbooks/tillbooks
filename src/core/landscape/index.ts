@@ -31,7 +31,7 @@ export {
   readOrBootstrap,
   type LandscapeDeps,
 } from './operations.js';
-export { envCopy, envCreateCopy, envResetCopy, swapInto, LandscapeSwapError } from './copy.js';
+export { envCopy, envCreateCopy, envResetCopy, swapInto, LandscapeSwapError, copyLevelRefusal, MASKED_COPIES_SETTING } from './copy.js';
 export {
   missingEnvironmentLedger,
   assertEnvironmentLedgerPresent,

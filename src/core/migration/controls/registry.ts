@@ -16,7 +16,10 @@ import type { WorkspaceContext } from '../../context.js';
 import type { PlanRow, StepRow } from '../plan.js';
 import type { ParsedRow } from '../adapters/parse.js';
 
-/** The nine control kinds (spec §4 table, verbatim). */
+/**
+ * The eleven control kinds: the nine of the spec §4 table, verbatim, plus the two sub-ledger tie-outs
+ * of the G09 `inventory` and `fixed_assets` classes (owner 02.12.2026, appended).
+ */
 export const CONTROL_KINDS = [
   'trial_balance_balanced',
   'trial_balance_matches_source',
@@ -27,6 +30,8 @@ export const CONTROL_KINDS = [
   'row_count',
   'document_integrity',
   'source_as_at',
+  'stock_control',
+  'asset_control',
 ] as const;
 export type ControlKind = (typeof CONTROL_KINDS)[number];
 

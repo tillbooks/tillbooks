@@ -14,8 +14,11 @@
  *    decides and is withdrawn where it was set (`resolve_settlement_event withdraw_handled`).
  *  - `person_decides`: a governed seat EXECUTING the call. An agent proposes (its call at the dial `post`
  *    drafts a Vorschlag before this runs, and a person's approval runs as that person); it never decides an
- *    ignore itself, under any dial or grant (paper critic H1: an ignore moves turnover and VAT exactly like the
- *    human-only D198 override, and D196 4b keeps the grant to bank-line decisions).
+ *    ignore itself, under any dial (paper critic H1: an ignore moves turnover and VAT
+ *    exactly like the human-only D198 override). ONE exception, D213 R3 and P4a: the replay of a decision the
+ *    agent takes on the owner's authority, the standing grant (with the `settlement` family opened) or the owner's
+ *    own words, of this very Vorschlag (`decisionReplayCovers`, which re-reads that authority against the row and
+ *    matches the event): the owner decided it, and the row's history names how.
  *
  * The event id need not be observed yet: the Umsatz review shows a file before it is imported, and an answer
  * keyed by an id acts only when an event with that id arrives. §H-TENANT on every query. Capability and dial
@@ -30,6 +33,7 @@ import { isGovernedSeat } from '../access/index.js';
 import { readSource } from './template.js';
 import { handledOutsideOf } from './overrides.js';
 import { restatementsOf } from './restated.js';
+import { decisionReplayCovers } from '../agent/decisionGrant.js';
 
 /** The most characters of a reason. */
 export const INCLUSION_REASON_MAX = 500;
@@ -120,8 +124,9 @@ function stateRefusal(ctx: WorkspaceContext, p: Prepared): Err | null {
 export function setSettlementEventIgnored(ctx: WorkspaceContext, input: SetSettlementEventIgnoredInput): Result<SetSettlementEventIgnoredOk> {
   const prepared = prepare(ctx, input);
   if (isErr(prepared)) return prepared;
-  // An agent proposes, a person decides (module header).
-  if (isGovernedSeat(ctx.store, ctx.actor)) return refuse('person_decides');
+  // An agent proposes, a person decides (module header); D213 P4a: or the owner decided it, by the standing grant or
+  // in their own words, and this call is the replay of that very Vorschlag.
+  if (isGovernedSeat(ctx.store, ctx.actor) && !decisionReplayCovers(ctx, 'set_settlement_event_ignored', input as Record<string, unknown>)) return refuse('person_decides');
   const { system, processor, eventId, state, reason } = prepared;
   const scopedKey = JSON.stringify(['set_settlement_event_ignored', system, processor, input.idempotencyKey]);
   const replay = ctx.store.recallIdempotent<Result<SetSettlementEventIgnoredOk>>(ctx.workspaceId, scopedKey, 'set_settlement_event_ignored');

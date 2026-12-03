@@ -140,7 +140,7 @@ function seed(db, workspaceId = 'ws_1') {
 
 // --- what is actually stored ---------------------------------------------------------------------
 
-test('document carries an index on the self-join column, and A13\'s credited-lookup index, and ONLY those', () => {
+test('document carries an index on the self-join column, A13\'s credited-lookup index, A10\'s number-uniqueness index, and ONLY those', () => {
   const store = new SqliteStore();
   const indexes = store.db
     .prepare(
@@ -156,8 +156,35 @@ test('document carries an index on the self-join column, and A13\'s credited-loo
     // guard, the invoice-cancel guard, the creditedDocumentId list filter and A16's netting). The
     // pinned list stays exact: every extra index is paid for on saveDraft, so a third one must be
     // argued for here.
-    ['document_credited', 'document_source'],
-    'document must carry exactly these two explicit indexes: every extra one is paid for on saveDraft',
+    //
+    // The third, argued: A10 US-A10.15 added `document_by_type_number` (src/core/sales/documentNumberSchema.ts)
+    // for the per-type number-uniqueness triggers (`document_number_unique_insert` / `_update`) and
+    // `numberTaken` in documentNumbering.ts. Each asks "does this workspace already hold a document of
+    // this type with this number?" on every numbered write; without the index that is a SCAN of
+    // document per issue (asserted below). It is PARTIAL on `number IS NOT NULL`, and a draft carries
+    // no number, so saveDraft pays nothing for it: only the issue that hands out a number writes it.
+    ['document_by_type_number', 'document_credited', 'document_source'],
+    'document must carry exactly these three explicit indexes: every extra one is paid for on saveDraft',
+  );
+  assert.deepEqual(
+    store.db.pragma('index_info(document_by_type_number)').map((c) => c.name),
+    ['workspace_id', 'type', 'number'],
+    'workspace_id leads (§H-TENANT); the series a number belongs to is type and book',
+  );
+  const { sql: numberIndexSql } = store.db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'document_by_type_number'")
+    .get();
+  assert.match(
+    numberIndexSql,
+    /WHERE\s+number\s+IS\s+NOT\s+NULL/i,
+    'the number index must stay PARTIAL, or every draft saveDraft writes pays for an entry no query reads',
+  );
+  // What it is paid for: the triggers' existence probe SEARCHes rather than SCANs.
+  const probe = 'SELECT 1 FROM document d WHERE d.workspace_id = ? AND d.type = ? AND d.number = ?';
+  assert.match(
+    planOf(store.db, probe, 'ws_1', 'invoice', '2026-0001'),
+    /SEARCH d USING (COVERING )?INDEX document_by_type_number/,
+    'the number-uniqueness probe must be an index search',
   );
   assert.deepEqual(
     store.db.pragma('index_info(document_credited)').map((c) => c.name),
@@ -301,6 +328,9 @@ test('an EXISTING file at the current generation gains the index on reopen, WITH
     raw.exec(SCHEMA_SQL);
     const { workspaceId, convertedPairs, entryIds } = seed(raw);
     raw.exec('DROP INDEX IF EXISTS document_source');
+    // A10's number index lives in SCHEMA_SQL as well (documentNumberSchema.ts), so it is dropped too:
+    // a file from before it existed lacks both, and the reopen must build both.
+    raw.exec('DROP INDEX IF EXISTS document_by_type_number');
     raw.pragma(`user_version = ${SCHEMA_GENERATION}`);
     assert.equal(
       raw
@@ -326,8 +356,8 @@ test('an EXISTING file at the current generation gains the index on reopen, WITH
         .all()
         .map((r) => r.name),
       // document_credited arrives on the same reopen, through ADDITIVE_INDEXES (its column is
-      // additive, so it cannot live in SCHEMA_SQL).
-      ['document_credited', 'document_source'],
+      // additive, so it cannot live in SCHEMA_SQL); document_by_type_number through SCHEMA_SQL.
+      ['document_by_type_number', 'document_credited', 'document_source'],
     );
 
     // Present is not the same as POPULATED. Read through it and check the rows that were already on

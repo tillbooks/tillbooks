@@ -44,7 +44,7 @@ function mkVendor(ctx, seed) {
   return must(createContact(ctx, { partyRole: 'vendor', name: `Lieferant ${seed}`, idempotencyKey: `v-${seed}` }), 'contact').contact.id;
 }
 function mkBill(ctx, acc, vendor, seed, amountMinor, extra = {}) {
-  const b = must(createVendorBill(ctx, { vendorId: vendor, billDate: '2026-03-01', amountMinor, expenseAccountId: acc('6500'), idempotencyKey: `bill-${seed}`, ...extra }), 'bill');
+  const b = must(createVendorBill(ctx, { taxCode: 'none', vendorId: vendor, billDate: '2026-03-01', amountMinor, expenseAccountId: acc('6500'), idempotencyKey: `bill-${seed}`, ...extra }), 'bill');
   must(postVendorBill(ctx, { vendorBillId: b.vendorBillId, idempotencyKey: `post-${seed}` }), 'post');
   return b.vendorBillId;
 }
@@ -61,7 +61,7 @@ test('F1 input guard refuses a duplicated bill', () => {
   const bill = mkBill(ctx, acc, v, 'f1', 100000);
   const bank = mkBank(ctx, acc);
   must(setCreditorBankProfile(ctx, { vendorId: v, iban: PLAIN_IBAN, idempotencyKey: 'p-f1' }), 'profile');
-  const res = createPaymentBatch(ctx, { bankAccountId: bank, itemIds: [bill, bill], executionDate: '2026-07-20', idempotencyKey: 'b-f1' });
+  const res = createPaymentBatch(ctx, { bankAccountId: bank, itemIds: [bill, bill], executionDate: '2027-01-11', idempotencyKey: 'b-f1' });
   assert.equal(res.ok, false, 'duplicate selection must be refused');
   assert.equal(res.error, 'duplicate_item', `expected duplicate_item, got ${JSON.stringify(res)}`);
 });
@@ -72,7 +72,7 @@ test('F1 UNIQUE index bites on a direct duplicate insert', () => {
   const bill = mkBill(ctx, acc, v, 'f1b', 100000);
   const bank = mkBank(ctx, acc);
   must(setCreditorBankProfile(ctx, { vendorId: v, iban: PLAIN_IBAN, idempotencyKey: 'p-f1b' }), 'profile');
-  const created = must(createPaymentBatch(ctx, { bankAccountId: bank, itemIds: [bill], executionDate: '2026-07-20', idempotencyKey: 'b-f1b' }), 'batch');
+  const created = must(createPaymentBatch(ctx, { bankAccountId: bank, itemIds: [bill], executionDate: '2027-01-11', idempotencyKey: 'b-f1b' }), 'batch');
   const batchId = created.batchId;
   const wsId = ctx.workspaceId;
   // Attempt to insert a SECOND item row for the same (workspace, batch, bill) directly, bypassing
@@ -97,7 +97,7 @@ test('F2 all four references <=35 under systemIdGen; validator passes', () => {
   const bill = mkBill(ctx, acc, v, 'f2', 100000);
   const bank = mkBank(ctx, acc);
   must(setCreditorBankProfile(ctx, { vendorId: v, iban: PLAIN_IBAN, idempotencyKey: 'p-f2' }), 'profile');
-  const created = must(createPaymentBatch(ctx, { bankAccountId: bank, itemIds: [bill], executionDate: '2026-07-20', idempotencyKey: 'b-f2' }), 'batch');
+  const created = must(createPaymentBatch(ctx, { bankAccountId: bank, itemIds: [bill], executionDate: '2027-01-11', idempotencyKey: 'b-f2' }), 'batch');
   const gen = must(generatePain001(ctx, { batchId: created.batchId, idempotencyKey: 'g-f2' }), 'generate');
   const xml = Buffer.from(gen.xmlBase64, 'base64').toString('utf8');
   const lens = {};
@@ -159,7 +159,7 @@ test('F4 discard a draft frees its bill and writes discarded (no row deleted)', 
   const bill = mkBill(ctx, acc, v, 'f4', 100000);
   const bank = mkBank(ctx, acc);
   must(setCreditorBankProfile(ctx, { vendorId: v, iban: PLAIN_IBAN, idempotencyKey: 'p-f4' }), 'profile');
-  const created = must(createPaymentBatch(ctx, { bankAccountId: bank, itemIds: [bill], executionDate: '2026-07-20', idempotencyKey: 'b-f4' }), 'batch');
+  const created = must(createPaymentBatch(ctx, { bankAccountId: bank, itemIds: [bill], executionDate: '2027-01-11', idempotencyKey: 'b-f4' }), 'batch');
   // Bill is now locked.
   let payable = must(listPayableOpenItems(ctx, {}), 'list').items.find((i) => i.billId === bill);
   assert.equal(payable.alreadyBatchedInto, created.batchId, 'bill should be locked into the batch');
@@ -174,7 +174,7 @@ test('F4 discard a draft frees its bill and writes discarded (no row deleted)', 
   const itemRowsAfter = store.db.prepare('SELECT COUNT(*) AS n FROM payment_batch_item WHERE workspace_id = ?').get(ctx.workspaceId).n;
   assert.equal(itemRowsAfter, itemRowsBefore, 'discard must not delete item rows');
   // The freed bill can be re-batched.
-  must(createPaymentBatch(ctx, { bankAccountId: bank, itemIds: [bill], executionDate: '2026-07-21', idempotencyKey: 'b-f4-2' }), 'rebatch');
+  must(createPaymentBatch(ctx, { bankAccountId: bank, itemIds: [bill], executionDate: '2027-01-11', idempotencyKey: 'b-f4-2' }), 'rebatch');
 });
 
 test('F4 discard of a GENERATED batch needs confirmation', () => {
@@ -183,7 +183,7 @@ test('F4 discard of a GENERATED batch needs confirmation', () => {
   const bill = mkBill(ctx, acc, v, 'f4b', 100000);
   const bank = mkBank(ctx, acc);
   must(setCreditorBankProfile(ctx, { vendorId: v, iban: PLAIN_IBAN, idempotencyKey: 'p-f4b' }), 'profile');
-  const created = must(createPaymentBatch(ctx, { bankAccountId: bank, itemIds: [bill], executionDate: '2026-07-20', idempotencyKey: 'b-f4b' }), 'batch');
+  const created = must(createPaymentBatch(ctx, { bankAccountId: bank, itemIds: [bill], executionDate: '2027-01-11', idempotencyKey: 'b-f4b' }), 'batch');
   must(generatePain001(ctx, { batchId: created.batchId, idempotencyKey: 'g-f4b' }), 'gen');
   const noConfirm = discardPaymentBatch(ctx, { batchId: created.batchId, idempotencyKey: 'd-f4b' });
   assert.equal(noConfirm.ok, false, 'generated discard without confirmation must be refused');
@@ -198,7 +198,7 @@ test('F4 a PAID batch cannot be discarded', () => {
   const bill = mkBill(ctx, acc, v, 'f4c', 100000);
   const bank = mkBank(ctx, acc);
   must(setCreditorBankProfile(ctx, { vendorId: v, iban: PLAIN_IBAN, idempotencyKey: 'p-f4c' }), 'profile');
-  const created = must(createPaymentBatch(ctx, { bankAccountId: bank, itemIds: [bill], executionDate: '2026-07-20', idempotencyKey: 'b-f4c' }), 'batch');
+  const created = must(createPaymentBatch(ctx, { bankAccountId: bank, itemIds: [bill], executionDate: '2027-01-11', idempotencyKey: 'b-f4c' }), 'batch');
   must(generatePain001(ctx, { batchId: created.batchId, idempotencyKey: 'g-f4c' }), 'gen');
   must(markBatchPaid(ctx, { batchId: created.batchId, confirmation: true, valueDate: '2026-07-21', idempotencyKey: 'm-f4c' }), 'paid');
   const disc = discardPaymentBatch(ctx, { batchId: created.batchId, confirmation: true, idempotencyKey: 'd-f4c' });
@@ -215,7 +215,7 @@ test('F5 generate_pain001 refuses a paid batch (already_paid)', () => {
   const bill = mkBill(ctx, acc, v, 'f5', 100000);
   const bank = mkBank(ctx, acc);
   must(setCreditorBankProfile(ctx, { vendorId: v, iban: PLAIN_IBAN, idempotencyKey: 'p-f5' }), 'profile');
-  const created = must(createPaymentBatch(ctx, { bankAccountId: bank, itemIds: [bill], executionDate: '2026-07-20', idempotencyKey: 'b-f5' }), 'batch');
+  const created = must(createPaymentBatch(ctx, { bankAccountId: bank, itemIds: [bill], executionDate: '2027-01-11', idempotencyKey: 'b-f5' }), 'batch');
   must(generatePain001(ctx, { batchId: created.batchId, idempotencyKey: 'g-f5' }), 'gen');
   must(markBatchPaid(ctx, { batchId: created.batchId, confirmation: true, valueDate: '2026-07-21', idempotencyKey: 'm-f5' }), 'paid');
   const regen = generatePain001(ctx, { batchId: created.batchId, idempotencyKey: 'g-f5-2' });
@@ -232,7 +232,7 @@ test('F6 regeneration byte-identical under a moving clock', () => {
   const bill = mkBill(ctx, acc, v, 'f6', 100000);
   const bank = mkBank(ctx, acc);
   must(setCreditorBankProfile(ctx, { vendorId: v, iban: PLAIN_IBAN, idempotencyKey: 'p-f6' }), 'profile');
-  const created = must(createPaymentBatch(ctx, { bankAccountId: bank, itemIds: [bill], executionDate: '2026-07-20', idempotencyKey: 'b-f6' }), 'batch');
+  const created = must(createPaymentBatch(ctx, { bankAccountId: bank, itemIds: [bill], executionDate: '2027-01-11', idempotencyKey: 'b-f6' }), 'batch');
   const gen1 = must(generatePain001(ctx, { batchId: created.batchId, idempotencyKey: 'g-f6-1' }), 'gen1');
   // Advance the clock by more than a day, then regenerate with a FRESH idempotency key.
   setNow('2026-07-25T09:31:00.000Z');
@@ -253,7 +253,7 @@ test('F7 get_payment_batch and list_payable expose the full creditor IBAN', () =
   const bank = mkBank(ctx, acc);
   const cred = 'CH93 0076 2011 6238 5295 7';
   must(setCreditorBankProfile(ctx, { vendorId: v, iban: cred, idempotencyKey: 'p-f7' }), 'profile');
-  const created = must(createPaymentBatch(ctx, { bankAccountId: bank, itemIds: [bill], executionDate: '2026-07-20', idempotencyKey: 'b-f7' }), 'batch');
+  const created = must(createPaymentBatch(ctx, { bankAccountId: bank, itemIds: [bill], executionDate: '2027-01-11', idempotencyKey: 'b-f7' }), 'batch');
   const got = must(getPaymentBatch(ctx, { batchId: created.batchId }), 'get');
   const item = got.batch.items[0];
   assert.equal(item.creditorIban, cred.replace(/\s+/g, ''), `full IBAN expected, got ${item.creditorIban}`);
@@ -270,7 +270,7 @@ test('markBatchPaid is idempotent on ROWS (no double journal entries)', () => {
   const bill = mkBill(ctx, acc, v, 'mp', 100000);
   const bank = mkBank(ctx, acc);
   must(setCreditorBankProfile(ctx, { vendorId: v, iban: PLAIN_IBAN, idempotencyKey: 'p-mp' }), 'profile');
-  const created = must(createPaymentBatch(ctx, { bankAccountId: bank, itemIds: [bill], executionDate: '2026-07-20', idempotencyKey: 'b-mp' }), 'batch');
+  const created = must(createPaymentBatch(ctx, { bankAccountId: bank, itemIds: [bill], executionDate: '2027-01-11', idempotencyKey: 'b-mp' }), 'batch');
   must(generatePain001(ctx, { batchId: created.batchId, idempotencyKey: 'g-mp' }), 'gen');
   const entriesBefore = store.db.prepare('SELECT COUNT(*) AS n FROM journal_entry WHERE workspace_id = ?').get(ctx.workspaceId).n;
   must(markBatchPaid(ctx, { batchId: created.batchId, confirmation: true, valueDate: '2026-07-21', idempotencyKey: 'm-mp' }), 'paid1');
@@ -288,7 +288,7 @@ test('discard_payment_batch is §H-TENANT scoped', async () => {
   const bill = mkBill(ctx, acc, v, 'ten', 100000);
   const bank = mkBank(ctx, acc);
   must(setCreditorBankProfile(ctx, { vendorId: v, iban: PLAIN_IBAN, idempotencyKey: 'p-ten' }), 'profile');
-  const created = must(createPaymentBatch(ctx, { bankAccountId: bank, itemIds: [bill], executionDate: '2026-07-20', idempotencyKey: 'b-ten' }), 'batch');
+  const created = must(createPaymentBatch(ctx, { bankAccountId: bank, itemIds: [bill], executionDate: '2027-01-11', idempotencyKey: 'b-ten' }), 'batch');
   // A second workspace ctx in the SAME store, production ids.
   const { createWorkspace } = await import('../../dist/core/setup/index.js');
   const otherWs = createWorkspace({ store, clock: { now: () => '2026-07-19T00:00:00.000Z' }, ids: systemIdGen }, { name: 'Nachbar AG' }).workspaceId;
@@ -313,7 +313,7 @@ test('multi-item QR-IBAN batch: distinct refs, correct totals, valid file (produ
   const bFt = mkBill(ctx, acc, vFt, 'mft', 30000, { vendorReference: 'Rechnung 42' });
   must(setCreditorBankProfile(ctx, { vendorId: vFt, iban: PLAIN_IBAN, idempotencyKey: 'p-mft' }), 'cbp');
   const bank = mkBank(ctx, acc);
-  const created = must(createPaymentBatch(ctx, { bankAccountId: bank, itemIds: [bQr, bFt], executionDate: '2026-07-20', idempotencyKey: 'b-multi' }), 'batch');
+  const created = must(createPaymentBatch(ctx, { bankAccountId: bank, itemIds: [bQr, bFt], executionDate: '2027-01-11', idempotencyKey: 'b-multi' }), 'batch');
   const gen = must(generatePain001(ctx, { batchId: created.batchId, idempotencyKey: 'g-multi' }), 'gen');
   const xml = Buffer.from(gen.xmlBase64, 'base64').toString('utf8');
   // Distinct InstrId and EndToEndId per tx.

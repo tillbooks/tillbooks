@@ -56,6 +56,8 @@ const KIND_SAMPLE_TITLE: Readonly<Record<string, string>> = {
   credit_note: 'Gutschrift MUSTER-2026-001',
   quote: 'Offerte MUSTER-2026-001',
   dunning_run: 'Zahlungserinnerung (MUSTER)',
+  order_confirmation: 'Auftragsbestätigung MUSTER-2026-001',
+  delivery_note: 'Lieferschein MUSTER-2026-001',
 };
 
 /**

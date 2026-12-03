@@ -815,3 +815,92 @@ describe('A41.3 re-cut v3: committing a receipt a person assigned to a bank line
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
   });
 });
+
+describe('sp-exp-capture-studio (D240): "Spesen" puts the receipt on your own open claim', () => {
+  const EXPENSE_DETAIL = ok({
+    documentId: 'file_9',
+    capture: { id: 'cap1', status: 'needs_review', qrPresent: false, swicoPresent: false, createdAt: '2026-03-01T09:00:00.000Z', targetKind: null, targetId: null },
+    fields: [
+      { key: 'doc_type', value: 'expense', provenance: 'local_model', confidence: 'medium', superseded: false },
+      { key: 'amount', value: { minor: 2350, currency: 'CHF' }, provenance: 'operator', confidence: 'high', superseded: false },
+    ],
+  });
+  const CATEGORIES = ok({
+    categories: [
+      { id: 'meals', label: 'Verpflegung', defaultTaxCode: 'VST-M', unit: 'amount', archived: false },
+      { id: 'car_km', label: 'Auto km', defaultTaxCode: null, unit: 'km', archived: false },
+      { id: 'old', label: 'Alt', defaultTaxCode: null, unit: 'amount', archived: true },
+    ],
+  });
+
+  it('the category defaults its Vorsteuer, and the commit names category and code but no employee or claim', async () => {
+    const targets: Record<string, unknown>[] = [];
+    renderCapture(
+      {
+        list_captures: QUEUE_ONE,
+        get_capture: EXPENSE_DETAIL,
+        ...PICKER_READS,
+        expense_category_list: CATEGORIES,
+        capture_commit: (input) => {
+          targets.push(input.target as Record<string, unknown>);
+          return ok({ captureId: 'cap1', targetKind: 'expense_line', targetId: 'ln_1' });
+        },
+      },
+      { route: '/capture-inbox?capture=cap1' },
+    );
+    const commit = await screen.findByRole('button', { name: 'Übernehmen' });
+    // No category yet: the act waits for it (and for the code that follows from it).
+    expect(commit).toBeDisabled();
+    await userEvent.click(screen.getByLabelText('Kategorie'));
+    expect(screen.queryByRole('option', { name: 'Alt' })).toBeNull();
+    await userEvent.click(await screen.findByRole('option', { name: 'Verpflegung' }));
+    await waitFor(() => expect(screen.getByLabelText('Vorsteuer')).toHaveTextContent('VST-M'));
+    await waitFor(() => expect(commit).toBeEnabled());
+    await userEvent.click(commit);
+    await waitFor(() => expect(targets).toHaveLength(1));
+    expect(targets[0]).toEqual({ kind: 'expense_line', category: 'meals', taxCode: 'VST-M' });
+  });
+
+  it('a km category offers no Vorsteuer and sends the decided "no VAT" as null', async () => {
+    const targets: Record<string, unknown>[] = [];
+    renderCapture(
+      {
+        list_captures: QUEUE_ONE,
+        get_capture: EXPENSE_DETAIL,
+        ...PICKER_READS,
+        expense_category_list: CATEGORIES,
+        capture_commit: (input) => {
+          targets.push(input.target as Record<string, unknown>);
+          return ok({ captureId: 'cap1', targetKind: 'expense_line', targetId: 'ln_1' });
+        },
+      },
+      { route: '/capture-inbox?capture=cap1' },
+    );
+    const commit = await screen.findByRole('button', { name: 'Übernehmen' });
+    await userEvent.click(screen.getByLabelText('Kategorie'));
+    await userEvent.click(await screen.findByRole('option', { name: 'Auto km' }));
+    expect(screen.queryByLabelText('Vorsteuer')).toBeNull();
+    await waitFor(() => expect(commit).toBeEnabled());
+    await userEvent.click(commit);
+    await waitFor(() => expect(targets[0]).toEqual({ kind: 'expense_line', category: 'car_km', taxCode: null }));
+  });
+
+  it('a person with no employee row is told so in words (needs_employee_link)', async () => {
+    renderCapture(
+      {
+        list_captures: QUEUE_ONE,
+        get_capture: EXPENSE_DETAIL,
+        ...PICKER_READS,
+        expense_category_list: CATEGORIES,
+        capture_commit: { status: 422, body: { ok: false, error: 'needs_employee_link', captureId: 'cap1' } },
+      },
+      { route: '/capture-inbox?capture=cap1' },
+    );
+    const commit = await screen.findByRole('button', { name: 'Übernehmen' });
+    await userEvent.click(screen.getByLabelText('Kategorie'));
+    await userEvent.click(await screen.findByRole('option', { name: 'Verpflegung' }));
+    await waitFor(() => expect(commit).toBeEnabled());
+    await userEvent.click(commit);
+    expect(await screen.findByText(/Dein Login ist mit keiner Person verknüpft/)).toBeInTheDocument();
+  });
+});

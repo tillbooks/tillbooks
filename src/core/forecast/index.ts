@@ -3,5 +3,5 @@
  * exports no write verb and owns no table.
  */
 
-export { weightedPipeline, salesKpis, revenue, vsActual, parsePeriod, FORECAST_GROUP_BY, HORIZON_MIN, HORIZON_MAX } from './forecast.js';
-export type { WeightedPipelineInput, SalesKpisInput, RevenueInput, VsActualInput, ForecastGroupBy } from './forecast.js';
+export { weightedPipeline, salesKpis, revenue, vsActual, stageConversion, LOST_REASON_OTHER, LOST_REASON_NONE, parsePeriod, FORECAST_GROUP_BY, HORIZON_MIN, HORIZON_MAX } from './forecast.js';
+export type { WeightedPipelineInput, SalesKpisInput, StageConversionInput, RevenueInput, VsActualInput, ForecastGroupBy } from './forecast.js';

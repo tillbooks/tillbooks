@@ -118,7 +118,7 @@ test('CRITIC REPRO: a key a person spent DIRECTLY on a money verb that rescopes 
   assert.equal(direct.ok, true, JSON.stringify(direct));
   const before = { entries: entries(), actions: actions() };
 
-  const proposed = rest(deps, 'record_expense', { ...input, amountMinor: input.amountMinor + 1000 });
+  const proposed = rest(deps, 'record_expense', { taxCode: 'none', ...input, amountMinor: input.amountMinor + 1000 });
   assert.equal(proposed.ok, false, `the agent's other amount was accepted under the spent key: ${JSON.stringify(proposed)}`);
   assert.equal(proposed.error, 'idempotency_key_conflict', JSON.stringify(proposed));
   assert.deepEqual(proposed.fields, ['amountMinor']);
@@ -141,7 +141,7 @@ test('CRITIC 6: a re-proposal with OTHER arguments after the record changed void
   assert.equal(first.drafted, true, JSON.stringify(first));
   handleRest(
     'update_document',
-    { workspaceId: fx.workspaceId, documentId: input.invoiceId, patch: { lines: [{ description: 'Beratung', quantity: 1, unitPriceMinor: 250000 }] } },
+    { idempotencyKey: 'iad-r12-12', workspaceId: fx.workspaceId, documentId: input.invoiceId, patch: { lines: [{ description: 'Beratung', quantity: 1, unitPriceMinor: 250000 }] } },
     agent,
   );
   const other = handleRest('issue_invoice', { ...input, note: 'anders' }, agent).body;

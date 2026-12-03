@@ -28,6 +28,7 @@ import { sequenceIdGen } from '../../dist/core/ids.js';
 import { createWorkspace } from '../../dist/core/setup/index.js';
 import { postEntry, saveDraft, ledgerPorts } from '../../dist/core/ledger/index.js';
 import { KMU_CORE_SEED } from '../../dist/core/accounts/index.js';
+import { pinLegacyIssue } from '../fixtures/s1a-legacy-pin.mjs';
 
 export const AT = '2026-07-19T00:00:00.000Z';
 
@@ -50,6 +51,7 @@ export function setup({ at = AT, name = 'Muster Grafik GmbH' } = {}) {
   const store = new SqliteStore({ clock });
   const deps = { store, clock, ids };
   const workspaceId = createWorkspace(deps, { name }).workspaceId;
+  pinLegacyIssue(deps.store.db, workspaceId); // Verkauf S1a (D232): an existing book (U3)
   const ctx = makeContext(store, { workspaceId, actor: 'user_1', clock, ids });
   assertChartIsExactlyTheSeed(store, workspaceId);
   return {
@@ -73,6 +75,7 @@ export function setup({ at = AT, name = 'Muster Grafik GmbH' } = {}) {
  */
 export function secondWorkspace(t, name = 'Nachbar AG') {
   const workspaceId = createWorkspace(t.deps, { name }).workspaceId;
+  pinLegacyIssue(t.deps.store.db, workspaceId); // Verkauf S1a (D232): an existing book (U3)
   const ctx = makeContext(t.store, { workspaceId, actor: 'user_2', clock: t.clock, ids: t.ids });
   return { ctx, workspaceId, acc: (number) => accountId(t.store, workspaceId, number) };
 }

@@ -35,6 +35,8 @@ import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import { makeApiDeps } from './mcp.js';
 import { resolveEbicsRuntime, type HostEbicsPorts } from './host-runtime.js';
 import { resolveSettlementFeedPort } from './settlement-feed-host.js';
+import { resolveShopChannelPort } from './shop-channel-host.js';
+import { startShopDailySweep, sweepShopAtStart } from '../core/shop/retention.js';
 import { createBankActivationOffload, createBankSyncOffload, isSharableDbPath } from './bank-sync-offload.js';
 import { reclaimDeadSyncLeases } from '../core/banking/ebics/index.js';
 import type { ApiDeps } from './registry.js';
@@ -593,7 +595,7 @@ export async function startUp(opts: UpOptions = {}): Promise<UpResult> {
   }
   let dbPath = unavailable === null ? opts.dbPath : MEMORY_DB;
   try {
-    opened = makeApiDeps(dbPath, hostPorts, { settlementFeed: resolveSettlementFeedPort() });
+    opened = makeApiDeps(dbPath, hostPorts, { settlementFeed: resolveSettlementFeedPort(), shopChannel: resolveShopChannelPort() });
   } catch (e) {
     if (opts.adoptedBook === undefined || unavailable !== null) {
       releaseLock(supportDir, process.pid);
@@ -602,13 +604,17 @@ export async function startUp(opts: UpOptions = {}): Promise<UpResult> {
     unavailable = { path: opts.adoptedBook.path, reason: 'unopenable' };
     dbPath = MEMORY_DB;
     log(`till up: the adopted book could not be opened (${e instanceof Error ? e.message.split('\n')[0] : String(e)}); TILL shows what to do.`);
-    opened = makeApiDeps(dbPath, hostPorts, { settlementFeed: resolveSettlementFeedPort() });
+    opened = makeApiDeps(dbPath, hostPorts, { settlementFeed: resolveSettlementFeedPort(), shopChannel: resolveShopChannelPort() });
   }
   if (unavailable !== null) log(`till up: the adopted book is not reachable (${unavailable.reason}): ${unavailable.path}. Nothing is written until it is chosen again or forgotten.`);
   const { store } = opened;
   // D142 critic F2: a process killed mid-sync left its lease; the single-instance lock above proves no
   // other till up runs, so a lease whose holder process is gone is taken over now, not in 15 minutes.
   reclaimDeadSyncLeases(store, isPidAlive);
+  // P00 (critic F7, F8): the shop's retention and orphan-credential sweep, once per start, for every workspace.
+  sweepShopAtStart(store, { clock: opened.deps.clock, shopChannel: opened.deps.shopChannel, log });
+  // Critic R2 m2: and once a day while the server runs.
+  const stopShopSweep = startShopDailySweep(store, { clock: opened.deps.clock, shopChannel: opened.deps.shopChannel, log });
   // D142: `bank_sync` runs in a worker thread on its own connection to the same book, so the Studio
   // keeps answering while the bank wire waits. An in-memory book cannot be shared with a thread; there
   // the verb runs in process, exactly as before.
@@ -800,6 +806,7 @@ export async function startUp(opts: UpOptions = {}): Promise<UpResult> {
       if (closed) return;
       closed = true;
       scheduler.stop();
+      stopShopSweep();
       await router.closeAll();
       await new Promise<void>((res, rej) => server.close((err) => (err ? rej(err) : res())));
       store.close();

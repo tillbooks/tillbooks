@@ -14,4 +14,6 @@ export { RUNWAY_MONTHS } from './kpis.js';
 export { dashboardSeries, LEDGER_OPENING_KEY_PREFIX, SERIES_MAX_MONTHS, SERIES_TOP_DEFAULT, SERIES_TOP_MAX } from './series.js';
 export type { DashboardSeriesInput, SeriesExpense, SeriesMonth } from './series.js';
 export { DASHBOARD_TILES, TILE_REGISTRY, isDashboardTile, tileDef } from './tiles.js';
+export { areaFigures, AREA_FIGURE_AREAS, AREA_FIGURE_DEFS } from './areaFigures.js';
+export type { AreaFigure, AreaFigureFailure, AreaFigureReaders, AreaFigureSub, AreaFigureValue, AreaFiguresInput, AreaFiguresPayload, AreaId } from './areaFigures.js';
 export type { DashboardTile, DashboardTileDef } from './tiles.js';

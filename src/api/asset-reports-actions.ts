@@ -25,6 +25,14 @@ import {
   assetNbvSummary,
   assetEndOfLifeList,
 } from '../core/assets/index.js';
+import {
+  assetScheduleReport,
+  assetTaxScheduleReport,
+  assetTaxAllowableReport,
+  assetAnhangReport,
+  assetInsuranceList,
+} from '../core/assets/reports.js';
+import { assetReportExport, ASSET_EXPORT_REPORTS } from '../core/assets/importExport.js';
 import type { ActionKind } from './actionKind.js';
 
 export interface AssetReportsActionHelpers {
@@ -141,6 +149,49 @@ export function assetReportsActions(h: AssetReportsActionHelpers): readonly Acti
       'Assets at or approaching end of life (H09, US-H09.8): with status="approaching" (default) it projects each active, depreciable asset forward from the current period and returns those whose remaining life falls inside withinMonths (default 12, capped 60), each with current NBV, residual, remainingMonths and the next forecasted depreciation amount, ordered soonest first. With status="fully_depreciated" it lists the already-fully-depreciated assets. Re-uses the pure H03 projector; writes nothing. §H-TENANT.',
       ctxSchema({ withinMonths: INT, status: STR }),
       (ctx, input) => assetEndOfLifeList(ctx, as(input)),
+    ),
+    // --- D241, area 11 Anlagen: the Swiss report set (pure reads, appended after the H09 six) -------------
+    ctxAction(
+      'asset_schedule_report',
+      'read',
+      'The Anlagespiegel (D241 an-rep-spiegel) for a year (year: YYYY) or a window (fromDate/toDate, ISO, inclusive), per category (Klasse) and in total, built from the append-only asset_transaction sub-ledger by date (a reversal row carries negated deltas, so a reversed event nets to zero). Each line: openingCostRappen, additionsRappen (acquisition + opening + additional_capitalisation), disposalsCostRappen (positive, the cost disposals took off), otherCostRappen, closingCostRappen; openingAccumRappen, depreciationRappen (= planned + extra + impairment, net of reversals, each also given), accumTransferredInRappen (the accumulated an imported asset brought along), accumOnDisposalsRappen (positive), otherAccumRappen, closingAccumRappen; openingNbvRappen, closingNbvRappen; and reconciles (opening + movements = closing on both blocks). Optional categoryIds filter and includeAssets:true for the per-asset lines. Pure read, §H-TENANT.',
+      ctxSchema({ year: STR, fromDate: STR, toDate: STR, categoryIds: STR_LIST, includeAssets: BOOL }),
+      (ctx, input) => assetScheduleReport(ctx, as(input)),
+    ),
+    ctxAction(
+      'asset_tax_schedule_report',
+      'read',
+      'The Sofortabschreibungen of a year for the tax return (D241 an-rep-tax-schedule): every asset acquired in year (YYYY) whose method is immediate, or whose planned + extra depreciation booked in that year reaches its cost less CHF 1, with costRappen, writtenOffRappen, remainingRappen and totals. Answers report_disabled while the setting assets.tax_schedule_report is off (the default). Pure read, §H-TENANT.',
+      ctxSchema({ year: STR }, ['year']),
+      (ctx, input) => assetTaxScheduleReport(ctx, as(input)),
+    ),
+    ctxAction(
+      'asset_tax_allowable_report',
+      'read',
+      'Per asset and year (D241 an-ch-tax-allowable): the ESTV Merkblatt A 1995 maximum beside the booked depreciation, and the excess as versteuerte stille Reserven. The category tax_max_rate_bp is the normal rate on the book value: a declining_balance asset takes it on its book value before the year (opening book value plus the year\'s additions), every other method half of it on its cost; prorated by full months held in the year, capped at the book value. bookedRappen is planned + extra depreciation; impairmentRappen is listed beside it and kept out of excessRappen. A category without an ESTV rate gives maxAllowedRappen null, reason no_estv_rate. Answers report_disabled while assets.tax_allowable_report is off (the default). Pure read, §H-TENANT.',
+      ctxSchema({ year: STR }, ['year']),
+      (ctx, input) => assetTaxAllowableReport(ctx, as(input)),
+    ),
+    ctxAction(
+      'asset_anhang_report',
+      'read',
+      'The fixed assets the Anhang states on a balance-sheet date asOf (ISO, default today) (D241 an-ch-anhang): pledged assets and assets under Eigentumsvorbehalt (OR 959c Abs. 2 Ziff. 9), each with its book value on asOf from the sub-ledger and a total, and the leased assets (OR 959c Abs. 2 Ziff. 6) with leaseRemainingRappen, leaseEndDate and endsWithinTwelveMonths; leasing.totalRemainingRappen counts only the leases that do not end within twelve months, totalAllRappen counts all. Answers report_disabled while assets.anhang_report is off (the default). Pure read, §H-TENANT.',
+      ctxSchema({ asOf: STR }),
+      (ctx, input) => assetAnhangReport(ctx, as(input)),
+    ),
+    ctxAction(
+      'asset_insurance_list',
+      'read',
+      'The insurance list (D241 an-stamm-insurance): every asset still on the books (active, fully_depreciated) with its insuranceValueRappen (null when none is recorded), location, cost and book value, grouped by location with a subtotal, plus totals (count, insuredRappen, missingCount). Optional locationIds filter. Answers report_disabled while assets.insurance_list is off (the default). Pure read, §H-TENANT.',
+      ctxSchema({ locationIds: STR_LIST }),
+      (ctx, input) => assetInsuranceList(ctx, as(input)),
+    ),
+    ctxAction(
+      'asset_report_export',
+      'read',
+      `Any asset report as a file (D241 an-rep-export, an-io-export): report is one of ${ASSET_EXPORT_REPORTS.join(' | ')}, format csv | pdf, params the report's own inputs (e.g. { year } for schedule, { fromDate, toDate } for disposals), locale de (default) | en. The figures come from the same read verb the Studio shows, so the file cannot disagree with the screen; the report's own refusals (invalid range, report_disabled) come back unchanged. CSV: semicolon-separated, CRLF, UTF-8 with BOM, the column labels as header, amounts in CHF with two decimals and a point, ISO dates, a Total row. PDF: landscape A4 Courier, every row placed on a page, Seite k von n. Returns { artifact: { report, format, filename, mediaType, byteLength, base64, rowCount } }. Pure read, writes nothing.`,
+      ctxSchema({ report: STR, format: STR, params: { type: 'object' }, locale: STR }, ['report', 'format']),
+      (ctx, input) => assetReportExport(ctx, as(input)),
     ),
   ];
 }

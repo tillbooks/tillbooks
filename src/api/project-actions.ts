@@ -29,7 +29,12 @@ import {
   updatePhase,
   phaseDone,
   projectBudgetActual,
+  reopenProject,
+  deletePhase,
+  reorderPhases,
 } from '../core/projects/index.js';
+import { duplicateProject, projectFromQuote, setProjectMembers, setProjectActivities } from '../core/projects/team.js';
+import { projectExport, projectImportCommit, projectImportPreview } from '../core/projects/io.js';
 import type { ActionKind } from './actionKind.js';
 
 export interface ProjectActionHelpers {
@@ -55,20 +60,34 @@ function as<T>(input: ActionInput): T {
 export function projectActions(h: ProjectActionHelpers): readonly ActionDef[] {
   const { ctxAction, ctxSchema, STR, INT, BOOL } = h;
   const OBJ = { type: 'object' } as const;
+  const NUM = { type: 'number' } as const;
+  // D239 (B00): the record fields every create-like verb takes.
+  const RECORD = {
+    billingMethod: STR,
+    fixedFeeMinor: INT,
+    kind: STR,
+    managerUserId: STR,
+    description: STR,
+    customerReference: STR,
+    contactPersonId: STR,
+    isTemplate: BOOL,
+    costCenterId: STR,
+  };
 
   return [
     ctxAction(
       'project_create',
       'write:reversible:internal',
-      'Lege ein Projekt an (create a project master): name, client contact (C00), an editable auto-suggested code (P-0001 upward, unique per workspace), an integer-Rappen budget with budget hours, dates and an optional parent for a sub-project tree. A non-base currency snapshots the base-Rappen budget at the H-FX rate of the creation day (pass fxRate to assert one). Starts in status draft.',
+      'Lege ein Projekt an (create a project master): name, client contact (C00), an editable auto-suggested code (projects.number_mask, P-0001 upward by default, unique per workspace; two writers racing answer code_taken with the next free code), an integer-Rappen budget with budget hours (decimals, 7.5), dates and an optional parent for a sub-project tree. D239: billingMethod hourly, fixed or none (default projects.default_billing_method) with fixedFeeMinor for a fixed fee; kind client or internal (an internal project is never billed); managerUserId, description, customerReference, contactPersonId, costCenterId, isTemplate (projects.templates). A non-base currency snapshots the base-Rappen budget at the H-FX rate of the creation day (pass fxRate to assert one). Starts in status draft.',
       ctxSchema(
         {
+          ...RECORD,
           name: STR,
           contactId: STR,
           code: STR,
           currency: STR,
           budgetMinor: INT,
-          budgetHours: INT,
+          budgetHours: NUM,
           startsOn: STR,
           endsOn: STR,
           parentId: STR,
@@ -82,30 +101,30 @@ export function projectActions(h: ProjectActionHelpers): readonly ActionDef[] {
     ctxAction(
       'project_update',
       'write:reversible:internal',
-      'Patch a project master (name, contact, code, dates, parent, budget). Editable while draft, active or on_hold; a closed project refuses with project_closed. The H-FX base snapshot is re-taken only when currency or budgetMinor change, never silently re-rated.',
-      ctxSchema({ projectId: STR, patch: OBJ, idempotencyKey: STR }, ['projectId', 'patch']),
+      'Patch a project master (name, contact, code, dates, parent, budget with decimal budgetHours, and the D239 record fields billingMethod, fixedFeeMinor, kind, managerUserId, description, customerReference, contactPersonId, costCenterId, isTemplate). Editable while draft, active or on_hold; a closed project refuses with project_closed. Once an hour is billed the currency stays (currency_locked_billed) and a client change needs confirmClientChange true (projects.billed_client_change: confirm, refuse, allow). The H-FX base snapshot is re-taken only when currency or budgetMinor change, never silently re-rated.',
+      ctxSchema({ projectId: STR, patch: OBJ, confirmClientChange: BOOL, idempotencyKey: STR }, ['projectId', 'patch']),
       (ctx, input) => updateProject(ctx, as(input)),
     ),
     ctxAction(
       'project_set_status',
       'write:correctable:internal',
-      'Move a project through its lifecycle: draft to active, active to on_hold and back (Pausieren), active or on_hold to closed (Abschliessen), and the audit-logged reopen closed to active (Wieder öffnen). An illegal pair refuses with invalid_transition; closing runs the registered close guards (B01 adds the open-time guard when it lands).',
+      'Move a project through its lifecycle: draft to active, active to on_hold and back (Pausieren), active or on_hold to closed (Abschliessen). The reopen closed to active is its own verb, project_reopen (projects.reopen, with a reason): here it refuses reopen_is_its_own_verb. An illegal pair refuses with invalid_transition; closing runs the registered close guards.',
       ctxSchema({ projectId: STR, status: STR, idempotencyKey: STR }, ['projectId', 'status']),
       (ctx, input) => setProjectStatus(ctx, as(input)),
     ),
     ctxAction(
       'project_delete',
       'write:final:erase',
-      'Hard-delete a DRAFT project that nothing references (no sub-project, no custom-field value, no linked file); its own draft phases go with it. Anything past draft has history and refuses with not_draft: real projects are closed, never erased (OR 957a spirit).',
+      'Hard-delete a DRAFT project that nothing references; its own draft phases, members and activities go with it. A draft that time, a bill, an expense, an order, a Mandat, a rate, a sub-project, a custom-field value or a file names refuses project_referenced, each reason counted (D239 pj-proj-delete). Anything past draft has history and refuses with not_draft: real projects are closed, never erased (OR 957a spirit).',
       ctxSchema({ projectId: STR, idempotencyKey: STR }, ['projectId']),
       (ctx, input) => deleteProject(ctx, as(input)),
     ),
     ctxAction(
       'project_phase_add',
       'write:correctable:internal',
-      'Add a phase to a project (name, sort, integer-Rappen budget, budget hours, optional milestoneOn date). Refused on a closed project. A phase-budget sum exceeding the project budget answers ok with a phase_budgets_exceed_project warning, never a block: phase budgets are the plan, the project budget is the envelope.',
+      'Add a phase to a project (name, sort, integer-Rappen budget, budget hours with decimals, optional milestoneOn date, optional feeMinor billed at the milestone, D239). Refused on a closed project. A phase-budget sum exceeding the project budget answers ok with a phase_budgets_exceed_project warning, never a block: phase budgets are the plan, the project budget is the envelope.',
       ctxSchema(
-        { projectId: STR, name: STR, sort: INT, budgetMinor: INT, budgetHours: INT, milestoneOn: STR, idempotencyKey: STR },
+        { projectId: STR, name: STR, sort: INT, budgetMinor: INT, budgetHours: NUM, milestoneOn: STR, feeMinor: INT, idempotencyKey: STR },
         ['projectId', 'name'],
       ),
       (ctx, input) => addPhase(ctx, as(input)),
@@ -113,7 +132,7 @@ export function projectActions(h: ProjectActionHelpers): readonly ActionDef[] {
     ctxAction(
       'project_phase_update',
       'write:reversible:internal',
-      'Patch a phase (name, sort, budget, budget hours, milestoneOn). Refused on a closed project; carries the same phase-budget warning as project_phase_add.',
+      'Patch a phase (name, sort, budget, budget hours with decimals, milestoneOn, feeMinor). Refused on a closed project; carries the same phase-budget warning as project_phase_add.',
       ctxSchema({ phaseId: STR, patch: OBJ, idempotencyKey: STR }, ['phaseId', 'patch']),
       (ctx, input) => updatePhase(ctx, as(input)),
     ),
@@ -127,14 +146,14 @@ export function projectActions(h: ProjectActionHelpers): readonly ActionDef[] {
     ctxAction(
       'project_list',
       'read',
-      'List the projects with code, status, budget and parent, filtered by status, contact, parent or a text query over code and name. savedViewId applies a saved view (G00): its stored filters are merged underneath any filter named explicitly here.',
-      ctxSchema({ status: STR, contactId: STR, parentId: STR, query: STR, savedViewId: STR }),
+      'List the projects with code, status, budget and parent, filtered by status, contact, parent, responsible person (managerUserId), billing method, kind or a text query over code and name (D239 pj-list-facets). Templates are left out unless includeTemplates is true. savedViewId applies a saved view (G00): its stored filters are merged underneath any filter named explicitly here.',
+      ctxSchema({ status: STR, contactId: STR, parentId: STR, managerUserId: STR, billingMethod: STR, kind: STR, includeTemplates: BOOL, query: STR, savedViewId: STR }),
       (ctx, input) => listProjects(ctx, as(input)),
     ),
     ctxAction(
       'project_get',
       'read',
-      'Read one project in full, its phases embedded in sort order. phaseDone filters the phases to done (true) or open (false); savedViewId applies a saved view over the phase list (G00): its stored filters are merged underneath any filter named explicitly here.',
+      'Read one project in full, its phases embedded in sort order, with its members and allowed activities (D239). phaseDone filters the phases to done (true) or open (false); savedViewId applies a saved view over the phase list (G00): its stored filters are merged underneath any filter named explicitly here.',
       ctxSchema({ projectId: STR, phaseDone: BOOL, savedViewId: STR }, ['projectId']),
       (ctx, input) => getProject(ctx, as(input)),
     ),
@@ -144,6 +163,77 @@ export function projectActions(h: ProjectActionHelpers): readonly ActionDef[] {
       'Budget vs. Ist for one project, per project and per phase: budget, actual cost and hours, remaining, and the over-budget flag. COST ONLY, a pure read (P5) over the registered cost sources (B01 time, A17 bills, D02 purchases as they land; all zero until then): no revenue, no margin (that is B03), and nothing is ever written. includeSubprojects adds the base-currency rollup over the parent tree.',
       ctxSchema({ projectId: STR, includeSubprojects: BOOL, asOf: STR }, ['projectId']),
       (ctx, input) => projectBudgetActual(ctx, as(input)),
+    ),
+    // --- D239 (area 09, B00) ---------------------------------------------------------------------------------
+    ctxAction(
+      'project_reopen',
+      'write:correctable:internal',
+      'Reopen a closed project (Wieder öffnen, D239 pj-perm-reopen): closed to active, with a required reason, gated on its own right projects.reopen and never run by an automation rule. The reason and the actor land on the reopen log and the audit trail. A project that is not closed refuses not_closed.',
+      ctxSchema({ projectId: STR, reason: STR, idempotencyKey: STR }, ['projectId', 'reason']),
+      (ctx, input) => reopenProject(ctx, as(input)),
+    ),
+    ctxAction(
+      'project_duplicate',
+      'write:reversible:internal',
+      'Kopiere ein Projekt (D239 pj-proj-duplicate, pj-proj-template): a new draft with the record, budget, phases (never their done stamp), members, activities and the per-project rate basis, under a new code. name, code and contactId override; asTemplate keeps the copy as a template (projects.templates). Rate cards are not copied: they are versioned, so a differing project rate is added on the copy.',
+      ctxSchema({ projectId: STR, name: STR, code: STR, contactId: STR, asTemplate: BOOL, idempotencyKey: STR }, ['projectId']),
+      (ctx, input) => duplicateProject(ctx, as(input)),
+    ),
+    ctxAction(
+      'project_from_quote',
+      'write:reversible:internal',
+      'Mach aus einer angenommenen Offerte ein Projekt (D239 pj-proj-from-quote, projects.from_quote, off by default): a draft with the quote client, currency and net as the budget (and as the fee when billingMethod is fixed). A quote that is not accepted refuses quote_not_accepted; a quote that already has a project refuses quote_has_project.',
+      ctxSchema({ documentId: STR, name: STR, billingMethod: STR, idempotencyKey: STR }, ['documentId']),
+      (ctx, input) => projectFromQuote(ctx, as(input)),
+    ),
+    ctxAction(
+      'project_phase_delete',
+      'write:reversible:internal',
+      'Lösche eine Phase (D239 pj-proj-phase-edit). A phase that time, a fee line or a bill names refuses phase_referenced, counted; a closed project refuses project_closed.',
+      ctxSchema({ phaseId: STR, idempotencyKey: STR }, ['phaseId']),
+      (ctx, input) => deletePhase(ctx, as(input)),
+    ),
+    ctxAction(
+      'project_phase_reorder',
+      'write:reversible:internal',
+      'Ordne die Phasen eines Projekts neu (D239 pj-proj-phase-edit): phaseIds names every phase of the project once, in the new order (phase_order_mismatch otherwise).',
+      ctxSchema({ projectId: STR, phaseIds: { type: 'array', items: STR }, idempotencyKey: STR }, ['projectId', 'phaseIds']),
+      (ctx, input) => reorderPhases(ctx, as(input)),
+    ),
+    ctxAction(
+      'project_member_set',
+      'write:reversible:internal',
+      'Setze die Mitglieder eines Projekts (D239 pj-task-team): replaces the member list with userIds, each a seated member of this book. With projects.members_only_time on, only members log time on a project that has members.',
+      ctxSchema({ projectId: STR, userIds: { type: 'array', items: STR }, idempotencyKey: STR }, ['projectId', 'userIds']),
+      (ctx, input) => setProjectMembers(ctx, as(input)),
+    ),
+    ctxAction(
+      'project_activity_set',
+      'write:reversible:internal',
+      'Setze die erlaubten Tätigkeiten eines Projekts (D239 pj-task-assign): replaces the list with activities [{ itemId, billable }], service items of this book. With projects.activity_list on, time on another activity refuses activity_not_allowed and time on a not-billable activity is not billable.',
+      ctxSchema({ projectId: STR, activities: { type: 'array', items: OBJ }, idempotencyKey: STR }, ['projectId', 'activities']),
+      (ctx, input) => setProjectActivities(ctx, as(input)),
+    ),
+    ctxAction(
+      'project_import_preview',
+      'read',
+      'Preview a CSV import of projects or activities (D239 pj-io-import-projects): kind projects (number, name, client, start, end, budget, hours, billing; German or English headers) or activities (name, number, price as service items). Answers each line as importable or refused with its reason, and the previewSha256 project_import_commit needs. Writes nothing.',
+      ctxSchema({ csv: STR, kind: STR }, ['csv']),
+      (ctx, input) => projectImportPreview(ctx, as(input)),
+    ),
+    ctxAction(
+      'project_import_commit',
+      'write:reversible:internal',
+      'Import the previewed CSV (D239 pj-io-import-projects): every importable line in one transaction, through the same project_create or create_item a person uses; a line refused at commit rolls the whole import back. expectPreviewSha256 must be the preview hash of this exact CSV (preview_stale otherwise). A project number that exists is refused, never overwritten.',
+      ctxSchema({ csv: STR, kind: STR, expectPreviewSha256: STR, idempotencyKey: STR }, ['csv', 'expectPreviewSha256']),
+      (ctx, input) => projectImportCommit(ctx, as(input)),
+    ),
+    ctxAction(
+      'project_export',
+      'read',
+      'Export the projects as CSV (D239 pj-io-export): the list project_list answers for the same filters, one line per project with number, name, client, status, billing method, currency, budget, budget hours, fee and dates.',
+      ctxSchema({ status: STR, contactId: STR, managerUserId: STR, billingMethod: STR, kind: STR, includeTemplates: BOOL, query: STR }),
+      (ctx, input) => projectExport(ctx, as(input)),
     ),
   ];
 }

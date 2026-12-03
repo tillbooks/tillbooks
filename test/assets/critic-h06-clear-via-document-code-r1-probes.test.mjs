@@ -20,7 +20,8 @@ const ACCUM = 2_500_000;
 function world() {
   const t = setup({ realPeriods: true });
   t.at2 = (iso) => t.at(iso, { realPeriods: true });
-  for (const [number, name, type] of [['1539', 'WB Fahrzeuge', 'asset'], ['8510', 'Ausserordentlicher Ertrag', 'income']]) {
+  // 1539 Wertberichtigung Fahrzeuge is in the KMU seed since D241 (an-ch-accounts).
+  for (const [number, name, type] of [['8510', 'Ausserordentlicher Ertrag', 'income']]) {
     assert.equal(createAccount(t.ctx, { number, name, type, idempotencyKey: `acc-${number}` }).ok, true);
   }
   let n = 0;

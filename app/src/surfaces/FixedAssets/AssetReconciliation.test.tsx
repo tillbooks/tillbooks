@@ -88,21 +88,40 @@ function renderSurface(canned: Canned, workspaceId: string | null = 'ws_test') {
 describe('AssetReconciliation', () => {
   it('renders a balanced report with the control-account row and summary cards', async () => {
     renderSurface({ asset_reconciliation_report: balancedReport });
-    expect(await screen.findByText(/1500 Maschinen/)).toBeInTheDocument();
+    expect((await screen.findAllByText(/1500 Maschinen/)).length).toBeGreaterThan(0);
     // Both the sub-ledger and the GL show the same figure, and the status badge is balanced.
     expect(screen.getAllByText("CHF 125'000.00").length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText(de.assets.reconciliation.status.balanced)).toBeInTheDocument();
   });
 
-  it('marks drift and drills down to the contributing assets', async () => {
+  it('marks drift and drills down to the contributing assets, below the account\'s own row', async () => {
     renderSurface({ asset_reconciliation_report: driftReport });
     expect(await screen.findByText(de.assets.reconciliation.status.drift)).toBeInTheDocument();
     // The delta is the non-zero difference.
     expect(screen.getByText("CHF -5'000.00")).toBeInTheDocument();
     // Expanding the account reveals its contributing asset.
     const user = userEvent.setup();
-    await user.click(screen.getByText(/1500 Maschinen/));
-    expect(await screen.findByText(/FA-0001 CNC/)).toBeInTheDocument();
+    await user.click(screen.getAllByText(/1500 Maschinen/)[0]!);
+    expect(await screen.findByText('CNC', { exact: false, selector: '.fa-recon-drill-row span' })).toBeInTheDocument();
+  });
+
+  it('D241 a drifting account names the entries that caused it, each a link to its journal entry', async () => {
+    const body = (driftReport.body as unknown as { accounts: Record<string, unknown>[] }).accounts[0];
+    const report = ok({
+      ...(driftReport.body as unknown as Record<string, unknown>),
+      accounts: [{ ...body, driftEntries: [{ entryId: 'je_77', date: '2026-07-12', accountId: 'acc_1500', amountRappen: 500000 }] }],
+    });
+    renderSurface({ asset_reconciliation_report: report });
+    const user = userEvent.setup();
+    await user.click((await screen.findAllByText(/1500 Maschinen/))[0]!);
+    const section = await screen.findByRole('region', { name: de.assets.reconciliation.driftEntries });
+    // Round 3: Datum, Beleg (a quiet link to the entry, its words on hover), Text, and the amount with the Differenz's sign.
+    expect(within(section).getByText('12.07.2026')).toBeInTheDocument();
+    const link = within(section).getByRole('link');
+    expect(link).toHaveAttribute('href', '/journal?entry=je_77');
+    expect(link).toHaveAttribute('title', 'Buchung vom 12.07.2026');
+    expect(link).not.toHaveClass('link-inline');
+    expect(within(section).getByText("CHF -5'000.00")).toBeInTheDocument();
   });
 
   it('runs the hard check and surfaces the drift block', async () => {
@@ -125,7 +144,7 @@ describe('AssetReconciliation', () => {
       asset_reconciliation_report: balancedReport,
       asset_reconciliation_check: ok({ status: 'balanced', period: '2026-07', cutOff: '2026-07-31', accounts: [] }),
     });
-    await screen.findByText(/1500 Maschinen/);
+    await screen.findAllByText(/1500 Maschinen/);
     const user = userEvent.setup();
     await user.click(screen.getByText(de.assets.reconciliation.runCheck));
     // LOADING-PROOF-EXEMPT: the role=status here is the reconciliation RESULT live region, not a loading affordance; the balanced verdict it asserts can only exist after asset_reconciliation_check really answered.

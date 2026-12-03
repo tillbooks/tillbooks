@@ -29,6 +29,11 @@ import { PrefsProvider, PrefsStore, resetPrefsModuleForTests } from '../../lib/p
 import { Attention } from './index';
 import { standTime } from './model';
 import { bankVorschlag, groupedOf, linesRow } from './testing';
+import { prefsStore } from '../Bank/test-prefs';
+
+/** D214 point 9: the D178 to-do row with its worded button. */
+// D216: the worded to-do suites also pin the chevron that opens the reason in place (`attention.todo_chevron = on`).
+const todoText = () => prefsStore({ 'attention.todo_actions': 'text', 'attention.todo_chevron': 'on', 'appearance.list_date': 'full' });
 
 type Handler = (input: Record<string, unknown>) => RestResponse | Promise<RestResponse>;
 type Canned = Record<string, RestResponse | Handler>;
@@ -242,7 +247,8 @@ describe('Pendenzen: one row pattern', () => {
         { id: 'resolve', verb: 'approve_entry', labelKey: 'attention.act.resolveFlag', role: 'secondary', input: { entryId: 'e1', idempotencyKey: 'k' }, capability: 'review' },
       ],
     };
-    renderHub({ attention_list: ok(groupedOf([flag])) });
+    // D214 point 9: this test pins the worded button of a to-do row, the setting value `attention.todo_actions = text`.
+    renderHub({ attention_list: ok(groupedOf([flag])) }, { store: todoText() });
     const title = await screen.findByText('Buchung beanstandet');
     // N4 M4: the title is words, never a button; the row's one button is the way in.
     expect(title.tagName).not.toBe('BUTTON');
@@ -270,15 +276,19 @@ describe('Pendenzen: one row pattern', () => {
   });
 
   it('due and overdue say so in words in the meta line, with the date; open says nothing', async () => {
-    renderHub({
-      attention_list: ok(
-        groupedOf([
-          { ...row('dunning_run', 'run_1'), urgency: 'overdue', dueAt: '2026-10-01' },
-          { ...row('dunning_run', 'run_2'), urgency: 'due', dueAt: '2026-10-30' },
-          row('dunning_run', 'run_3'),
-        ]),
-      ),
-    });
+    // D216 Z9: the full date is `appearance.list_date = full` (lists say TT.MM. by default).
+    renderHub(
+      {
+        attention_list: ok(
+          groupedOf([
+            { ...row('dunning_run', 'run_1'), urgency: 'overdue', dueAt: '2026-10-01' },
+            { ...row('dunning_run', 'run_2'), urgency: 'due', dueAt: '2026-10-30' },
+            row('dunning_run', 'run_3'),
+          ]),
+        ),
+      },
+      { store: prefsStore({ 'appearance.list_date': 'full' }) },
+    );
     await screen.findAllByText('Mahnlauf bereit zum Ausstellen');
     const metas = [...document.querySelectorAll('.att-row-meta')].map((m) => m.textContent ?? '');
     expect(metas[0]).toContain('überfällig seit 01.10.2026');

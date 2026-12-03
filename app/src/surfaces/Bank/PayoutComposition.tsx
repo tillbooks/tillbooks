@@ -65,6 +65,46 @@ export function payoutMatchOf(body: unknown): PayoutMatchView | null {
   };
 }
 
+/**
+ * D216 W3 (critic LOW): whether a bank line IS a processor payout (`settlement_payout_for_bank_line` names one
+ * match): 'unknown' while the read is out, so a caller holds back anything a payout must not offer until it
+ * knows. A read that fails (no right to the settlement read, an engine without it) is no evidence of a payout:
+ * 'none'. `enabled` false reads nothing and answers 'none'.
+ */
+export function usePayoutLine(workspaceId: string, bankTxnId: string, enabled: boolean): 'unknown' | 'payout' | 'none' {
+  return usePayoutLineSource(workspaceId, bankTxnId, enabled).state;
+}
+
+/**
+ * `usePayoutLine` with the payout's settlement source (system and processor, as the feed names them), for D221's
+ * "Als Regel speichern" on a booked payout line: the source names the payout rule's slot. `source` is null unless
+ * `state` is 'payout'.
+ */
+export function usePayoutLineSource(workspaceId: string, bankTxnId: string, enabled: boolean): { state: 'unknown' | 'payout' | 'none'; source: { system: string; processor: string } | null } {
+  const client = useClient();
+  const [answer, setAnswer] = useState<{ id: string; view: PayoutMatchView | null } | null>(null);
+  useEffect(() => {
+    if (!enabled) return undefined;
+    let live = true;
+    void client.call('settlement_payout_for_bank_line', { workspaceId, bankTxnId }).then(
+      ({ body }) => {
+        if (live) setAnswer({ id: bankTxnId, view: isErr(body) ? null : payoutMatchOf(body) });
+      },
+      () => {
+        if (live) setAnswer({ id: bankTxnId, view: null });
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [client, workspaceId, bankTxnId, enabled]);
+  if (!enabled) return { state: 'none', source: null };
+  if (answer === null || answer.id !== bankTxnId) return { state: 'unknown', source: null };
+  if (answer.view === null) return { state: 'none', source: null };
+  const { system, processor } = answer.view;
+  return { state: 'payout', source: system !== '' && processor !== '' ? { system, processor } : null };
+}
+
 /** The kinds the composition names; anything else reads as "Anderes". */
 const KNOWN_KINDS: ReadonlySet<string> = new Set(['sale', 'refund', 'processing_fee', 'service_fee', 'third_party_payout', 'third_party_payout_reversal', 'reserve']);
 

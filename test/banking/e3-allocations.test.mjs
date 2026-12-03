@@ -139,7 +139,8 @@ test('a small shortfall is written off within the one-click threshold (3805), an
   );
   assert.deepEqual(res.remainder, { kind: 'written_off', amountMinor: 60, documentOpenMinor: 0, feeOpenMinor: null });
   assert.equal(statusOf(t, b.id), 'settled');
-  assert.equal(balanceOf(t.store, t.workspaceId, '3805'), 60);
+  // D249: the 0.60 loss books its net on 3805 and releases its VAT (gross split at 8.1 %: 0.04) off 2200.
+  assert.equal(balanceOf(t.store, t.workspaceId, '3805'), 56);
   assert.equal(balanceOf(t.store, t.workspaceId, '1100'), 0);
 });
 
@@ -177,7 +178,7 @@ test('a debit settles several bills of one vendor in one payment; write_off is f
   const t = world();
   const vendorId = must(createContact(t.ctx, { partyRole: 'vendor', name: 'Druckerei Tannenbach AG', idempotencyKey: 'v1' }), 'v').contact.id;
   const bills = [12000, 8000].map((gross, i) => {
-    const bill = must(createVendorBill(t.ctx, { vendorId, billDate: '2026-07-01', dueDate: '2026-07-20', amountMinor: gross, expenseAccountId: t.acc('6500'), idempotencyKey: `bill-${i}` }), 'bill');
+    const bill = must(createVendorBill(t.ctx, { taxCode: 'none', vendorId, billDate: '2026-07-01', dueDate: '2026-07-20', amountMinor: gross, expenseAccountId: t.acc('6500'), idempotencyKey: `bill-${i}` }), 'bill');
     must(postVendorBill(t.ctx, { vendorBillId: bill.vendorBillId, idempotencyKey: `post-${i}` }), 'post');
     return bill.vendorBillId;
   });

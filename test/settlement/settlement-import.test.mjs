@@ -21,7 +21,8 @@ import { listBankInbox, bookBankLine, setBankStandard } from '../../dist/core/ba
 import { getAction } from '../../dist/api/registry.js';
 import { handleRest } from '../../dist/api/rest.js';
 import { runGoverned } from '../../dist/api/agent-gate.js';
-import { importLines, secondWorkspace, assertClaimInvariantHolds } from '../banking/bank-inbox-support.mjs';
+import { importLines, assertClaimInvariantHolds } from '../banking/bank-inbox-support.mjs';
+import { secondWorkspace } from './support.mjs';
 import { lockHolder } from '../support/lock-holder.mjs';
 import { settlementWorld, setTemplate, julyFile, rows, legsOf, balanceOf, must, refused, SYSTEM, PROCESSOR, TINY_PDF_BASE64, templateKinds } from './support.mjs';
 

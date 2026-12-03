@@ -21,7 +21,7 @@ const USAGE = `till ${VERSION} - Swiss accounting your agent can actually use
 
   Commands:
     up         Start everything (Studio + REST + /mcp + scheduler) and open the browser
-    mcp        Start the MCP server on stdio (the agent interface)
+    mcp        Start the MCP server on stdio (the agent interface); --profile full lists every verb
     serve      Start the MCP server over HTTP at /mcp (the Studio transport, D23)
     settlement Check a till-settlement/v1 file, or print its JSON Schema
     version    Print the version
@@ -43,9 +43,13 @@ const USAGE = `till ${VERSION} - Swiss accounting your agent can actually use
   work on one ledger. Set TILL_DB_PATH=:memory: for a throwaway run. On start,
   mcp prints on stderr the ledger it opened and the Studio where a human approves
   what the agent drafts (Agent > Vorschläge), or that none runs and till up starts it.
-  mcp --profile essentials (or TILL_MCP_PROFILE=essentials) lists about forty
+  mcp --profile essentials (or TILL_MCP_PROFILE=essentials) lists about fifty
   everyday tools; get_api_catalog finds any other verb and call_tool runs it.
-  The default profile, full, lists every tool.
+  essentials is the default; --profile full lists every tool.
+  mcp --protocol 2025-11-25 (or TILL_MCP_PROTOCOL=2025-11-25) answers the MCP
+  2025-11-25 handshake only. The default, negotiate, also serves a client that
+  asks for 2026-07-28, and serves every older client exactly as before. up and
+  serve read TILL_MCP_PROTOCOL for their /mcp door too.
 
   serve binds 127.0.0.1:8788. TILL_PORT takes decimal digits, 1 to 65535, and
   refuses anything else instead of reinterpreting it. TILL_HOST accepts loopback
@@ -73,12 +77,15 @@ switch (command) {
   case 'mcp': {
     // Loaded lazily from the build output so `version`/`help` never pay for the server or its
     // native SQLite dependency. The stdio transport keeps the process alive once connected.
-    const { startMcpServer, resolveToolProfile } = await import(new URL('../dist/api/mcp.js', import.meta.url));
+    const { startMcpServer, resolveToolProfile, resolveProtocolMode } = await import(new URL('../dist/api/mcp.js', import.meta.url));
     // N01 US-N01.9: the tool profile is the process's (`--profile essentials` or TILL_MCP_PROFILE); an
-    // unknown name is refused here, before any book is opened.
+    // unknown name is refused here, before any book is opened. D213 (R17): so is the protocol era policy
+    // (`--protocol` or TILL_MCP_PROTOCOL).
     let profile;
+    let protocol;
     try {
       profile = resolveToolProfile(process.argv.slice(3), process.env);
+      protocol = resolveProtocolMode(process.argv.slice(3), process.env);
     } catch (e) {
       console.error(e instanceof Error ? e.message : String(e));
       process.exit(1);
@@ -107,7 +114,7 @@ switch (command) {
     }
     try {
       dbPath = choice.path;
-      ({ store } = await startMcpServer({ dbPath, profile }));
+      ({ store } = await startMcpServer({ dbPath, profile, protocol }));
     } catch (e) {
       // A refused open (a book written by a newer TILL, `schema_newer_than_runtime`) is a sentence for
       // the human on stderr and a non-zero exit, the way `up` and `serve` fail below, never a stack

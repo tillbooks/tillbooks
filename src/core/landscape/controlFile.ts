@@ -176,7 +176,15 @@ export function writeLandscape(
 
   const seq = (verifiedPrevHead?.seq ?? 0) + 1;
   const prev = verifiedPrevHead?.hash ?? AUDIT_GENESIS_PREV;
-  const body = { seq, at: audit.at, actor: audit.actor, action: audit.action, target: audit.target, outcome: audit.outcome };
+  const body = {
+    seq,
+    at: audit.at,
+    actor: audit.actor,
+    action: audit.action,
+    target: audit.target,
+    outcome: audit.outcome,
+    ...(audit.detail !== undefined ? { detail: audit.detail } : {}),
+  };
   const hash = auditHashRecord(prev, body);
   const record: EnvAuditRecord = { ...body, prev_hash: prev, hash };
 

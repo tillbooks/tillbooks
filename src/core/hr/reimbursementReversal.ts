@@ -29,6 +29,7 @@
  */
 
 import type { WorkspaceContext } from '../context.js';
+import { releaseAdvanceOffsets } from './advances.js';
 
 export function revertReimbursedClaimsForPayment(ctx: WorkspaceContext, paymentId: string): void {
   const claims = ctx.store.db
@@ -39,10 +40,12 @@ export function revertReimbursedClaimsForPayment(ctx: WorkspaceContext, paymentI
   for (const claim of claims) {
     ctx.store.db
       .prepare(
-        "UPDATE expense_claim SET status = 'approved', payment_id = NULL, reimbursed_at = NULL " +
+        "UPDATE expense_claim SET status = 'approved', payment_id = NULL, advance_offset_minor = NULL, reimbursed_at = NULL " +
           "WHERE workspace_id = ? AND id = ? AND status = 'reimbursed'",
       )
       .run(ctx.workspaceId, claim.id);
+    // D240 sp-pay-advance: the advance the reimbursement offset is open again, as the payment is.
+    releaseAdvanceOffsets(ctx, claim.id);
     ctx.audit.record({
       entityKind: 'expense_claim',
       entityId: claim.id,
@@ -51,4 +54,23 @@ export function revertReimbursedClaimsForPayment(ctx: WorkspaceContext, paymentI
       at: ctx.clock.now(),
     });
   }
+}
+
+/**
+ * Critic 25.11 F4 (sp-pay-advance): the claims whose reimbursement still offsets the ADVANCE this payment paid.
+ * `reverse_payment` refuses such a payment (`advance_offset_in_claim`): reversing the advance alone would leave
+ * those claims `reimbursed` against an advance that no longer stands. Reversing the claim (or its reimbursement
+ * payment) first releases the offset; then the advance payment reverses. §H-TENANT on the read.
+ */
+export function claimsOffsettingAdvancePayment(ctx: WorkspaceContext, paymentId: string): string[] {
+  const rows = ctx.store.db
+    .prepare(
+      `SELECT DISTINCT o.claim_id AS claimId
+         FROM expense_advance a
+         JOIN expense_advance_offset o ON o.workspace_id = a.workspace_id AND o.advance_id = a.id AND o.released_at IS NULL
+        WHERE a.workspace_id = ? AND a.payment_id = ?
+        ORDER BY o.claim_id`,
+    )
+    .all(ctx.workspaceId, paymentId) as { claimId: string }[];
+  return rows.map((r) => r.claimId);
 }

@@ -24,7 +24,8 @@ import { configureVat } from '../../dist/core/vat/index.js';
 import { getAction } from '../../dist/api/registry.js';
 import { handleRest } from '../../dist/api/rest.js';
 import { makeContext } from '../../dist/core/context.js';
-import { issueInvoice, secondWorkspace, assertClaimInvariantHolds } from '../banking/bank-inbox-support.mjs';
+import { issueInvoice, assertClaimInvariantHolds } from '../banking/bank-inbox-support.mjs';
+import { secondWorkspace } from './support.mjs';
 import { settlementWorld, setTemplate, templateKinds, must, refused, SYSTEM, PROCESSOR } from './support.mjs';
 
 afterEach(assertClaimInvariantHolds);

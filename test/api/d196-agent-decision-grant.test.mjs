@@ -359,7 +359,7 @@ test('critic P2: TILL\'s own offers stay the person\'s: the agent can neither re
   w.deps.store.close();
 });
 
-test('re-cut (owner, after three FAILs): decide approves bank decisions only; a post_entry and a settlement template wait', () => {
+test('re-cut (owner, after three FAILs): decide under the default families approves bank decisions only; a post_entry and a settlement template wait', () => {
   const w = world('recut');
   const entry = draft(w, 'recut-1');
   const tpl = rest(asAgent(w.deps), 'set_settlement_template', { workspaceId: w.ws, system: 'stripe', processor: 'stripe', clearingAccountId: '1020', idempotencyKey: 'recut-tpl' });
@@ -367,7 +367,8 @@ test('re-cut (owner, after three FAILs): decide approves bank decisions only; a 
   const before = posted(w);
   assert.equal(rest(asAgent(w.deps), 'approve_drafted_action', { workspaceId: w.ws, actionId: entry }).grantExclusion, 'not_a_bank_decision');
   assert.equal(tpl.drafted, true, JSON.stringify(tpl));
-  assert.equal(rest(asAgent(w.deps), 'approve_drafted_action', { workspaceId: w.ws, actionId: tpl.actionId }).grantExclusion, 'not_a_bank_decision');
+  // D213 P4a re-cut: a booking template is a person's click under every authority.
+  assert.equal(rest(asAgent(w.deps), 'approve_drafted_action', { workspaceId: w.ws, actionId: tpl.actionId }).grantExclusion, 'template_person_only');
   assert.equal(posted(w), before);
   // The agent may still reject them (only TILL's own offers are spared).
   assert.equal(rest(asAgent(w.deps), 'reject_drafted_action', { workspaceId: w.ws, actionId: entry, reason: 'D196 test: falscher Vorschlag' }).ok, true);

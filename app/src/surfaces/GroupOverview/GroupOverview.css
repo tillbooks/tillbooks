@@ -1,7 +1,13 @@
-/* The area overview (D201): the tiles of one menu group, in the full width of main. Only --t-* tokens.
-   A tile is the page's icon in a soft square, its name and, where known, one short state; it is a
-   `.panel--interactive` link, so it lifts on hover by the person's motion level and wears the shared
-   focus cue. The grid never forces a sideways scroll: a column is at most the width of main. */
+/* The area overview (D201; figures first since D211): the tiles of one menu area, in the full width of
+   main. Only --t-* tokens. A tile is a `.panel--interactive` link, so it lifts on hover by the person's
+   motion level and wears the shared focus cue.
+
+   TWO GRIDS (D211 layout B). The large tiles, a page with its key figure, fill the row at every width:
+   the surface sets `--area-cols`, the most columns its count allows (two for one or two tiles, then the
+   count up to four, then three or four, whichever fills the last row better), and a track is never
+   narrower than that share of the row, so the row is full and a lone tile never spans the whole page.
+   Under 260px a track gives way, down to one column on a phone. The compact row is its own denser grid
+   of one-line tiles. No grid ever forces a sideways scroll: a track is at most the width of main. */
 
 .group-overview {
   display: flex;
@@ -12,7 +18,7 @@
 .group-overview-section {
   display: flex;
   flex-direction: column;
-  gap: var(--t-space-1);
+  gap: var(--t-space-2);
 }
 
 .group-overview-heading {
@@ -26,13 +32,50 @@
   color: var(--t-text-dim);
 }
 
+.group-overview-feedback {
+  margin: 0;
+}
+
 .group-overview-grid {
   list-style: none;
   margin: 0;
   padding: 0;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
   gap: var(--t-space-2);
+}
+
+:where(.group-overview-grid--large) {
+  --area-cols: 4;
+}
+
+.group-overview-grid--large {
+  grid-template-columns: repeat(
+    auto-fill,
+    minmax(max(min(260px, 100%), calc((100% - (var(--area-cols) - 1) * var(--t-space-2)) / var(--area-cols))), 1fr)
+  );
+}
+
+.group-overview-grid--small {
+  grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
+  gap: var(--t-space-1);
+}
+
+/* With the figures off (`overview.area_figures = hidden`) every page is a plain tile, roomier than the
+   compact row, in a grid that still fills the width. */
+.group-overview-grid--small.is-plain {
+  grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
+  gap: var(--t-space-2);
+}
+
+/* Every cell passes its height on to its tile, so a row of tiles is one height. */
+.group-overview-grid > li {
+  display: flex;
+  min-width: 0;
+}
+
+.group-overview-grid > li > * {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .group-tile {
@@ -40,6 +83,7 @@
   flex-direction: column;
   gap: var(--t-space-1);
   height: 100%;
+  min-width: 0;
   padding: var(--t-space-2);
   color: var(--t-text);
   text-decoration: none;
@@ -50,16 +94,35 @@
   text-decoration: none;
 }
 
+/* A large tile: the head on top, the figure at the bottom, nothing floating in between. */
+.group-tile--large {
+  justify-content: space-between;
+  gap: var(--t-space-2);
+  min-height: 132px;
+}
+
+/* A compact tile: one line, icon and name. */
+.group-tile--small {
+  justify-content: center;
+  padding: var(--t-space-1) 12px;
+  min-height: 52px;
+}
+
+.group-tile--small.is-plain {
+  padding: var(--t-space-2);
+  min-height: 72px;
+}
+
 .group-tile-top {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: var(--t-space-1);
   min-width: 0;
 }
 
 .group-tile-icon {
   display: inline-grid;
+  flex: none;
   place-items: center;
   width: 36px;
   height: 36px;
@@ -68,7 +131,13 @@
   color: var(--t-text-dim);
 }
 
+.group-tile--small:not(.is-plain) .group-tile-icon {
+  width: 30px;
+  height: 30px;
+}
+
 .group-tile-state {
+  margin-left: auto;
   padding: 0 var(--t-space-1);
   border-radius: var(--t-radius-full);
   background: var(--t-bg-soft);
@@ -80,9 +149,104 @@
 
 .group-tile-name {
   display: block;
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 600;
+}
+
+/* The figure and its one line. The body holds the room of both, so a tile whose line says nothing (no
+   overdue money) stands as tall as its neighbours and the placeholder takes the same room. */
+.group-tile-body {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 2px;
+  min-height: calc(var(--t-lh-xl) + var(--t-lh-md) + 2px);
+  min-width: 0;
+}
+
+/* The key figure: the Übersicht tile's size and weight, body ink (never the accent, D137), tabular. */
+.group-tile .area-tile-figure {
+  font-size: var(--t-font-xl);
+  line-height: var(--t-lh-xl);
+  font-weight: 600;
+  color: var(--t-text);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.group-tile .area-tile-figure--words {
+  font-size: var(--t-font-body);
+  line-height: var(--t-lh-xl);
+  font-weight: 500;
+  color: var(--t-text-dim);
+}
+
+.area-tile-currency {
+  font-size: var(--t-font-md);
+  font-weight: 500;
+  color: var(--t-text-dim);
+}
+
+.area-tile-sub,
+.area-tile-sub__face {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  min-width: 0;
+}
+
+.area-tile-sub {
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+  color: var(--t-text-dim);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.area-tile-sub svg {
+  flex: none;
+}
+
+/* A line that needs the person: the warn ink, its words still on hover and in the name. */
+.area-tile-sub.is-warn {
+  color: var(--t-warn);
+  font-weight: 500;
+}
+
+/* The figure's room while the read is in flight: two quiet bars, the figure's and the line's. */
+.group-tile-placeholder {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 2px;
+}
+
+.group-tile-placeholder > span {
+  display: block;
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg-soft);
+}
+
+.group-tile-placeholder > span:first-child {
+  width: min(9rem, 70%);
+  height: var(--t-lh-xl);
+}
+
+.group-tile-placeholder > span:last-child {
+  width: min(6rem, 45%);
+  height: var(--t-lh-md);
+}
+
+/* On a phone a large tile is one per row: it sizes to its content, so a column of figures stays short. */
+@media (max-width: 559px) {
+  .group-tile--large {
+    min-height: 0;
+    gap: var(--t-space-1);
+  }
 }

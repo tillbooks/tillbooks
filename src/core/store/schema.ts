@@ -31,10 +31,11 @@ import { FILES_SCHEMA_SQL } from '../files/schema.js';
 import { FILE_UPLOAD_SCHEMA_SQL } from '../files/uploadSchema.js';
 import { CHAT_BELEGE_SCHEMA_SQL } from '../files/chatBelegeSchema.js';
 import { DUNNING_SCHEMA_SQL } from '../dunning/schema.js';
-import { RECURRING_SCHEMA_SQL } from '../recurring/schema.js';
+import { RECURRING_SCHEMA_SQL, RECURRING_ADDITIVE_COLUMNS } from '../recurring/schema.js';
 import { QR_MATCH_SCHEMA_SQL } from '../banking/qrMatchSchema.js';
 import { CAMT_SCHEMA_SQL, CAMT_ADDITIVE_COLUMNS } from '../banking/camtSchema.js';
 import { PAIN001_SCHEMA_SQL } from '../banking/pain001Schema.js';
+import { KREDITOREN_SCHEMA_SQL, KREDITOREN_ADDITIVE_COLUMNS } from '../purchase/kreditorenSchema.js';
 // A25 review & export: the entry_review sidecar (one table, one index), kept in A25's own module.
 import { REVIEW_SCHEMA_SQL } from '../review/schema.js';
 import { AGENT_SCHEMA_SQL } from '../agent/schema.js';
@@ -45,7 +46,7 @@ import { ONBOARDING_SCHEMA_SQL } from '../onboarding/schema.js';
 // M03 deployment journeys: the one move-checklist resume-pointer table (the G03 pattern verbatim).
 import { MOVE_SCHEMA_SQL } from '../move/schema.js';
 // B00: the projects master's two tables, kept in B00's own module (the A14/A19/A24/G00/C00/E00 pattern).
-import { PROJECTS_SCHEMA_SQL } from '../projects/schema.js';
+import { PROJECTS_SCHEMA_SQL, PROJECT_ADDITIVE_COLUMNS, PROJECT_TEAM_SCHEMA_SQL } from '../projects/schema.js';
 // G13 GL archive: the four gl_archive_* tables, the purge gate, and the immutability triggers.
 import { GL_ARCHIVE_SCHEMA_SQL } from '../migration/archiveSchema.js';
 // G19 extraction companion: the one export-completeness manifest table, in its own module (the
@@ -54,9 +55,9 @@ import { EXTRACTION_MANIFEST_SCHEMA_SQL } from '../migration/manifestSchema.js';
 // E03 tasks & reminders: the capability's DDL sits in its own module (the A14/A19 pattern).
 import { TASKS_SCHEMA_SQL } from '../tasks/schema.js';
 // B01 time tracking: time_entry + rate_card, kept in B01's own module (the same pattern).
-import { TIME_SCHEMA_SQL } from '../time/schema.js';
+import { TIME_SCHEMA_SQL, TIME_ADDITIVE_COLUMNS } from '../time/schema.js';
 // C01 leads & deals: the capability's DDL sits in its own module (the A14/A19 pattern).
-import { DEALS_SCHEMA_SQL } from '../deals/schema.js';
+import { DEALS_SCHEMA_SQL, DEALS_ADDITIVE_COLUMNS } from '../deals/schema.js';
 // D01 inventory / stock: the five OP2 tables (locations, movements, valuation runs, stocktake + lines).
 import { STOCK_SCHEMA_SQL } from '../stock/schema.js';
 // D03 sales orders & delivery notes: five operational tables (orders, lines, notes, note lines, and
@@ -68,10 +69,15 @@ import { PURCHASE_ORDER_SCHEMA_SQL } from '../purchase/purchaseOrderSchema.js';
 // I01 Advanced Purchase Order (OP14): the versioning + amendment tables, ADDITIVE to D02's live
 // purchase_order/po_line; the module-owned DDL pattern, DISJOINT from purchaseOrderSchema.ts.
 import { PO_VERSION_SCHEMA_SQL } from '../purchase/poVersionSchema.js';
+// D236 Einkauf, slice PO: the additive columns on purchase_order, po_line and the I01 amendment tables.
+import { PO_D236_ADDITIVE_COLUMNS } from '../purchase/poD236Schema.js';
+import { PO_W3_ADDITIVE_COLUMNS } from '../purchase/poW3Schema.js';
 // E02 HR-lite: employees, absences and expense claims; the module-owned DDL pattern.
-import { HR_SCHEMA_SQL } from '../hr/schema.js';
+import { HR_SCHEMA_SQL, HR_ADDITIVE_COLUMNS, HR_ADDITIVE_DDL, HR_ADVANCE_SCHEMA_SQL } from '../hr/schema.js';
 // B04 retainers & mandates: the mandate agreement + its append-only drawdown ledger; module-owned DDL.
-import { RETAINER_SCHEMA_SQL } from '../retainers/schema.js';
+import { RETAINER_SCHEMA_SQL, RETAINER_ADDITIVE_COLUMNS, RETAINER_ADDITIVE_INDEXES } from '../retainers/schema.js';
+import { BILLING_SCHEMA_SQL, BILLING_ADDITIVE_COLUMNS } from '../billing/schema.js';
+import { COSTING_PLAN_SCHEMA_SQL } from '../costing/plan/schema.js';
 // E01 e-signature: the sign_request lifecycle table, DDL beside the code that writes it.
 import { SIGN_SCHEMA_SQL } from '../sign/schema.js';
 // F02 customer portal: the portal_grant table (shared with F03), DDL beside the code that writes it.
@@ -98,6 +104,11 @@ import { PLUGINS_SCHEMA_SQL } from '../plugins/schema.js';
 import { DISPATCH_SCHEMA_SQL } from '../customization/dispatchSchema.js';
 // A34 payroll hand-off: payroll_handoff_exports / wage_journal_posts, DDL beside the code (append-only).
 import { PAYROLL_HANDOFF_SCHEMA_SQL } from '../payroll/handoffSchema.js';
+import { PAYROLL_REPORTS_SCHEMA_SQL } from '../payroll/mappingSchema.js';
+// Q04 Lohnstammdaten: payroll_profile / payroll_absence_detail, DDL beside the code (append-only, versioned).
+import { PAYROLL_PROFILE_SCHEMA_SQL } from '../payroll/profileSchema.js';
+// Q02 (D242): the net-pay run, the payout profiles, the advances and the slip store, append-only by trigger.
+import { PAYROLL_PAYOUT_SCHEMA_SQL } from '../payroll/payoutSchema.js';
 // A32 eBill issuing: ebill_config / ebill_deliveries / ebill_delivery_events, DDL beside the code.
 import { EBILL_SCHEMA_SQL } from '../sales/ebillSchema.js';
 import { EBICS_SCHEMA_SQL } from '../banking/ebics/schema.js';
@@ -122,7 +133,7 @@ import { DEPRECIATION_RUN_SCHEMA_SQL } from '../assets/depreciationRunSchema.js'
 // procure-to-pay root. No posting path (P3), DISJOINT from D02's own purchase_order schema; the
 // module-owned DDL pattern. It REFERENCES A01's cost_center, D00's item, B00's project and C00's
 // contact, so it joins AFTER the core + sales + projects schema that create them.
-import { PROCUREMENT_SCHEMA_SQL } from '../procurement/schema.js';
+import { PROCUREMENT_SCHEMA_SQL, REQUISITION_ADDITIVE_COLUMNS } from '../procurement/schema.js';
 // J00 warehouses & locations: the warehouse master table + its indexes, DDL beside the code that
 // writes it (the H00 module-owned pattern). The location HIERARCHY rides D01's existing stock_location
 // table via ADDITIVE_COLUMNS below, so no second location table is created (spec §4 Reconciliation).
@@ -143,6 +154,8 @@ import { ASSET_TRANSFER_SCHEMA_SQL } from '../assets/transferSchema.js';
 // so this joins AFTER ASSET_MASTER_SCHEMA_SQL. Its own module (the H00/H01/H05 module-owned pattern).
 // Non-posting: the table carries NO journal_entry_id (the captured cost is TCO metadata, never a GL row).
 import { MAINTENANCE_SCHEMA_SQL } from '../assets/maintenanceSchema.js';
+// D241 (area 11 Anlagen): the picked rows' additive columns and the method-change table.
+import { ASSETS_D241_SCHEMA_SQL, ASSETS_D241_ADDITIVE_COLUMNS } from '../assets/anSchema.js';
 // J02 inventory movement ledger: the append-only immutability triggers on D01's stock_movement + the
 // inventory_config negative-stock policy table. Its own module (the J00/J01 module-owned DDL pattern),
 // concatenated LAST so stock_movement (from STOCK_SCHEMA_SQL) exists by the time the triggers create.
@@ -151,7 +164,7 @@ import { MOVEMENT_SCHEMA_SQL } from '../inventory/movementSchema.js';
 // policy row. Its own module (the I00/J00/J01 module-owned DDL pattern). It REFERENCES D02's
 // purchase_order + po_line, D01's stock_location + stock_movement, D02's goods_receipt_line (the
 // shared received-quantity trail) and J01's lot + serial, so it joins AFTER all of those.
-import { RECEIPT_SCHEMA_SQL } from '../procurement/receiptSchema.js';
+import { RECEIPT_SCHEMA_SQL, RECEIPT_ADDITIVE_COLUMNS } from '../procurement/receiptSchema.js';
 // J03 valuation policy: the append-only dated method assignment (the OR 958c Stetigkeit trail, with
 // its own immutability triggers) + the per-workspace method enablement. Concatenated after the J02
 // ledger, so `item` and `stock_movement` exist by the time the FK references are created.
@@ -160,10 +173,18 @@ import { VALUATION_SCHEMA_SQL } from '../inventory/valuationSchema.js';
 // (A02), `contact` (A09), `item` (D00), `stock_location` + `stock_movement` (D01/J02) and I02's
 // `goods_receipt_doc_line`, so every parent table must already exist by the time these FKs are made.
 import { LANDED_COST_SCHEMA_SQL } from '../procurement/landedCostSchema.js';
+// D236 Einkauf (slice LC, Bezugskosten): the voucher's and cost line's additive columns.
+import { LANDED_COST_ADDITIVE_COLUMNS } from '../procurement/landedCostSchema.js';
 // I04 three-way match: the three_way_match / _line tables + their append-only triggers. Its own
 // module (the I00/I02/J00 module-owned DDL pattern). It REFERENCES vendor_bill (A17), purchase_order
 // + po_line (D02/I01) and goods_receipt_doc_line (I02), so it joins AFTER all of those.
 import { THREE_WAY_MATCH_SCHEMA_SQL } from '../procurement/threeWayMatchSchema.js';
+// D236 Einkauf (supplier slice): the supplier-price columns, the item's supplier order and the import ledger.
+import { SUPPLIER_PRICE_SCHEMA_SQL, SUPPLIER_PRICE_ADDITIVE_COLUMNS } from '../purchase/supplierPriceSchema.js';
+// D236 Einkauf (slice C2, the Swiss forms): the Veranlagungsverfügung on a receipt or bill, the item's margin flag.
+import { SWISS_FORMS_SCHEMA_SQL, SWISS_FORMS_ADDITIVE_COLUMNS } from '../procurement/swissFormsSchema.js';
+// D236 Einkauf (A55 supplier returns): the return, its lines, credits, events and the bonus agreement.
+import { SUPPLIER_RETURN_SCHEMA_SQL } from '../procurement/supplierReturnSchema.js';
 // J06 valuation-run / GL-link tables. Concatenated LAST: they reference `workspace`, `account` (A01),
 // `journal_entry` (A02), `item` (D00) and `stock_location` (J00), so every parent must already exist.
 import { RECONCILIATION_SCHEMA_SQL } from '../inventory/reconciliationSchema.js';
@@ -206,6 +227,9 @@ import { SETTINGS_SCHEMA_SQL, SETTINGS_ADDITIVE_COLUMNS } from '../settings/sche
 // N00 the Hausbuch: `hausbuch_note` (the house notes) and the append-only `hausbuch_note_change` history.
 // Both reference only `workspace` (and the history its note), so they go at the end of the union.
 import { HAUSBUCH_SCHEMA_SQL } from '../hausbuch/schema.js';
+// D243 cluster R, the Kasse: `cash_register` and the four slice fragments (book, count, takings, pos). They
+// reference `workspace`, `account` and `journal_entry`, so they go at the end of the union.
+import { CASH_SCHEMA_SQL } from '../cash/schema.js';
 // A02 §4b, the Belegnummer (D178 point 2): `journal_entry_number` (append-only, one row per numbered
 // entry), `journal_numbering_pending` (the catch-up marker) and the guards that keep the `journal` rows of
 // `document_number_seq` moving forward only. They reference `workspace`, `journal_entry` and
@@ -214,11 +238,18 @@ import { ENTRY_NUMBER_SCHEMA_SQL, ENTRY_NUMBER_ADDITIVE_COLUMNS, ENTRY_NUMBER_AD
 // N04 (D183), Autopilot: the autobook grant, its run record and the seen marks; the Dauerbuchung schedules.
 import { AUTOBOOK_SCHEMA_SQL, AUTOBOOK_ADDITIVE_COLUMNS, AUTOBOOK_ADDITIVE_DDL } from '../banking/autobookSchema.js';
 import { BELEG_ASSIGNMENT_SCHEMA_SQL, BELEG_ASSIGNMENT_ADDITIVE_COLUMNS } from '../banking/belegAssignmentSchema.js';
+// Verkauf S1a (D232): the write-once artifacts of an issued invoice.
+import { DOCUMENT_SNAPSHOT_SCHEMA_SQL } from '../sales/documentSnapshotSchema.js';
+// A10 US-A10.15: the walls of the document number series (an issued number never changes; the counter only moves
+// forward). Triggers on `document` and `document_number_seq`, both in the core DDL above.
+import { DOCUMENT_NUMBER_SCHEMA_SQL } from '../sales/documentNumberSchema.js';
 import { VORLAGE_SCHEDULE_SCHEMA_SQL } from '../ledger/vorlageScheduleSchema.js';
 // D185, the settlement socket: the per-source booking template, its append-only history and the
 // append-only record of every booked settlement event. They reference `workspace` and `journal_entry`
 // only, so they go at the end of the union.
 import { SETTLEMENT_SCHEMA_SQL } from '../settlement/schema.js';
+// P00 (D229), the shop module: its own tables beside the core item (no posting, every row workspace_id).
+import { SHOP_SCHEMA_SQL } from '../shop/schema.js';
 
 /**
  * Additive column migrations (M-3). `CREATE TABLE IF NOT EXISTS` never widens an EXISTING table, so
@@ -229,8 +260,26 @@ import { SETTLEMENT_SCHEMA_SQL } from '../settlement/schema.js';
  * ALTER TABLE ADD COLUMN supports, and it is exactly what "additive" means.
  */
 export const ADDITIVE_COLUMNS: readonly { table: string; column: string; ddl: string }[] = [
+  // US-A14.13 (D233): the fee the payer's bank deducted from an incoming payment, settled like a write-off.
+  // 0 on every row from before (no allocation carried a fee), so the settlement sums read what they always did.
+  { table: 'payment_allocation', column: 'fee_minor', ddl: 'fee_minor INTEGER NOT NULL DEFAULT 0' },
+  // D249 (D233 P0): the Entgeltskorrektur of a write-off and its recovery. All four are 0 or NULL on every row
+  // from before: no allocation carried a recovery, and NULL mode marks a write-off booked before the VAT fix.
+  { table: 'payment_allocation', column: 'recovery_minor', ddl: 'recovery_minor INTEGER NOT NULL DEFAULT 0' },
+  { table: 'payment_allocation', column: 'writeoff_vat_mode', ddl: 'writeoff_vat_mode TEXT' },
+  { table: 'payment_allocation', column: 'writeoff_reason', ddl: 'writeoff_reason TEXT' },
+  { table: 'payment_allocation', column: 'writeoff_net_account_id', ddl: 'writeoff_net_account_id TEXT' },
   // A43 section 4: the path a settlement feed is served under; NULL (every row from before) is the default path.
   { table: 'settlement_source', column: 'feed_path', ddl: 'feed_path TEXT' },
+  // D213 R2 (security review, 20.11.2026): the full feed address a source's token or reference was saved for;
+  // the pull sends it nowhere else. NULL on a row from before (its literal token was bound by the drop rule).
+  { table: 'settlement_source', column: 'token_address', ddl: 'token_address TEXT' },
+  // Payout member text (22.11.2026): the processor's own words for an observed event (the feed's `description`), so a
+  // payout's part is named by its sale or fee. Display only, never booked, never in a plan's digest; NULL on a row
+  // from before (the part keeps its invoice, else its kind and day).
+  { table: 'settlement_feed_event', column: 'description', ddl: 'description TEXT' },
+  // D216 W3: the entry that booked a settlement event with its payout; NULL (every row from before) is a person's override.
+  { table: 'settlement_event_override', column: 'entry_id', ddl: 'entry_id TEXT REFERENCES journal_entry(id)' },
   // G21 (open-items migration): the carry-forward origin on the two money-path documents. Both are
   // `NOT NULL DEFAULT 'native'`, which is exactly what ALTER TABLE ADD COLUMN supports (a constant
   // default), so a pre-G21 `~/.till/till.db` widens on open with NO data migration and every existing
@@ -316,6 +365,11 @@ export const ADDITIVE_COLUMNS: readonly { table: string; column: string; ddl: st
   { table: 'item', column: 'variant_of_id', ddl: 'variant_of_id TEXT REFERENCES item(id)' },
   { table: 'item', column: 'track_stock', ddl: 'track_stock INTEGER NOT NULL DEFAULT 0' },
   { table: 'item', column: 'reorder_point_qty', ddl: 'reorder_point_qty INTEGER' },
+  // D00 US-D00.10 (Artikel U1, 23.11.2026): the sales text, the internal note (never printed) and the
+  // draft state. Nullable or defaulted, so a pre-U1 row reads as "no text, active".
+  { table: 'item', column: 'description', ddl: 'description TEXT' },
+  { table: 'item', column: 'note', ddl: 'note TEXT' },
+  { table: 'item', column: 'status', ddl: "status TEXT NOT NULL DEFAULT 'active'" },
   // A26/A35 (F-08, J5.6): the human's optional reason on a rejected Vorschlag. Nullable, so a file
   // written before 2026-09-05 widens on open with every earlier rejection reading as "no reason given".
   { table: 'agent_action', column: 'reject_reason', ddl: 'reject_reason TEXT' },
@@ -358,6 +412,19 @@ export const ADDITIVE_COLUMNS: readonly { table: string; column: string; ddl: st
   // defect the column exists to close. No data migration and no money figure: this gates ADVANCEMENT
   // only; it never touches a posted entry.
   { table: 'dunning_config', column: 'min_interval_days', ddl: 'min_interval_days INTEGER NOT NULL DEFAULT 10' },
+  // A15 (D233, slice P2, the letter): the payment window per level (US-A15.8, default 10, so an old
+  // policy reads the shipped window), and on the item the frozen window, the Verzugszins start and day
+  // count (US-A15.9) and the per-debtor party snapshot (US-A15.7). The item columns are nullable: NULL is
+  // "issued before this build", which the renderer answers with live data marked "Stand heute".
+  { table: 'dunning_config', column: 'deadline_days', ddl: 'deadline_days INTEGER NOT NULL DEFAULT 10' },
+  { table: 'dunning_item', column: 'deadline_days', ddl: 'deadline_days INTEGER' },
+  { table: 'dunning_item', column: 'interest_from', ddl: 'interest_from TEXT' },
+  { table: 'dunning_item', column: 'interest_days', ddl: 'interest_days INTEGER' },
+  { table: 'dunning_item', column: 'party_snapshot', ddl: 'party_snapshot TEXT' },
+  // D251 (decisions 2 and 3): the reminder's own account per item, frozen at issue with the mode it was issued
+  // under (`dunning/schema.ts`). Nullable: NULL is "issued before D251, or nothing of D251 applies", and that item
+  // keeps its path. Shape only: SCHEMA_GENERATION stays.
+  { table: 'dunning_item', column: 'reminder_account', ddl: 'reminder_account TEXT' },
   // A13 (credit notes): the invoice a Gutschrift credits, and the invoice position each derived
   // credit line attributes to (§4b.1). Both nullable-with-NULL-default, which is what ALTER TABLE
   // ADD COLUMN supports; a REFERENCES clause is admissible because the default is NULL and the
@@ -373,6 +440,24 @@ export const ADDITIVE_COLUMNS: readonly { table: string; column: string; ddl: st
   { table: 'sales_order', column: 'supply_date', ddl: 'supply_date TEXT' },
   { table: 'so_line', column: 'supply_date', ddl: 'supply_date TEXT' },
   { table: 'document_line', column: 'credited_line_position', ddl: 'credited_line_position INTEGER' },
+  // A11/A13 (22.11.2026): the revenue account an issued invoice line actually booked, stamped by the
+  // invoice poster inside the issue transaction. A Gutschrift reads it through its line attribution,
+  // so a later change of the item's account never moves the credit off the account the sale sits
+  // on. NULL on every line issued before the column (and on every non-invoice line): the credit
+  // poster then reads the account off the invoice's posted entry instead.
+  { table: 'document_line', column: 'revenue_account_id', ddl: 'revenue_account_id TEXT REFERENCES account(id)' },
+  // A10 US-A10.14 (D232 S3a): the end of a line's service period ("bis"). Nullable, NULL on every line
+  // written before it (a single date, as before), so no backfill and no generation of its own.
+  { table: 'document_line', column: 'supply_period_end', ddl: 'supply_period_end TEXT' },
+  // D00 S1 (US-D00.7/.8, U4 additive): when a line was filled from its item (`fillFromItem: true`, the one
+  // filler `sales/lineFill.ts`). Nullable with a NULL default, so a line written before it reads NULL, which is
+  // the honest answer: nobody filled it under the flag. update_document and quotes_update carry it through;
+  // every copier (convert, revise, order, credit note, A12, time billing, draws, G21, demo) drops it.
+  { table: 'document_line', column: 'filled_from_item_at', ddl: 'filled_from_item_at TEXT' },
+  // D00 S4a (US-D00.18, MWSTG Art. 19, MI04 Ziff. 4.2.1): the recorded basis of a set line's VAT treatment, JSON,
+  // written only by the invoice issue inside its transaction (`sales/itemComponents.ts`). NULL on every other line.
+  // Internal record: never mapped onto a customer surface (PDF, e-bill, e-mail, portal).
+  { table: 'document_line', column: 'set_basis', ddl: 'set_basis TEXT' },
   // A23 (multi-client workspaces): the archived-mandate flag. Constant-defaulted 0, so every book
   // written before A23 opens as active; no data migration, because there is nothing to backfill.
   { table: 'workspace', column: 'archived', ddl: 'archived INTEGER NOT NULL DEFAULT 0' },
@@ -405,6 +490,86 @@ export const ADDITIVE_COLUMNS: readonly { table: string; column: string; ddl: st
   { table: 'document', column: 'accept_token_hash', ddl: 'accept_token_hash TEXT' },
   { table: 'document', column: 'accepted_by', ddl: 'accepted_by TEXT' },
   { table: 'document', column: 'decline_reason', ddl: 'decline_reason TEXT' },
+  // C02 slice S5a (D232, 23.11.2026), a U4 expand: four columns, each nullable or constant-defaulted,
+  // so a book written before them opens unchanged and needs no data rewrite.
+  //  - `document_line.optional`: an optional quote position (US-C02.11). 0 on every existing line,
+  //    which is the honest answer (no position was ever optional), and it never counts in a total.
+  //  - `document_line.source_line_position` / `so_line.source_line_position`: the quote position a
+  //    converted line came from (S5.3), written only by a conversion. NULL on lines converted before
+  //    S5a, read by the same-conversion check as "every line of the source".
+  //  - `document.accepted_selection`: the customer's picks, written ONCE by the accept (S5.5). NULL on
+  //    every quote accepted before S5a, read as "no option picked" (none had an option).
+  { table: 'document_line', column: 'optional', ddl: 'optional INTEGER NOT NULL DEFAULT 0' },
+  { table: 'document_line', column: 'source_line_position', ddl: 'source_line_position INTEGER' },
+  { table: 'so_line', column: 'source_line_position', ddl: 'source_line_position INTEGER' },
+  // D232 S3a + C02 S5a: the order path (quote -> sales order -> invoice) carries a line's service
+  // period end next to its Leistungsdatum, like `so_line.supply_date`. Nullable, NULL on every older
+  // order line (a single date, as before), so no backfill and no generation of its own.
+  { table: 'so_line', column: 'supply_period_end', ddl: 'supply_period_end TEXT' },
+  // D235 W0 (US-D03.9, inv-edit-guard): why an issued invoice line differs from its order line in price or VAT
+  // code, the per-call audited reason. Nullable, NULL on every link written before it (no deviation was stated).
+  { table: 'so_line_invoice', column: 'override_reason', ddl: 'override_reason TEXT' },
+  // D235 critic r3 MINOR 5: the deviations an override accepted (JSON), beside its reason. Nullable, NULL on every
+  // link written before it, so no backfill and no generation of its own.
+  { table: 'so_line_invoice', column: 'override_deviations', ddl: 'override_deviations TEXT' },
+  // D235 W0 (US-D03.12, ful-date): a Lieferschein's own ship day. Nullable, NULL on every note issued before it,
+  // which every reader takes as its issue day (the day it was stamped), so no backfill.
+  { table: 'delivery_note', column: 'shipped_on', ddl: 'shipped_on TEXT' },
+  // D235 W1 (US-D03.18, US-D03.21): the order's own header, carried from the quote and onto the invoice. All nullable,
+  // NULL on every older order (no reference, no own address, the contact's terms, no texts), so no backfill.
+  { table: 'sales_order', column: 'customer_reference', ddl: 'customer_reference TEXT' },
+  { table: 'sales_order', column: 'delivery_address', ddl: 'delivery_address TEXT' },
+  { table: 'sales_order', column: 'payment_terms_days', ddl: 'payment_terms_days INTEGER' },
+  // D235 W1 (US-D03.18): the Zahlungsfrist an invoice from an order carries, frozen at the draft; NULL on every other.
+  { table: 'document', column: 'payment_terms_days', ddl: 'payment_terms_days INTEGER' },
+  { table: 'sales_order', column: 'intro', ddl: 'intro TEXT' },
+  { table: 'sales_order', column: 'outro', ddl: 'outro TEXT' },
+  // D235 W1 (US-D03.20, ord-close-short): who struck the open remainder, when and why. NULL: never closed.
+  { table: 'sales_order', column: 'closed_reason', ddl: 'closed_reason TEXT' },
+  { table: 'sales_order', column: 'closed_at', ddl: 'closed_at TEXT' },
+  { table: 'sales_order', column: 'closed_by', ddl: 'closed_by TEXT' },
+  // D235 W1: the quantity struck off a line by closing the remainder (thousandths); 0 on every older line.
+  { table: 'so_line', column: 'closed_qty', ddl: 'closed_qty INTEGER NOT NULL DEFAULT 0' },
+  // D235 W1 (US-D03.27, ful-reverse): a reversed Lieferschein keeps its row and PDF; who, when, why. NULL: not reversed.
+  { table: 'delivery_note', column: 'reversed_reason', ddl: 'reversed_reason TEXT' },
+  { table: 'delivery_note', column: 'reversed_at', ddl: 'reversed_at TEXT' },
+  { table: 'delivery_note', column: 'reversed_by', ddl: 'reversed_by TEXT' },
+  { table: 'dn_line', column: 'return_movement_id', ddl: 'return_movement_id TEXT' },
+  // D235 W2 (US-D03.30, ord-pdf, ord-send): the Auftragsbestätigung filed last (its E00 file and the hash of what it
+  // says) and when and to whom it was last mailed. NULL: never filed or sent, so no backfill.
+  { table: 'sales_order', column: 'confirmation_file_id', ddl: 'confirmation_file_id TEXT' },
+  { table: 'sales_order', column: 'confirmation_hash', ddl: 'confirmation_hash TEXT' },
+  { table: 'sales_order', column: 'confirmation_sent_at', ddl: 'confirmation_sent_at TEXT' },
+  { table: 'sales_order', column: 'confirmation_sent_to', ddl: 'confirmation_sent_to TEXT' },
+  // D235 W1 (US-D03.24, ord-shipping): a shipping or packing charge whose VAT follows its goods; 0 on every older line.
+  { table: 'so_line', column: 'ancillary', ddl: 'ancillary INTEGER NOT NULL DEFAULT 0' },
+  // D235 W1 (US-D03.23, ord-history, ord-cancel-reason): who confirmed and who cancelled, when, and why. NULL on every
+  // older order (the history then starts at its creation and its Lieferscheine).
+  { table: 'sales_order', column: 'confirmed_at', ddl: 'confirmed_at TEXT' },
+  { table: 'sales_order', column: 'confirmed_by', ddl: 'confirmed_by TEXT' },
+  { table: 'sales_order', column: 'cancel_reason', ddl: 'cancel_reason TEXT' },
+  { table: 'sales_order', column: 'cancelled_at', ddl: 'cancelled_at TEXT' },
+  { table: 'sales_order', column: 'cancelled_by', ddl: 'cancelled_by TEXT' },
+  // D235 W4 (US-D03.28, ful-ship-policy): an order's own ship policy over `delivery_notes.ship_policy`. NULL: the
+  // workspace setting, which is every older order's answer, so no backfill.
+  { table: 'sales_order', column: 'ship_policy', ddl: 'ship_policy TEXT' },
+  // D235 W4 (US-D03.29, ful-tracking, ful-packages): the parcel on a Lieferschein, printed when filled. All
+  // nullable, NULL on every older note (nothing was recorded), so no backfill.
+  { table: 'delivery_note', column: 'carrier', ddl: 'carrier TEXT' },
+  { table: 'delivery_note', column: 'tracking_number', ddl: 'tracking_number TEXT' },
+  { table: 'delivery_note', column: 'tracking_url', ddl: 'tracking_url TEXT' },
+  { table: 'delivery_note', column: 'packages', ddl: 'packages INTEGER' },
+  { table: 'delivery_note', column: 'weight_grams', ddl: 'weight_grams INTEGER' },
+  // D235 W4 (US-D03.35, ful-hold): an order on hold cannot be delivered or invoiced. 0 on every older order (none
+  // was ever held); who, when and why it was put on hold or released, NULL until it was.
+  { table: 'sales_order', column: 'on_hold', ddl: 'on_hold INTEGER NOT NULL DEFAULT 0' },
+  { table: 'sales_order', column: 'hold_reason', ddl: 'hold_reason TEXT' },
+  { table: 'sales_order', column: 'hold_at', ddl: 'hold_at TEXT' },
+  { table: 'sales_order', column: 'hold_by', ddl: 'hold_by TEXT' },
+  { table: 'sales_order', column: 'release_reason', ddl: 'release_reason TEXT' },
+  { table: 'sales_order', column: 'release_at', ddl: 'release_at TEXT' },
+  { table: 'sales_order', column: 'release_by', ddl: 'release_by TEXT' },
+  { table: 'document', column: 'accepted_selection', ddl: 'accepted_selection TEXT' },
   // B02 (time -> billing): the A11 invoice line an approved time entry was billed onto, written by
   // B02's `billing_generate_invoice` when it flips status to 'billed' and cleared by
   // `billing_release_time`. Nullable with a NULL default (all ALTER TABLE ADD COLUMN supports),
@@ -512,6 +677,12 @@ export const ADDITIVE_COLUMNS: readonly { table: string; column: string; ddl: st
   // COLUMN because the default is NULL and `stock_movement` exists by the time ensureColumns runs.
   { table: 'stock_movement', column: 'cost_amount_minor', ddl: 'cost_amount_minor INTEGER' },
   { table: 'stock_movement', column: 'ref_movement_id', ddl: 'ref_movement_id TEXT REFERENCES stock_movement(id)' },
+  // ek-ch-unit-precision (critic 25.11.2026): the EXACT Rappen cost of an inbound movement's whole quantity, when
+  // the writer knows one that `qty x unit_cost_minor` cannot state (an I02 receipt line priced below one Rappen:
+  // 10'000 at CHF 0.1235 is 123'500 Rappen, while the whole-Rappen unit cost 12 says 120'000). J03 opens that
+  // layer at this total and adds it to the weighted-average pool. Nullable-with-NULL-default: every movement
+  // written before it reads NULL, which J03 reads as `qty x unit_cost_minor`, exactly as before.
+  { table: 'stock_movement', column: 'total_cost_minor', ddl: 'total_cost_minor INTEGER' },
   // H04 depreciation run (the H01 parameter gap H03 reported): the two method-specific depreciation
   // parameters the asset master never persisted. `declining_rate_bp` (basis points p.a.) and
   // `total_estimated_units` are what declining_balance / units_of_production need to post from stored
@@ -619,6 +790,40 @@ export const ADDITIVE_COLUMNS: readonly { table: string; column: string; ddl: st
   ...CAMT_ADDITIVE_COLUMNS,
   // D202 (I9): how a settings change came about, on its history row.
   ...SETTINGS_ADDITIVE_COLUMNS,
+  // D235 W3 (C01 US-C01.9, US-C01.11): the deal's won or lost day and its archive mark.
+  ...DEALS_ADDITIVE_COLUMNS,
+  // D234 W0 (B04 US-B04.6, .7, .12): the Mandat's VAT code and fee item, and a Nachtrag's worked period.
+  ...RETAINER_ADDITIVE_COLUMNS,
+  // D239 (area 09, B02): the status a billed hour returns to, and an hours line's revenue account.
+  ...BILLING_ADDITIVE_COLUMNS,
+  // D234 W2 (A12 US-A12.7, .10, .17 to .19, .21, .22): the Serie's timing, shape, pending change, skips and index.
+  ...RECURRING_ADDITIVE_COLUMNS,
+  // D239 (B01): the activity, billable split, travel, references and override reason on a time entry; the rate unit.
+  ...TIME_ADDITIVE_COLUMNS,
+  // D239 (B00): billing method, fee, kind, minute budget, manager, notes, references, template, quote, cost centre.
+  ...PROJECT_ADDITIVE_COLUMNS,
+  // D240 (E02 §11): the claim's payee, period and number, the line's unit, merchant and flags; the person's
+  // approver, defaults and exit; the absence's half day, hours and open end.
+  ...HR_ADDITIVE_COLUMNS,
+  // D241 (area 11 Anlagen): the asset, category, run and line columns of the picked rows.
+  ...ASSETS_D241_ADDITIVE_COLUMNS,
+  // D236 Einkauf (slice RCV): the goods receipt's delivery note, carrier, rest close, FX basis, VAT snapshot, cost override.
+  ...RECEIPT_ADDITIVE_COLUMNS,
+  // D236 Einkauf (supplier slice): minimum quantity, end date, source and import ref of a supplier price.
+  ...SUPPLIER_PRICE_ADDITIVE_COLUMNS,
+  // D236 Einkauf (slice LC, Bezugskosten): Einfuhrsteuer share, draft discard, true-up link, eVV proof.
+  ...LANDED_COST_ADDITIVE_COLUMNS,
+  // D236 Einkauf, slice PO: micro unit price, line totals, decimal qty, the order header members, amendment FX.
+  ...PO_D236_ADDITIVE_COLUMNS,
+  // D236 Einkauf (slice C2): the item's margin-scheme flag (ek-ch-margin).
+  ...SWISS_FORMS_ADDITIVE_COLUMNS,
+  // D236 Einkauf (slice W3PO): blanket term and kind, dropship, purchase unit and factor, line dates.
+  ...PO_W3_ADDITIVE_COLUMNS,
+  // D236 Einkauf (slice REQVAT): the VAT code a requisition line carries to its PO line.
+  ...REQUISITION_ADDITIVE_COLUMNS,
+  // D237 (area 07 Kreditoren): the bill's payment reference, message, hold and head fields; the supplier's
+  // pending IBAN, direct debit and hold; the run's requested date and conversion confirmation.
+  ...KREDITOREN_ADDITIVE_COLUMNS,
 ];
 
 /**
@@ -750,6 +955,10 @@ export const ADDITIVE_INDEXES: readonly { name: string; ddl: string }[] = [
   ...ENTRY_NUMBER_ADDITIVE_DDL,
   // N04 (D183): the decision channel's freeze trigger names the additive `channel` column.
   ...AUTOBOOK_ADDITIVE_DDL,
+  // Critic 0424 (B04 finding 1): the fee-once and time-settled-once floors keyed by the additive draft_seq.
+  ...RETAINER_ADDITIVE_INDEXES,
+  // D240 (E02 §11): the owner-account settlement seal names the additive settlement_entry_id.
+  ...HR_ADDITIVE_DDL,
 ];
 
 /**
@@ -894,7 +1103,62 @@ export const ADDITIVE_INDEXES: readonly { name: string; ddl: string }[] = [
 // open such a book: its bookings would hit the chokepoint trigger as raw constraint errors, and it would
 // import a second delivery of the same days as new lines. A pre-generation-18 backup is refused by G04's
 // `incompatible_schema_version`. See `possibleDuplicateCoverage` in `./migrations.ts`.
-export const SCHEMA_GENERATION = 19;
+// Generation 20 (D232 S3a, A11 US-A11.12, 23.11.2026): row-level only, no DDL. Every workspace that already
+// holds tax codes gains `AUSLAND0` (kind `zero`, Ziffer 221, a supply whose place is abroad), exactly as
+// generation 11 topped up the D167 input codes. An older build would render its turnover in 220 instead of
+// 221. A pre-generation-20 backup is refused by G04's `incompatible_schema_version`. See `seedAuslandCode` in
+// `./migrations.ts`.
+// Generations 21 and 22 (Verkauf S1a, D232, 23.11.2026; 20 is S3a's): the U3 pins of the two new money keys
+// whose default differs from today's behaviour. Every workspace that exists when the book is migrated keeps
+// today's behaviour as an explicit row: `invoices.issue_without_payment_part = allow` (21) and
+// `dunning.frozen_null_account = current` (22); a workspace created later follows the new defaults. The
+// `document_snapshot` table rides SCHEMA_SQL (IF NOT EXISTS). An older build must not open such a book: it
+// would rebuild issued invoices from live rows. See `u3PinIssueWithoutPaymentPart` in `./migrations.ts`.
+// Generation 23 (D235 W0, US-D03.8, 24.11.2026): row-level only, no DDL. A quote raised into a D03 sales order
+// before C02 S5.2 reads `converted`; a quote converted on two paths raises one E03 task for a person to judge.
+// See `closeQuotesWithSalesOrders` in `./migrations.ts`.
+// Generation 24 (D235 W3, C01 US-C01.9, 24.11.2026): row-level only, no DDL. A deal won or lost before
+// `deal.closed_at` existed gets its close day once. See `backfillDealClosedAt` in `./migrations.ts`.
+// Generation 25 (D234 W1, B04 US-B04.13, 24.11.2026; 23 and 24 are the Aufträge build's): row-level only. Every
+// workspace holding an active Mandat keeps `retainers.auto_generate = off` as a stored row, so the new
+// scheduler step drafts nothing in a book that billed its Mandate by hand. The W1 tables
+// (`retainer_time_settlement`, `retainer_run`) ride SCHEMA_SQL (IF NOT EXISTS) and the new columns
+// ADDITIVE_COLUMNS. An older build must not open such a book: it would settle an advance Mandat's time
+// twice. See `pinRetainerAutoGenerateOff` in `./migrations.ts`.
+// Generation 26 (Lager lg-use-qty-unit, 24.11.2026): `item.reorder_point_qty` from thousandths to whole
+// units, the stock ledger's unit. Row-level only. See `reorderPointWholeUnits` in `./migrations.ts`.
+// Generation 27 (critic 0424, B04, 24.11.2026): a Mandat from before D234 W0 without a VAT code in a registered
+// book takes its fee item's code, else the revenue account's (it refused in a loop otherwise), one audit row
+// each. And the fee-once and time-settled-once floors move to `draft_seq` (ADDITIVE_INDEXES, the
+// `retainer_draws_live` view in SCHEMA_SQL): the narrower indexes drop, so a deleted Mandat draft (a `void`
+// row) frees its period. An older build must not open such a book: it would bill a voided draft's period
+// twice. See `retainerTaxCodeAndVoidableDrafts` in `./migrations.ts`.
+// Generation 28 (D239, area 09 B02, 24.11.2026): row-level U3 pins. Every workspace holding time keeps
+// `billing.time_revenue_account` = the account its hours booked and `billing.credit_note_time = never`. The
+// B02 tables (`time_billing_release`, `project_fee_billing`) ride SCHEMA_SQL (IF NOT EXISTS) and the columns
+// `time_entry.billed_from_status`, `document_line.account_override_id` ADDITIVE_COLUMNS. An older build must not
+// open such a book: it would release a locked hour as approved and book hours lines to the invoice default.
+// See `pinTimeBillingDefaults` in `./migrations.ts`.
+// Generation 29 (D236 Einkauf, 25.11.2026, renumbered from 28 at integration): row-level only. Existing books keep `goods_receipts.fx_rate_at = order`,
+// the I04 match tolerance pair and `purchasing.match_currency = base` as stored rows, and the over-receipt posture
+// moves from `goods_receipt_config` into the settings. The new purchasing tables ride SCHEMA_SQL (IF NOT EXISTS),
+// the new columns ADDITIVE_COLUMNS. An older build must not open such a book: it would read the legacy
+// over-receipt table that this step empties. See `einkaufGeneration29` in `./migrations.ts`.
+// Generation 30 (D237, area 07 Kreditoren und Zahlungen, 24.11.2026, renumbered from 28 at integration): the U3 pin of the new money key
+// `vendors.iban_change_confirm`. A changed supplier IBAN waits for a person's confirmation in a new book; every
+// workspace that exists when the book migrates keeps today's behaviour (`direct`, the change pays at once) as
+// a stored row, and the Kreditoren settings show the switch. The `creditor_bank_profile_change` table rides
+// SCHEMA_SQL (IF NOT EXISTS) and the new columns ADDITIVE_COLUMNS. An older build must not open such a book: it
+// would pay a supplier at an IBAN still waiting for its confirmation. See `u3Pin` in `./migrations.ts`.
+// Generation 31 (D257 item 1, 01.12.2026): the book's areas of the menu became workspace settings
+// (`areas.<id>`); a workspace where a person showed every area (`nav.menu_scope = all`) keeps that menu as
+// stored rows. Settings only, no DDL. An older build opening such a book would ignore the rows and show the
+// person's old scope again, which is harmless but the generation guard keeps it out all the same.
+// Generation 32 (D253 item 5, 01.12.2026, renumbered from 31 at integration: D257 took 31): the U3 pin of `payroll.export_missing_ahv`. A payroll hand-off that carries
+// AHV numbers refuses a person without one in a new book; every workspace that exists when the book migrates keeps
+// today's behaviour (`allow`, the field goes out empty) as a stored row. Row-level only. An older build must not open
+// such a book: it would hand off with an empty AHV number in a book whose new workspaces refuse. See `u3Pin`.
+export const SCHEMA_GENERATION = 32;
 
 const CORE_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS workspace (
@@ -1451,8 +1715,26 @@ CREATE TABLE IF NOT EXISTS item (
   cost_price_minor         INTEGER,
   variant_of_id            TEXT REFERENCES item(id),
   track_stock              INTEGER NOT NULL DEFAULT 0,
-  reorder_point_qty        INTEGER
+  reorder_point_qty        INTEGER,
+  description              TEXT,
+  note                     TEXT,
+  status                   TEXT NOT NULL DEFAULT 'active'
 );
+
+-- D00 S4a (US-D00.18): the components of a SET, one item sold as one line at its own price. An item with at
+-- least one row here is a set; item_components_set is the one writer and replaces the whole list. Components
+-- are never sets themselves (one level) and a set is never stock-tracked. Every row carries workspace_id.
+CREATE TABLE IF NOT EXISTS item_component (
+  id                 TEXT PRIMARY KEY,
+  workspace_id       TEXT NOT NULL REFERENCES workspace(id),
+  set_item_id        TEXT NOT NULL REFERENCES item(id),
+  component_item_id  TEXT NOT NULL REFERENCES item(id),
+  quantity_milli     INTEGER NOT NULL,
+  position           INTEGER NOT NULL,
+  created_at         TEXT NOT NULL,
+  UNIQUE (workspace_id, set_item_id, component_item_id)
+);
+CREATE INDEX IF NOT EXISTS idx_item_component_component ON item_component (workspace_id, component_item_id);
 
 -- A10 document lifecycle: the shared quote/order/invoice/credit_note object. One table, four
 -- OP3-registered types (§4). The number is NULL while draft and assigned gap-free on a SUCCESSFUL
@@ -1576,7 +1858,16 @@ CREATE TABLE IF NOT EXISTS document_line (
   -- createCreditNote's derivation (no edit path exists: updateDocument refuses line patches on an
   -- FK-carrying credit note), read by the per-line over-credit cap and the per-class closure. NULL
   -- everywhere else.
-  credited_line_position INTEGER
+  credited_line_position INTEGER,
+  -- A11/A13: the revenue account an issued INVOICE line booked, stamped at issue by the invoice
+  -- poster. The Gutschrift books its mirror on this account, never on the item's current one. NULL
+  -- on drafts, on non-invoice lines and on lines issued before the column existed.
+  revenue_account_id TEXT REFERENCES account(id),
+  -- A10 US-A10.14: the end of the line's service period; the start is the resolved Leistungsdatum.
+  supply_period_end TEXT,
+  -- D00 S1: when the line was filled from its item under fillFromItem (sales/lineFill.ts). NULL on every
+  -- line typed by hand, written before the column, or copied (a copy is never a fill).
+  filled_from_item_at TEXT
 );
 
 -- The status trail (§4): auditable even though only the *ledger* entry is immutable. One append-row
@@ -1684,4 +1975,4 @@ END;
  * and joins it here. That keeps the money-path DDL beside the code that writes it, and it keeps
  * concurrent capability branches from all editing one 300-line string.
  */
-export const SCHEMA_SQL = `${CORE_SCHEMA_SQL}\n${PAYMENT_SCHEMA_SQL}\n${DEBTORS_SCHEMA_SQL}\n${BANKING_SCHEMA_SQL}\n${ACCESS_SCHEMA_SQL}\n${CUSTOMIZATION_SCHEMA_SQL}\n${AUTOMATION_SCHEMA_SQL}\n${SALES_SCHEMA_SQL}\n${CONTACT_ACTIVITY_SCHEMA_SQL}\n${PURCHASE_SCHEMA_SQL}\n${CAPTURE_SCHEMA_SQL}\n${FILES_SCHEMA_SQL}\n${DUNNING_SCHEMA_SQL}\n${RECURRING_SCHEMA_SQL}\n${QR_MATCH_SCHEMA_SQL}\n${CAMT_SCHEMA_SQL}\n${PAIN001_SCHEMA_SQL}\n${REVIEW_SCHEMA_SQL}\n${AGENT_SCHEMA_SQL}\n${MIGRATION_SCHEMA_SQL}\n${ONBOARDING_SCHEMA_SQL}\n${MOVE_SCHEMA_SQL}\n${GL_ARCHIVE_SCHEMA_SQL}\n${EXTRACTION_MANIFEST_SCHEMA_SQL}\n${PROJECTS_SCHEMA_SQL}\n${TASKS_SCHEMA_SQL}\n${TIME_SCHEMA_SQL}\n${DEALS_SCHEMA_SQL}\n${STOCK_SCHEMA_SQL}\n${SALES_ORDER_SCHEMA_SQL}\n${PURCHASE_ORDER_SCHEMA_SQL}\n${HR_SCHEMA_SQL}\n${RETAINER_SCHEMA_SQL}\n${SIGN_SCHEMA_SQL}\n${PORTAL_SCHEMA_SQL}\n${REMITTANCE_SCHEMA_SQL}\n${REPORTBUILDER_SCHEMA_SQL}\n${MAIL_SCHEMA_SQL}\n${VOICE_SCHEMA_SQL}\n${DRAFTING_SCHEMA_SQL}\n${DATA_SCHEMA_SQL}\n${DOCUMENT_TEMPLATE_SCHEMA_SQL}\n${NOTIFICATIONS_SCHEMA_SQL}\n${PLUGINS_SCHEMA_SQL}\n${DISPATCH_SCHEMA_SQL}\n${PAYROLL_HANDOFF_SCHEMA_SQL}\n${EBILL_SCHEMA_SQL}\n${EBICS_SCHEMA_SQL}\n${MANAGED_SCHEMA_SQL}\n${ASSETS_SCHEMA_SQL}\n${ASSET_MASTER_SCHEMA_SQL}\n${PROCUREMENT_SCHEMA_SQL}\n${INVENTORY_SCHEMA_SQL}\n${DEPRECIATION_SCHEMA_SQL}\n${TRACKING_SCHEMA_SQL}\n${ASSET_TRANSACTION_SCHEMA_SQL}\n${PO_VERSION_SCHEMA_SQL}\n${ASSET_TRANSFER_SCHEMA_SQL}\n${MAINTENANCE_SCHEMA_SQL}\n${MOVEMENT_SCHEMA_SQL}\n${DEPRECIATION_RUN_SCHEMA_SQL}\n${RECEIPT_SCHEMA_SQL}\n${VALUATION_SCHEMA_SQL}\n${LANDED_COST_SCHEMA_SQL}\n${THREE_WAY_MATCH_SCHEMA_SQL}\n${RECONCILIATION_SCHEMA_SQL}\n${STOCKTAKE_SCHEMA_SQL}\n${ADJUST_SCHEMA_SQL}\n${SYNC_SCHEMA_SQL}\n${IMPLEMENTATION_PROJECT_SCHEMA_SQL}\n${ACCRUALS_SCHEMA_SQL}\n${VAT_SETTLEMENT_SCHEMA_SQL}\n${CHECKLISTS_SCHEMA_SQL}\n${FILE_UPLOAD_SCHEMA_SQL}\n${CHAT_BELEGE_SCHEMA_SQL}\n${LIQUIDITY_SCHEMA_SQL}\n${SETTINGS_SCHEMA_SQL}\n${ENTRY_NUMBER_SCHEMA_SQL}\n${HAUSBUCH_SCHEMA_SQL}\n${AUTOBOOK_SCHEMA_SQL}\n${VORLAGE_SCHEDULE_SCHEMA_SQL}\n${SETTLEMENT_SCHEMA_SQL}\n${BELEG_ASSIGNMENT_SCHEMA_SQL}`;
+export const SCHEMA_SQL = `${CORE_SCHEMA_SQL}\n${PAYMENT_SCHEMA_SQL}\n${DEBTORS_SCHEMA_SQL}\n${BANKING_SCHEMA_SQL}\n${ACCESS_SCHEMA_SQL}\n${CUSTOMIZATION_SCHEMA_SQL}\n${AUTOMATION_SCHEMA_SQL}\n${SALES_SCHEMA_SQL}\n${CONTACT_ACTIVITY_SCHEMA_SQL}\n${PURCHASE_SCHEMA_SQL}\n${CAPTURE_SCHEMA_SQL}\n${FILES_SCHEMA_SQL}\n${DUNNING_SCHEMA_SQL}\n${RECURRING_SCHEMA_SQL}\n${QR_MATCH_SCHEMA_SQL}\n${CAMT_SCHEMA_SQL}\n${PAIN001_SCHEMA_SQL}\n${KREDITOREN_SCHEMA_SQL}\n${REVIEW_SCHEMA_SQL}\n${AGENT_SCHEMA_SQL}\n${MIGRATION_SCHEMA_SQL}\n${ONBOARDING_SCHEMA_SQL}\n${MOVE_SCHEMA_SQL}\n${GL_ARCHIVE_SCHEMA_SQL}\n${EXTRACTION_MANIFEST_SCHEMA_SQL}\n${PROJECTS_SCHEMA_SQL}\n${PROJECT_TEAM_SCHEMA_SQL}\n${TASKS_SCHEMA_SQL}\n${TIME_SCHEMA_SQL}\n${DEALS_SCHEMA_SQL}\n${STOCK_SCHEMA_SQL}\n${SALES_ORDER_SCHEMA_SQL}\n${PURCHASE_ORDER_SCHEMA_SQL}\n${HR_SCHEMA_SQL}\n${HR_ADVANCE_SCHEMA_SQL}\n${RETAINER_SCHEMA_SQL}\n${SIGN_SCHEMA_SQL}\n${PORTAL_SCHEMA_SQL}\n${REMITTANCE_SCHEMA_SQL}\n${REPORTBUILDER_SCHEMA_SQL}\n${MAIL_SCHEMA_SQL}\n${VOICE_SCHEMA_SQL}\n${DRAFTING_SCHEMA_SQL}\n${DATA_SCHEMA_SQL}\n${DOCUMENT_TEMPLATE_SCHEMA_SQL}\n${NOTIFICATIONS_SCHEMA_SQL}\n${PLUGINS_SCHEMA_SQL}\n${DISPATCH_SCHEMA_SQL}\n${PAYROLL_HANDOFF_SCHEMA_SQL}\n${PAYROLL_REPORTS_SCHEMA_SQL}\n${EBILL_SCHEMA_SQL}\n${EBICS_SCHEMA_SQL}\n${MANAGED_SCHEMA_SQL}\n${ASSETS_SCHEMA_SQL}\n${ASSET_MASTER_SCHEMA_SQL}\n${PROCUREMENT_SCHEMA_SQL}\n${INVENTORY_SCHEMA_SQL}\n${DEPRECIATION_SCHEMA_SQL}\n${TRACKING_SCHEMA_SQL}\n${ASSET_TRANSACTION_SCHEMA_SQL}\n${PO_VERSION_SCHEMA_SQL}\n${ASSET_TRANSFER_SCHEMA_SQL}\n${MAINTENANCE_SCHEMA_SQL}\n${ASSETS_D241_SCHEMA_SQL}\n${MOVEMENT_SCHEMA_SQL}\n${DEPRECIATION_RUN_SCHEMA_SQL}\n${RECEIPT_SCHEMA_SQL}\n${VALUATION_SCHEMA_SQL}\n${LANDED_COST_SCHEMA_SQL}\n${THREE_WAY_MATCH_SCHEMA_SQL}\n${RECONCILIATION_SCHEMA_SQL}\n${STOCKTAKE_SCHEMA_SQL}\n${ADJUST_SCHEMA_SQL}\n${SYNC_SCHEMA_SQL}\n${IMPLEMENTATION_PROJECT_SCHEMA_SQL}\n${ACCRUALS_SCHEMA_SQL}\n${VAT_SETTLEMENT_SCHEMA_SQL}\n${CHECKLISTS_SCHEMA_SQL}\n${FILE_UPLOAD_SCHEMA_SQL}\n${CHAT_BELEGE_SCHEMA_SQL}\n${LIQUIDITY_SCHEMA_SQL}\n${SETTINGS_SCHEMA_SQL}\n${ENTRY_NUMBER_SCHEMA_SQL}\n${HAUSBUCH_SCHEMA_SQL}\n${AUTOBOOK_SCHEMA_SQL}\n${VORLAGE_SCHEDULE_SCHEMA_SQL}\n${SETTLEMENT_SCHEMA_SQL}\n${BELEG_ASSIGNMENT_SCHEMA_SQL}\n${DOCUMENT_SNAPSHOT_SCHEMA_SQL}\n${DOCUMENT_NUMBER_SCHEMA_SQL}\n${SHOP_SCHEMA_SQL}\n${CASH_SCHEMA_SQL}\n${PAYROLL_PROFILE_SCHEMA_SQL}\n${PAYROLL_PAYOUT_SCHEMA_SQL}\n${BILLING_SCHEMA_SQL}\n${COSTING_PLAN_SCHEMA_SQL}\n${SUPPLIER_PRICE_SCHEMA_SQL}\n${SWISS_FORMS_SCHEMA_SQL}\n${SUPPLIER_RETURN_SCHEMA_SQL}`;

@@ -30,7 +30,8 @@ import { makeAuditPort } from '../../dist/core/ledger/auditLog.js';
 import { getAction } from '../../dist/api/registry.js';
 import { runGoverned } from '../../dist/api/agent-gate.js';
 import { setSettlementTemplate } from '../../dist/core/settlement/index.js';
-import { secondWorkspace, assertClaimInvariantHolds } from '../banking/bank-inbox-support.mjs';
+import { assertClaimInvariantHolds } from '../banking/bank-inbox-support.mjs';
+import { secondWorkspace } from './support.mjs';
 import { settlementWorld, setTemplate, templateKinds, must, refused, SYSTEM, PROCESSOR } from './support.mjs';
 
 afterEach(assertClaimInvariantHolds);
@@ -98,11 +99,25 @@ const setSettingResult = (t, key, value) => setSetting(t.fctx, { key, value, ide
 const rowOf = (res, id) => res.rows.find((r) => r.eventId === id);
 const count = (t, table) => t.store.db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE workspace_id = ?`).get(t.workspaceId).n;
 
+/*
+ * One prepared `SELECT *` per table per connection, reused. Preparing it on every snapshot left every
+ * statement live until exit as native memory V8 never collects, and the exit then spent minutes
+ * finalizing them (the stall that cancelled test/access/permission-boundary.test.mjs).
+ */
+const rowsStatements = new WeakMap();
+function rowsStatement(store, table) {
+  let byTable = rowsStatements.get(store.db);
+  if (byTable === undefined) rowsStatements.set(store.db, (byTable = new Map()));
+  let statement = byTable.get(table);
+  if (statement === undefined) byTable.set(table, (statement = store.db.prepare(`SELECT * FROM "${table}" ORDER BY rowid`)));
+  return statement;
+}
+
 /** Every row of every table, hashed: a dry run must leave all of it as it was. */
 function snapshot(store) {
   const tables = store.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all();
   const h = createHash('sha256');
-  for (const { name } of tables) h.update(name + JSON.stringify(store.db.prepare(`SELECT * FROM "${name}" ORDER BY rowid`).all()));
+  for (const { name } of tables) h.update(name + JSON.stringify(rowsStatement(store, name).all()));
   return h.digest('hex');
 }
 
@@ -642,13 +657,15 @@ test('the reader accepts refs.counterpartyEmail and counterpartyName of any shap
   assert.equal(rowOf(res, 'kw:sale:251').counterparty.name, null, 'a number is no name');
 });
 
-test('[M8, r2 M1] an agent seat sees the payer masked unless settlement.agent_sees_email is shown, and never fetches the feed', () => {
+test('[M8, r2 M1] an agent seat sees the payer masked unless settlement.agent_sees_email is shown, and with agent.review_settlement_feed off never fetches the feed', () => {
   const t = reviewWorld();
   const agent = makeContext(t.store, { workspaceId: t.workspaceId, actor: 'agent', clock: fixedClock(NOW), ids: t.ids, settlementFeed: t.port });
   const masked = must(settlementReview(agent, { settlement: docOf(JULY) }));
   assert.deepEqual(rowOf(masked, SALE.id).counterparty, { email: null, name: null, masked: true, document: 'KW-R-2001', chargeId: 'ch_inv_2001' });
   must(setSettlementSource(t.fctx, { system: SYSTEM, processor: PROCESSOR, baseUrl: BASE, fromDate: '2026-07-01', feedToken: TOKEN, idempotencyKey: 'src' }));
   t.box.doc = docOf(JULY);
+  // D213 R3: the agent reviews the feed by default; off keeps the r2 M1 rule.
+  setting(t, 'agent.review_settlement_feed', 'off');
   refused(settlementReview(agent, { from: '2026-07-01', to: '2026-09-30' }), 'feed_review_person_only');
   assert.equal(t.box.calls, 0, 'the agent spent no token');
   setting(t, 'settlement.agent_sees_email', 'shown');

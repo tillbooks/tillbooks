@@ -6,10 +6,13 @@
  * import it, and is not imported by it. The intent token is attached by the request builders with
  * no parameter for it, so no value stored here can produce a post without one.
  *
- * WHY `localStorage` AND NOT THE SERVER. D38 is explicit and the reasoning matters more than the
- * mechanism: a server-side setting would imply it could change the CONTRACT, which is the one thing
- * it must never do. A per-operator presentational choice belongs on the operator's own machine, next
- * to `till-theme` and `till-workspace`, which is exactly where it lives.
+ * WHERE IT LIVES (D213, R19). It is the per-person preference `payments.confirm_post` now, per workspace,
+ * so it follows the person to another device and an agent can read it. D38's point survives the move: the
+ * preference is presentational and can never change the CONTRACT, because the intent token is attached by
+ * the request builders with no parameter for it. The browser copy under `till-payment-confirm:<ws>` (the
+ * old home, `shouldConfirmPost` and `setConfirmPostSuppressed` below) is imported into the engine once and
+ * then cleared, and outside a `PrefsProvider` (tests, a Studio that cannot reach its engine) it is still
+ * what the hook starts from. It is not in `AGENT_MAY_SET_PREFS`: an agent cannot switch the dialog off.
  *
  * KEYED PER WORKSPACE. One person can keep three sets of books: a bookkeeper who has decided they no
  * longer need the dialog on their own test workspace has not decided that for a client's live
@@ -20,7 +23,14 @@
  * preference is not set", which fails SAFE: the dialog is shown.
  */
 
-/** The `localStorage` key prefix. Sibling of `till-theme` and `till-workspace`. */
+import { useCallback, useEffect } from 'react';
+
+import { importLegacyPref, usePref, usePrefsStore } from '../../lib/prefs';
+
+/** D213 (R19): the preference that holds the answer (`src/core/customization/prefDefs/payments.ts`). */
+export const CONFIRM_POST_PREF = 'payments.confirm_post';
+
+/** The legacy `localStorage` key prefix (before D213). Sibling of `till-theme` and `till-workspace`. */
 export const CONFIRM_PREFERENCE_PREFIX = 'till-payment-confirm';
 
 /** The stored value meaning "this operator asked not to see the dialog again". */
@@ -55,4 +65,24 @@ export function setConfirmPostSuppressed(workspaceId: string | null, suppressed:
   } catch {
     // A Studio that cannot persist the choice still posts payments; it just keeps asking.
   }
+}
+
+/**
+ * D213 (R19): the answer for one workspace, from the preference, with the old browser copy imported once.
+ * `confirm` is true unless the person said not to ask again; every failure path keeps it true (the engine
+ * default is true, and a refused write rolls back to the value in force).
+ */
+export function useConfirmPost(workspaceId: string | null): { confirm: boolean; suppress: () => void } {
+  const [confirm, setConfirm] = usePref<boolean>(CONFIRM_POST_PREF, { initial: shouldConfirmPost(workspaceId) });
+  // Without the Studio's store (no engine to reach), the browser copy keeps the answer for the next mount.
+  const detached = usePrefsStore() === null;
+  useEffect(() => {
+    if (workspaceId === null) return;
+    void importLegacyPref<boolean>(CONFIRM_POST_PREF, keyFor(workspaceId), (raw) => (raw === SUPPRESSED ? false : undefined));
+  }, [workspaceId]);
+  const suppress = useCallback(() => {
+    void setConfirm(false);
+    if (detached) setConfirmPostSuppressed(workspaceId, true);
+  }, [setConfirm, detached, workspaceId]);
+  return { confirm: workspaceId === null ? true : confirm !== false, suppress };
 }

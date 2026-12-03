@@ -181,7 +181,7 @@ test('[INVARIANT idempotent-on-rows] every A39 write, called twice with its key,
   const inv = issueInvoice(t.ctx, { contactId: t.customerId, key: 'idem' });
   const bills = [postedBill(t, { grossMinor: 60000, seed: 'idem-a', vendorName: 'A AG' }), postedBill(t, { grossMinor: 40000, seed: 'idem-b', vendorName: 'B AG' })];
   for (const [i, b] of bills.entries()) must(setCreditorBankProfile(t.ctx, { vendorId: b.vendorId, iban: SAVINGS_IBAN, idempotencyKey: `cbp-${i}` }));
-  const batch = must(createPaymentBatch(t.ctx, { bankAccountId: t.bankAccountId, itemIds: bills.map((b) => b.vendorBillId), executionDate: '2026-07-22', idempotencyKey: 'batch' }));
+  const batch = must(createPaymentBatch(t.ctx, { bankAccountId: t.bankAccountId, itemIds: bills.map((b) => b.vendorBillId), executionDate: '2027-01-11', idempotencyKey: 'batch' }));
   must(generatePain001(t.ctx, { batchId: batch.batchId, idempotencyKey: 'gen' }));
   const e = must(postEntry(t.ctx, { date: '2026-07-20', source: 'manual', description: 'Hand', idempotencyKey: 'idem-e', lines: [{ account: t.acc('6500'), debit: 900 }, { account: t.acc('1020'), credit: 900 }] }));
   const { lines } = importLines(t, {

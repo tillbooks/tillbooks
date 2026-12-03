@@ -15,8 +15,11 @@
  *    was written (`amendments_seen`): a restatement arriving later lists the event `override_check` until a
  *    person sets the override again (or withdraws it and the import books it).
  *
- * Human-only (`write:reversible:human-only`): a governed seat is refused `human_only` under every dial, before
- * a draft. Capability `post`. The verb refuses an event id the source never showed TILL. Its check and its
+ * A PERSON'S DECISION, DRAFTABLE (D213 R9, owner 20.11.2026: "a factual answer the owner can give in chat"): an agent
+ * seat's call is a Vorschlag under the dial `post` (default ask), and a person's approval runs it as that person, or
+ * the owner's word does (D213 P4a: the replay of that very Vorschlag, `decisionReplayCovers`). The agent's own call
+ * (the dial at auto) is refused `human_only`; the pre-draft check (`prevalidateResolveSettlementEvent`) reads
+ * everything else. Capability `post`. The verb refuses an event id the source never showed TILL. Its check and its
  * write run in ONE IMMEDIATE transaction (the store's outermost `tx`), and the import reads both tracks
  * inside its own per-event transaction, so a concurrent pull cannot book between them. A refused call writes
  * nothing and memoises nothing (the refusal is thrown out of the memo), so the same key works once it is
@@ -30,7 +33,8 @@ import { isGovernedSeat } from '../access/index.js';
 import { readSource } from './template.js';
 import { decidingTestResolution, flaggedTest, keyValuesOf, testResolutionsOf } from './flags.js';
 import { restatementsOf } from './restated.js';
-import { handledOutsideOf } from './overrides.js';
+import { handledOutsideOf, standingMarksOf } from './overrides.js';
+import { decisionReplayCovers } from '../agent/decisionGrant.js';
 
 /** The two answers of the test track (D198 stateless check S5). */
 export const TEST_RESOLUTIONS = ['not_test', 'reopen_test'] as const;
@@ -44,9 +48,10 @@ export type SettlementResolution = (typeof SETTLEMENT_RESOLUTIONS)[number];
 
 /** One sentence per refusal, for an agent or a person reading the answer. */
 export const RESOLUTION_REFUSALS: Readonly<Record<string, string>> = {
-  human_only: 'only a person may resolve a settlement event; an agent can neither resolve nor propose it',
+  human_only: 'only a person resolves a settlement event; an agent\'s call becomes a Vorschlag a person approves',
   event_not_observed: 'this source never showed TILL an event with this id',
   override_not_active: 'this event carries no active handled_outside override to withdraw',
+  booked_with_payout: 'this event was booked with its payout (entryId); while that booking stands it can be neither overridden nor withdrawn: reverse the booking to bring the event back to the import',
 };
 
 export interface ResolveSettlementEventInput {
@@ -95,7 +100,6 @@ class ResolutionAbort extends Error {
 }
 
 function prepare(ctx: WorkspaceContext, input: ResolveSettlementEventInput): Prepared | Err {
-  if (isGovernedSeat(ctx.store, ctx.actor)) return refuse('human_only');
   const capable = ctx.capabilities.assert('post');
   if (!capable.ok) return capable as Err;
   if (typeof input.idempotencyKey !== 'string' || input.idempotencyKey.length === 0) return err('invalid_input', { field: 'idempotencyKey' }) as Err;
@@ -144,6 +148,9 @@ export type { ActiveOverride } from './overrides.js';
 export function resolveSettlementEvent(ctx: WorkspaceContext, input: ResolveSettlementEventInput): Result<ResolveSettlementEventOk> {
   const prepared = prepare(ctx, input);
   if (isErr(prepared)) return prepared;
+  // D213 R9: a person's act. The agent's call is drafted before this runs; a governed seat never executes it on its
+  // own call. D213 P4a: the replay of the owner's decision on this very Vorschlag (their words) runs.
+  if (isGovernedSeat(ctx.store, ctx.actor) && !decisionReplayCovers(ctx, 'resolve_settlement_event', input as Record<string, unknown>)) return refuse('human_only');
   const { system, processor, eventId, resolution, reason } = prepared;
   const scopedKey = JSON.stringify(['resolve_settlement_event', system, processor, input.idempotencyKey]);
   const replay = ctx.store.recallIdempotent<Result<ResolveSettlementEventOk>>(ctx.workspaceId, scopedKey, 'resolve_settlement_event');
@@ -154,7 +161,13 @@ export function resolveSettlementEvent(ctx: WorkspaceContext, input: ResolveSett
       const now = ctx.clock.now();
       const resolutionId = ctx.ids.next('stlres');
       if (resolution === 'handled_outside' || resolution === 'withdraw_handled') {
-        if (resolution === 'withdraw_handled' && !handledOutsideOf(ctx, system, processor, eventId).has(eventId)) {
+        // D216 W3, critic F1: an event TILL booked with its payout comes back only by reversing that booking. While
+        // ANY mark of it stands, neither answer of the override is taken: a withdraw would let the import book it a
+        // second time, and an override on top of the mark is a later row that could be withdrawn the same way.
+        const marks = standingMarksOf(ctx, system, processor, eventId).get(eventId) ?? [];
+        if (marks.length > 0) throw new ResolutionAbort(refuse('booked_with_payout', { system, processor, eventId, entryId: marks[0], entryIds: marks }));
+        const active = handledOutsideOf(ctx, system, processor, eventId).get(eventId);
+        if (resolution === 'withdraw_handled' && active === undefined) {
           throw new ResolutionAbort(refuse('override_not_active', { system, processor, eventId }));
         }
         const seen = restatementsOf(ctx, system, processor, eventId).get(eventId)?.length ?? 0;
@@ -192,7 +205,10 @@ export function resolveSettlementEvent(ctx: WorkspaceContext, input: ResolveSett
   }
 }
 
-/** D158: the verb's own validation, nothing written (the human-only check included). */
+/**
+ * D158: the verb's own validation, nothing written, for the transport seam to run before it drafts a governed
+ * seat's call (D213 R9). `human_only` is NOT checked here: the agent's call becomes a Vorschlag, a person decides.
+ */
 export function prevalidateResolveSettlementEvent(ctx: WorkspaceContext, input: ResolveSettlementEventInput): Result | undefined {
   const prepared = prepare(ctx, input);
   return isErr(prepared) ? prepared : undefined;

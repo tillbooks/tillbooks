@@ -8,6 +8,7 @@
 // SYNTHETIC DATA ONLY: every IBAN is invented here with a correct ISO 7064 check digit; every name is
 // invented. uuid ids (systemIdGen) throughout.
 
+import { settingsSet } from '../../dist/core/settings/settings.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -53,6 +54,9 @@ function world(store = new SqliteStore({ clock: fixedClock(AT) })) {
   const ctx = makeContext(store, { workspaceId, actor: 'user_1', clock, ids });
   const acc = (number) => store.db.prepare('SELECT id FROM account WHERE workspace_id = ? AND number = ?').get(workspaceId, number)?.id;
   const bank = must(createBankAccount(ctx, { name: 'Zahlkonto', iban: DEBTOR_IBAN, ledgerAccountId: acc('1020'), idempotencyKey: 'bank' }), 'bank').bankAccountId;
+  // D237 (kr-ven-iban-approve): these probes predate the IBAN confirmation and change IBANs at will; a new
+  // book waits for a person, so the probes run with today's behaviour as a stored setting.
+  must(settingsSet(ctx, { key: 'vendors.iban_change_confirm', value: 'direct', idempotencyKey: 'iban-direct' }), 'iban direct');
   return { store, workspaceId, ctx, acc, bank };
 }
 
@@ -64,7 +68,7 @@ function vendor(w, tag) {
 function bill(w, vendorId, tag) {
   const k = ++n;
   const b = must(
-    createVendorBill(w.ctx, { vendorId, billDate: '2026-09-01', vendorReference: `SYN-${tag}`, amountMinor: 20_000 + k, expenseAccountId: w.acc('6500'), idempotencyKey: `bill-${tag}-${k}` }),
+    createVendorBill(w.ctx, { taxCode: 'none', vendorId, billDate: '2026-09-01', vendorReference: `SYN-${tag}`, amountMinor: 20_000 + k, expenseAccountId: w.acc('6500'), idempotencyKey: `bill-${tag}-${k}` }),
     'bill',
   );
   must(postVendorBill(w.ctx, { vendorBillId: b.vendorBillId, idempotencyKey: `post-${tag}-${k}` }), 'post');
@@ -72,7 +76,7 @@ function bill(w, vendorId, tag) {
   return b.vendorBillId;
 }
 function batch(w, billIds, tag) {
-  return must(createPaymentBatch(w.ctx, { bankAccountId: w.bank, itemIds: billIds, executionDate: '2026-10-05', idempotencyKey: `batch-${tag}` }), 'batch').batchId;
+  return must(createPaymentBatch(w.ctx, { bankAccountId: w.bank, itemIds: billIds, executionDate: '2027-01-11', idempotencyKey: `batch-${tag}` }), 'batch').batchId;
 }
 const itemsOf = (w, batchId) =>
   w.store.db.prepare('SELECT id, seq, creditor_name, creditor_iban FROM payment_batch_item WHERE workspace_id = ? AND batch_id = ? ORDER BY seq').all(w.workspaceId, batchId);
@@ -138,15 +142,26 @@ test('R3-E4: an erasure refuses while a DRAFT names any row of the identity (a m
   const tomb = vendor(w, 'e4t');
   const survivor = vendor(w, 'e4s');
   const draft = batch(w, [bill(w, tomb, 'e4')], 'e4');
-  must(mergeContacts(w.ctx, { sourceId: tomb, targetId: survivor, idempotencyKey: 'e4-merge' }), 'merge');
+  // K1 (US-C00.8, critic finding 1): the merge itself now refuses while the source is in a live batch,
+  // so a tombstone in a draft batch can only be a book merged before K1. Simulated as exactly that.
+  assert.equal(mergeContacts(w.ctx, { sourceId: tomb, targetId: survivor, idempotencyKey: 'e4-merge' }).error, 'contact_in_open_payment_batch');
+  store.db.prepare('UPDATE contact SET merged_into_id = ? WHERE workspace_id = ? AND id = ?').run(survivor, w.workspaceId, tomb);
   const refused = anonymiseContact(w.ctx, { contactId: survivor, idempotencyKey: 'e4-erase' });
   assert.equal(refused.ok, false);
+  // The draft-batch refusal comes first (K1 r2): it names the step to take. The open-bill guard holds the rest.
   assert.equal(refused.error, 'contact_in_open_payment_batch');
   assert.deepEqual(refused.batches.map((b) => b.batchId), [draft]);
   assert.equal(store.db.prepare('SELECT name FROM contact WHERE workspace_id = ? AND id = ?').get(w.workspaceId, survivor).name, 'Erfunden e4s AG', 'nothing erased');
 
-  // A generated (unpaid) batch is a file: it does not block, and its snapshot is retained.
+  // A generated batch is a file, but its bill stays open until paid, so the erasure still refuses.
   must(generatePain001(w.ctx, { batchId: draft, idempotencyKey: 'e4-gen' }), 'gen');
+  assert.equal(anonymiseContact(w.ctx, { contactId: survivor, idempotencyKey: 'e4-erase-gen' }).error, 'open_documents', 'generated but unpaid: the bill is still open');
+  // K1 r2 (code critic finding 7): mark-paid names the item's SURVIVOR, so the pre-K1 tombstone item books.
+  must(markBatchPaid(w.ctx, { batchId: draft, confirmation: true, valueDate: '2026-10-05', idempotencyKey: 'e4-paid' }), 'paid');
+  const paidTo = store.db
+    .prepare('SELECT p.counterparty_id AS c FROM payment_batch_item i JOIN payment p ON p.workspace_id = i.workspace_id AND p.id = i.posted_payment_id WHERE i.workspace_id = ? AND i.batch_id = ?')
+    .get(w.workspaceId, draft).c;
+  assert.equal(paidTo, survivor, 'the payment names the survivor; the item keeps its snapshot');
   const erased = must(anonymiseContact(w.ctx, { contactId: survivor, idempotencyKey: 'e4-erase2' }), 'erase');
   assert.equal(erased.retained.find((r) => r.table === 'payment_batch_item').rows, 1);
   assert.equal(itemsOf(w, draft)[0].creditor_name, 'Erfunden e4t AG', 'the sent file keeps the name it carried');

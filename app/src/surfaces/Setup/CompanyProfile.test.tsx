@@ -123,6 +123,12 @@ function headerActions(): HTMLElement {
   return slot as HTMLElement;
 }
 
+/** Pick an MWST choice on the profile (the shared Select: open it, then click the option). */
+async function pickVat(panel: HTMLElement, label: string): Promise<void> {
+  await userEvent.click(within(panel).getByRole('combobox', { name: 'MWST-Methode' }));
+  await userEvent.click(await screen.findByRole('option', { name: label }));
+}
+
 /** Open the "Weitere Angaben" disclosure (UID, MWST-Nr, currency, fiscal year). */
 async function openMore(panel: HTMLElement): Promise<void> {
   const toggle = within(panel).getByRole('button', { name: 'Weitere Angaben' });
@@ -415,37 +421,46 @@ describe('CompanyProfile: saves', () => {
     expect(update).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: 'ws_test', name: 'Muster Grafik Studio', legalForm: 'gmbh' }));
   });
 
-  it('F-09: ONE save on a fresh workspace writes the four verbs with the Swiss defaults pre-set', async () => {
-    // A workspace straight from the create door: name only, no legal form, no MWST method, no IBAN.
-    const fresh: RestResponse = {
-      status: 200,
-      body: recordedOk({
-        ...fixture,
-        profile: { ...fixture.profile, name: 'Bergblick AG', legalForm: null, vatMethod: null, vatAccounting: null, creditorName: null, creditorAddress: null, creditorIban: null, uid: null, mwstNo: null },
-      }),
-    };
+  /** A workspace straight from the create door: name only, no legal form, no MWST method, no IBAN. */
+  const FRESH: RestResponse = {
+    status: 200,
+    body: recordedOk({
+      ...fixture,
+      profile: { ...fixture.profile, name: 'Bergblick AG', legalForm: null, vatMethod: null, vatAccounting: null, creditorName: null, creditorAddress: null, creditorIban: null, uid: null, mwstNo: null },
+    }),
+  };
+
+  /** The fresh workspace's writes recorded in order; `preselect` answers `settings_get` for `vat.setup_preselect`. */
+  function freshClient(preselect?: 'none' | 'effektiv') {
     const calls: Array<{ verb: string; input: Record<string, unknown> }> = [];
     const record = (verb: string) => (input: Record<string, unknown>) => {
       calls.push({ verb, input });
       return { status: 200, body: { ok: true } } as RestResponse;
     };
     const client = makeClient({
-      get_company_profile: fresh,
+      get_company_profile: FRESH,
       update_company_profile: record('update_company_profile'),
       set_fiscal_config: record('set_fiscal_config'),
       vat_configure: record('vat_configure'),
       vat_seed_defaults: record('vat_seed_defaults'),
       set_creditor_profile: record('set_creditor_profile'),
+      ...(preselect === undefined
+        ? {}
+        : { settings_get: (input: Record<string, unknown>) => ({ status: 200, body: { ok: true, setting: { key: input.key, value: preselect, default: 'none' } } }) as RestResponse }),
     });
+    return { client, calls };
+  }
+
+  it('A1 (D257 item 2): a first save that only adds an IBAN registers nothing for MWST', async () => {
+    const { client, calls } = freshClient();
     renderSurface(client, 'ws_test');
     const panel = await creditorPanel();
 
-    // The legal form is DEFAULTED from the name ("... AG" is an AG), the MWST choice from the Swiss
-    // common case; neither is a decision the person has to take (J1.1 ideal: D 3 includes them only
-    // when the default is wrong).
+    // The legal form is DEFAULTED from the name ("... AG" is an AG). The MWST choice pre-selects
+    // "Nicht MWST-pflichtig" (owner, D257 item 2), so no Abrechnungsart is asked.
     expect(within(panel).getByLabelText('Rechtsform')).toHaveTextContent('Aktiengesellschaft (AG)');
-    expect(within(panel).getByLabelText('MWST-Methode')).toHaveTextContent('MWST-pflichtig, effektive Methode');
-    expect(within(panel).getByLabelText('MWST-Abrechnungsart')).toHaveTextContent('Vereinbart (Soll)');
+    expect(within(panel).getByLabelText('MWST-Methode')).toHaveTextContent('Nicht MWST-pflichtig');
+    expect(within(panel).queryByLabelText('MWST-Abrechnungsart')).toBeNull();
     // The address is a deferral, never a gate. D152 rule 4: the sentence that says so is behind the
     // issuer block's (i) now, as its description, and the closed line says the address is missing.
     const issuerInfo = within(panel).getByRole('button', { name: 'Mehr zu Rechnungssteller' });
@@ -457,18 +472,67 @@ describe('CompanyProfile: saves', () => {
     expect(await within(headerActions()).findByText('Gespeichert')).toBeInTheDocument();
 
     const verbs = calls.map((c) => c.verb);
-    expect(verbs).toEqual(['update_company_profile', 'vat_configure', 'vat_seed_defaults', 'set_creditor_profile']);
+    // The audit's finding was `vat_configure` registered:true here. The untouched choice saves nothing.
+    expect(verbs).toEqual(['update_company_profile', 'set_creditor_profile']);
     expect(calls[0]?.input).toEqual(expect.objectContaining({ name: 'Bergblick AG', legalForm: 'ag' }));
     // A blank UID / MWST-Nr is "not given": sending '' would be refused as invalid_uid and take the
     // legal form down with it (measured on the first flow run).
     expect(calls[0]?.input).not.toHaveProperty('uid');
     expect(calls[0]?.input).not.toHaveProperty('mwstNo');
-    expect(calls[1]?.input).toEqual(expect.objectContaining({ method: 'effektiv', timing: 'soll', registered: true }));
     // The IBAN alone, with the five address fields blank: the engine treats that as no address.
-    expect(calls[3]?.input).toEqual(expect.objectContaining({ iban: PLAIN_IBAN, address: expect.objectContaining({ street: '', town: '' }) }));
-    expect(calls[3]?.input).not.toHaveProperty('creditorName');
+    expect(calls[1]?.input).toEqual(expect.objectContaining({ iban: PLAIN_IBAN, address: expect.objectContaining({ street: '', town: '' }) }));
+    expect(calls[1]?.input).not.toHaveProperty('creditorName');
     // Currency and fiscal year were untouched, so the §H-FX verb is not called at all.
     expect(verbs).not.toContain('set_fiscal_config');
+  });
+
+  it('A1: a picked "Nicht MWST-pflichtig" saves the decided answer, unregistered, with no codes', async () => {
+    const { client, calls } = freshClient();
+    renderSurface(client, 'ws_test');
+    const panel = await creditorPanel();
+    await pickVat(panel, 'Nicht MWST-pflichtig');
+    await userEvent.click(saveButton());
+    expect(await within(headerActions()).findByText('Gespeichert')).toBeInTheDocument();
+    const verbs = calls.map((c) => c.verb);
+    expect(verbs).toContain('vat_configure');
+    expect(verbs).not.toContain('vat_seed_defaults');
+    expect(calls.find((c) => c.verb === 'vat_configure')?.input).toEqual(expect.objectContaining({ method: 'none', registered: false }));
+  });
+
+  it('A1: a picked effektiv registers and seeds the codes, as before', async () => {
+    const { client, calls } = freshClient();
+    renderSurface(client, 'ws_test');
+    const panel = await creditorPanel();
+    await pickVat(panel, 'MWST-pflichtig, effektive Methode');
+    expect(within(panel).getByLabelText('MWST-Abrechnungsart')).toHaveTextContent('Vereinbart (Soll)');
+    await userEvent.click(saveButton());
+    expect(await within(headerActions()).findByText('Gespeichert')).toBeInTheDocument();
+    expect(calls.map((c) => c.verb)).toEqual(['update_company_profile', 'vat_configure', 'vat_seed_defaults']);
+    expect(calls[1]?.input).toEqual(expect.objectContaining({ method: 'effektiv', timing: 'soll', registered: true }));
+  });
+
+  it('A1 (D172): the setting vat.setup_preselect = effektiv pre-selects and saves the registered method', async () => {
+    const { client, calls } = freshClient('effektiv');
+    renderSurface(client, 'ws_test');
+    const panel = await creditorPanel();
+    await waitFor(() => expect(within(panel).getByLabelText('MWST-Methode')).toHaveTextContent('MWST-pflichtig, effektive Methode'));
+    await userEvent.type(within(panel).getByLabelText('IBAN für deine Rechnungen'), PLAIN_IBAN);
+    await userEvent.click(saveButton());
+    expect(await within(headerActions()).findByText('Gespeichert')).toBeInTheDocument();
+    expect(calls.map((c) => c.verb)).toEqual(['update_company_profile', 'vat_configure', 'vat_seed_defaults', 'set_creditor_profile']);
+    expect(calls[1]?.input).toEqual(expect.objectContaining({ method: 'effektiv', timing: 'soll', registered: true }));
+  });
+
+  it('A2: a picked Saldosteuersatz sends no rate-less vat_configure and points to the MWST page', async () => {
+    const { client, calls } = freshClient();
+    renderSurface(client, 'ws_test');
+    const panel = await creditorPanel();
+    await pickVat(panel, 'MWST-pflichtig, Saldosteuersatz');
+    expect(within(panel).getByRole('link', { name: 'Unter MWST einrichten' })).toHaveAttribute('href', '/vat');
+    await userEvent.type(within(panel).getByLabelText('IBAN für deine Rechnungen'), PLAIN_IBAN);
+    await userEvent.click(saveButton());
+    expect(await within(headerActions()).findByText('Gespeichert')).toBeInTheDocument();
+    expect(calls.map((c) => c.verb)).not.toContain('vat_configure');
   });
 
   it('F-09: the QR-bill address is disclosed on demand and saves with the IBAN in the same act', async () => {
@@ -750,9 +814,9 @@ describe('CompanyProfile: the VAT badges on an unconfigured workspace', () => {
     // it exists to prove completely broken.
     const panel = await loadedProfileBody();
 
-    // F-09: an unconfigured workspace is asked ONCE, here, with the Swiss default pre-selected; the
-    // badge (a fact about a stored method) has nothing to show yet and does not render.
-    expect(within(panel).getByRole('combobox', { name: 'MWST-Methode' })).toHaveTextContent('MWST-pflichtig, effektive Methode');
+    // F-09: an unconfigured workspace is asked ONCE, here, with "Nicht MWST-pflichtig" pre-selected
+    // (D257 item 2); the badge (a fact about a stored method) has nothing to show yet and does not render.
+    expect(within(panel).getByRole('combobox', { name: 'MWST-Methode' })).toHaveTextContent('Nicht MWST-pflichtig');
     expect(screen.queryByText('MWST-Methode: Effektiv')).not.toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/company\.vat/);
     const i18nComplaints = errors.mock.calls.filter((c) => String(c[0]).includes('[i18n]'));
@@ -1167,7 +1231,8 @@ describe('CompanyProfile: change detection and baselines (critic mutants, D152)'
     };
     const { routes, calls } = writesFailingOnce('vat_configure', unset);
     renderSurface(makeClient(routes), 'ws_test');
-    await loadedProfileBody();
+    // D257 item 2: nothing registers without a pick, so the person picks effektiv first.
+    await pickVat(await loadedProfileBody(), 'MWST-pflichtig, effektive Methode');
     await userEvent.click(saveButton());
     expect(await within(headerActions()).findByText('Nicht gespeichert: MWST')).toBeInTheDocument();
     // The seed never runs on a method that was not configured.
@@ -1185,7 +1250,8 @@ describe('CompanyProfile: change detection and baselines (critic mutants, D152)'
     };
     const { routes } = writesFailingOnce('vat_seed_defaults', unset);
     renderSurface(makeClient(routes), 'ws_test');
-    await loadedProfileBody();
+    // D257 item 2: nothing registers without a pick, so the person picks effektiv first.
+    await pickVat(await loadedProfileBody(), 'MWST-pflichtig, effektive Methode');
     await userEvent.click(saveButton());
     expect(await within(headerActions()).findByText('Nicht gespeichert: MWST')).toBeInTheDocument();
     expect(within(headerActions()).queryByText('Gespeichert')).toBeNull();

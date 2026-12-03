@@ -1,0 +1,21 @@
+{
+  "einkauf": {
+    "title": "Einkauf",
+    "tabs": "Einkauf",
+    "tab": {
+      "req": "Anforderungen",
+      "po": "Bestellungen",
+      "gr": "Wareneingänge",
+      "lc": "Bezugskosten",
+      "match": "Abgleich"
+    }
+  },
+  "help": {
+    "Einkauf": {
+      "title": "Einkauf",
+      "body": "Hier läuft der Einkauf auf einer Seite: Anforderungen, Bestellungen, Wareneingänge, Bezugskosten und der Abgleich der Rechnung mit Bestellung und Wareneingang.\n\nEine Bestellung öffnet sich unter ihrer Zeile mit Positionen (bestellt, geliefert, offen), Wareneingängen und Rechnung samt Abweichung. Drei kleine Zeichen in der Zeile zeigen, ob bestellt, geliefert und verrechnet ist. Im Zahnrad wählst du unter «Seite zeigen als», ob die Bestellung unter der Zeile oder neben der Liste steht.",
+      "concepts": [],
+      "docsPath": "introduction"
+    }
+  }
+}

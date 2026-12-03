@@ -27,6 +27,7 @@
     "form": {
       "title": "New adjustment",
       "choose": "Choose...",
+      "lot": "Lot",
       "item": "Item",
       "location": "Location",
       "qty": "Quantity change",

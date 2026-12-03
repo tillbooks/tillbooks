@@ -4,6 +4,7 @@
  */
 import './GoodsReceipt.css';
 import { GoodsReceipt } from './GoodsReceipt';
+import { withEinkaufNav } from '../../components/EinkaufNav';
 
-export default GoodsReceipt;
+export default withEinkaufNav(GoodsReceipt);
 export { GoodsReceipt };

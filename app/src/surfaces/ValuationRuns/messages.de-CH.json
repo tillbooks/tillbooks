@@ -76,8 +76,11 @@
     },
     "search": "Stichtag oder Methode suchen",
     "emptyFiltered": "Keine Läufe für diesen Filter.",
-    "filter": { "clear": "Filter zurücksetzen" },
-    "rowActions": "Aktionen für den Lauf per {asOf}"
+    "filter": {
+      "clear": "Filter zurücksetzen"
+    },
+    "rowActions": "Aktionen für den Lauf per {asOf}",
+    "toStock": "Zum Lager"
   },
   "help": {
     "ValuationRuns": {

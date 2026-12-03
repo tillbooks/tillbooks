@@ -127,4 +127,86 @@ ON requisition_line (workspace_id, requisition_id);
 -- The approval inbox read: the open tasks a workspace still owes a decision on.
 CREATE INDEX IF NOT EXISTS requisition_task_open
 ON requisition_approval_task (workspace_id, status);
+
+-- D236 ek-use-backorder: where a requisition came from when no person raised it by hand (a sales-order
+-- line's backorder). INSERT-ONLY; one requisition per source, so a repeated sweep raises nothing twice.
+CREATE TABLE IF NOT EXISTS requisition_source (
+  workspace_id   TEXT NOT NULL REFERENCES workspace(id),
+  requisition_id TEXT NOT NULL REFERENCES requisition(id),
+  -- §H-ENUM: sales_order_line.
+  source_kind    TEXT NOT NULL,
+  source_id      TEXT NOT NULL,
+  created_at     TEXT NOT NULL,
+  PRIMARY KEY (workspace_id, requisition_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS requisition_source_once
+ON requisition_source (workspace_id, source_kind, source_id);
+
+-- D236 ek-need-max, ek-need-location, ek-need-mto: the reorder policy of an item, per location when
+-- \`purchasing.reorder_by_location\` is on (location_id '' is the item-wide row). Area 08 Lager owns the
+-- item's own \`reorder_point_qty\`; this table only ADDS what Einkauf needs beside it and never changes it.
+-- Quantities are whole units (the D01 stock unit). A NULL member means "not set".
+CREATE TABLE IF NOT EXISTS reorder_policy (
+  workspace_id      TEXT NOT NULL REFERENCES workspace(id),
+  item_id           TEXT NOT NULL REFERENCES item(id),
+  location_id       TEXT NOT NULL DEFAULT '',
+  reorder_point_qty INTEGER,
+  max_qty           INTEGER,
+  order_multiple    INTEGER,
+  -- 1 = bought for each sales order (make-to-order), never from stock (ek-need-mto).
+  buy_on_order      INTEGER NOT NULL DEFAULT 0,
+  -- ek-need-list "dismiss": hidden from the reorder list until this date (ISO), NULL = shown.
+  dismissed_until   TEXT,
+  updated_at        TEXT NOT NULL,
+  updated_by        TEXT,
+  PRIMARY KEY (workspace_id, item_id, location_id)
+);
+
+-- D236 ek-rfq-alternatives (decision e10): an RFQ is a D02 draft, not a new document type. This table
+-- links the drafts that ask several suppliers for the same lines: one group per original draft, the
+-- original's row has role 'origin', every copy 'alternative'. \`ordered_po_id\` is the draft the person
+-- finally ordered (ek-rfq-close-others). INSERT-ONLY except \`closed_at\` / \`ordered_po_id\` on the origin.
+CREATE TABLE IF NOT EXISTS po_rfq_group (
+  id            TEXT PRIMARY KEY,
+  workspace_id  TEXT NOT NULL REFERENCES workspace(id),
+  origin_po_id  TEXT NOT NULL,
+  ordered_po_id TEXT,
+  created_at    TEXT NOT NULL,
+  created_by    TEXT,
+  closed_at     TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS po_rfq_group_origin ON po_rfq_group (workspace_id, origin_po_id);
+
+CREATE TABLE IF NOT EXISTS po_rfq_member (
+  workspace_id TEXT NOT NULL REFERENCES workspace(id),
+  group_id     TEXT NOT NULL REFERENCES po_rfq_group(id),
+  po_id        TEXT NOT NULL,
+  -- §H-ENUM: origin | alternative.
+  role         TEXT NOT NULL,
+  created_at   TEXT NOT NULL,
+  PRIMARY KEY (workspace_id, po_id)
+);
+CREATE INDEX IF NOT EXISTS po_rfq_member_by_group ON po_rfq_member (workspace_id, group_id);
+
+-- D236 ek-need-auto: the reorder drafts the scheduler made by itself, one per (item, crossing day), so a
+-- second tick on the same day drafts nothing twice even before the draft counts as incoming.
+CREATE TABLE IF NOT EXISTS reorder_auto_run (
+  workspace_id TEXT NOT NULL REFERENCES workspace(id),
+  run_key      TEXT NOT NULL,
+  po_id        TEXT,
+  created_at   TEXT NOT NULL,
+  PRIMARY KEY (workspace_id, run_key)
+);
 `;
+
+// --- D236 Einkauf (slice REQVAT, ek-use-vat-required) ------------------------------------------
+/**
+ * The additive columns of the requisition tables (U4: add, migrate, contract), spread into
+ * `ADDITIVE_COLUMNS` (`src/core/store/schema.ts`) as one line. `requisition_line.tax_code` is the VAT
+ * code the person chose for the line (a purchase code or the explicit `none`); NULL for every row
+ * written before it, which leaves the code to the PO chokepoint at conversion, exactly as before.
+ */
+export const REQUISITION_ADDITIVE_COLUMNS: readonly { table: string; column: string; ddl: string }[] = [
+  { table: 'requisition_line', column: 'tax_code', ddl: 'tax_code TEXT' },
+];
+// --- end D236 Einkauf (slice REQVAT) -------------------------------------------------------------

@@ -87,6 +87,8 @@ export {
   suggestCamtMatches,
   confirmCamtMatch,
   createEntryForTxn,
+  bankLineViewOf,
+  BANK_LINE_WRAPPERS,
   listReconciliation,
   listBankStatements,
   reviewBankTxn,
@@ -243,6 +245,7 @@ export {
   swissBcNumberFromIban,
   setCreditorBankProfile,
   listPayableOpenItems,
+  countPayableOpenItems,
   createPaymentBatch,
   generatePain001,
   validatePain001,
@@ -250,7 +253,15 @@ export {
   listPaymentBatches,
   markBatchPaid,
   discardPaymentBatch,
+  confirmCreditorIban,
+  setCreditorPaymentOptions,
+  getCreditorBankProfile,
+  removePaymentBatchItem,
+  releasePaymentBatch,
 } from './pain001.js';
+export { importPain002Guarded as importPain002, parsePain002 } from './pain002.js';
+export { paymentBatchRemittance } from './remittance.js';
+export { proposeCreditorIbanFromCapture } from './pain001.js';
 export type {
   PaymentBatchStatus,
   SetCreditorBankProfileInput,

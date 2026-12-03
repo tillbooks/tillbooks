@@ -27,10 +27,14 @@
  * Nothing here invents a verb, a label or a key: each arrives on the item (`decisionOptions`), and an
  * option whose clearing capability the person lacks is hidden, never shown and then refused.
  */
-import { useId, useState, type ReactNode } from 'react';
+import { cloneElement, isValidElement, useId, useState, type MouseEvent, type ReactNode } from 'react';
 
 import { useI18n, formatDate } from '../../i18n';
-import { ChevronRightGlyph } from '../../components/icons';
+import { ChevronRightGlyph, WarnTriangleGlyph } from '../../components/icons';
+import { useBzNarrow } from '../../components/Buchungszeile/Buchungszeile';
+import { Tooltip } from '../../components/Tooltip';
+import { IconButton } from '../../components/IconButton';
+import { usePref } from '../../lib/prefs';
 import { useCapabilities } from '../../lib/capabilities';
 import { OverflowMenu, type OverflowMenuItem } from '../../components/OverflowMenu';
 import { formatItemParams, itemSubtitle, itemTitle, queueName } from './itemText';
@@ -39,6 +43,19 @@ import { pickAction, reasonSentence, rowConsequence, visibleOptions, type Decisi
 import { REMAINDER_KIND, type Item } from './model';
 import { Field } from '../../components/Field';
 import { useAskReason } from '../../lib/useAskReason';
+
+/**
+ * D214 point 9 (`attention.todo_actions = row`): the acts that move money keep their word on the row ("Mahnlauf
+ * ausstellen"); every other act is the row's click or a glyph on hover. A posting item (`posts`) counts as one too.
+ */
+const MONEY_ACT_VERBS: ReadonlySet<string> = new Set(['issue_dunning_run', 'book_settlement_payout']);
+/** A money act's short word on a phone (its long label on a wide line). */
+const MONEY_ACT_SHORT: Readonly<Record<string, string>> = { issue_dunning_run: 'attention.act.issueShort', book_settlement_payout: 'attention.act.bookShort' };
+
+/** A click on the row's body, not on a control inside it. */
+function isRowBody(e: MouseEvent<HTMLElement>): boolean {
+  return (e.target as HTMLElement).closest('button, a, input, label, select, textarea, [role="menu"], [role="menuitem"]') === null;
+}
 
 /** The meta line's separator. Non-breaking spaces: the meta line is a flex row, which trims plain ones. */
 const SEP = ' · ';
@@ -128,6 +145,24 @@ export function AttentionRow({
   const [open, setOpen] = useState(false);
   const [confirming, setConfirming] = useState<DecisionOption | null>(null);
   const [reason, setReason] = useState('');
+  const [todoPref] = usePref<string>('attention.todo_actions');
+  const rowMode = todoPref !== 'text';
+  // D216 P1 (`attention.todo_chevron`): no chevron on a to-do row by default; its explaining words sit on the title.
+  const [chevronPref] = usePref<string>('attention.todo_chevron');
+  const chevron = chevronPref === 'on';
+  // D216 Z9: the to-do's dates as the lists say them (TT.MM., the year only where it is not this year).
+  const [listDatePref] = usePref<string>('appearance.list_date');
+  const thisYear = String(new Date().getFullYear());
+  const shortText = (text: string): string => text.replace(/\b(\d{2}\.\d{2}\.)(\d{4})\b/g, (whole, dm: string, y: string) => (y === thisYear ? dm : whole));
+  const shortYear = (part: ReactNode): ReactNode => {
+    if (listDatePref === 'full') return part;
+    if (typeof part === 'string') return shortText(part);
+    // A meta part drawn as an element (a date in its own span) carries its words as its one child.
+    if (isValidElement<{ children?: ReactNode }>(part) && typeof part.props.children === 'string') return cloneElement(part, {}, shortText(part.props.children));
+    return part;
+  };
+  // D216 P2: on a phone a money act keeps its short word ("Ausstellen"), so the title keeps its room.
+  const narrow = useBzNarrow();
 
   const remainder = item.entityKind === REMAINDER_KIND;
   const checklist = item.queueId === 'checklist_items_due';
@@ -215,6 +250,42 @@ export function AttentionRow({
     })),
   ];
 
+  // D214 point 9: under `row`, only a money act keeps its worded button; the rest is the row's click (its way in:
+  // the link the row would open, else the owning place) and a glyph on hover.
+  const moneyAct = action !== null && action.verb !== null && (MONEY_ACT_VERBS.has(action.verb) || item.posts === true);
+  const glyphAct = rowMode && action !== null && !moneyAct ? action : null;
+  const rowOpens: { route: string; params: Record<string, string> } | null =
+    !rowMode || remainder
+      ? null
+      : action !== null && action.role === 'link' && action.deepLink !== undefined
+        ? action.deepLink
+        : !hideLink && item.deepLink.route !== ''
+          ? item.deepLink
+          : null;
+  const glyph = (option: DecisionOption | null, label: string, onClick: () => void) => (
+    // The roving focus lands on the glyph's button (IconButton, the one icon-only control).
+    // Judge round 4 (P2): an open glyph on a row that opens anyway is the phone's noise; the slot says so for the CSS.
+    <span
+      className="att-row-glyph-slot"
+      data-opens-row={rowOpens !== null && (option === null || option.role === 'link' || option.verb === null) ? '' : undefined}
+      ref={(el) => focusRef?.(el?.querySelector('button') ?? null)}
+    >
+      <IconButton
+        icon={option === null || option.role === 'link' || option.verb === null ? 'open' : 'done'}
+        small
+        name={label}
+        context={consequence !== null && option !== null && option.verb !== null ? consequence : ''}
+        className="att-row-glyph"
+        tabIndex={focusTabIndex}
+        aria-current={focusCurrent ? 'true' : undefined}
+        onFocus={onFocusIn}
+        data-option={option?.id}
+        disabled={option !== null && locked && option.role !== 'link'}
+        onClick={onClick}
+      />
+    </span>
+  );
+
   const commit = (option: DecisionOption) => {
     setConfirming(null);
     // An empty note is no reason (the hub sends none, D204).
@@ -225,20 +296,35 @@ export function AttentionRow({
   return (
     <div
       className="att-row"
+      data-todo={rowMode ? 'row' : 'text'}
       data-queue={item.queueId}
       data-row-count={item.count}
       data-urgency={item.urgency}
       aria-busy={busy ? 'true' : undefined}
     >
-      <div className="att-row-line">
+      <div
+        className="att-row-line"
+        data-opens={rowOpens !== null ? 'true' : undefined}
+        onClick={(e) => {
+          if (rowOpens !== null && isRowBody(e)) onOpen(rowOpens);
+        }}
+      >
         <span className="att-lead" aria-hidden="true">
           {lead}
+          {/* D216 P1: the warn glyph only on an overdue item; plain age says "seit ..." alone. */}
+          {item.urgency === 'overdue' && <WarnTriangleGlyph size={16} className="att-overdue" />}
         </span>
         <div className="att-row-text">
-          <span className="att-row-title att-row-title--text">{title}</span>
+          {!chevron && info.length > 0 ? (
+            <Tooltip content={info.join(' ')} align="start">
+              <span className="att-row-title att-row-title--text">{title}</span>
+            </Tooltip>
+          ) : (
+            <span className="att-row-title att-row-title--text">{title}</span>
+          )}
           {meta.length > 0 && (
             <span className="att-row-meta">
-              {meta.flatMap((part, i) => (i === 0 ? [part] : [<span key={`sep-${i}`} aria-hidden="true">{SEP}</span>, part]))}
+              {meta.flatMap((part, i) => (i === 0 ? [shortYear(part)] : [<span key={`sep-${i}`} aria-hidden="true">{SEP}</span>, shortYear(part)]))}
             </span>
           )}
         </div>
@@ -247,8 +333,12 @@ export function AttentionRow({
             {consequence}
           </span>
         )}
+        {/* D216 P1: the row's end (its act, the ⋯, the chevron) on ONE right edge with the bank lines' actions. */}
+        <span className="att-row-end">
         <div className="att-row-action">
-          {action !== null && (
+          {glyphAct !== null && glyph(glyphAct, t(glyphAct.labelKey), () => run(glyphAct))}
+          {rowMode && fallbackOpen && glyph(null, t('attention.overflow.open'), () => onOpen(item.deepLink))}
+          {action !== null && glyphAct === null && (
             <button
               type="button"
               ref={focusRef}
@@ -261,10 +351,10 @@ export function AttentionRow({
               aria-describedby={consequence !== null && action.verb !== null ? consequenceId : undefined}
               onClick={() => run(action)}
             >
-              {t(action.labelKey)}
+              {narrow && action.verb !== null && MONEY_ACT_SHORT[action.verb] !== undefined ? t(MONEY_ACT_SHORT[action.verb] as string) : t(action.labelKey)}
             </button>
           )}
-          {fallbackOpen && (
+          {fallbackOpen && !rowMode && (
             <button
               type="button"
               ref={focusRef}
@@ -281,7 +371,7 @@ export function AttentionRow({
         </div>
         <span className="att-row-more">{menu.length > 0 && <OverflowMenu quiet label={t('attention.overflow.label', { title })} items={menu} />}</span>
         <span className="att-disclose-cell">
-          {info.length > 0 && (
+          {chevron && info.length > 0 && (
             <button
               type="button"
               className="btn btn--ghost btn--icon btn--sm att-disclose"
@@ -293,6 +383,7 @@ export function AttentionRow({
               <span className="visually-hidden">{t('attention.row.details', { title })}</span>
             </button>
           )}
+        </span>
         </span>
       </div>
       {open && info.length > 0 && (

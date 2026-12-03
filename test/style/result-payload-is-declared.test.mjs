@@ -80,6 +80,16 @@ const CONVERTED = [
   // `stornoEntryId` and never `entryId` (that is A, which the Storno does not mint). The release's
   // `openBalanceMinor` is the figure the provisions list renders; `openBalance` is the francs read.
   { module: './dist/core/accruals/accrual.js', verb: 'accrualPost', field: 'reversalEntryId', absent: 'reversalId' },
+  // D234 W3 (US-A12.37): the year-end proposal answers `proposals`; `accruals` is the A38 list's name a consumer reaches for.
+  { module: './dist/core/recurring/yearEnd.js', verb: 'recurringYearEndAccruals', field: 'proposals', absent: 'accruals' },
+  // The Auftrag year-end proposal answers `proposals` like the Serie one; `accruals` is the A38 list's name a consumer reaches for.
+  { module: './dist/core/sales/yearEndAccrual.js', verb: 'salesOrderYearEndAccruals', field: 'proposals', absent: 'accruals' },
+  // D234 W3 (US-A12.36): the summary answers `totalMinor`; `total` is the francs read a consumer reaches for.
+  { module: './dist/core/recurring/summary.js', verb: 'recurringSummary', field: 'totalMinor', absent: 'total' },
+  // B00/B03 (D239): the budget standing answers `usedBp`; `usedPct` is the percent read a consumer reaches for.
+  { module: './dist/core/costing/budget.js', verb: 'budgetFigures', field: 'usedBp', absent: 'usedPct' },
+  // Q05 (D242): the payroll year answers `months`; `monthly` is the near-miss a consumer reaches for.
+  { module: './dist/core/payroll/reports.js', verb: 'payrollYear', field: 'months', absent: 'monthly' },
   { module: './dist/core/accruals/accrual.js', verb: 'accrualReverse', field: 'stornoEntryId', absent: 'entryId' },
   // D192: the Abgrenzung H06 posts through A38's own post body answers the same pair as accrualPost.
   { module: './dist/core/accruals/accrual.js', verb: 'postDisposalAbgrenzungWithin', field: 'reversalEntryId', absent: 'reversalId' },
@@ -124,6 +134,11 @@ const CONVERTED = [
   // D178 point 2, `journal_numbering_plan`: the Belegnummer inspection. `wouldAssign` is what an owner reads
   // before trusting an upgrade; `assignments` is the planner's internal name a consumer would reach for.
   { module: './dist/core/ledger/entryNumberPlan.js', verb: 'journalNumberingPlan', field: 'wouldAssign', absent: 'assignments' },
+  // A10 US-A10.15: the Nummernkreise read answers `ranges`; `series` is the neighbour a consumer would reach for.
+  { module: './dist/core/sales/documentNumbering.js', verb: 'listNumberRanges', field: 'ranges', absent: 'series' },
+  // The Einrichten hub (02.12.2026): `setup_status` answers `openCount`, what the Übersicht row and the menu count;
+  // `open` is the per-area count's name one level down, the neighbour a consumer would reach for at the top.
+  { module: './dist/core/onboarding/setupStatus.js', verb: 'setupStatus', field: 'openCount', absent: 'open' },
   // D152 amendment, `compose_entry`: the composer posts `lines` verbatim and gates Buchen on `verdict`, and
   // reopens a draft by `roundTrips`; `result` and `roundTrip` are the near names a consumer would reach for.
   { module: './dist/core/ledger/compose.js', verb: 'composeEntry', field: 'mode', absent: 'kind' },
@@ -366,6 +381,31 @@ const CONVERTED = [
   { module: './dist/core/customization/prefs.js', verb: 'prefsList', field: 'prefs', absent: 'items' },
   { module: './dist/core/customization/prefs.js', verb: 'prefsGet', field: 'pref', absent: 'preference' },
   { module: './dist/core/customization/prefs.js', verb: 'prefsSet', field: 'previousValue', absent: 'oldValue' },
+  // D00 US-D00.9 (Artikel U1): the per-item figures answer `items`, never `figures` (the page block's word).
+  { module: './dist/core/sales/itemStats.js', verb: 'itemSalesSummary', field: 'lineCostTracked', absent: 'figures' },
+  // D00 S4a: the set writer answers `check` (the Art. 19 test's answer) and `isSet`; `basis` sits inside check.
+  { module: './dist/core/sales/itemComponents.js', verb: 'setItemComponents', field: 'check', absent: 'basis' },
+  // D00 S5a: the bulk act answers `digest` (the commit's check) and `actId` (the way back), never `selectionDigest`.
+  { module: './dist/core/sales/itemBulk.js', verb: 'itemsBulkUpdate', field: 'digest', absent: 'selectionDigest' },
+  // D00 S4a: the Art. 19 line check answers only the basis.
+  { module: './dist/core/sales/itemComponents.js', verb: 'checkSetLine', field: 'basis', absent: 'check' },
+  // D00 S6: the import preview answers previewId and the counts; the upsert and the import commit answer the row results.
+  { module: './dist/core/sales/itemImport.js', verb: 'itemsImportPreview', field: 'previewId', absent: 'actId' },
+  { module: './dist/core/sales/itemImport.js', verb: 'itemsImportCommit', field: 'results', absent: 'previewId' },
+  { module: './dist/core/sales/itemUpsert.js', verb: 'itemsUpsert', field: 'actId', absent: 'digest' },
+  { module: './dist/core/sales/itemUpsert.js', verb: 'runItemWriteAct', field: 'refused', absent: 'previewId' },
+  // G23 (D230): form layouts and the configuration package.
+  { module: './dist/core/customization/forms/layouts.js', verb: 'formsList', field: 'forms', absent: 'kinds' },
+  { module: './dist/core/customization/forms/layouts.js', verb: 'formsGet', field: 'form', absent: 'layout' },
+  { module: './dist/core/customization/forms/layouts.js', verb: 'formsSet', field: 'previous', absent: 'previousLayout' },
+  { module: './dist/core/customization/forms/layouts.js', verb: 'formsReset', field: 'customized', absent: 'overridden' },
+  { module: './dist/core/customization/forms/layouts.js', verb: 'formsHistory', field: 'changes', absent: 'history' },
+  { module: './dist/core/customization/package/package.js', verb: 'configExport', field: 'packageSha256', absent: 'sha256' },
+  { module: './dist/core/customization/package/package.js', verb: 'configDiff', field: 'previewSha256', absent: 'digest' },
+  { module: './dist/core/customization/package/package.js', verb: 'configApply', field: 'applied', absent: 'appliedCount' },
+  { module: './dist/core/customization/package/standards.js', verb: 'configStandards', field: 'standards', absent: 'packages' },
+  { module: './dist/core/customization/package/manifest.js', verb: 'configManifest', field: 'manifest', absent: 'seams' },
+  { module: './dist/core/customization/package/manifest.js', verb: 'configUpgradeCheck', field: 'findings', absent: 'issues' },
   { module: './dist/core/customization/prefs.js', verb: 'prefsReset', field: 'reset', absent: 'keys' },
   // N00 (the workspace brief and the Hausbuch): the Studio reads `omitted` beside the brief's sections,
   // `notes` from the list and `changeId`/`changed` after a set or an archive.
@@ -416,6 +456,25 @@ const CONVERTED = [
   // (never `rows`).
   { module: './dist/core/settlement/turnover.js', verb: 'turnoverSummary', field: 'totals', absent: 'rows' },
   { module: './dist/core/settlement/turnover.js', verb: 'settlementPeriods', field: 'periods', absent: 'rows' },
+  // D216 W3: the payout plan answers `planSha256` (never `digest`), and its booking answers `entryIds` (plural: one
+  // entry per MWST period, never one `entryId`).
+  { module: './dist/core/settlement/payoutBreakdown.js', verb: 'planPayout', field: 'planSha256', absent: 'digest' },
+  { module: './dist/core/settlement/payoutBreakdown.js', verb: 'planOpenEvents', field: 'planSha256', absent: 'digest' },
+  { module: './dist/core/settlement/payoutBreakdown.js', verb: 'bookSettlementPayout', field: 'entryIds', absent: 'entryId' },
+  { module: './dist/core/settlement/payoutRule.js', verb: 'setPayoutRule', field: 'supersededId', absent: 'replacedId' },
+  // D243 R04: the counter sale, its refund and its void answer the sale and its receipt; `saleId` is the input's
+  // name, the neighbour a consumer would reach for.
+  { module: './dist/core/cash/pos/sale.js', verb: 'posSalePost', field: 'sale', absent: 'saleId' },
+  { module: './dist/core/cash/pos/sale.js', verb: 'posRefundPost', field: 'receipt', absent: 'receiptId' },
+  { module: './dist/core/cash/pos/sale.js', verb: 'posSaleVoid', field: 'recipientOffer', absent: 'voidId' },
+  // H04 (money finding b, 26.11.2026): the run read answers whether a draft is stale (`stale`); `isStale` is the
+  // near name a consumer would reach for.
+  { module: './dist/core/assets/depreciationRun.js', verb: 'assetDepreciationRunGet', field: 'stale', absent: 'isStale' },
+  // D248: the year's differences carry the damage check `overlaps`; `doubleBookings` is the near name.
+  { module: './dist/core/cash/count/reports.js', verb: 'cashDifferences', field: 'overlaps', absent: 'doubleBookings' },
+  // D248 round 3: the count's reversal answers its row as `reversal`; `reversalId` is what `reverseEntry` answers one
+  // call down, the near name a consumer would reach for.
+  { module: './dist/core/cash/count/count.js', verb: 'reverseCashCount', field: 'reversal', absent: 'reversalId' },
 ];
 
 /**
@@ -454,7 +513,22 @@ const UNDECLARED = { module: './dist/core/ledger/draft.js', verb: 'deleteDraft' 
 // 101 since A43 (2026-11-15): `settlementFromTable`, `setSettlementTableMapping`, `getSettlementTableMapping`.
 // 102 since D202 (2026-11-16): `settingsHistory`.
 // 104 since D203 (2026-11-16): `turnoverSummary`, `settlementPeriods`.
-const DECLARED_FLOOR = 104;
+// 107 since D216 W3 (2026-11-20): `planPayout`, `planOpenEvents`, `bookSettlementPayout`.
+// 108 since D221 (2026-11-22): `setPayoutRule`.
+// 119 since G23 (D230, 2026-11-22): `formsList`, `formsGet`, `formsSet`, `formsReset`, `formsHistory`, `configExport`,
+// `configDiff`, `configApply`, `configStandards`, `configManifest`, `configUpgradeCheck`.
+// 127 since D00 (S4a, S5a, S6, 23.11.2026): `setItemComponents`, `checkSetLine`, `itemsBulkUpdate`, `itemsUpsert`,
+// `runItemWriteAct`, `itemsImportPreview`, `itemsImportCommit` (and `itemSalesSummary`, U1).
+// 129 since D234 W3 (24.11.2026): `recurringYearEndAccruals`, `recurringSummary`.
+// 131 since D235 and Q05 (D242, 24.11.2026): `salesOrderYearEndAccruals`, `payrollYear`.
+// 134 since D243 R04 (25.11.2026): `posSalePost`, `posRefundPost`, `posSaleVoid`.
+// 135 since the integration of 25.11.2026: `budgetFigures` (B00/B03).
+// 136 since money finding b (26.11.2026): `assetDepreciationRunGet` (its draft `stale` read).
+// 137 since D248 (26.11.2026): `cashDifferences` (the damage check `overlaps`).
+// 138 since D248 round 3 (26.11.2026): `reverseCashCount`.
+// 139 since A10 US-A10.15 (02.12.2026): `listNumberRanges`.
+// 140 since the Einrichten hub (02.12.2026): `setupStatus`.
+const DECLARED_FLOOR = 140;
 
 /**
  * The resolved compiler options of `tsconfig.test.json`, read through TypeScript's own JSONC parser

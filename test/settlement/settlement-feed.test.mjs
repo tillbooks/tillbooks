@@ -31,7 +31,8 @@ import { handleRest } from '../../dist/api/rest.js';
 import { runGoverned } from '../../dist/api/agent-gate.js';
 import { createBankAccount } from '../../dist/core/banking/index.js';
 import { createAccount } from '../../dist/core/accounts/accounts.js';
-import { importLines, secondWorkspace, assertClaimInvariantHolds } from '../banking/bank-inbox-support.mjs';
+import { importLines, assertClaimInvariantHolds } from '../banking/bank-inbox-support.mjs';
+import { secondWorkspace } from './support.mjs';
 import { settlementWorld, setTemplate, must, refused, SYSTEM, PROCESSOR } from './support.mjs';
 
 afterEach(assertClaimInvariantHolds);
@@ -191,17 +192,21 @@ test('[INVARIANT token] set_settlement_source keeps the token in the secret stor
   assert.equal(JSON.parse(change.new_json).token, 'replaced', 'the history says a token was saved, never which');
 });
 
-test('an agent seat is refused human_only under every dial, before a draft; the trace keeps the call without the token', () => {
+test('an agent seat is refused under every dial, before a draft; the trace keeps the call without the token', () => {
   const t = feedWorld();
-  // The engine refuses the governed seat directly.
+  // The engine refuses the governed seat directly. D213 R2: a literal token is `secret_as_argument`, pointing at
+  // feedTokenRef; a reference is `human_only` (a person saves a source).
   const agentCtx = makeContext(t.store, { workspaceId: t.workspaceId, actor: 'agent', clock: fixedClock(NOW), ids: t.ids, settlementFeed: t.feed.port });
-  refused(saveSource(t, {}, agentCtx), 'human_only');
+  const literal = refused(saveSource(t, {}, agentCtx), 'secret_as_argument');
+  assert.equal(literal.useInstead, 'feedTokenRef');
+  assert.equal(JSON.stringify(literal).includes(TOKEN), false, 'the refusal never echoes the token');
+  refused(saveSource(t, { feedToken: undefined, feedTokenRef: 'keychain:till-settlement-feed/stl-0123456789abcdef' }, agentCtx), 'human_only');
   assert.equal(t.feed.tokens.size, 0, 'nothing reached the store');
   // Through the transport seam: refused, not drafted, and the trace row drops the token.
   const agentDeps = { store: t.store, clock: t.clock, ids: t.ids, actor: 'agent', settlementFeed: t.feed.port };
   const r = runGoverned(agentDeps, getAction('set_settlement_source'), { workspaceId: t.workspaceId, system: SYSTEM, processor: PROCESSOR, baseUrl: BASE, fromDate: '2026-07-01', feedToken: TOKEN, idempotencyKey: 'ag-src' });
   assert.equal(r.ok, false);
-  assert.equal(r.error, 'human_only');
+  assert.equal(r.error, 'secret_as_argument');
   assert.equal(t.store.db.prepare("SELECT COUNT(*) AS n FROM agent_action WHERE workspace_id = ?").get(t.workspaceId).n, 0, 'no Vorschlag');
   assert.equal(bookContains(t.store, TOKEN), null, 'the agent trace does not carry the token');
 });

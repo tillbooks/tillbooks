@@ -88,3 +88,191 @@
   margin-bottom: var(--t-space-3);
 }
 
+
+/* D239 pj-bill-period: the period above the pile, two date fields side by side. */
+.time-billing-period {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-2);
+  margin-block-end: var(--t-space-3);
+}
+
+/* D239 pj-bill-release-ui: the drafts that hold hours, one dense row each. */
+.time-billing-draft-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.time-billing-draft {
+  display: grid;
+  grid-template-columns: 1fr auto auto auto auto;
+  align-items: center;
+  gap: var(--t-space-2);
+  min-height: 32px;
+}
+
+/* UI pass 25.11.2026 (pick A): the draft bar stays at the foot of the pile while the person ticks, with the grouping
+   chosen for this invoice (Positionen pro, U4); each project carries its own row with its oldest entry (D9). */
+.time-billing-dbar {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  padding: var(--t-space-2) var(--t-space-3);
+  border-top: 0;
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-elev);
+}
+
+.time-billing-dbar .btn {
+  margin-inline-start: 0;
+}
+
+.time-billing-dbar-label {
+  color: var(--t-text-dim);
+}
+
+.time-billing-project td {
+  font-weight: 500;
+}
+
+.time-billing-entry {
+  color: var(--t-text-dim);
+}
+
+/* Round 3 (25.11.2026), pick A "Nicht verrechnet": the tab starts under the page tabs, the pile is customer, then
+   project (Nr., Projekt, Einträge, Stunden, Wert, Ältester Eintrag). A project opens its entries below itself.
+   Class j: the pile's colspanned customer and entry rows keep it a bespoke table (the DataTable row model cannot
+   express them), so it carries the shared rule's shape itself: every column at its content width, and Projekt
+   (with the entry note under it) the one fill column, `minmax(16ch, 1fr)` with an ellipsis, as DataTable's
+   `fill` does. The figures end flush at the right edge, no empty band. */
+.time-billing {
+  margin-top: 0;
+}
+
+.time-billing-tree th,
+.time-billing-tree td {
+  width: 1%;
+  white-space: nowrap;
+}
+
+.time-billing-tree .time-billing-fill {
+  width: 100%;
+  min-width: 16ch;
+  max-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.time-billing-check {
+  width: 32px;
+}
+
+.time-billing-tree .time-billing-contact td {
+  border-top: 0;
+}
+
+.time-billing-sub {
+  margin-inline-start: var(--t-space-2);
+  color: var(--t-text-dim);
+  font-weight: 400;
+  font-size: var(--t-font-sm);
+}
+
+.time-billing-no,
+.time-billing-dim {
+  color: var(--t-text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.time-billing-project td {
+  font-weight: 400;
+}
+
+.time-billing-open {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--t-text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.time-billing-open:hover {
+  text-decoration: underline;
+}
+
+.time-billing-project--open td {
+  background: var(--t-bg-soft);
+}
+
+/* The draft bar: a raised strip under the pile, ONE line (`.u-fill-bar`): the counts, the customer in the fill slot,
+   Positionen pro, the period as two date fields and the brass act at its end. */
+.time-billing-dbar {
+  margin-top: var(--t-space-3);
+  box-shadow: var(--t-shadow-card);
+}
+
+.time-billing-dbar .time-billing-period {
+  margin-block-end: 0;
+  flex-wrap: nowrap;
+}
+
+.time-billing-dbar-sum {
+  white-space: nowrap;
+}
+
+/* The phone: the box, then two lines of the project. */
+.time-billing-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+}
+
+.time-billing-rowtext {
+  cursor: default;
+}
+
+/* The phone has no room for one line: TWO rows. The counts, the customer (the fill, often nothing left at 390) and
+   the act on the first; the period and the Positionen pro menu on the second. Measured at 390: the bar holds 326px,
+   the counts take about 125px, so the act says "Entwurf erstellen" there (the full name is its accessible name);
+   with "Rechnungsentwurf erstellen" (197px) the counts lost their hours. */
+@media (max-width: 767px) {
+  .time-billing-dbar {
+    display: grid;
+    grid-template-columns: minmax(0, max-content) minmax(0, 1fr) auto;
+    grid-template-areas:
+      'sum fill act'
+      'period period menu';
+    gap: var(--t-space-2) var(--t-space-1);
+    padding: var(--t-space-2);
+  }
+
+  .time-billing-dbar > .time-billing-dbar-sum {
+    grid-area: sum;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .time-billing-dbar > .u-fill {
+    grid-area: fill;
+  }
+
+  .time-billing-dbar > .time-billing-dbar-act {
+    grid-area: act;
+  }
+
+  .time-billing-dbar > .time-billing-period {
+    grid-area: period;
+  }
+
+  .time-billing-dbar > .time-billing-dbar-menu {
+    grid-area: menu;
+    justify-self: end;
+  }
+}

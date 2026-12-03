@@ -29,9 +29,25 @@ import { checklistItemsDueProvider } from '../checklists/attentionProvider.js';
 import { tasksDueProvider } from '../tasks/attentionProvider.js';
 import { bankActivationProvider, bankKeysReviewProvider } from '../banking/ebics/attentionProvider.js';
 import { bankFetchFailedProvider, bankLinesWaitingProvider, bankStatementGapProvider } from '../banking/attentionProviders.js';
+import { settlementZeroPayoutProvider } from '../settlement/attentionProvider.js';
 import { autopilotProvider } from '../banking/autopilotAttention.js';
 import type { ActorKind, AttentionDecisionOption, AttentionItem, AttentionKind, QueueProvider } from './types.js';
 import { vorschlagProvider } from './vorschlaege.js';
+import { salesLineDirectionProvider } from '../sales/salesLineAttention.js';
+import { retainerAttentionProvider } from '../retainers/attentionProvider.js';
+import { recurringAttentionProvider } from '../recurring/attentionProvider.js';
+import { assetWarrantyDueProvider } from '../assets/warranty.js';
+import { assetRunPreparedProvider } from '../assets/autoRun.js';
+// D243 R02 (ka-count-frequency): the count reminder, defined beside the count engine.
+import { cashCountDueProvider } from '../cash/count/attention.js';
+import { cashBookStaleProvider } from '../cash/book/attention.js';
+// D236 Einkauf (REQ): the requisition approvals and the reorder Pendenzen.
+import { requisitionApprovalsProvider, reorderDueProvider } from '../procurement/attentionProvider.js';
+// D236 Einkauf (slice LC, ek-ch-evv): a landed-cost voucher with Einfuhrsteuer and no Veranlagungsverfügung.
+import { landedCostEvvProvider } from '../procurement/landedCostAttention.js';
+// D236 Einkauf (slice C2): overdue deliveries, the expected Einfuhrsteuer and the Bezugsteuer threshold.
+import { poOverdueProvider, importVatExpectedProvider, bezugThresholdProvider } from '../procurement/swissFormsAttention.js';
+import { setupVatHintProvider } from '../onboarding/vatHintProvider.js';
 
 // D178: the Vorschläge queues, their filing and the batch reach live in `vorschlaege.ts`.
 export { BANK_VORSCHLAG_VERBS, BATCHABLE_VERBS, isBankVorschlag, isBankVorschlagVerb, isBatchable } from './vorschlaege.js';
@@ -52,7 +68,7 @@ export function withKind(provider: QueueProvider, kind: AttentionKind): QueuePro
  * `deepLinkRoute` is not in this set fails registration, which is how the design's row 2.3 dead end
  * (a hub row that opens a Placeholder) is designed out rather than handled.
  */
-export const ROUTED_SURFACES: ReadonlySet<string> = new Set(['/bank', '/dunning', '/agent', '/journal', '/checklisten', '/bank-accounts', '/tasks']);
+export const ROUTED_SURFACES: ReadonlySet<string> = new Set(['/bank', '/dunning', '/agent', '/journal', '/checklisten', '/bank-accounts', '/tasks', '/umsatz', '/documents', '/recurring', '/assets', '/depreciation-runs', '/kasse', '/requisitions', '/landed-costs', '/purchasing', '/goods-receipts', '/bills', '/einrichten', '/fx']);
 
 /**
  * The OP3 entity kinds the providers reference, hoisted to consts rather than written inline.
@@ -458,6 +474,44 @@ export const ATTENTION_PROVIDERS: readonly QueueProvider[] = [
   bankFetchFailedProvider,
   bankStatementGapProvider,
   bankLinesWaitingProvider,
+  // D212 phase B (D216 W3): a processor payout of 0.00 whose members (a sale and its VAT) never reach a bank line.
+  // Defined beside the settlement engine (`src/core/settlement/attentionProvider.ts`), one line. `do`.
+  settlementZeroPayoutProvider,
   // N04 (D183): the autopilot's daily digest and the Dauerbuchung notes, defined beside the engine. `note`.
   autopilotProvider,
+  // D232 S3a (A10 US-A10.7, U3): sales lines a book already held with an input-side VAT code (drafts, open
+  // quotes and orders, active schedules). Defined beside the sales engine (`src/core/sales/salesLineAttention.ts`). `do`.
+  withKind(salesLineDirectionProvider, 'do'),
+  // D234 W1 (B04 US-B04.14, US-B04.23): a Mandat period that failed to draft, and a running period at the alert
+  // threshold. Defined beside the B04 engine (`src/core/retainers/attentionProvider.ts`), one line. `do`.
+  retainerAttentionProvider,
+  // D234 W2 (A12 US-A12.22, US-A12.26): a Serie whose index clause waits to be confirmed, and one flagged unpaid.
+  // Defined beside the A12 engine (`src/core/recurring/attentionProvider.ts`), one line. `do`.
+  recurringAttentionProvider,
+  // D241 (area 11 Anlagen): a warranty that ends within `assets.warranty_reminder_days` (an-mnt-warranty, `note`)
+  // and a depreciation run prepared under `assets.auto_run` that waits to be posted (an-run-auto, `do`). Both
+  // off by default; defined beside the asset engine (`src/core/assets/warranty.ts`, `autoRun.ts`), one line each.
+  assetWarrantyDueProvider,
+  assetRunPreparedProvider,
+  // D243 R02 (ka-count-frequency): a Kasse in use with no count in the current period of cash.count_frequency.
+  // Defined beside the count engine (`src/core/cash/count/attention.ts`), one line. `do`.
+  cashCountDueProvider,
+  // D243 R01 (ka-book-stale): a Kasse in use with no movement for cash.stale_days days (0, the default, is off).
+  cashBookStaleProvider,
+  // D236 Einkauf (REQ, ek-req-inbox, ek-need-notify): the approvals the actor may decide, and items below their
+  // reorder point under purchasing.reorder_notify. Defined beside the I00 engine, one line each. `do`.
+  requisitionApprovalsProvider,
+  reorderDueProvider,
+  // D236 Einkauf (slice LC, ek-ch-evv): a landed-cost voucher with Einfuhrsteuer and no Veranlagungsverfügung, under
+  // `purchasing.evv_check = warn` (off by default). Defined beside the I03 engine, one line. `do`.
+  landedCostEvvProvider,
+  // D236 Einkauf (slice C2): an order the daily po_overdue_scan reported (purchasing.overdue_event), goods from abroad
+  // waiting for their Einfuhrsteuer proof (purchasing.import_vat_reminder), a book not registered over the Bezugsteuer
+  // threshold (purchasing.bezug_threshold_check). All off by default. Defined beside the engine, one line each. `do`.
+  poOverdueProvider,
+  importVatExpectedProvider,
+  bezugThresholdProvider,
+  // Einrichten (02.12.2026): a book not registered for MWST whose running-year turnover reached
+  // setup.vat_hint_turnover (CHF 80'000 by default, 0 off). Defined beside the setup engine, one line. `note`.
+  setupVatHintProvider,
 ];

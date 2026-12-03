@@ -82,14 +82,14 @@ test('P3 (partial writes): an agent\'s capture_commit of a person-assigned recei
   assert.equal(outcome(agent(t, 'files_link', { fileId: r.fileId, entityKind: 'contact', entityId: vendor, idempotencyKey: 'p3-mv' })), 'receipt_assigned');
   const bills = () => t.store.db.prepare('SELECT COUNT(*) AS n FROM vendor_bill WHERE workspace_id = ?').get(t.workspaceId).n;
   const before = { bills: bills(), entries: entryCount(t) };
-  const res = agent(t, 'capture_commit', { captureId: r.captureId, target: { kind: 'vendor_bill', vendorId: vendor, billDate: '2026-04-01', expenseAccountId: t.acc('6570') }, idempotencyKey: 'p3-c' });
+  const res = agent(t, 'capture_commit', { captureId: r.captureId, target: { taxCode: 'none', kind: 'vendor_bill', vendorId: vendor, billDate: '2026-04-01', expenseAccountId: t.acc('6570') }, idempotencyKey: 'p3-c' });
   assert.equal(res.error, 'receipt_assigned', JSON.stringify(res));
   assert.deepEqual({ bills: bills(), entries: entryCount(t) }, { bills: before.bills, entries: before.entries }, 'nothing of the refused commit survives');
   assert.equal(captureStatus(t, r.captureId), 'needs_review');
   assert.deepEqual(rowsOf(t, held), PERSON_ACTIVE);
   assert.deepEqual(fileHome(t, r.fileId), { entity_kind: 'bank_txn', entity_id: held }, 'the file stays on its line (the move was refused), not on a bill');
   // A retry under the same key is refused again, not replayed as a success.
-  assert.equal(agent(t, 'capture_commit', { captureId: r.captureId, target: { kind: 'vendor_bill', vendorId: vendor, billDate: '2026-04-01', expenseAccountId: t.acc('6570') }, idempotencyKey: 'p3-c' }).error, 'receipt_assigned');
+  assert.equal(agent(t, 'capture_commit', { captureId: r.captureId, target: { taxCode: 'none', kind: 'vendor_bill', vendorId: vendor, billDate: '2026-04-01', expenseAccountId: t.acc('6570') }, idempotencyKey: 'p3-c' }).error, 'receipt_assigned');
 });
 
 test('P4 (partial writes): an agent\'s ignore_bank_line on a person-assigned line is refused whole: no decision, the row active', () => {

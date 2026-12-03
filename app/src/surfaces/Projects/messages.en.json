@@ -28,7 +28,15 @@
       "client": "Client",
       "status": "Status",
       "budget": "Budget",
-      "actions": "Actions"
+      "actions": "Actions",
+      "number": "No.",
+      "project": "Project",
+      "billing": "Billing",
+      "manager": "Manager",
+      "use": "Budget",
+      "hours": "Hours",
+      "unbilled": "Unbilled",
+      "term": "Run time"
     },
     "noWorkspaceHint": "Pick a client first, then you will see its projects.",
     "action": {
@@ -39,7 +47,8 @@
       "hold": "Put on hold",
       "resume": "Resume",
       "close": "Close",
-      "reopen": "Reopen"
+      "reopen": "Reopen",
+      "duplicate": "Duplicate"
     },
     "status": {
       "draft": "Draft",
@@ -53,7 +62,8 @@
       "search": "Search (code or name)",
       "statusFilter": "Filter by status",
       "rowActions": "Actions for {name}",
-      "subprojectOf": "Sub-project of {code}"
+      "subprojectOf": "Sub-project of {code}",
+      "billingFilter": "Billing"
     },
     "detail": {
       "contact": "Client",
@@ -61,29 +71,41 @@
       "code": "Code",
       "parent": "Parent project",
       "statusMenu": "Change status",
-      "close": "Close project"
+      "close": "Close project",
+      "open": "Open project {name}"
     },
     "phase": {
       "title": "Phases",
       "add": "Add phase",
-      "name": "Name",
+      "name": "Phase",
       "budget": "Budget",
       "milestone": "Milestone",
       "done": "Done",
+      "stand": "State",
       "doneOn": "Done on {date}",
       "empty": "No phases.",
       "save": "Save",
       "cancel": "Cancel",
-      "markDone": "Mark phase {name} as done"
+      "markDone": "Mark phase {name} as done",
+      "estimate": "Estimated",
+      "order": "Order",
+      "actions": "Phase {name}",
+      "up": "Move up",
+      "down": "Move down",
+      "delete": "Delete",
+      "actual": "Done"
     },
     "budget": {
-      "title": "Budget vs actual",
+      "title": "Budget",
       "budget": "Budget",
       "actual": "Actual cost",
       "remaining": "Remaining",
-      "hours": "Hours",
+      "hours": "Hours logged",
       "over": "Over budget",
-      "barLabel": "Budget used: {pct}%"
+      "barLabel": "Budget used: {pct}%",
+      "effort": "Effort",
+      "hoursOf": "{actual} of {budget}",
+      "none": "No budget"
     },
     "warning": {
       "phase_budgets": "Phase budgets exceed the project budget."
@@ -109,18 +131,70 @@
       "save": "Save",
       "cancel": "Cancel",
       "invalidBudget": "Please enter a valid amount.",
-      "invalidHours": "Please enter whole hours."
+      "invalidHours": "Enter hours, for example 7.5 or 7:30.",
+      "billingMethod": "Billing",
+      "fixedFee": "Fixed fee ({currency})",
+      "manager": "Responsible",
+      "managerNone": "Nobody",
+      "customerReference": "Client order number",
+      "kind": "Kind",
+      "description": "Description"
     },
     "confirm": {
       "delete": "Delete this draft project?",
       "deleteConfirm": "Delete",
-      "cancel": "Cancel"
+      "cancel": "Cancel",
+      "clientChange": "Hours on this project are billed. The invoices so far stay with the previous client. Change the client anyway?",
+      "clientChangeConfirm": "Change"
     },
     "empty": "No projects yet.",
     "emptyHint": "A project bundles budget, phases, and later time and expenses for one client.",
     "emptySearch": "No project matches the filter.",
     "clearSearch": "Clear search",
-    "readonly": "Read-only access"
+    "readonly": "Read-only access",
+    "billing": {
+      "hourly": "By the hour",
+      "fixed": "Fixed fee",
+      "none": "Not billed"
+    },
+    "kind": {
+      "client": "Client project",
+      "internal": "Internal"
+    },
+    "reopen": {
+      "title": "Reopen {name}",
+      "reason": "Reason"
+    },
+    "tab": {
+      "label": "Projects by state",
+      "active": "Active",
+      "on_hold": "On hold",
+      "draft": "Draft",
+      "closed": "Closed",
+      "all": "All"
+    },
+    "term": {
+      "open": "open"
+    },
+    "facts": {
+      "fee": "Fixed fee",
+      "budgetHours": "Budget hours",
+      "start": "Start",
+      "end": "End",
+      "reference": "Customer order no."
+    },
+    "time": {
+      "title": "Time",
+      "all": "All {count}"
+    },
+    "unbilled": {
+      "title": "Unbilled",
+      "bill": "Bill"
+    },
+    "lanes": {
+      "label": "Projects by state",
+      "more": "Show {count} more"
+    }
   },
   "help": {
     "Projects": {

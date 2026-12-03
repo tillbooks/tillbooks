@@ -187,9 +187,10 @@ describe('InventoryValuation, the balance-sheet figure and the basis behind it',
     // D152 rule 5: the item opens by the person's act.
     await userEvent.click(await screen.findByRole('button', { name: 'Widget' }));
 
-    // One commit, for the same reason: typing "900" a character at a time would fire three previews
-    // and assert against whichever one happened to land first.
-    fireEvent.change(screen.getByLabelText(de.invValuation.netRealisableValue), { target: { value: '900' } });
+    // One commit, for the same reason: typing "9,00" a character at a time would fire several previews
+    // and assert against whichever one happened to land first. lg-val-nrv-input: the field takes francs,
+    // Swiss input, so "9,00" is 900 Rappen (it read Rappen through parseInt: "12.50" became 12 Rappen).
+    fireEvent.change(screen.getByLabelText(de.invValuation.netRealisableValue), { target: { value: '9,00' } });
 
     await waitFor(() => expect(screen.getByText(de.invValuation.lcmApplied)).toBeInTheDocument());
     const withNrv = asked.filter((a) => a.action === 'inventory_valuation_preview' && a.input.netRealisableValues !== undefined).at(-1);

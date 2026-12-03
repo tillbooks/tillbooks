@@ -68,13 +68,22 @@
     },
     "writeOff": {
       "label": "Differenz ausbuchen",
-      "noun": "Ausbuchung"
+      "noun": "Ausbuchung",
+      "vat": "MWST der Ausbuchung",
+      "vatNone": "Ohne MWST-Korrektur buchen",
+      "vatChoose": "Wählen",
+      "vatReason": "Grund"
     },
     "onAccount": {
       "label": "Als Guthaben parken",
       "field": "Guthaben",
       "chip": "Guthaben {amount}",
-      "for": "Guthaben {amount} für {name}"
+      "for": "Guthaben {amount} für {name}",
+      "kindQuestion": "Guthaben oder Anzahlung?",
+      "kind": {
+        "guthaben": "Guthaben (zu viel bezahlt)",
+        "anzahlung": "Anzahlung"
+      }
     },
     "remainder": {
       "open": "Noch zuzuweisen: {amount}",
@@ -142,6 +151,8 @@
       "period_locked": "Periode {period} ist gesperrt. In einer gesperrten Periode wird nichts gebucht.",
       "document_already_settled": "{number} wurde inzwischen beglichen.",
       "already_reversed": "Diese Zahlung ist bereits storniert.",
+      "advance_offset_in_claim": "Dieser Vorschuss ist mit einer Spesenabrechnung verrechnet. Storniere zuerst die Abrechnung, dann diese Zahlung.",
+      "payment_refunded": "Diese Zahlung wurde dem Kontakt teilweise zurückbezahlt. Nimm zuerst die Rückzahlung zurück (die Rückzahlungszeile unter Bank), dann diese Zahlung.",
       "needs_fx_rate": "Für {pair} fehlt der Kurs vom {date}.",
       "permission_denied": "Dir fehlt die Berechtigung, Zahlungen zu buchen.",
       "reference_check_digit": "Prüfziffer stimmt nicht. Prüf die Referenz noch einmal.",
@@ -150,7 +161,12 @@
       "intent_required": "Die Zahlung wurde ohne ausdrückliche Absicht gesendet und darum nicht gebucht.",
       "unexpected": "Die Zahlung konnte nicht gebucht werden.",
       "ownedByBankLine": "Diese Zahlung gehört zu einer Bankzeile. Hol die Zeile unter Bank zurück: eine dort gebuchte Zahlung wird dabei storniert, eine dort nur abgeglichene stornierst du danach hier.",
-      "nothing_to_allocate": "Diese Zahlung hat kein Guthaben mehr, das sich zuweisen liesse."
+      "nothing_to_allocate": "Diese Zahlung hat kein Guthaben mehr, das sich zuweisen liesse.",
+      "write_off_vat_needs_decision": "TILL kann die MWST dieser Ausbuchung auf {number} nicht selbst korrigieren. Wähl unten ein Konto oder buch ohne MWST-Korrektur, mit Grund.",
+      "write_off_exceeds_principal": "Auf {number} sind nach den Gutschriften nur noch {principal} offen. Mehr kannst du nicht ausbuchen.",
+      "recovery_exceeds_write_off": "Auf {number} ist weniger ausgebucht, als du als Eingang erfasst.",
+      "write_off_has_recovery": "Ein Teil dieser Ausbuchung wurde später doch bezahlt. Storniere zuerst jene Zahlung, dann diese.",
+      "recovery_under_credit_note": "Nach dieser Zahlung wurde eine Gutschrift erstellt. Storniere zuerst die Gutschrift, dann diese Zahlung."
     },
     "errorCta": {
       "needs_bank_account": "Zur Einrichtung",
@@ -205,7 +221,11 @@
     "showAll": "Alle offenen Posten zeigen ({n})",
     "showSuggestions": "Nur Vorschläge zeigen",
     "pick": "{number} zuweisen",
-    "clearedByDisposal": "Diese Rechnung hat der Abgang der Anlage {asset} vom {date} ausgeglichen: Skonto oder Ausbuchung bleiben auf ihrem Konto, der Gewinn des Abgangs ist vor ihnen ausgewiesen."
+    "clearedByDisposal": "Diese Rechnung hat der Abgang der Anlage {asset} vom {date} ausgeglichen: Skonto oder Ausbuchung bleiben auf ihrem Konto, der Gewinn des Abgangs ist vor ihnen ausgewiesen.",
+    "fee": {
+      "field": "Bankspesen"
+    },
+    "distribute": "Rest verteilen"
   },
   "help": {
     "Payments": {

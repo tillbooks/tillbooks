@@ -361,6 +361,7 @@ export function ReasonCodes() {
           <EmptyState
             title={t('reasonCodes.empty.title')}
             hint={t('reasonCodes.empty.hint')}
+            action={canWrite ? { label: t('reasonCodes.add'), onClick: () => document.querySelector<HTMLInputElement>('.rc-add-code')?.focus() } : { to: '/inventory', label: t('invRun.toStock') }}
           />
         }
       />

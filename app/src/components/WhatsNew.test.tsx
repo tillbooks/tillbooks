@@ -13,6 +13,7 @@ import { TillClient, type Transport } from '../lib/client';
 import { watchReads } from '../test-transport';
 import { WorkspaceProvider } from '../app/workspace';
 import { ReleaseToast, VersionDialog } from './WhatsNew';
+import { SurfaceHeader } from './SurfaceHeader';
 
 const ITEM = {
   kind: 'new',
@@ -64,12 +65,36 @@ async function renderWith(node: React.ReactNode, client: TillClient) {
 }
 
 describe('the release toast', () => {
+  it('D216 X1: in the page header by default, a chip in the header row that covers nothing, dismissable', async () => {
+    const { client, calls, transport } = setup({ whats_new: notes() });
+    await renderWith(
+      <>
+        <SurfaceHeader title="Übersicht" actions={<button type="button">Mehr</button>} />
+        <ReleaseToast />
+      </>,
+      client,
+    );
+    await transport.started('whats_new');
+    const toast = screen.getByRole('status');
+    // Inside the header's own slot, beside the actions: part of the header row, never a layer over the page.
+    expect(toast.closest('.surface-header-notice')).not.toBeNull();
+    expect(toast.closest('header')).not.toBeNull();
+    expect(toast).toHaveAttribute('data-place', 'header');
+    expect(toast).toHaveAttribute('data-in-header', '');
+    expect(toast).toHaveTextContent('1.0.0-beta.6 installiert');
+    await userEvent.click(within(toast).getByRole('button', { name: 'Schliessen' }));
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(calls.some((c) => c.action === 'whats_new_mark_seen')).toBe(true);
+  });
+
   it('says the version and opens the unseen notes; closing marks them seen', async () => {
     const { client, calls, transport } = setup({ whats_new: notes() });
     await renderWith(<ReleaseToast />, client);
     await transport.started('whats_new');
     const toast = screen.getByRole('status');
-    expect(toast).toHaveTextContent('Aktualisiert auf 1.0.0-beta.6');
+    expect(toast).toHaveTextContent('1.0.0-beta.6 installiert');
+    // D216 X1: by default the notice belongs in the page header (with no header in this suite, a strip in the flow).
+    expect(toast).toHaveAttribute('data-place', 'header');
     await userEvent.click(within(toast).getByRole('button', { name: 'Neuigkeiten' }));
     const dialog = await screen.findByRole('dialog');
     const titles = [...dialog.querySelectorAll('.whatsnew-title')].map((n) => n.textContent);

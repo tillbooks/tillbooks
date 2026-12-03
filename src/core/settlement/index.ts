@@ -55,6 +55,25 @@ export {
 export type { SetSettlementSourceOk, PullSettlementOk, SettlementPullMode } from './source.js';
 export { settlementPayoutForBankLine, compositionOf, payoutsMatching, payoutReachedBank, PAYOUT_MATCH_DAYS } from './payoutLink.js';
 export type { PayoutMatch, PayoutComposition, SettlementPayoutForBankLineOk } from './payoutLink.js';
+export {
+  planPayout,
+  planOpenEvents,
+  openEventsWithoutBankLine,
+  openEventCutoffOf,
+  bookSettlementPayout,
+  prevalidateBookSettlementPayout,
+  settlementOpenPayouts,
+  openZeroPayouts,
+  payoutBookingModeOf,
+  payoutResidualModeOf,
+  PAYOUT_BOOKING_MODES,
+  PAYOUT_RESIDUAL_MODES,
+  PAYOUT_MEMBER_OUTCOMES,
+  PAYOUT_PLAN_REFUSALS,
+} from './payoutBreakdown.js';
+export type { PayoutPlan, PayoutLeg, PayoutMemberView, PlannedEntry, BookSettlementPayoutOk, OpenPayoutView, OpenEventsView } from './payoutBreakdown.js';
+export { PAYOUT_LEG_OVERRIDE_DEFAULT_REASONS, PAYOUT_LEG_OVERRIDE_REFUSALS } from './payoutLegOverrides.js';
+export type { PayoutLegOverrideInput, AppliedLegOverride } from './payoutLegOverrides.js';
 export { settlementVatFindings, cancellingGroupsModeOf, SETTLEMENT_CHECK_REASONS } from './vatFindings.js';
 export type { SettlementVatFindings, CheckItem, LinkedEntry, SettlementCheckReason, UnplaceableItem, AmendmentChange } from './vatFindings.js';
 export { figureChanges, foldStated, restatementsOf, latestStatedOf } from './restated.js';
@@ -118,6 +137,8 @@ export {
   dayIdsOf,
   isWholeDayMapping,
 } from './tableMapping.js';
+// D243 R03 ka-card-gross: the net-turnover warning (MWSTV Art. 46).
+export { netTurnoverWarnings } from './netTurnoverCheck.js';
 export type { TableMapping, SettlementFromTableOk, SetSettlementTableMappingOk, GetSettlementTableMappingOk, RefusedRow, MappingSource, SettlementTableProfile, DayStatus, DayVerdictView } from './tableMapping.js';
 export { heldVerdictOf, tableEventIdModeOf, tableEdgeDaysModeOf, TABLE_EVENT_ID_MODES, TABLE_EDGE_DAY_MODES, DAY_ID_PREFIX } from './dayMode.js';
 export type { HeldVerdict, TableEventIdMode, TableEdgeDaysMode } from './dayMode.js';

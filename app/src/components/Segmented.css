@@ -5,8 +5,9 @@
 .segmented {
   display: inline-grid;
   grid-auto-flow: column;
-  /* Equal widths: every segment takes the widest label's share, so choosing one never reshapes it. */
-  grid-auto-columns: 1fr;
+  /* D216 U1 and E2 (the owner-confirmed preview): every segment as wide as its own words; the weight never changes
+     on choosing, so choosing one still never reshapes the track. (Equal widths until D216.) */
+  grid-auto-columns: auto;
   gap: 2px;
   height: 32px;
   padding: 2px;
@@ -24,7 +25,7 @@
   align-items: center;
   justify-content: center;
   min-width: 0;
-  padding: 0 var(--t-space-2);
+  padding: 0 calc(var(--t-space-1) + var(--t-space-0-5));
   border: 1px solid transparent;
   border-radius: var(--t-radius-sm);
   background: none;
@@ -60,9 +61,16 @@
   color: var(--t-text);
 }
 
+/* D216 X3: in dark the raise alone barely separates from the track, so the chosen segment wears a ring, the control
+   boundary (--t-border-strong); the focus border still replaces it (the rule below states it again). */
+[data-theme='dark'] .segmented-option[aria-checked='true'] {
+  border-color: var(--t-border-strong);
+}
+
 /* Focus, stated here so the chosen segment's own border and shadow cannot outrank it: the border
    turns brass and the soft halo layers outside the resting shadow (DESIGN.md, Accessibility). */
-.segmented-option:focus-visible {
+.segmented-option:focus-visible,
+[data-theme='dark'] .segmented-option[aria-checked='true']:focus-visible {
   outline: none;
   border-color: var(--t-focus-border);
   box-shadow: var(--t-focus-ring);
@@ -75,4 +83,57 @@
 .segmented-option:disabled {
   color: var(--t-text-faint);
   cursor: default;
+}
+
+/* D216 W5: one option that cannot be chosen now looks it (faint, no hover), its reason on hover; it stays
+   focusable, so a keyboard reaches the reason too. */
+.segmented-option[aria-disabled='true'],
+.segmented-option[aria-disabled='true']:hover {
+  color: var(--t-text-faint);
+  cursor: not-allowed;
+}
+
+.segmented-option[aria-disabled='true'] .segmented-glyph {
+  opacity: 0.5;
+}
+
+/* D214 point 8: an icon segment. The glyph alone, its word on the tooltip; the track keeps its 32px, a
+   segment is at least the 32px band wide so the glyph never crowds its neighbour. */
+.segmented > .tooltip-wrap {
+  display: flex;
+  min-width: 0;
+}
+
+.segmented > .tooltip-wrap > .segmented-option {
+  flex: 1 1 auto;
+}
+
+.segmented-option--icon {
+  min-width: 32px;
+  padding: 0 var(--t-space-1);
+}
+
+.segmented-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.segmented-tip-word {
+  display: block;
+}
+
+.segmented-tip-reason {
+  display: block;
+}
+
+.segmented-tip-reason:empty {
+  display: none;
+}
+
+/* D216 B1: a count after the word, muted, tabular (the tabs' style). */
+.segmented-count {
+  margin-left: 4px;
+  color: var(--t-text-dim);
+  font-weight: 400;
 }

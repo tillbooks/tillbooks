@@ -61,8 +61,9 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
 import { ACTIONS, getAction } from '../../dist/api/registry.js';
-import { callTool, makeApiDeps } from '../../dist/api/mcp.js';
+import { callTool, makeApiDeps, toolDescription } from '../../dist/api/mcp.js';
 import { createMcpHttpHandler } from '../../dist/api/mcp-http.js';
+import { advertisedRequired, missingKeyRefusal } from '../../dist/api/idempotency-contract.js';
 import { handleRest } from '../../dist/api/rest.js';
 import { freshDeps, mintWorkspace, manualPost } from './support.mjs';
 import {
@@ -93,14 +94,37 @@ const reads = () => ACTIONS.filter((a) => a.kind === 'read');
  * Every row of every table, as a comparable string. The table list comes from `sqlite_master`, so a
  * table added by a future migration is covered without touching this harness.
  */
+/*
+ * The statements are prepared ONCE per connection and reused: preparing ~280 of them on every call
+ * left them all live until exit as native memory V8 never collects, and the exit then spent minutes
+ * finalizing them (the same stall test/access/permission-boundary.test.mjs had). The table list is
+ * still re-read on every call.
+ */
+const snapshotStatements = new WeakMap();
 function snapshotByTable(store, { skip = [] } = {}) {
-  const tables = store.db
-    .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+  let cache = snapshotStatements.get(store.db);
+  if (cache === undefined) {
+    cache = {
+      tables: store.db.prepare(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+      ),
+      rows: new Map(),
+    };
+    snapshotStatements.set(store.db, cache);
+  }
+  const tables = cache.tables
     .all()
     .map((r) => r.name)
     .filter((name) => !skip.includes(name));
   const out = {};
-  for (const t of tables) out[t] = store.db.prepare(`SELECT * FROM "${t}" ORDER BY rowid`).all();
+  for (const t of tables) {
+    let rows = cache.rows.get(t);
+    if (rows === undefined) {
+      rows = store.db.prepare(`SELECT * FROM "${t}" ORDER BY rowid`);
+      cache.rows.set(t, rows);
+    }
+    out[t] = rows.all();
+  }
   return out;
 }
 
@@ -187,7 +211,8 @@ function hostileInputs(action, workspaceId) {
 /** Start the MCP HTTP face on loopback. Nothing leaves 127.0.0.1, so the suite stays offline. */
 async function withWire(body) {
   const { deps, store } = makeApiDeps();
-  const handler = createMcpHttpHandler(deps);
+  // D257 item 5: an agent session lists the essentials by default; the conformance rules hold every verb on the wire.
+  const handler = createMcpHttpHandler(deps, { toolProfile: 'full' });
   const http = createServer((req, res) => {
     void handler.handleRequest(req, res);
   });
@@ -320,13 +345,14 @@ test('conformance: tools/list advertises exactly the registry, name for name, wi
       // waiting to break every stored agent prompt.
       c.check(t.name === a.name, `${a.name}: advertised as ${t.name}`);
       // A35 (critic F11): a dial-governed verb advertises its consequence sentence to the MCP
-      // client, appended to the summary; every other verb advertises the summary verbatim.
-      const expectedDescription =
-        a.consequence === undefined ? a.summary : `${a.summary} CONSEQUENCE: ${a.consequence}`;
+      // client, appended to the summary. D213 (R16): within the description budget, the summary cut
+      // at a sentence end, the consequence whole, and a pointer to till://verb/{name}
+      // (`test/api/mcp-description-budget.test.mjs` holds the budget and the pointer).
+      const expectedDescription = toolDescription(a);
       c.check(t.description === expectedDescription, `${a.name}: the advertised description drifted from the registry`);
       c.check(t.inputSchema?.type === 'object', `${a.name}: the advertised schema is not an object schema`);
       c.check(
-        JSON.stringify(t.inputSchema?.required ?? []) === JSON.stringify(a.inputSchema.required),
+        JSON.stringify(t.inputSchema?.required ?? []) === JSON.stringify(advertisedRequired(a)),
         `${a.name}: the advertised required list drifted from the registry`,
       );
       // MCP defaults readOnlyHint to false, so silence means "this writes". A read verb that stays
@@ -619,7 +645,9 @@ test('conformance: registry, MCP callTool and REST return the identical Result f
 
     for (const [label, input] of hostileInputs(a, fx.workspaceId)) {
       const where = `${a.name} [${label}]`;
-      const viaRegistry = a.run(fx.deps, input);
+      // D213 (R12): both doors refuse a keyless agent write before the dispatch (`refuseKeylessAgentCall`); that
+      // rule is part of the face, so the registry side is held to it too.
+      const viaRegistry = missingKeyRefusal(fx.deps, a, input) ?? a.run(fx.deps, input);
       const viaRest = handleRest(a.name, input, rest);
       const call = callTool(mcp, a.name, input);
       const viaMcp = JSON.parse(call.content[0].text);
@@ -631,9 +659,12 @@ test('conformance: registry, MCP callTool and REST return the identical Result f
       c.check(viaRest.body.error === viaRegistry.error, `${where}: REST error ${viaRest.body.error} vs ${viaRegistry.error}`);
       c.check(viaMcp.ok === viaRegistry.ok, `${where}: MCP and the registry disagree on the outcome`);
       c.check(viaMcp.error === viaRegistry.error, `${where}: MCP error ${viaMcp.error} vs ${viaRegistry.error}`);
-      // A domain rejection is a normal result the agent reads, not a protocol failure. Setting
-      // isError here would make every business "no" look like a broken server.
-      c.check(call.isError === undefined, `${where}: a domain rejection was raised as an MCP protocol error`);
+      // A domain rejection is a normal result the agent reads, not a protocol failure (no throw, no JSON-RPC
+      // error). Since D213 (R11) the tool result says isError: true, the MCP mark of a tool execution error,
+      // and the body carries the one refusal shape (`retryable`, `fix`) on both doors.
+      c.check(call.isError === (viaRegistry.ok ? undefined : true), `${where}: isError does not match the outcome`);
+      c.check(viaMcp.ok || typeof viaMcp.retryable === 'boolean', `${where}: an MCP refusal without retryable`);
+      c.check(viaRest.body.ok || typeof viaRest.body.retryable === 'boolean', `${where}: a REST refusal without retryable`);
       c.check(call.content.length === 1 && call.content[0].type === 'text', `${where}: not a single JSON text block`);
       // The REST status mapping is part of the contract too.
       c.check(

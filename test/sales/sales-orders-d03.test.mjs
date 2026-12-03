@@ -232,7 +232,10 @@ test('D03: a pure-service order reaches invoiced with ZERO stock movements, and 
   assert.equal(confirmed.salesOrder.status, 'delivered', 'a pure-service order is delivered on confirm');
   const inv = salesOrderInvoice(ctx, { salesOrderId: order.salesOrder.id, idempotencyKey: 'sv-i' });
   assert.equal(inv.ok, true);
-  assert.equal(getSalesOrder(ctx, { salesOrderId: order.salesOrder.id }).salesOrder.status, 'invoiced');
+  // D235 W0 (US-D03.9): `invoiced` means an ISSUED invoice; the draft commits the quantity and the order stays
+  // `delivered` until A11 issues it (test/sales/so-invoice-release.test.mjs drives the issue).
+  assert.equal(getSalesOrder(ctx, { salesOrderId: order.salesOrder.id }).salesOrder.status, 'delivered');
+  assert.equal(getSalesOrder(ctx, { salesOrderId: order.salesOrder.id }).lines[0].invoicedQty, 2000, 'the draft commits the quantity');
   assert.equal(count(ctx, 'SELECT COUNT(*) AS n FROM stock_movement WHERE workspace_id = ?'), 0, 'no stock ever moved');
   assert.equal(journalCount(ctx), 0, 'D03 posted nothing');
 

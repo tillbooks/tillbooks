@@ -106,16 +106,17 @@ function census(store) {
 const BILLED_MINOR = entryValueMinor(90, 15000) + entryValueMinor(30, 15000); // 30000
 const UNBILLED_MINOR = entryValueMinor(45, 15000); // 11250
 const TIME_MINOR = BILLED_MINOR + UNBILLED_MINOR; // 41250
+const OPEN_MINOR = entryValueMinor(60, 15000); // 15000, the open hour the budget counts by default
 
-test('B03 registration: four read verbs, zero writes', () => {
+test('B03 registration: the read verbs are reads, and the only writes are the two D239 planning setters', () => {
   for (const name of COSTING_TOOLS) {
     const action = ACTIONS.find((a) => a.name === name);
     assert.ok(action !== undefined, `${name} is not in ACTIONS`);
     assert.equal(action.kind, 'read', `${name} must be a read`);
     assert.ok(action.inputSchema.required.includes('workspaceId'), `${name} must require workspaceId (§H-TENANT)`);
   }
-  const costingWrites = ACTIONS.filter((a) => a.name.startsWith('costing_') && a.kind === 'write');
-  assert.deepEqual(costingWrites, [], 'B03 registered a write verb; it is a pure read model (P5)');
+  const costingWrites = ACTIONS.filter((a) => a.name.startsWith('costing_') && a.kind === 'write').map((a) => a.name);
+  assert.deepEqual(costingWrites, ['costing_budget_plan_set', 'costing_capacity_set'], 'the read model registered a write verb');
 });
 
 test('B03 read-only: every verb leaves the row census of every table untouched', () => {
@@ -257,21 +258,25 @@ test('B03 P9: an empty project answers a ZERO card with marginBp null, never an 
 
 test('B03 budget vs actual: reconciles with B00 and rounds consumedBp once', () => {
   const { call, projectId } = seeded();
+  // D239 pj-bud-one-number: the budget counts every recorded hour by default (`projects.budget_counts_open` on,
+  // today's bar), so the open hour is in; `includeOpenTime: false` is the approved slice.
   const bva = call('costing_budget_vs_actual', { projectId });
   assert.equal(bva.ok, true, JSON.stringify(bva));
   assert.equal(bva.budgeted, true);
   assert.equal(bva.budgetMinor, 100000);
-  assert.equal(bva.costToDateMinor, TIME_MINOR);
-  assert.equal(bva.remainingMinor, 100000 - TIME_MINOR);
-  assert.equal(bva.consumedBp, Math.round((TIME_MINOR * 10000) / 100000));
+  assert.equal(bva.costToDateMinor, TIME_MINOR + OPEN_MINOR);
+  assert.equal(bva.remainingMinor, 100000 - TIME_MINOR - OPEN_MINOR);
+  assert.equal(bva.consumedBp, Math.round(((TIME_MINOR + OPEN_MINOR) * 10000) / 100000));
   assert.equal(bva.overBudget, false);
+  const approvedOnly = call('costing_budget_vs_actual', { projectId, includeOpenTime: false });
+  assert.equal(approvedOnly.costToDateMinor, TIME_MINOR);
 
-  // The B00 cross-check: same project, same base figures. B00's cost seam counts every entry with
-  // minutes (any status), so compare against B03's WIDENED slice, which is the same population.
+  // The B00 cross-check: the SAME standing, field for field, from one reader.
   const b00 = call('project_budget_actual', { projectId });
   assert.equal(b00.ok, true);
-  const widened = call('costing_budget_vs_actual', { projectId, includeOpenTime: true });
-  assert.equal(widened.costToDateMinor, b00.actualCostMinor, 'B03 cost-to-date must reconcile with B00');
+  assert.equal(bva.costToDateMinor, b00.actualCostMinor, 'B03 cost-to-date must equal B00');
+  assert.equal(bva.minutesToDate, b00.actualMinutes);
+  assert.equal(bva.consumedBp, b00.consumedBp);
 
   // Overrun: a small budget flips the flag and remaining goes negative.
   const overContact = call('create_contact', { partyRole: 'customer', name: 'Knapp AG', idempotencyKey: 'cost-c3' });
@@ -643,7 +648,7 @@ test('B03 purchases and the accrual: committed -> accrued -> purchases, each Fra
   assert.equal(accrualDrill.rows[0].qty, 4);
 
   // The matched bill (net 400.00, tagged): the accrual leaves as purchases enters, Σ constant.
-  const bill = call('record_expense', {
+  const bill = call('record_expense', { taxCode: 'none',
     vendorId,
     billDate: '2026-07-08',
     amountMinor: 40000,
@@ -734,11 +739,39 @@ test('B03 budget vs actual: cost-to-date carries the bill and reconciles with B0
 
   const bva = call('costing_budget_vs_actual', { projectId });
   assert.equal(bva.ok, true, JSON.stringify(bva));
-  assert.equal(bva.costToDateMinor, TIME_MINOR + 100000, 'time at snapshot rates plus the posted project bill');
+  assert.equal(bva.costToDateMinor, TIME_MINOR + OPEN_MINOR + 100000, 'time at snapshot rates plus the posted project bill');
 
-  // B00's own budget actual reads the SAME facts through its cost-source seam (a17_bills).
+  // B00's own budget actual is the SAME standing (one reader), and the bill is counted once, not once per reader.
   const b00 = call('project_budget_actual', { projectId });
   assert.equal(b00.ok, true, JSON.stringify(b00));
-  const widened = call('costing_budget_vs_actual', { projectId, includeOpenTime: true });
-  assert.equal(widened.costToDateMinor, b00.actualCostMinor, 'B03 and B00 cannot disagree about budget burn');
+  assert.equal(bva.costToDateMinor, b00.actualCostMinor, 'B03 and B00 cannot disagree about budget burn');
+
+  // pj-bud-expenses: with `projects.budget_includes_costs` off the money budget measures time alone.
+  assert.equal(call('settings_set', { key: 'projects.budget_includes_costs', value: 'off', idempotencyKey: 'cost-inc-off' }).ok, true);
+  assert.equal(call('costing_budget_vs_actual', { projectId }).costToDateMinor, TIME_MINOR + OPEN_MINOR);
+  assert.equal(call('project_budget_actual', { projectId }).actualCostMinor, TIME_MINOR + OPEN_MINOR);
+  // The P&L card is not a budget: it keeps the bill whatever the budget setting says.
+  assert.equal(call('costing_project_pl', { projectId }).costBreakdown.expensesMinor, 100000);
+});
+
+test('K1 r2: the expenses drilldown reports a merged vendor\'s bill under the survivor', () => {
+  const { call, projectId, accId } = seeded();
+  const dup = addVendor(call, 'k1-dup', 'Doppel Lieferant GmbH');
+  const keep = addVendor(call, 'k1-keep', 'Bleibender Lieferant GmbH');
+  const bill = call('record_expense', {
+    vendorId: dup,
+    billDate: '2026-07-05',
+    amountMinor: 108100,
+    amountIsGross: true,
+    taxCode: 'VST-M',
+    expenseAccountId: accId('6500'),
+    projectId,
+    idempotencyKey: 'k1-b1',
+  });
+  assert.equal(bill.ok, true, JSON.stringify(bill));
+  assert.equal(call('contacts_merge', { sourceId: dup, targetId: keep, idempotencyKey: 'k1-m' }).ok, true);
+  const drill = call('costing_drilldown', { projectId, component: 'expenses' });
+  assert.equal(drill.ok, true, JSON.stringify(drill));
+  assert.equal(drill.rows.length, 1);
+  assert.equal(drill.rows[0].vendorId, keep, 'the reproduction: the frozen bill reported the tombstone');
 });

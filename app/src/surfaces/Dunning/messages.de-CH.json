@@ -33,6 +33,7 @@
     "level3": "3. Mahnung",
     "daysOverdue": "Tage überfällig",
     "minInterval": "Min. Tage seit letzter Mahnung",
+    "deadline": "Zahlungsfrist (Tage)",
     "fee": "Mahngebühr (CHF)",
     "feeAccount": "Ertragskonto",
     "interestNote": "Verzugszins ausweisen",
@@ -95,6 +96,7 @@
       "title": "Einstellungen",
       "hint": "Die drei Mahnstufen sind eine Geschäftskonvention, keine gesetzliche Frist. Alle drei werden zusammen gespeichert.",
       "intervalHint": "Der Mindestabstand hält die Mahnungen auseinander: eine höhere Stufe wird erst erreicht, wenn so viele Tage seit der vorherigen Mahnung vergangen sind. Eine längst überfällige Rechnung eskaliert dadurch Brief für Brief statt alle auf einmal. Standard sind 10 Tage.",
+      "deadlineHint": "Die Mahnung nennt eine neue Zahlungsfrist: das Briefdatum plus so viele Tage. Von 1 bis 90, Standard sind 10 Tage.",
       "feeHint": "Eine Mahngebühr hat keine gesetzliche Grundlage: sie ist nur zulässig, wenn sie vertraglich vereinbart und angemessen ist. Eine erhobene Gebühr wird immer verbucht, und ihre MWST folgt automatisch den Steuersätzen der gemahnten Rechnung.",
       "interestHint": "Der Verzugszins beträgt von Gesetzes wegen 5% pro Jahr (Art. 104 OR); nur ein höherer vertraglicher Satz ist zulässig. Er wird auf dem offenen Rechnungsbetrag berechnet (effektive Tage, 365-Tage-Jahr), auf dem Brief ausgewiesen und nie verbucht.",
       "pickAccount": "Konto wählen",
@@ -133,7 +135,11 @@
       "runDate": "Datum des Mahnlaufs",
       "today": "Heute"
     },
-    "letterDated": "datiert {date}"
+    "letterDated": "datiert {date}",
+    "payBy": "zahlbar bis {date}",
+    "partiesFrozen": "Stand bei Ausstellung",
+    "partiesLive": "Adressen Stand heute",
+    "partiesWithheld": "Stand bei Ausstellung, nach Anonymisierung gesperrt"
   },
   "help": {
     "Dunning": {

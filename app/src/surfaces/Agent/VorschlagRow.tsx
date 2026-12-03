@@ -12,29 +12,20 @@
  */
 import type { KeyboardEvent, ReactNode, Ref } from 'react';
 
-import { formatMoney, useT } from '../../i18n';
+import { useT } from '../../i18n';
 import { IconButton } from '../../components/IconButton';
 import { Status } from '../../components/Status';
 import { VOCABULARY } from '../../components/icons';
 import type { BatchTotals } from '../Attention/Batch';
 import type { Certainty, RowFacts } from './vorschlagView';
+import { SignedAmount as OneSignedAmount } from '../../components/SignedAmount';
 import './VorschlagRow.css';
 
 const AttachGlyph = VOCABULARY.attach.glyph;
 
-/** A signed amount: the figure in ink, the minus alone in `--t-danger`. */
+/** A signed amount: the figure in ink, the minus alone in `--t-danger` (D216 W4: the one `SignedAmount`; no plus here). */
 export function SignedAmount({ minor, currency, className }: { minor: number; currency: string; className?: string }) {
-  const text = formatMoney(minor, currency);
-  const at = minor < 0 ? text.indexOf('-') : -1;
-  const cls = ['vrow-amount', 't-money', className ?? ''].filter(Boolean).join(' ');
-  if (at < 0) return <span className={cls}>{text}</span>;
-  return (
-    <span className={cls}>
-      {text.slice(0, at)}
-      <span className="vrow-sign">-</span>
-      {text.slice(at + 1)}
-    </span>
-  );
+  return <OneSignedAmount minor={minor} currency={currency} plus={false} cls="vrow-amount" signCls="vrow-sign" curCls="vrow-amount__cur" spaced {...(className !== undefined ? { className } : {})} />;
 }
 
 /** How many of the three dots a certainty fills. */

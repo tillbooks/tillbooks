@@ -24,7 +24,7 @@
     "lcmApplied": "Niederstwert angewendet",
     "variance": "Abweichung",
     "asOf": "Bewertung per",
-    "netRealisableValue": "Netto-Veräusserungswert (Rappen pro Stück)",
+    "netRealisableValue": "Netto-Veräusserungswert (CHF pro Stück)",
     "nrvHint": "OR 960c: Veräusserungswert abzüglich der noch anfallenden Kosten. Liegt er unter den Anschaffungskosten, wird er zwingend eingesetzt.",
     "effectiveFrom": "Gültig ab",
     "reasonHint": "Pflicht, sobald ab diesem Datum schon Bewegungen erfasst sind: die Begründung steht später im Methodenverlauf.",

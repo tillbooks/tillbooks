@@ -14,11 +14,19 @@
  * sums them. A person who widens a column past the room chose to; the table then scrolls inside its
  * panel, never the page.
  *
- * STORAGE IS A CONVENIENCE. The widths the person set live in `localStorage` under a Studio key, keyed by
- * the seat (`whoami.actor`); a column they never touched keeps its default. Every read and write is
- * wrapped: a private window, a blocked store or a value from an older shape reads as "the defaults".
+ * WHERE THE WIDTHS LIVE (D213, R19). The person preference `bank.column_widths`, so they follow the person
+ * to another device and an agent can arrange them. A column the person never touched has no entry and keeps
+ * its default; every stored width is clamped on read, so a value from an older shape or a hand-set one reads
+ * as "within the bounds". The browser copy under the old Studio key (per seat, `columnStorageKey`) is
+ * imported into the engine once and cleared; outside a `PrefsProvider` it is what the hook starts from.
+ * A drag moves the width on screen at once and writes the preference when the pointer lets go.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
+
+import { importLegacyPref, usePref, type PrefValue } from '../../lib/prefs';
+
+/** D213 (R19): the preference that holds the widths (`src/core/customization/prefDefs/bankColumns.ts`). */
+export const COLUMN_WIDTHS_PREF = 'bank.column_widths';
 
 /** Every column of the open tab's table, in order (the Gebucht and Ignoriert tabs drop `pick` and `vat`). */
 export const BANK_COLUMNS = ['pick', 'date', 'party', 'target', 'vat', 'conf', 'amount', 'clip', 'book', 'ignore'] as const;
@@ -103,37 +111,42 @@ export function clampWidth(column: ResizableColumn, width: number): number {
   return Math.round(Math.min(MAX_COLUMN_WIDTH, Math.max(MIN_COLUMN_WIDTHS[column], width)));
 }
 
-/** The widths the person set (only those), read defensively: anything unreadable is "none". */
+/** The widths a stored value names (only those), each clamped: anything unreadable is "none". */
+function widthsOf(parsed: unknown): Partial<Record<ResizableColumn, number>> {
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {};
+  const stored = parsed as Record<string, unknown>;
+  const out: Partial<Record<ResizableColumn, number>> = {};
+  for (const c of RESIZABLE_COLUMNS) {
+    const v = stored[c];
+    if (typeof v === 'number' && Number.isFinite(v)) out[c] = clampWidth(c, v);
+  }
+  return out;
+}
+
+/** The widths the person set under the old browser key (only those), read defensively. */
 function readStored(key: string): Partial<Record<ResizableColumn, number>> {
   try {
     const raw = window.localStorage.getItem(key);
     if (raw === null) return {};
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== 'object' || parsed === null) return {};
-    const stored = parsed as Record<string, unknown>;
-    const out: Partial<Record<ResizableColumn, number>> = {};
-    for (const c of RESIZABLE_COLUMNS) {
-      const v = stored[c];
-      if (typeof v === 'number' && Number.isFinite(v)) out[c] = clampWidth(c, v);
-    }
-    return out;
+    return widthsOf(JSON.parse(raw) as unknown);
   } catch {
     return {};
   }
 }
 
-/** The widths the table shows: the person's where they set one, the default elsewhere. */
-export function readColumnWidths(key: string): ColumnWidths {
-  return { ...DEFAULTS, ...readStored(key) };
+/** The old browser value as the preference takes it, or undefined when it names no width. */
+function parseLegacyWidths(raw: string): { [column: string]: number } | undefined {
+  try {
+    const widths = widthsOf(JSON.parse(raw) as unknown);
+    return Object.keys(widths).length === 0 ? undefined : (widths as { [column: string]: number });
+  } catch {
+    return undefined;
+  }
 }
 
-function writeStored(key: string, stored: Partial<Record<ResizableColumn, number>>): void {
-  try {
-    if (Object.keys(stored).length === 0) window.localStorage.removeItem(key);
-    else window.localStorage.setItem(key, JSON.stringify(stored));
-  } catch {
-    // A blocked store keeps the widths for this visit only.
-  }
+/** The widths the table shows from the old browser key: the person's where they set one, the default elsewhere. */
+export function readColumnWidths(key: string): ColumnWidths {
+  return { ...DEFAULTS, ...readStored(key) };
 }
 
 /**
@@ -148,21 +161,36 @@ export function useColumnWidths(actor: string | null | undefined): {
   commit: () => void;
   reset: (column: ResizableColumn) => void;
 } {
-  const key = columnStorageKey(actor);
-  const [state, setState] = useState<{ key: string; stored: Partial<Record<ResizableColumn, number>> }>(() => ({ key, stored: readStored(key) }));
+  const legacyKey = columnStorageKey(actor);
+  const [saved, save] = usePref<PrefValue>(COLUMN_WIDTHS_PREF, { initial: readStored(legacyKey) as PrefValue });
   useEffect(() => {
-    if (state.key !== key) setState({ key, stored: readStored(key) });
-  }, [key, state.key]);
-  const stored = state.key === key ? state.stored : readStored(key);
+    void importLegacyPref(COLUMN_WIDTHS_PREF, legacyKey, parseLegacyWidths);
+  }, [legacyKey]);
+  const savedWidths = widthsOf(saved);
+  // A drag in progress: the widths on screen before the release writes them.
+  const [dragged, setDragged] = useState<Partial<Record<ResizableColumn, number>> | null>(null);
+  const stored = dragged ?? savedWidths;
   const widths: ColumnWidths = { ...DEFAULTS, ...stored };
-  const latest = useRef({ key, stored });
-  latest.current = { key, stored };
-  const setWidth = useCallback((column: ResizableColumn, width: number) => setState((s) => ({ key: s.key, stored: { ...s.stored, [column]: clampWidth(column, width) } })), []);
-  const commit = useCallback(() => writeStored(latest.current.key, latest.current.stored), []);
-  const reset = useCallback((column: ResizableColumn) => {
-    const { [column]: _gone, ...rest } = latest.current.stored;
-    writeStored(latest.current.key, rest);
-    setState({ key: latest.current.key, stored: rest });
+  const latest = useRef(stored);
+  latest.current = stored;
+  // `latest` moves at once, so a key press that sets a width and commits in one handler commits the new one.
+  const setWidth = useCallback((column: ResizableColumn, width: number) => {
+    const next = { ...latest.current, [column]: clampWidth(column, width) };
+    latest.current = next;
+    setDragged(next);
   }, []);
+  const commit = useCallback(() => {
+    const next = latest.current;
+    setDragged(null);
+    void save(next as PrefValue);
+  }, [save]);
+  const reset = useCallback(
+    (column: ResizableColumn) => {
+      const { [column]: _gone, ...rest } = latest.current;
+      setDragged(null);
+      void save(rest as PrefValue);
+    },
+    [save],
+  );
   return { widths, setWidth, commit, reset };
 }

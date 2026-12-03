@@ -24,6 +24,8 @@ export const COSTING_COMPONENTS = [
   'accrued_purchases',
   'committed',
   'revenue',
+  // D239 pj-exp-cost: E02 expense-claim lines tagged with the project, on a posted, not reversed claim.
+  'expense_claims',
 ] as const;
 export type CostingComponent = (typeof COSTING_COMPONENTS)[number];
 
@@ -45,3 +47,13 @@ export function isCostingBasis(value: unknown): value is CostingBasis {
  * that could drift).
  */
 export const UNATTRIBUTABLE_COMPONENTS: readonly CostingComponent[] = [];
+
+/**
+ * D239 pj-rep-person, pj-rep-time: the built-in groupings of the time component, beside a confirmed select custom
+ * field on `time_entry`. `user` is the person, `activity` the entry's D00 service item (pj-task-activity).
+ */
+export const COSTING_TIME_GROUPS = ['user', 'activity'] as const;
+
+/** D239 pj-rep-time: what `costing_time_report` groups hours by. */
+export const TIME_REPORT_GROUPS = ['customer', 'project', 'activity', 'person'] as const;
+export type TimeReportGroup = (typeof TIME_REPORT_GROUPS)[number];

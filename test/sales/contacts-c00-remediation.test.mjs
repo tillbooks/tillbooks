@@ -605,11 +605,9 @@ test('compliance fixture (b): revDSG erasure versus OR 958f, on a SETTLED posted
     'C00 has no posting path (P3 by absence): an erasure must not move the ledger by one Rappen',
   );
 
-  // AND THE HONEST PART, which the spec used to claim the opposite of. A11 persists NO snapshot:
-  // `buildQrBill` reads the LIVE contact row, so a RE-RENDER after the erasure is not byte-identical,
-  // it fails outright. Asserted rather than glossed, because the false claim is what the critic
-  // caught. The repair is A11's persisted snapshot (C00 §10, I1), decided in shape by D52.
+  // Verkauf S1a (D232, A10 US-A10.6), inverted on purpose: A11 now persists the snapshot (D52's shape), so the
+  // retained record still renders after the erasure, from what was frozen at issue, for a person holding
+  // `export` (this context); an agent seat is refused (test/sales/issued-artifacts.test.mjs, test 10).
   const rerender = buildQrBill(ctx, invoice.id);
-  assert.equal(rerender.ok, false);
-  assert.equal(rerender.error, 'needs_customer_address');
+  assert.equal(rerender.ok, true, JSON.stringify(rerender));
 });

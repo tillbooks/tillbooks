@@ -430,10 +430,14 @@ test('C03 liveness: accept/decline/expiry removes a quote; the minted invoice re
   assert.equal(call(deps, 'forecast_revenue', workspaceId, { horizonMonths: 2 }).totalWonUninvoicedMinor, 100000);
   const converted = call(deps, 'quotes_convert', workspaceId, { quoteId: seeded.quoteId, to: 'invoice', idempotencyKey: 'live-dc' });
   assert.equal(converted.ok, true, JSON.stringify(converted));
+  // D235 (US-C03.7): a DRAFT invoice is not yet invoiced; the deal stays in (b) until the invoice is issued.
+  assert.equal(call(deps, 'forecast_revenue', workspaceId, { horizonMonths: 2 }).totalWonUninvoicedMinor, 100000, 'a draft does not count');
+  const issued = call(deps, 'issue_invoice', workspaceId, { invoiceId: converted.document.id, idempotencyKey: 'live-di' });
+  assert.equal(issued.ok, true, JSON.stringify(issued));
   assert.equal(
     call(deps, 'forecast_revenue', workspaceId, { horizonMonths: 2 }).totalWonUninvoicedMinor,
     0,
-    'the minted invoice must remove the deal from won-uninvoiced on the NEXT read (P5, nothing to un-cache)',
+    'the issued invoice must remove the deal from won-uninvoiced on the NEXT read (P5, nothing to un-cache)',
   );
 });
 

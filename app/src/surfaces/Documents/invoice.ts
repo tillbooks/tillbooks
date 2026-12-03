@@ -24,7 +24,7 @@ import {
   SWISS_QR_MIN_MODULE_SIZE_MM,
 } from '../../../../src/core/sales/swiss-qr-graphic.js';
 
-import { qrConsequence, type QrConsequence } from './currency';
+import { qrConsequence, type MappedAccountProblem, type QrConsequence } from './currency';
 import type { DocumentDto } from './model';
 import { qrAddressValueIssues } from '../../../../src/core/sales/qrRules.js';
 
@@ -357,12 +357,14 @@ export function qrReadiness(input: {
   issueDate: string;
   /** The workspace's creditor name and address; omit when not loaded (then no creditor gap is claimed). */
   creditor?: CreditorView | null;
+  /** The mapped account for this currency would be refused at issue (D232): the issue is refused, not just the QR. */
+  mappedProblem?: MappedAccountProblem | null;
 }): QrReadiness {
   return {
     missingCustomerAddress: missingAddressFields(input.contact),
     missingCreditorAddress:
       input.creditor !== undefined && input.creditor !== null && !creditorAddressComplete(input.creditor),
-    consequence: qrConsequence({ currency: input.currency, iban: input.iban, issueDate: input.issueDate }),
+    consequence: qrConsequence({ currency: input.currency, iban: input.iban, issueDate: input.issueDate, mappedProblem: input.mappedProblem ?? null }),
   };
 }
 
@@ -413,6 +415,9 @@ export function qrGapLines(readiness: QrReadiness): QrGapLine[] {
   if (readiness.consequence.kind === 'unsupported_currency') {
     lines.push({ key: 'invoice.qr.unsupportedCurrency' });
   }
+  if (readiness.consequence.kind === 'mapped_account_refused') {
+    lines.push({ key: `invoice.qr.mappedAccount.${readiness.consequence.reason}`, wayOut: { to: '/bank-accounts', labelKey: 'invoice.qr.toBankAccounts' } });
+  }
   if (readiness.consequence.kind === 'qr_iban_chf_only') {
     lines.push({ key: 'invoice.qr.qrIbanChfOnly', date: readiness.consequence.effectiveFrom });
   }
@@ -429,6 +434,11 @@ export const INVOICE_ERROR_KEYS: Record<string, string> = {
   needs_creditor_address: 'invoice.error.needsCreditorAddress',
   needs_customer_address: 'invoice.error.needsCustomerAddress',
   needs_customer: 'invoice.error.needsCustomer',
+  // D235 W0 (inv-edit-guard): an invoice made from a sales order that outgrew or left its order line.
+  exceeds_order: 'invoice.error.exceedsOrder',
+  order_line_differs: 'invoice.error.orderLineDiffers',
+  // D235 critic M3: a credit note whose released order quantity was billed again refuses its cancel.
+  already_rebilled: 'invoice.error.alreadyRebilled',
   needs_customer_email: 'invoice.error.needsCustomerEmail',
   needs_email_config: 'invoice.error.needsEmailConfig',
   // US-A11.5 requires these two to be told apart: `needs_email_config` is "nothing is set up",

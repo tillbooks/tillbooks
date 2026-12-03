@@ -41,10 +41,15 @@
         "skontoMinor": 0,
         "skontoVatMinor": 0,
         "writeoffMinor": 0,
+        "feeMinor": 0,
         "taxBaseMinor": null,
         "taxAmountMinor": null,
         "recognizedAt": null,
-        "journalEntryId": "entry_4"
+        "journalEntryId": "entry_4",
+        "recoveryMinor": 0,
+        "writeOffVat": null,
+        "writeOffReason": null,
+        "vatPieces": []
       }
     ],
     "createdBy": "user_1",

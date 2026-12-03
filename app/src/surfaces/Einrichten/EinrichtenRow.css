@@ -1,0 +1,51 @@
+/* The one Einrichten row on the Übersicht: a quiet link row, no brass (nothing here books or issues). */
+
+.ein-row {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  min-height: 44px;
+  padding: 0 var(--t-space-2);
+  border-radius: var(--t-radius-card);
+  background: var(--t-bg-elev);
+  color: var(--t-text);
+  text-decoration: none;
+}
+
+.ein-row:hover {
+  background: var(--t-bg-soft);
+}
+
+.ein-row-name {
+  font-weight: 600;
+}
+
+.ein-row-count,
+.ein-row-next {
+  font-size: var(--t-font-sm);
+  color: var(--t-text-dim);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ein-row-next {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--t-text);
+}
+
+/* The robot wears the Vorschläge tone, the muted grey, wherever it marks the agent (hub judge r3). */
+.ein-row-next svg {
+  flex: none;
+  color: var(--t-text-dim);
+}
+
+.ein-row-chev {
+  flex: none;
+  margin-left: auto;
+  color: var(--t-text-dim);
+}

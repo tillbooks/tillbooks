@@ -35,9 +35,9 @@ test('every enum value of every setting has a label in both locales, never the r
   }
 });
 
-test('the ten areas are defined once each, in the home order, with a label and a rail glyph', () => {
+test('the eleven areas are defined once each, in the home order, with a label and a rail glyph', () => {
   assert.deepEqual(SETTINGS_AREA_DEFS.map((a) => a.id), [...SETTINGS_AREAS]);
-  assert.equal(SETTINGS_AREAS.length, 10);
+  assert.equal(SETTINGS_AREAS.length, 11);
   for (const a of SETTINGS_AREA_DEFS) {
     assert.ok(a.label['de-CH'].length > 0 && a.label.en.length > 0, a.id);
     assert.ok(a.icon.length > 0, a.id);

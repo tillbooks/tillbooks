@@ -21,7 +21,9 @@
         "grirClearing": "GR/IR-Abgrenzung",
         "landedCostVariance": "Landed-Cost-Abweichung",
         "poCycle": "Durchlaufzeiten",
-        "anomalies": "Anomalien"
+        "anomalies": "Anomalien",
+        "poHistory": "Bestellverlauf",
+        "priceTrend": "Einkaufspreis"
       },
       "col": {
         "po": "Bestellung",
@@ -56,7 +58,8 @@
         "toMatch": "Bestellung bis Abgleich (Tage)",
         "severity": "Schweregrad",
         "type": "Typ",
-        "summary": "Zusammenfassung"
+        "summary": "Zusammenfassung",
+        "price": "Preis"
       },
       "total": {
         "count": "Offene Zeilen",

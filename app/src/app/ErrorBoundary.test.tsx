@@ -53,9 +53,10 @@ function Boom({ throwValue }: { throwValue: unknown }): never {
 
 function renderBoundary(
   throwValue: unknown,
-  { theme = 'light' as Theme, openMailto = () => {}, transport }: {
+  { theme = 'light' as Theme, openMailto = () => {}, openExternal = () => {}, transport }: {
     theme?: Theme;
     openMailto?: (uri: string) => void;
+    openExternal?: (url: string) => void;
     transport?: Transport;
   } = {},
 ) {
@@ -65,7 +66,7 @@ function renderBoundary(
       <TillClientProvider client={new TillClient(dead)}>
         <I18nProvider>
           <WorkspaceProvider initialId="ws_test">
-            <FeedbackProvider previewDebounceMs={1_000_000} openMailto={openMailto}>
+            <FeedbackProvider previewDebounceMs={1_000_000} openMailto={openMailto} openExternal={openExternal}>
               <ErrorBoundary surface="/documents/:id">
                 <Boom throwValue={throwValue} />
               </ErrorBoundary>
@@ -99,29 +100,33 @@ describe('ErrorBoundary', () => {
     expect(screen.getByText('alles gut')).toBeInTheDocument();
   });
 
-  it('produces a working mailto and clipboard payload with the transport dead', async () => {
+  it('produces a working GitHub issue link and clipboard payload with the transport dead', async () => {
     // LOADING-PROOF-EXEMPT: the only role="status" on this path is the "Bericht kopiert"
     // confirmation, which carries no aria-busy and is not a skeleton. The crash path never
     // consults the engine at all, which this block asserts, so there is no request to prove.
     allowReactBoundaryNoise();
     const openMailto = vi.fn();
+    const openExternal = vi.fn();
     const transport = vi.fn<Transport>(async () => ({
       status: 0,
       body: { ok: false, error: 'transport_error' },
     }));
-    renderBoundary(new TypeError('cannot read x of undefined'), { openMailto, transport });
+    renderBoundary(new TypeError('cannot read x of undefined'), { openMailto, openExternal, transport });
 
     await userEvent.click(screen.getByRole('button', { name: 'Diesen Fehler melden' }));
     await userEvent.type(
       screen.getByLabelText('Was ist passiert, und was hast du erwartet?'),
       'Der Bildschirm ist weiss geworden.',
     );
-    await userEvent.click(screen.getByRole('button', { name: 'Im Mail-Programm öffnen' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Auf GitHub öffnen' }));
 
-    // Asserted on the payload, not on the presence of a button.
-    const uri = openMailto.mock.calls[0]?.[0] as string;
-    expect(uri.startsWith('mailto:hello@tillbooks.ch?subject=')).toBe(true);
-    expect(decodeURIComponent(uri)).toContain('Der Bildschirm ist weiss geworden.');
+    // Asserted on the payload, not on the presence of a button. D217: GitHub is the default hand-off.
+    const url = openExternal.mock.calls[0]?.[0] as string;
+    expect(url.startsWith('https://github.com/tillbooks/tillbooks/issues/new?template=bug_report.yml')).toBe(true);
+    expect(new URL(url).searchParams.get('what-happened')).toBe('Der Bildschirm ist weiss geworden.');
+    // The error details stay out of the public URL (G08 §4); Copy report carries them.
+    expect(decodeURIComponent(url)).not.toContain('TypeError');
+    expect(openMailto).not.toHaveBeenCalled();
 
     await userEvent.click(await screen.findByRole('button', { name: 'Bericht kopieren' }));
     await screen.findByRole('status');

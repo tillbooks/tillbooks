@@ -1,0 +1,172 @@
+/* The arrangeable item (D180, D201; lifted from the Übersicht for the area pages, D211): the two stable
+   wrappers every item carries, the edit mode's grip and pill of icons, the ghost a hidden item leaves, the
+   drop placeholder and the drag preview. The class names keep their Übersicht prefix so the Übersicht's
+   own rules (its grid, its inline toolbar, its bank item) apply unchanged. Only --t-* tokens. */
+
+/* D180: the two stable wrappers every item carries (the group, then the face); they pass the cell's
+   height on to the tile or card. The group anchors the grip and the pill while editing. */
+.uebersicht-item__group {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.uebersicht-item__face {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.uebersicht-item__face > * {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* D180, the edit mode (round 4: the controls live ON the item). Nothing is added above or between
+   the items, so entering or leaving the mode moves nothing on the page. Each item shows a grip handle
+   inside its top-left corner and a small floating pill of icons on its top-right edge. */
+.uebersicht-item.is-editing {
+  cursor: grab;
+  /* A swipe over an item scrolls the page; a touch drags only after a long press (the list's touch
+     sensor), or at once from the grip, the one place that takes the touch for itself. */
+  touch-action: pan-y;
+  -webkit-touch-callout: none;
+  user-select: none;
+  /* Each item is its own stacking context: its pill rises over the item, never over the sticky page
+     header when the page scrolls under it. */
+  isolation: isolate;
+}
+
+/* The grip: the visual cue that the whole item drags (the item carries the pointer listeners). It sits
+   inside the item's left padding at the head row's height, so it never covers a label. */
+.uebersicht-grip {
+  position: absolute;
+  top: var(--t-space-2);
+  left: 0;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 24px;
+  color: var(--t-text-dim);
+  touch-action: none;
+}
+
+/* The pill: on the item's top-right edge, half over it, so it never covers the item's label. */
+.uebersicht-tools {
+  position: absolute;
+  /* Half over the item's top edge; the rest stays inside the 16px gap above, clear of the row above. */
+  top: calc(-1 * var(--t-space-2) + 2px);
+  right: var(--t-space-1);
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-full);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-control);
+  cursor: default;
+}
+
+.uebersicht-tools .btn--icon,
+.uebersicht-tools .overflow-menu-trigger {
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  border-radius: var(--t-radius-full);
+}
+
+/* A touch pointer gets 44px targets in the pill (D116). */
+@media (hover: none), (pointer: coarse) {
+  .uebersicht-tools .btn--icon,
+  .uebersicht-tools .overflow-menu-trigger {
+    width: 44px;
+    height: 44px;
+    min-height: 44px;
+  }
+
+  .uebersicht-tools {
+    top: calc(-1 * var(--t-space-2));
+  }
+
+  /* The grip is a 44px touch target that drags at once, in the item's top-left corner. */
+  .uebersicht-grip {
+    top: 0;
+    width: 44px;
+    height: 44px;
+    justify-content: flex-start;
+    padding-left: 2px;
+  }
+}
+
+/* A hidden item while editing: a placeholder, framed by a dashed hairline (a placeholder, not a box
+   layer) on the sunken ground, its name and a quiet "Ausgeblendet". It keeps its natural height
+   instead of stretching to the row. */
+.uebersicht-item.is-ghost {
+  align-self: start;
+}
+
+.uebersicht-ghost {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  min-height: 4.5rem;
+  padding: var(--t-space-2) var(--t-space-2) var(--t-space-2) var(--t-space-3);
+  border: 1px dashed var(--t-border);
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-soft);
+}
+
+.uebersicht-ghost__name {
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+  color: var(--t-text-dim);
+}
+
+.uebersicht-ghost__state {
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  color: var(--t-text-dim);
+}
+
+/* The slot an item is dragged out of reads as the drop placeholder: the same dashed frame and sunken
+   ground, its contents hidden; the item itself follows the pointer as the overlay. */
+.uebersicht-item.is-dragging .uebersicht-item__group {
+  border: 1px dashed var(--t-border);
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-soft);
+}
+
+.uebersicht-item.is-dragging .uebersicht-item__group > * {
+  visibility: hidden;
+}
+
+/* The dragged item: a snapshot of its real face, lifted by the motion vocabulary's 2px, a 1.02 scale
+   and the lift shadow, above its neighbours. The overlay places it with a transform; the lift sits on
+   its child. */
+.uebersicht-overlay {
+  z-index: var(--t-z-menu);
+  cursor: grabbing;
+}
+
+.uebersicht-overlay-face {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  transform: translateY(calc(-1 * var(--t-lift))) scale(1.02);
+  border-radius: var(--t-radius-md);
+  box-shadow: var(--t-shadow-lift);
+}
+
+.uebersicht-overlay-face > * {
+  flex: 1 1 auto;
+  min-width: 0;
+}

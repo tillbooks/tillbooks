@@ -366,7 +366,21 @@ export function InventoryAlerts() {
             error={error ?? undefined}
             onRetry={() => void load()}
             emptyState={
-              <EmptyState title={t('inventory.alerts.emptyTitle')} hint={t('inventory.alerts.emptyHint')} />
+              search !== '' || severityFilter !== null ? (
+                <EmptyState
+                  title={t('inventory.alerts.emptyTitle')}
+                  hint={t('inventory.alerts.emptyHint')}
+                  filtered={{
+                    onClear: () => {
+                      setSearch('');
+                      setSeverityFilter(null);
+                    },
+                    clearLabel: t('stock.filter.clear'),
+                  }}
+                />
+              ) : (
+                <EmptyState title={t('inventory.alerts.emptyTitle')} action={{ to: '/inventory', label: t('invRun.toStock') }} />
+              )
             }
           />
         </section>

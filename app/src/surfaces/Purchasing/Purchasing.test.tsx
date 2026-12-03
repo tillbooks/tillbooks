@@ -15,7 +15,6 @@ import { I18nProvider } from '../../i18n';
 import { WorkspaceProvider } from '../../app/workspace';
 import { CapabilitiesProvider } from '../../lib/CapabilitiesProvider';
 import { neverSettles, watchReads } from '../../test-transport';
-import { BillMatchPanel } from './BillMatchPanel';
 import Purchasing from './index';
 import de from './messages.de-CH.json';
 
@@ -170,60 +169,7 @@ describe('Purchasing, the Offene Mengen tab', () => {
   });
 });
 
-function matchTree(canned: Canned) {
-  return (
-    <TillClientProvider client={new TillClient(fakeTransport(canned))}>
-      <I18nProvider>
-        <WorkspaceProvider initialId="ws_test">
-          <MemoryRouter>
-            <BillMatchPanel billId="vbill_1" vendorId="contact_1" />
-          </MemoryRouter>
-        </WorkspaceProvider>
-      </I18nProvider>
-    </TillClientProvider>
-  );
-}
-
-describe('BillMatchPanel, the embedded 3-way-match affordance', () => {
-  it('reports a matched verdict within tolerance', async () => {
-    const user = userEvent.setup();
-    render(
-      matchTree({
-        po_list: ok({ pos: [PO({ status: 'received' })] }),
-        po_get: DETAIL(PO({ status: 'received' })),
-        match_bill: ok({ match: { status: 'matched', priceVarianceRappen: 0 }, matched: true }),
-      }),
-    );
-    // Pick the PO, then run the match.
-    const select = await screen.findByRole('combobox');
-    await user.click(select);
-    await user.click(await screen.findByRole('option', { name: 'PO-0001' }));
-    await user.click(await screen.findByRole('button', { name: de.po.action.match }));
-    expect(await screen.findByText(de.po.match.ok)).toBeInTheDocument();
-  });
-
-  it('reports a variance and offers an override when over tolerance', async () => {
-    const user = userEvent.setup();
-    render(
-      matchTree({
-        po_list: ok({ pos: [PO({ status: 'received' })] }),
-        po_get: DETAIL(PO({ status: 'received' })),
-        match_bill: reject('variance_exceeded', { priceVarianceRappen: 5000 }),
-      }),
-    );
-    const select = await screen.findByRole('combobox');
-    await user.click(select);
-    await user.click(await screen.findByRole('option', { name: 'PO-0001' }));
-    await user.click(await screen.findByRole('button', { name: de.po.action.match }));
-    expect(await screen.findByText(de.po.error.variance_exceeded)).toBeInTheDocument();
-    expect(await screen.findByRole('button', { name: de.po.match.override })).toBeInTheDocument();
-  });
-
-  it('shows the empty state when the supplier has no matchable PO', async () => {
-    render(matchTree({ po_list: ok({ pos: [] }) }));
-    expect(await screen.findByText(de.po.emptyMatch)).toBeInTheDocument();
-  });
-});
+// D236 (match slice): BillMatchPanel hosts I04's one ThreeWayMatchPanel; its cases live in BillMatchPanel.test.tsx.
 
 const SCORECARD = () =>
   ok({

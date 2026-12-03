@@ -349,7 +349,14 @@ export function ValuationRuns() {
               runs.length > 0 ? (
                 <EmptyState title={t('invRun.emptyFiltered')} filtered={{ onClear: clearFilters, clearLabel: t('invRun.filter.clear') }} />
               ) : (
-                <EmptyState title={t('invRun.empty.title')} hint={t('invRun.empty.hint')} />
+                <EmptyState
+                  title={t('invRun.empty.title')}
+                  hint={t('invRun.empty.hint')}
+                  action={canPost ? { label: t('invRun.newRun'), onClick: () => {
+                            setDraft(null);
+                            setDrawerOpen(true);
+                          } } : { to: '/inventory', label: t('invRun.toStock') }}
+                />
               )
             }
           />
@@ -369,7 +376,7 @@ export function ValuationRuns() {
         </button>
       </div>
       {report === null ? (
-        <EmptyState title={t('invRun.report.title')} hint={t('invRun.report.hint')} />
+        <EmptyState title={t('invRun.report.title')} hint={t('invRun.report.hint')} action={{ label: t('invRun.compute'), onClick: () => void runReport() }} />
       ) : (
         <div data-testid="report-result">
           <DataTable
@@ -377,7 +384,7 @@ export function ValuationRuns() {
             rows={report.byAccount}
             rowKey={(a) => a.accountId}
             caption={t('invRun.caption.report')}
-            emptyState={<EmptyState title={t('invRun.report.title')} hint={t('invRun.report.hint')} />}
+            emptyState={<EmptyState title={t('invRun.report.title')} hint={t('invRun.report.hint')} action={{ to: '/items', label: t('stock.empty_cta') }} />}
             footer={[
               { key: 'account', content: <strong>{t('invRun.report.total')}</strong> },
               { key: 'value', content: <strong>{formatMoney(report.total, 'CHF')}</strong> },
@@ -399,7 +406,7 @@ export function ValuationRuns() {
         </button>
       </div>
       {recon === null ? (
-        <EmptyState title={t('invRun.recon.title')} hint={t('invRun.recon.hint')} />
+        <EmptyState title={t('invRun.recon.title')} hint={t('invRun.recon.hint')} action={{ label: t('invRun.runCheck'), onClick: () => void runRecon() }} />
       ) : (
         <div data-testid="recon-result">
           <p className="valrun-total">
@@ -413,7 +420,7 @@ export function ValuationRuns() {
             rowKey={(a) => a.accountId}
             caption={t('invRun.caption.recon')}
             rowClassName={(a) => (a.status === 'drift' ? 'valrun-row--drift' : undefined)}
-            emptyState={<EmptyState title={t('invRun.recon.title')} hint={t('invRun.recon.hint')} />}
+            emptyState={<EmptyState title={t('invRun.recon.title')} hint={t('invRun.recon.hint')} action={{ to: '/inventory', label: t('invRun.toStock') }} />}
           />
         </div>
       )}
@@ -505,7 +512,7 @@ export function ValuationRuns() {
                 rows={draft.lines}
                 rowKey={(l) => l.id}
                 caption={t('invRun.caption.lines')}
-                emptyState={<EmptyState title={t('invRun.report.title')} hint={t('invRun.report.hint')} />}
+                emptyState={<EmptyState title={t('invRun.report.title')} hint={t('invRun.report.hint')} action={{ to: '/items', label: t('stock.empty_cta') }} />}
               />
             </div>
           </div>

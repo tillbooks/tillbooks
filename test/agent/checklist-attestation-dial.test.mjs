@@ -159,6 +159,12 @@ test('human path untouched: a studio attestation executes at once, opens no sess
 
 /** D161: the two ticks whose every call, the bare tenant included, is the governed one. */
 const EVERY_CALL_GOVERNED = ['run_due_recurring', 'run_due_automations'];
+/**
+ * D00 S5a/S4a: the catalog writers whose every COMMIT is governed and whose dry run is free (`dryRun !== true`).
+ * An empty input is a commit (refused by the verb for its missing fields), so it is the governed one; the free
+ * answer is the dry run, asserted instead.
+ */
+const ALL_BUT_DRY_RUN_GOVERNED = ['items_bulk_update', 'item_components_set'];
 
 test('the WHOLE input-keyed rule table is closed and sane: every rule names a real write verb, a real dial capability, and a verb the name-keyed map does not already govern', () => {
   // The name-keyed map has this loop in trust.test.mjs; without one here a future rule naming a
@@ -188,6 +194,9 @@ test('the WHOLE input-keyed rule table is closed and sane: every rule names a re
       // D161: the two scheduler ticks require nothing beyond the tenant, so the bare call IS the tick.
       assert.deepEqual(action.inputSchema.required.filter((f) => f !== 'workspaceId'), [], `${rule.action}: a tick takes only the tenant`);
       assert.equal(rule.when({}), true, `${rule.action}: every call to the tick is the governed one`);
+    } else if (ALL_BUT_DRY_RUN_GOVERNED.includes(rule.action)) {
+      assert.equal(rule.when({}), true, `${rule.action}: every commit is the governed one`);
+      assert.equal(rule.when({ dryRun: true }), false, `${rule.action}: its dry run writes nothing and stays free`);
     } else {
       assert.equal(rule.when({}), false, `${rule.action}: an empty input is never the governed one`);
     }

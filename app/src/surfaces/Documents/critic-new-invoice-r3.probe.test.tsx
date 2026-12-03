@@ -7,7 +7,7 @@
  * engine.
  */
 import { describe, it, expect, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 
@@ -190,7 +190,12 @@ describe('"Datum unless stated", provenance by structure (D164)', () => {
     renderAt(e.transport, '/documents/doc_inv');
     expect(await screen.findByText(/^Leistungsdatum 01\.06\.2023/)).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('Datum'), { target: { value: '2026-02-02' } });
-    await new Promise((r) => setTimeout(r, 20));
+    // The wait that proves the stated line date does NOT follow the Datum runs inside act: the reads still
+    // landing in it (the rate list, the item catalog, the settings) are state updates, and outside act each
+    // one was a warning the console guard rightly failed on a loaded machine.
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
     expect(e.previews.at(-1)?.supplyDate).toBe('2023-06-01');
     await userEvent.click(screen.getByRole('button', { name: 'Entwurf speichern' }));
     await waitFor(() => expect(e.updates).toHaveLength(1));

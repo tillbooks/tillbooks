@@ -18,6 +18,7 @@ import assert from 'node:assert/strict';
 import { createWorkspace, setCreditorProfile, getCompanyProfile } from '../../dist/core/setup/index.js';
 import { getAction } from '../../dist/api/registry.js';
 import { setup } from './support.mjs';
+import { pinLegacyIssue } from '../fixtures/s1a-legacy-pin.mjs';
 
 const PLAIN_IBAN = 'CH9300762011623852957';
 const ADDRESS = { street: 'Seestrasse', buildingNo: '12', zip: '8002', town: 'ZÃ¼rich', country: 'CH' };
@@ -25,6 +26,7 @@ const ADDRESS = { street: 'Seestrasse', buildingNo: '12', zip: '8002', town: 'ZÃ
 function fresh() {
   const { deps, ctxFor } = setup();
   const workspaceId = createWorkspace(deps, { name: 'Mara Design GmbH' }).workspaceId;
+  pinLegacyIssue(deps.store.db, workspaceId); // Verkauf S1a (D232): an existing book (U3), this suite is not about the preflight
   return { deps, ctx: ctxFor(workspaceId), workspaceId };
 }
 

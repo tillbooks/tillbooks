@@ -40,6 +40,20 @@ guesses it: add `-e TILL_RUNTIME_MODE=agent_session` to the `claude mcp add` lin
 With the flag set, `delivery_status` reports `mode: agent_session`, and the Studio shows the
 residency note below. This is the honest signal that the trade-offs on this page apply.
 
+## Which tools the agent sees
+
+TILL has 1158 verbs. Listing all of them costs an agent about 1.2 MB of tool definitions before it
+has done anything, so by default `till mcp` lists 50 everyday tools: the ones a month of bookkeeping
+needs.
+Two of them reach the rest. `get_api_catalog { query }` finds a verb and its input, and
+`call_tool { name, args }` runs it under the same permissions and the same approval dial.
+
+If your client handles a long tool list well, ask for all of them with `TILL_MCP_PROFILE=full` (or
+`till mcp --profile full`). The profile changes what is listed, never what the agent may do.
+
+The HTTP endpoint of `till up` (`http://127.0.0.1:8788/mcp`) lists the same 50 tools. To list every tool
+there, a person sets the setting `agent.http_tools` to `full`; an agent can only propose it.
+
 ## Three things to know first
 
 This mode is real and supported. It also gives up three things a local install keeps, and TILL says

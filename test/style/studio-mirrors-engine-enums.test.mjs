@@ -180,6 +180,11 @@ const MIRRORS = [
     note: 'A00 §H-ENUM. The Rechtsform picker; compliance-fixed, so a spec that extends it adds the value in the engine.',
   },
   {
+    engine: { module: 'dist/core/setup/enums.js', export: 'LEGAL_FORMS' },
+    studio: { file: 'app/src/surfaces/Einrichten/StepRow.tsx', symbol: 'LEGAL_FORMS' },
+    note: 'The Einrichten hub\'s company step: the same Rechtsform picker, sent to `update_company_profile`, which refuses any other value `invalid_legal_form`.',
+  },
+  {
     engine: { module: 'dist/core/setup/enums.js', export: 'CURRENCIES' },
     studio: { file: 'app/src/surfaces/Contacts/model.ts', symbol: 'CURRENCIES' },
     note: 'A09. `validateContactFields` really does gate on this set: GBP was a fourth option here once and could only ever produce `invalid_currency`.',
@@ -213,6 +218,11 @@ const MIRRORS = [
     engine: { module: 'dist/core/sales/itemEnums.js', export: 'ITEM_UNITS' },
     studio: { file: 'app/src/surfaces/Items/model.ts', symbol: 'ITEM_UNITS' },
     note: 'D00. The Einheit picker in the item editor; the engine refuses anything else with invalid_unit.',
+  },
+  {
+    engine: { module: 'dist/core/sales/itemEnums.js', export: 'ITEM_STATUSES' },
+    studio: { file: 'app/src/surfaces/Items/model.ts', symbol: 'ITEM_STATUSES' },
+    note: 'D00 US-D00.10 (Artikel U1). The Status picker of a new item and the Entwurf mark; the engine refuses anything else with invalid_status.',
   },
   {
     engine: { module: 'dist/core/projects/enums.js', export: 'PROJECT_STATUSES' },
@@ -298,6 +308,38 @@ const NOT_A_MIRROR = [
       'import at all. So a GBP Bankkonto is engine-legal and unreachable through this picker. Whether ' +
       'the three-way picker is the right product answer is a UX call and not this guard\'s to make; ' +
       'binding it to CURRENCIES here would encode the false claim instead of the real rule.',
+  },
+  // --- D236 Einkauf: the purchasing pickers. None of these engines gates on `setup/enums.ts CURRENCIES`
+  // (CHF, EUR, USD: the contact and item defaults). A foreign document is admitted by its RATE, so GBP is
+  // engine-legal on each of them, and binding the pickers to CURRENCIES would drop an admitted option.
+  {
+    file: 'app/src/surfaces/Purchasing/Purchasing.tsx',
+    symbol: 'CURRENCIES',
+    why:
+      'A10/D236 purchase order. `resolveLines` in `src/core/purchase/purchaseOrders.ts` resolves the ' +
+      'order currency through `resolveFxRate` (any code with a rate, or the base), never through ' +
+      'setup/enums CURRENCIES, so a GBP order with a GBP rate on file is engine-legal.',
+  },
+  {
+    file: 'app/src/surfaces/Purchasing/SupplierPrices.tsx',
+    symbol: 'CURRENCIES',
+    why:
+      'D236 supplier price row. `supplierPriceProblem` in `src/core/purchase/supplierPrices.ts` admits any ' +
+      'ISO code (`/^[A-Z]{3}$/`); the order converts a foreign price row by rate (ek-price-currency).',
+  },
+  {
+    file: 'app/src/surfaces/LandedCosts/LandedCosts.tsx',
+    symbol: 'CURRENCIES',
+    why:
+      'D236 ek-lc-fx landed-cost voucher. `landed_cost_voucher_create` (`src/core/procurement/landed_cost.ts`) ' +
+      'takes any currency and refuses a non-base one only without its rate (`needs_fx_rate`).',
+  },
+  {
+    file: 'app/src/surfaces/Requisitions/Requisitions.tsx',
+    symbol: 'CURRENCIES',
+    why:
+      'D236 requisition. `src/core/procurement/requisition.ts` stores the estimate currency as given ' +
+      '(default CHF); it is carried onto the order, whose rule is the rate (see Purchasing.tsx above).',
   },
 ];
 

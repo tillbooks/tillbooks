@@ -1,0 +1,99 @@
+{
+  "payrollProfile": {
+    "title": "Payroll master data",
+    "empty": "No people yet",
+    "open": "Open {name}",
+    "detail": "Payroll master data of {name}",
+    "close": "Close",
+    "save": "Save",
+    "saved": "Saved",
+    "none": "Not given",
+    "versions": "Versions",
+    "versionFrom": "Valid from {date}",
+    "refAge": "Reference age on {date}",
+    "sensitiveHidden": "Personal data locked",
+    "col": {
+      "name": "Person",
+      "pct": "Pensum",
+      "holiday": "Holidays {year}"
+    },
+    "field": {
+      "personnelNumber": "Personnel number",
+      "residenceMunicipality": "Municipality of residence",
+      "residenceCanton": "Canton of residence",
+      "workCanton": "Work canton",
+      "workplace": "Workplace",
+      "weeklyHours": "Weekly hours",
+      "birthDate": "Birth date",
+      "sex": "Sex",
+      "nationality": "Nationality",
+      "permit": "Permit",
+      "civilStatus": "Civil status",
+      "exitReason": "Exit reason",
+      "lastWorkingDay": "Last working day",
+      "sourceTax": {
+        "canton": "Source tax canton",
+        "tariffCode": "Tariff code"
+      },
+      "spouseSwissOrC": "Spouse Swiss or with a C permit",
+      "crossBorder": {
+        "residenceCountry": "Country of residence",
+        "certificateOfResidence": "Certificate of residence"
+      },
+      "children": {
+        "title": "Children",
+        "firstName": "First name of child {n}",
+        "birthDate": "Birth date of child {n}"
+      },
+      "costCenterSplit": {
+        "title": "Cost centres",
+        "costCenter": "Cost centre {n}",
+        "pct": "Share in percent {n}"
+      },
+      "holidayWeeks": "Holiday weeks",
+      "holidayCarryoverDays": "Holiday days carried over"
+    },
+    "sex": {
+      "f": "Female",
+      "m": "Male"
+    },
+    "civil": {
+      "ledig": "Single",
+      "verheiratet": "Married",
+      "eingetragen": "Registered partnership",
+      "geschieden": "Divorced",
+      "getrennt": "Separated",
+      "verwitwet": "Widowed",
+      "dissolved": "Dissolved partnership"
+    },
+    "ahv": {
+      "valid": "AHV number valid",
+      "invalid": "AHV number invalid",
+      "missing": "No AHV number"
+    },
+    "err": {
+      "load": "The people could not be loaded.",
+      "forbidden": "You lack the permission for this.",
+      "feature_off": "This field is switched off in the settings.",
+      "personnel_number_taken": "Someone already has this personnel number.",
+      "invalid_input": "A value does not fit.",
+      "not_found": "This person no longer exists."
+    },
+    "exit": {
+      "kuendigung_an": "Notice by the person",
+      "kuendigung_ag": "Notice by the company",
+      "vereinbarung": "Termination agreement",
+      "befristet": "Fixed term ended",
+      "pensionierung": "Retirement",
+      "tod": "Death",
+      "andere": "Other reason"
+    },
+    "yesNo": {
+      "yes": "Yes",
+      "no": "No"
+    },
+    "absences": "Absences",
+    "absencePay": "Continued pay in percent, {absence}",
+    "absenceIncapacity": "Incapacity in percent, {absence}"
+  }
+}

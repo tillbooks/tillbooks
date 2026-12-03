@@ -29,10 +29,12 @@ import { useCallback, useEffect, useState } from 'react';
 import { useClient } from '../../lib/client-context';
 import { isErr } from '../../lib/client';
 import type { Err } from '../../lib/client';
-import { useT, useTStrict, formatMoney } from '../../i18n';
+import { useT, formatMoney } from '../../i18n';
 import { formatCalendar } from '../../lib/format';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { Segmented } from '../../components/Segmented';
+import { Select } from '../../components/Select';
+import { formatMinutes } from '../Time/model';
 import { Status } from '../../components/Status';
 import { IconButton } from '../../components/IconButton';
 import { DataTable, type DataTableColumn } from '../../components/DataTable';
@@ -91,6 +93,13 @@ type DrillComponent = (typeof DRILL_COMPONENTS)[number];
 export interface ProjectProfitabilityProps {
   workspaceId: string;
   projectId: string;
+  /**
+   * Whether the budget-vs-actual card shows (default on). The opened project in the Projekte list shows the budget
+   * once, in its own block (UI pass 25.11.2026, defect D2: two readers of one fact), so it passes false.
+   */
+  budget?: boolean;
+  /** D247: the status slice of the hours, the one the project's budget reads (`projects.budget_counts_open`). */
+  includeOpenTime?: boolean;
 }
 
 function marginPct(marginBp: number | null): string | null {
@@ -98,9 +107,22 @@ function marginPct(marginBp: number | null): string | null {
   return `${(marginBp / 100).toFixed(1)}%`;
 }
 
-export function ProjectProfitability({ workspaceId, projectId }: ProjectProfitabilityProps) {
+/** A money figure in ink; a negative one carries its minus in the danger colour (DESIGN Money, N7). */
+function SignedMoney({ minor, currency }: { minor: number; currency: string }) {
+  const text = formatMoney(minor, currency);
+  const at = minor < 0 ? text.indexOf('-') : -1;
+  if (at < 0) return <span className="t-money">{text}</span>;
+  return (
+    <span className="t-money">
+      {text.slice(0, at)}
+      <span className="costing-minus">-</span>
+      {text.slice(at + 1)}
+    </span>
+  );
+}
+
+export function ProjectProfitability({ workspaceId, projectId, budget: showBudget = true, includeOpenTime }: ProjectProfitabilityProps) {
   const t = useT();
-  const tStrict = useTStrict();
   const client = useClient();
 
   const [loading, setLoading] = useState(true);
@@ -118,7 +140,7 @@ export function ProjectProfitability({ workspaceId, projectId }: ProjectProfitab
     setError(null);
     setDenied(false);
     const [plResp, budgetResp] = await Promise.all([
-      client.call('costing_project_pl', { workspaceId, projectId, basis }),
+      client.call('costing_project_pl', { workspaceId, projectId, basis, ...(includeOpenTime === undefined ? {} : { includeOpenTime }) }),
       client.call('costing_budget_vs_actual', { workspaceId, projectId }),
     ]);
     if (isErr(plResp.body)) {
@@ -130,7 +152,7 @@ export function ProjectProfitability({ workspaceId, projectId }: ProjectProfitab
     setPl(plResp.body as unknown as ProjectPl);
     setBudget(isErr(budgetResp.body) ? null : (budgetResp.body as unknown as BudgetVsActual));
     setLoading(false);
-  }, [client, workspaceId, projectId, basis]);
+  }, [client, workspaceId, projectId, basis, includeOpenTime]);
 
   useEffect(() => {
     void load();
@@ -142,9 +164,10 @@ export function ProjectProfitability({ workspaceId, projectId }: ProjectProfitab
       projectId,
       component: drillComponent,
       basis,
+      ...(includeOpenTime === undefined ? {} : { includeOpenTime }),
     });
     setDrillRows(isErr(resp.body) ? [] : ((resp.body.rows as DrillRow[] | undefined) ?? []));
-  }, [client, workspaceId, projectId, drillComponent, basis]);
+  }, [client, workspaceId, projectId, drillComponent, basis, includeOpenTime]);
 
   useEffect(() => {
     void loadDrill();
@@ -197,9 +220,12 @@ export function ProjectProfitability({ workspaceId, projectId }: ProjectProfitab
     {
       key: 'detail',
       header: t('costing.drill.detail'),
+      // Class j: the drill's one text column takes the spare and the shrink (a long description ends in an
+      // ellipsis), so the four columns fit a 390px phone instead of scrolling their frame.
+      fill: '4ch',
       render: (row) =>
         row.sourceKind === 'time_entry'
-          ? tStrict('costing.drill.minutes', { minutes: row.minutes ?? 0 })
+          ? formatMinutes(row.minutes ?? 0)
           : (row.number ?? row.description ?? ''),
     },
     {
@@ -239,7 +265,9 @@ export function ProjectProfitability({ workspaceId, projectId }: ProjectProfitab
         </div>
         <div>
           <dt>{t('costing.card.margin')}</dt>
-          <dd className="t-money">{formatMoney(pl.marginMinor, pl.currency)}</dd>
+          <dd>
+            <SignedMoney minor={pl.marginMinor} currency={pl.currency} />
+          </dd>
         </div>
         <div>
           <dt>{t('costing.card.marginPct')}</dt>
@@ -278,7 +306,7 @@ export function ProjectProfitability({ workspaceId, projectId }: ProjectProfitab
         </p>
       )}
 
-      {budget !== null && budget.budgeted && (
+      {showBudget && budget !== null && budget.budgeted && (
         <div className="costing-budget">
           <h4 className="costing-subtitle">{t('costing.budget.title')}</h4>
           <dl className="costing-figures">
@@ -312,11 +340,12 @@ export function ProjectProfitability({ workspaceId, projectId }: ProjectProfitab
       <div className="costing-drill">
         <div className="costing-drill-head">
           <h4 className="costing-subtitle">{t('costing.drill.title')}</h4>
-          <Segmented
-            options={DRILL_COMPONENTS.map((c) => ({ value: c, label: t(`costing.component.${c}`) }))}
+          {/* Five sources never fit as segments in the Projekterfolg track (N2): the shared Select, opening below. */}
+          <Select
             value={drillComponent}
-            onChange={setDrillComponent}
-            label={t('costing.drill.component')}
+            onChange={(v) => setDrillComponent(v as DrillComponent)}
+            options={DRILL_COMPONENTS.map((c) => ({ value: c, label: t(`costing.component.${c}`) }))}
+            ariaLabel={t('costing.drill.component')}
           />
         </div>
         <DataTable

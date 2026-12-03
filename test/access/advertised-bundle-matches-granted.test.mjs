@@ -188,7 +188,7 @@ test('A24: viewer is advertised as the read domains it really holds, and not as 
   assert.ok(advertised.length > 0, 'viewer advertises nothing again; the Roles tab says "Keine Rechte"');
   assert.deepEqual(
     advertised,
-    ['egress.read', 'landscape.read', 'read_automations', 'read_books', 'read_master_data', 'read_sales', 'read_vat'],
+    ['cash.read', 'egress.read', 'landscape.read', 'read_automations', 'read_books', 'read_master_data', 'read_sales', 'read_vat'],
     'the viewer anchor moved; if that is deliberate it is a D50-class decision, not a refactor',
   );
   // `landscape.read` was added to the viewer anchor ON PURPOSE (N00, D126): the environment indicator

@@ -160,7 +160,6 @@ export const KMU_CORE_SEED: readonly SeedAccount[] = [
     'Véhicules',
     'Veicoli',
     'Vehicles'),
-
   // 2xxx Passiven, then the equity block. OR Art. 959a Abs. 2.
   // OR Art. 959a Abs. 2 Ziff. 1 lit. a, statutory heading.
   acc('2000', 'liability', false,
@@ -194,6 +193,21 @@ export const KMU_CORE_SEED: readonly SeedAccount[] = [
     'Dettes envers le personnel',
     'Debiti verso il personale',
     'Payables to employees'),
+  // Q01 (D242) lo-use-accounts: the payroll liabilities a new book needs so the provider's wage journal and the
+  // insurers' statements have a home. KMU numbering as named in the comment above and in the night-12 research
+  // (`docs/ux/benchmarks/lohn-reference.md` §2.3, n33); the numbers are UNVERIFIED against a fetched
+  // Kontenrahmen (kmu.admin.ch and the veb.ch chart were not reachable from the build session) and stand for
+  // the critic. An existing book keeps its chart: nothing here migrates.
+  acc('2270', 'liability', false,
+    'Sozialversicherungen und Vorsorgeeinrichtungen',
+    'Assurances sociales et institutions de prévoyance',
+    'Assicurazioni sociali e istituti di previdenza',
+    'Social insurance and pension funds'),
+  acc('2279', 'liability', false,
+    'Quellensteuer',
+    'Impôt à la source',
+    'Imposta alla fonte',
+    'Withholding tax on wages'),
   // OR Art. 959a Abs. 2 Ziff. 1 lit. d, statutory heading.
   acc('2300', 'liability', false,
     'Passive Rechnungsabgrenzung',
@@ -348,6 +362,28 @@ export const KMU_CORE_SEED: readonly SeedAccount[] = [
     "Cotisations sociales de l'employeur",
     'Contributi sociali del datore di lavoro',
     'Employer social security contributions'),
+  // Q01 (D242) lo-use-accounts: the employer contributions one by one, next to 5700 (which keeps AHV, IV, EO and
+  // ALV). Quellensteuer is never an employer expense (n33), so no 5790. Same UNVERIFIED note as 2270.
+  acc('5710', 'expense', cc,
+    'FAK-Beiträge',
+    "Cotisations à la caisse d'allocations familiales",
+    'Contributi alla cassa di compensazione per assegni familiari',
+    'Family compensation fund contributions'),
+  acc('5720', 'expense', cc,
+    'Vorsorgeeinrichtungen',
+    'Institutions de prévoyance',
+    'Istituti di previdenza',
+    'Pension fund contributions'),
+  acc('5730', 'expense', cc,
+    'Unfallversicherung',
+    'Assurance-accidents',
+    'Assicurazione contro gli infortuni',
+    'Accident insurance'),
+  acc('5740', 'expense', cc,
+    'Krankentaggeldversicherung',
+    "Assurance d'indemnités journalières en cas de maladie",
+    'Assicurazione d\'indennità giornaliera di malattia',
+    'Sickness daily allowance insurance'),
   acc('5800', 'expense', cc,
     'Übrige Personalkosten',
     'Autres frais de personnel',
@@ -433,4 +469,69 @@ export const KMU_CORE_SEED: readonly SeedAccount[] = [
     'Impôts directs',
     'Imposte dirette',
     'Direct taxes'),
+
+  // D241 (area 11 Anlagen) accounts sit at the END of the seed so a book's existing accounts keep their
+  // order (and the ids a fresh store mints for them); every read sorts by number.
+  // D241 an-ch-accounts: the fixed-asset groups a Swiss book depreciates indirectly (decision a13), each
+  // with its own Wertberichtigung (the contra account `x9` of its group, an asset account carrying a
+  // credit balance), so the register's categories have a cost and a contra account from the first day.
+  // New books only: an existing chart is never topped up with them (no store generation), U3.
+  acc('1509', 'asset', false,
+    'Wertberichtigung Maschinen und Produktionsanlagen',
+    'Correction de valeur machines et installations de production',
+    'Rettifica di valore macchine e impianti di produzione',
+    'Accumulated depreciation, machinery and production equipment'),
+  acc('1519', 'asset', false,
+    'Wertberichtigung Betriebseinrichtungen und Mobiliar',
+    "Correction de valeur installations d'exploitation et mobilier",
+    'Rettifica di valore installazioni aziendali e mobilio',
+    'Accumulated depreciation, fixtures and furniture'),
+  acc('1529', 'asset', false,
+    'Wertberichtigung Informatik- und Kommunikationsanlagen',
+    'Correction de valeur équipements informatiques et de communication',
+    'Rettifica di valore apparecchiature informatiche e di comunicazione',
+    'Accumulated depreciation, IT and communication equipment'),
+  acc('1539', 'asset', false,
+    'Wertberichtigung Fahrzeuge',
+    'Correction de valeur véhicules',
+    'Rettifica di valore veicoli',
+    'Accumulated depreciation, vehicles'),
+  acc('1540', 'asset', false,
+    'Werkzeuge und Geräte',
+    'Outillage et appareils',
+    'Utensili e apparecchi',
+    'Tools and equipment'),
+  acc('1549', 'asset', false,
+    'Wertberichtigung Werkzeuge und Geräte',
+    'Correction de valeur outillage et appareils',
+    'Rettifica di valore utensili e apparecchi',
+    'Accumulated depreciation, tools and equipment'),
+  acc('1600', 'asset', false,
+    'Geschäftsliegenschaften',
+    "Immeubles d'exploitation",
+    'Immobili aziendali',
+    'Business premises'),
+  acc('1609', 'asset', false,
+    'Wertberichtigung Geschäftsliegenschaften',
+    "Correction de valeur immeubles d'exploitation",
+    'Rettifica di valore immobili aziendali',
+    'Accumulated depreciation, business premises'),
+  // OR Art. 959a Abs. 1 Ziff. 2 lit. d, statutory heading.
+  acc('1700', 'asset', false,
+    'Immaterielle Werte',
+    'Valeurs immatérielles',
+    'Valori immateriali',
+    'Intangible assets'),
+  acc('1709', 'asset', false,
+    'Wertberichtigung immaterielle Werte',
+    'Correction de valeur valeurs immatérielles',
+    'Rettifica di valore valori immateriali',
+    'Accumulated amortisation, intangible assets'),
+  // D241 an-ch-accounts / an-disp-accounts: the gain on the disposal of a fixed asset (the default of
+  // `assets.gain_account`, decision a11), an Ertrag of the 8 class; its loss twin is 6800 (above).
+  acc('8514', 'income', cc,
+    'Gewinn aus Veräusserung von Anlagevermögen',
+    "Bénéfice sur la vente d'immobilisations",
+    'Utile dalla vendita di immobilizzazioni',
+    'Gain on disposal of fixed assets'),
 ];

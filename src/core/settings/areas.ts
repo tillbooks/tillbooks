@@ -1,5 +1,5 @@
 /**
- * D202 (owner, 15.11.2026, pick A): THE TEN AREAS of the Einstellungen, and the one parser of the
+ * D202 (owner, 15.11.2026, pick A): THE AREAS of the Einstellungen (ten, eleven since D257), and the one parser of the
  * `agent.settings_sections` setting (the areas the owner lets the agent change without asking).
  *
  * A LEAF MODULE ON PURPOSE (the `hausbuch/sections.ts` precedent): the registry imports the closed names
@@ -12,8 +12,11 @@
  * page, shown as "Seite" rows). The Studio draws the area with the existing rail glyph named in `icon`.
  */
 
-/** The ten areas, in the order the Einstellungen home shows them (§H-ENUM, single point). */
-export const SETTINGS_AREAS = ['firma', 'buchhaltung', 'bank', 'mwst', 'belege', 'verkauf', 'agent', 'darstellung', 'zugriff', 'daten'] as const;
+/**
+ * The eleven areas, in the order the Einstellungen home shows them (§H-ENUM, single point). D257 item 1 added
+ * `bereiche`: one switch per optional area of the book's menu (`./bookAreas.ts`).
+ */
+export const SETTINGS_AREAS = ['firma', 'bereiche', 'buchhaltung', 'bank', 'mwst', 'belege', 'verkauf', 'agent', 'darstellung', 'zugriff', 'daten'] as const;
 export type SettingsArea = (typeof SETTINGS_AREAS)[number];
 
 export interface AreaText {
@@ -50,8 +53,22 @@ export const SETTINGS_AREA_DEFS: readonly SettingsAreaDef[] = [
     keywords: { 'de-CH': ['Firmenprofil', 'Adresse', 'UID', 'Geschäftsjahr', 'Arbeitsbereich', 'Firma'], en: ['company profile', 'address', 'fiscal year', 'workspace'] },
     pages: [
       page('setup', '/setup', 'Firmenprofil', 'Company profile', ['Adresse', 'UID', 'IBAN', 'Logo', 'Arbeitsbereiche'], ['address', 'logo', 'workspaces']),
+      // The Einrichten hub (owner, 02.12.2026): always reachable here, also once its menu row has gone.
+      page('einrichten', '/einrichten', 'Einrichten', 'Setup', ['Einrichtung', 'Schritte', 'Das geht', 'Dein Betrieb', 'Erste Schritte'], ['setup', 'steps', 'getting started', 'your business']),
       page('customization', '/customization', 'Anpassung', 'Customization', ['Felder', 'eigene Felder', 'Ansichten'], ['custom fields', 'views']),
+      page('forms', '/forms', 'Formulare', 'Forms', ['Formular', 'Pflichtfeld', 'Feldgruppe', 'ausblenden', 'Vorbelegung'], ['form', 'required field', 'field group', 'hide', 'prefill']),
     ],
+  },
+  {
+    // D257 item 1: which areas the book's menu shows, for every person in it.
+    id: 'bereiche',
+    label: { 'de-CH': 'Bereiche', en: 'Areas' },
+    icon: 'areas',
+    keywords: {
+      'de-CH': ['Menü', 'Bereich', 'Betriebsart', 'einblenden', 'ausblenden', 'Modul'],
+      en: ['menu', 'area', 'business type', 'show', 'hide', 'module'],
+    },
+    pages: [],
   },
   {
     id: 'buchhaltung',
@@ -133,6 +150,7 @@ export const SETTINGS_AREA_DEFS: readonly SettingsAreaDef[] = [
       page('operations', '/operations', 'Betrieb', 'Operations', ['Sicherung', 'Backup', 'Sync', 'Diagnose'], ['backup', 'sync', 'diagnostics']),
       page('migration', '/migration', 'Datenübernahme', 'Migration', ['bexio', 'Import'], ['import']),
       page('environments', '/environments', 'Umgebungen', 'Environments', ['Test', 'Entwicklung'], ['test', 'develop']),
+      page('configuration', '/configuration', 'Konfiguration', 'Configuration', ['Export', 'Import', 'Vorlage', 'Paket', 'Update prüfen'], ['export', 'import', 'template', 'package', 'upgrade check']),
     ],
   },
 ];

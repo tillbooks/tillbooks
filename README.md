@@ -14,9 +14,10 @@
 </picture>
 
 TILL is a free, open-source (MIT) ERP for Swiss small businesses: sales, purchasing, payments, stock,
-projects, books and MWST. Every function is exposed as an MCP tool, 869 of them, so your AI agent runs
-it and the Studio (the app you work in) shows you what it did. It works with Claude Desktop, Cursor
-and other MCP clients that can start a local stdio server. TILL runs on your own computer, or on a
+projects, books and MWST, QR-bills included. Your AI agent runs it over MCP, and the Studio (the app
+you work in) shows you what it did. `till mcp` lists 50 MCP tools by default, the ones a month of
+bookkeeping needs, and `call_tool` reaches all 1158 verbs. It works with Claude Desktop, Cursor and
+other MCP clients that can start a local stdio server. TILL runs on your own computer, or on a
 server you host yourself. Your books are a single SQLite file on that machine, and no server of ours
 holds a copy.
 
@@ -27,7 +28,7 @@ as drafts and contact details, runs without asking, and every call the agent mak
 The dial covers agents that connect to TILL. An agent that can drive your browser or run commands on
 your computer can act as you: give your agent TILL, not your browser or your shell.
 
-> **Public beta, version 1.0.0-beta.6.** Nomadik GmbH, the company behind TILL, keeps its own books
+> **Public beta, version 1.0.0-beta.7.** Nomadik GmbH, the company behind TILL, keeps its own books
 > in it. If you move your books to TILL, keep your old system running until the figures match, and
 > read [what the beta does not do yet](#what-the-beta-does-not-do-yet) first.
 
@@ -68,8 +69,9 @@ makes Swiss books Swiss:
   projects and time tracking, documents, reports.
 - Moving in: import from bexio's CSV and Excel exports (there is no bexio API connection), a trial
   company to try the import on, and a parallel run that checks TILL's figures against your old
-  system. Fixed assets, stock and payroll history do not come over, and last year's journal lands
-  in a read-only archive beside the live books.
+  system. Your invoice numbers carry on, the opening balance is one step, and stock, the asset
+  register and your employees come over. The wage history and lot or serial tracked stock do not,
+  and last year's journal lands in a read-only archive beside the live books.
 
 ## The ledger is not negotiable
 
@@ -117,9 +119,15 @@ In Claude Code, the same server is one line:
 claude mcp add tillbooks -- npx -y tillbooks@beta mcp
 ```
 
-Or install it as a plugin, which pins the server to the current beta: in Claude Code,
-`/plugin install tillbooks --marketplace tillbooks/tillbooks`. The same
-[plugin folder](plugins/tillbooks) works in Cursor.
+Or install it as a plugin, which pins the server to the current beta. In Claude Code, add this
+repository as a marketplace once, then install the plugin from it:
+
+```text
+/plugin marketplace add tillbooks/tillbooks
+/plugin install tillbooks@tillbooks
+```
+
+The same [plugin folder](plugins/tillbooks) works in Cursor.
 
 The agent and the Studio work on the same file, so what the agent does shows up in the Studio.
 
@@ -133,6 +141,14 @@ node bin/till.mjs up
 
 [CONTRIBUTING.md](CONTRIBUTING.md) has the full dev setup, and
 [the quickstart](site-docs/quickstart.mdx) walks through the first run.
+
+## Start 2027 in TILL
+
+Many companies change their books at the turn of the year, and for good reason: 1 January is the
+cleanest day to start with real figures. Open a new book, set the opening balance from your old
+system's closing figures, let your invoice numbers carry on, and keep the old system running for the
+first quarter. The parallel run compares the trial balance, the MWST figures and the open items to
+the Rappen. Switch off the old system only when they match.
 
 ## Your data
 

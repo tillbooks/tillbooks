@@ -11,6 +11,15 @@
       "validFrom": null
     },
     {
+      "code": "AUSLAND0",
+      "kind": "zero",
+      "rateBp": 0,
+      "formLine": "221",
+      "label": "Leistungen im Ausland (Art. 7 und 8)",
+      "active": true,
+      "validFrom": null
+    },
+    {
       "code": "BEZUG",
       "kind": "reverse_charge",
       "rateBp": 810,

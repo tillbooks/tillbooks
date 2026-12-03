@@ -28,6 +28,12 @@
  * separate engine consequence sentence to render. No `FilterBar`: the list has no search or filter
  * dimension and inventing one is out of scope.
  *
+ * D236 Einkauf, slice PO: an open amendment is found again on every open (`po_amendment_list`, ek-amd-stuck) and a
+ * `?po=` link from Bestellungen opens that order (ek-amd-revise); lines can be added and removed (ek-amd-lines) with
+ * the de-CH decimal input (`lib/decimalInput`); the reason travels with submit, apply and cancel (ek-amd-reason); an
+ * approver rejects a submitted change (ek-amd-reject); two versions are compared (ek-amd-diff); the new version's
+ * PDF can be downloaded to send (ek-amd-notify, never sent by itself).
+ *
  * Round 2 (D137): order, version and violation states are Status words, the bordered and accent
  * badges are gone (K-22); the open order is the current-row pill (K-24); the amend inputs are the
  * shared `.field` (K-15); the impact box is the elevated step without a hairline (K-09); the empty
@@ -35,6 +41,7 @@
  * table is `.t-money` (tabular, never wrapped); sizes are tokens (K-37).
  */
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useSearchParams } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
@@ -49,6 +56,9 @@ import { FilterBar } from '../../components/FilterBar';
 import { DetailDrawer } from '../../components/DetailDrawer';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { Status, type StatusKind } from '../../components/Status';
+import { IconButton } from '../../components/IconButton';
+import { Select } from '../../components/Select';
+import { parseQtyMilli, parseUnitPriceMicro, formatQtyMilli, formatUnitPriceMicro } from '../../lib/decimalInput';
 import './PurchaseVersions.css';
 
 const newKey = () => crypto.randomUUID();
@@ -88,9 +98,24 @@ interface PoLine {
   id: string;
   description: string;
   qty: number;
+  qtyMilli: number;
   unitPriceRappen: number;
+  unitPriceMicro: number;
+  taxCode: string | null;
   receivedQty: number;
   openQty: number;
+}
+interface AmendmentSummary {
+  id: string;
+  status: string;
+  reason: string | null;
+}
+interface DiffChange {
+  poLineId?: string;
+  op?: string;
+  field: string;
+  from: unknown;
+  to: unknown;
 }
 interface Version {
   id: string;
@@ -107,6 +132,7 @@ interface ImpactLine {
   afterQty: number | null;
   beforeUnitPriceRappen: number | null;
   afterUnitPriceRappen: number | null;
+  afterDescription?: string | null;
   violation: string | null;
 }
 interface Impact {
@@ -114,6 +140,8 @@ interface Impact {
   committedValueDeltaRappen: number;
   violations: { code: string; poLineId: string | null }[];
   applicable: boolean;
+  /** ek-amd-fx: the rate the amendment uses (an applied one: the rate it used); null in the base currency. */
+  fxRate: string | null;
 }
 
 function parseSummaries(body: unknown): PoSummary[] | null {
@@ -138,7 +166,10 @@ function parseLines(body: unknown): PoLine[] {
       id: l.id as string,
       description: str(l.description),
       qty: num(l.qty),
+      qtyMilli: typeof l.qtyMilli === 'number' ? l.qtyMilli : num(l.qty) * 1000,
       unitPriceRappen: num(l.unitPriceRappen),
+      unitPriceMicro: typeof l.unitPriceMicro === 'number' ? l.unitPriceMicro : num(l.unitPriceRappen) * 10_000,
+      taxCode: typeof l.taxCode === 'string' ? l.taxCode : null,
       receivedQty: num(l.receivedQty),
       openQty: num(l.openQty),
     }));
@@ -173,6 +204,7 @@ function parseImpact(body: unknown): Impact | null {
           afterQty: typeof l.afterQty === 'number' ? l.afterQty : null,
           beforeUnitPriceRappen: typeof l.beforeUnitPriceRappen === 'number' ? l.beforeUnitPriceRappen : null,
           afterUnitPriceRappen: typeof l.afterUnitPriceRappen === 'number' ? l.afterUnitPriceRappen : null,
+          afterDescription: typeof l.afterDescription === 'string' ? l.afterDescription : null,
           violation: typeof l.violation === 'string' ? l.violation : null,
         }))
     : [];
@@ -181,15 +213,42 @@ function parseImpact(body: unknown): Impact | null {
         .filter((v): v is Record<string, unknown> => v !== null && typeof v === 'object')
         .map((v) => ({ code: str(v.code), poLineId: typeof v.poLineId === 'string' ? v.poLineId : null }))
     : [];
-  return { lines, committedValueDeltaRappen: num(i.committedValueDeltaRappen), violations, applicable: i.applicable === true };
+  const fxRate = (body as { fxRate?: unknown })?.fxRate;
+  return { lines, committedValueDeltaRappen: num(i.committedValueDeltaRappen), violations, applicable: i.applicable === true, fxRate: typeof fxRate === 'string' ? fxRate : null };
 }
 
-/** The editable draft of one open line inside the amend workspace. */
+/** The editable draft of one line inside the amend workspace: a live line (change or remove) or a new one (add). */
 interface EditLine {
+  /** The live line, or a local key `new-<n>` for an added line. */
   poLineId: string;
+  op: 'change' | 'remove' | 'add';
   description: string;
   qty: string;
   unitPrice: string;
+  taxCode: string;
+  receivedQty: number;
+}
+
+/** The amend workspace as `po_amendment_update_lines` changes, or the field that does not read. */
+export function changesOf(edits: readonly EditLine[]): { changes: Record<string, unknown>[] } | { bad: 'qty' | 'price' | 'text' } {
+  const changes: Record<string, unknown>[] = [];
+  for (const e of edits) {
+    if (e.op === 'remove') {
+      changes.push({ op: 'remove', poLineId: e.poLineId });
+      continue;
+    }
+    const qtyMilli = parseQtyMilli(e.qty);
+    if (qtyMilli === null) return { bad: 'qty' };
+    const micro = parseUnitPriceMicro(e.unitPrice);
+    if (micro === null) return { bad: 'price' };
+    if (e.op === 'add') {
+      if (e.description.trim() === '') return { bad: 'text' };
+      changes.push({ op: 'add', description: e.description.trim(), qtyMilli, unitPriceMicro: micro, ...(e.taxCode === '' ? {} : { taxCode: e.taxCode }) });
+    } else {
+      changes.push({ op: 'change', poLineId: e.poLineId, qtyMilli, unitPriceMicro: micro, ...(e.taxCode === '' ? {} : { taxCode: e.taxCode }) });
+    }
+  }
+  return { changes };
 }
 
 export function PurchaseVersions() {
@@ -214,9 +273,15 @@ export function PurchaseVersions() {
   const [versions, setVersions] = useState<Version[]>([]);
 
   const [amendmentId, setAmendmentId] = useState<string | null>(null);
+  const [amendmentStatus, setAmendmentStatus] = useState<string | null>(null);
   const [edits, setEdits] = useState<EditLine[]>([]);
   const [reason, setReason] = useState('');
   const [impact, setImpact] = useState<Impact | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [diff, setDiff] = useState<{ versionNumber: number; changes: DiffChange[] } | null>(null);
+  const [codes, setCodes] = useState<{ code: string; label: string }[]>([]);
+  const [params] = useSearchParams();
+  const linkedPo = params.get('po');
 
   const canWrite = can(CAP.manageMasterData);
 
@@ -243,6 +308,17 @@ export function PurchaseVersions() {
     }
     setRows(parsed);
     setLoading(false);
+    const vat = await client.call('vat_codes', { workspaceId });
+    if (!isErr(vat.body)) {
+      const list = (vat.body as { taxCodes?: unknown }).taxCodes;
+      if (Array.isArray(list)) {
+        setCodes(
+          list
+            .filter((c): c is Record<string, unknown> => c !== null && typeof c === 'object' && c.active === true && ['input', 'reverse_charge', 'import', 'exempt'].includes(str(c.kind)))
+            .map((c) => ({ code: str(c.code), label: str(c.label) })),
+        );
+      }
+    }
   }, [client, workspaceId]);
 
   useEffect(() => {
@@ -262,6 +338,54 @@ export function PurchaseVersions() {
         if (poBody !== undefined) setDetail({ id: po.id, number: str(poBody.number, po.number), status: str(poBody.status, po.status), currency: str(poBody.currency, po.currency), totalRappen: num(poBody.totalRappen) });
       }
       if (!isErr(vers.body)) setVersions(parseVersions(vers.body));
+      return isErr(got.body) ? [] : parseLines(got.body);
+    },
+    [client, workspaceId],
+  );
+
+  /** ek-amd-stuck: an amendment that is still open is found again and its workspace restored from its preview. */
+  const restoreOpen = useCallback(
+    async (poId: string, lines: PoLine[]) => {
+      if (workspaceId === null) return;
+      const listed = await client.call('po_amendment_list', { workspaceId, poId });
+      if (isErr(listed.body)) return;
+      const b = listed.body as { openAmendmentId?: unknown; amendments?: unknown };
+      const openId = typeof b.openAmendmentId === 'string' ? b.openAmendmentId : null;
+      if (openId === null) return;
+      const open = (Array.isArray(b.amendments) ? (b.amendments as AmendmentSummary[]) : []).find((a) => a.id === openId);
+      setAmendmentId(openId);
+      setAmendmentStatus(open?.status ?? 'draft');
+      setReason(open?.reason ?? '');
+      const prev = await client.call('po_amendment_preview', { workspaceId, amendmentId: openId });
+      const imp = isErr(prev.body) ? null : parseImpact(prev.body);
+      setImpact(imp);
+      const byLine = new Map((imp?.lines ?? []).filter((l) => l.poLineId !== null).map((l) => [l.poLineId as string, l]));
+      const restored: EditLine[] = lines.map((l) => {
+        const op = byLine.get(l.id);
+        return {
+          poLineId: l.id,
+          op: op?.op === 'remove' ? 'remove' : 'change',
+          description: l.description,
+          qty: op?.afterQty !== null && op?.afterQty !== undefined ? formatQtyMilli(Math.round(op.afterQty * 1000)) : formatQtyMilli(l.qtyMilli),
+          unitPrice: op?.afterUnitPriceRappen !== null && op?.afterUnitPriceRappen !== undefined ? formatUnitPriceMicro(op.afterUnitPriceRappen * 10_000) : formatUnitPriceMicro(l.unitPriceMicro),
+          taxCode: '',
+          receivedQty: l.receivedQty,
+        };
+      });
+      (imp?.lines ?? [])
+        .filter((l) => l.op === 'add')
+        .forEach((l, k) =>
+          restored.push({
+            poLineId: `new-${k}`,
+            op: 'add',
+            description: l.afterDescription ?? '',
+            qty: formatQtyMilli(Math.round((l.afterQty ?? 1) * 1000)),
+            unitPrice: formatUnitPriceMicro((l.afterUnitPriceRappen ?? 0) * 10_000),
+            taxCode: '',
+            receivedQty: 0,
+          }),
+        );
+      setEdits(restored);
     },
     [client, workspaceId],
   );
@@ -269,14 +393,25 @@ export function PurchaseVersions() {
   const openDetail = useCallback(
     async (po: PoSummary) => {
       setWriteError(null);
+      setFormError(null);
       setAmendmentId(null);
+      setAmendmentStatus(null);
       setImpact(null);
+      setDiff(null);
       setReason('');
       setDetail(po);
-      await refreshDetail(po);
+      const lines = await refreshDetail(po);
+      await restoreOpen(po.id, lines ?? []);
     },
-    [refreshDetail],
+    [refreshDetail, restoreOpen],
   );
+
+  // ek-amd-revise: `/po-versions?po=<id>` (from Bestellungen) opens that order, with its open amendment.
+  useEffect(() => {
+    if (linkedPo === null || loading || detail !== null) return;
+    const row = rows.find((r) => r.id === linkedPo);
+    if (row !== undefined) void openDetail(row);
+  }, [linkedPo, loading, rows, detail, openDetail]);
 
   const closeDetail = () => {
     setDetail(null);
@@ -295,19 +430,21 @@ export function PurchaseVersions() {
     const amendment = (res.body as { amendment?: { id?: string } }).amendment;
     if (amendment?.id === undefined) return;
     setAmendmentId(amendment.id);
-    setEdits(detailLines.map((l) => ({ poLineId: l.id, description: l.description, qty: String(l.qty), unitPrice: (l.unitPriceRappen / 100).toFixed(2) })));
+    setAmendmentStatus('draft');
+    setEdits(detailLines.map((l) => ({ poLineId: l.id, op: 'change', description: l.description, qty: formatQtyMilli(l.qtyMilli), unitPrice: formatUnitPriceMicro(l.unitPriceMicro), taxCode: '', receivedQty: l.receivedQty })));
     setImpact(null);
   }, [client, workspaceId, detail, detailLines, reason]);
 
   const preview = useCallback(async () => {
     if (workspaceId === null || amendmentId === null) return;
     setWriteError(null);
-    const changes = edits
-      .map((e) => {
-        const qty = Number(e.qty);
-        const price = Math.round(Number(e.unitPrice) * 100);
-        return { op: 'change', poLineId: e.poLineId, qty: Number.isFinite(qty) ? qty : undefined, unitPriceRappen: Number.isFinite(price) ? price : undefined };
-      });
+    setFormError(null);
+    const built = changesOf(edits);
+    if ('bad' in built) {
+      setFormError(t(`poVersions.d236.bad.${built.bad}`));
+      return;
+    }
+    const changes = built.changes;
     const upd = await client.call('po_amendment_update_lines', { workspaceId, amendmentId, changes, idempotencyKey: newKey() });
     if (isErr(upd.body)) {
       setWriteError(upd.body);
@@ -319,28 +456,79 @@ export function PurchaseVersions() {
       return;
     }
     setImpact(parseImpact(prev.body));
-  }, [client, workspaceId, amendmentId, edits]);
+  }, [client, workspaceId, amendmentId, edits, t]);
 
   const finish = useCallback(
-    async (action: 'po_amendment_apply' | 'po_amendment_submit' | 'po_amendment_cancel') => {
+    async (action: 'po_amendment_apply' | 'po_amendment_submit' | 'po_amendment_cancel' | 'po_amendment_reject') => {
       if (workspaceId === null || amendmentId === null || detail === null) return;
       setWriteError(null);
-      const res = await client.call(action, { workspaceId, amendmentId, idempotencyKey: newKey() });
+      // ek-amd-reason: the reason typed in the workspace travels with every step, not only the start.
+      const typed = reason.trim();
+      const res = await client.call(action, { workspaceId, amendmentId, ...(typed === '' ? {} : { reason: typed }), idempotencyKey: newKey() });
       if (isErr(res.body)) {
         setWriteError(res.body);
         return;
       }
+      if (action === 'po_amendment_submit') {
+        setAmendmentStatus('pending_approval');
+        return;
+      }
       setAmendmentId(null);
+      setAmendmentStatus(null);
       setImpact(null);
       setReason('');
       await refreshDetail(detail);
       await load();
     },
-    [client, workspaceId, amendmentId, detail, refreshDetail, load],
+    [client, workspaceId, amendmentId, detail, refreshDetail, load, reason],
   );
+
+  /** ek-amd-diff: what changed from the version before. */
+  const compare = useCallback(
+    async (index: number) => {
+      if (workspaceId === null) return;
+      const to = versions[index];
+      const from = versions[index - 1];
+      if (to === undefined || from === undefined) return;
+      const res = await client.call('po_version_diff', { workspaceId, fromVersionId: from.id, toVersionId: to.id });
+      if (isErr(res.body)) {
+        setWriteError(res.body);
+        return;
+      }
+      const b = res.body as { headerChanges?: DiffChange[]; lineChanges?: { poLineId: string; op: string; changes: DiffChange[] }[] };
+      const changes: DiffChange[] = [
+        ...(b.headerChanges ?? []),
+        ...(b.lineChanges ?? []).flatMap((l) => l.changes.map((c) => ({ ...c, poLineId: l.poLineId, op: l.op }))),
+      ];
+      setDiff({ versionNumber: to.versionNumber, changes });
+    },
+    [client, workspaceId, versions],
+  );
+
+  /** ek-amd-notify: the changed order's PDF, to hand to the supplier (P8: nothing is sent by itself). */
+  const downloadPdf = useCallback(async () => {
+    if (workspaceId === null || detail === null) return;
+    const res = await client.call('po_render', { workspaceId, poId: detail.id });
+    if (isErr(res.body)) {
+      setWriteError(res.body);
+      return;
+    }
+    const b = res.body as { contentBase64?: string; filename?: string };
+    if (typeof b.contentBase64 !== 'string' || typeof URL.createObjectURL !== 'function') return;
+    const bytes = Uint8Array.from(atob(b.contentBase64), (c) => c.charCodeAt(0));
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = b.filename ?? `${detail.number}.pdf`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [client, workspaceId, detail]);
 
   const patchEdit = (poLineId: string, patch: Partial<EditLine>) =>
     setEdits((es) => es.map((e) => (e.poLineId === poLineId ? { ...e, ...patch } : e)));
+  const addLine = () =>
+    setEdits((es) => [...es, { poLineId: `new-${es.length}-${Date.now()}`, op: 'add', description: '', qty: '1', unitPrice: '', taxCode: '', receivedQty: 0 }]);
+  const codeOptions = [{ value: '', label: t('poVersions.d236.keepCode') }, { value: 'none', label: t('poVersions.d236.noVat') }, ...codes.map((c) => ({ value: c.code, label: `${c.code} ${c.label}` }))];
 
   const canAmend = useMemo(() => detail !== null && (detail.status === 'sent' || detail.status === 'received'), [detail]);
 
@@ -367,6 +555,16 @@ export function PurchaseVersions() {
             </button>,
           ]
         : []
+      : amendmentStatus === 'pending_approval'
+        ? [
+            // ek-amd-reject: a submitted change is rejected or applied by the approver.
+            <button key="reject" type="button" className="btn btn--ghost" onClick={() => void finish('po_amendment_reject')} disabled={!canWrite}>
+              {t('poVersions.d236.reject')}
+            </button>,
+            <button key="apply" type="button" className="btn btn--primary" onClick={() => void finish('po_amendment_apply')} disabled={!canWrite}>
+              {t('poVersions.action.apply')}
+            </button>,
+          ]
       : [
           <button key="cancel" type="button" className="btn btn--ghost" onClick={() => void finish('po_amendment_cancel')} disabled={!canWrite}>
             {t('poVersions.action.cancel')}
@@ -429,21 +627,41 @@ export function PurchaseVersions() {
           footer={detailActions.length > 0 ? <>{detailActions}</> : undefined}
         >
           {writeError !== null && <ErrorBanner error={writeError} />}
+          {formError !== null && <ErrorBanner message={formError} />}
 
           <h3 className="pov-section-title">{t('poVersions.versions.title')}</h3>
           {versions.length === 0 ? (
             <p className="pov-muted">{t('poVersions.versions.empty')}</p>
           ) : (
             <ul className="pov-timeline">
-              {versions.map((v) => (
+              {versions.map((v, index) => (
                 <li key={v.id}>
                   <strong>{t('poVersions.versions.version')} {v.versionNumber}</strong>{' '}
                   <Status kind={VERSION_STATUS_KIND[v.status] ?? 'neutral'} label={t(`poVersions.vstatus.${v.status}`)} />{' '}
                   <span className="t-money">{formatMoney(v.totalRappen, v.currency)}</span>
-                  {v.reason ? <span className="pov-muted"> - {v.reason}</span> : ''}
+                  {v.reason ? <span className="pov-muted"> ({v.reason})</span> : ''}
+                  {index > 0 && <IconButton icon="compare" small context={`${t('poVersions.versions.version')} ${v.versionNumber}`} onClick={() => void compare(index)} />}
+                  {v.status === 'active' && index > 0 && <IconButton icon="download" small context={t('poVersions.d236.pdf')} onClick={() => void downloadPdf()} />}
                 </li>
               ))}
             </ul>
+          )}
+
+          {diff !== null && (
+            <div className="pov-diff" role="group" aria-label={t('poVersions.d236.diffTitle', { n: diff.versionNumber })}>
+              <h3 className="pov-section-title">{t('poVersions.d236.diffTitle', { n: diff.versionNumber })}</h3>
+              {diff.changes.length === 0 ? (
+                <p className="pov-muted">{t('poVersions.d236.noChange')}</p>
+              ) : (
+                <ul>
+                  {diff.changes.map((c, k) => (
+                    <li key={k}>
+                      {c.op === 'added' ? t('poVersions.d236.added') : c.op === 'removed' ? t('poVersions.d236.removed') : ''} {c.field}: {String(c.from ?? '')} {'\u2192'} {String(c.to ?? '')}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
           )}
 
           {amendmentId !== null && (
@@ -453,27 +671,53 @@ export function PurchaseVersions() {
                 <input id="pov-reason" className="field" value={reason} onChange={(e) => setReason(e.target.value)} />
               </Field>
               {edits.map((e, i) => (
-                <div className="pov-edit-line" key={e.poLineId}>
-                  <span className="pov-edit-desc">{e.description}</span>
+                <div className={`pov-edit-line${e.op === 'remove' ? ' pov-edit-line--removed' : ''}`} key={e.poLineId}>
+                  {e.op === 'add' ? (
+                    <input
+                      className="field"
+                      aria-label={`${t('poVersions.d236.text')} ${i + 1}`}
+                      value={e.description}
+                      onChange={(ev) => patchEdit(e.poLineId, { description: ev.target.value })}
+                    />
+                  ) : (
+                    <span className="pov-edit-desc">{e.description}</span>
+                  )}
                   <input
                     className="field"
                     aria-label={`${t('poVersions.amend.qty')} ${i + 1}`}
-                    type="number"
-                    min={0}
+                    type="text"
+                    inputMode="decimal"
+                    disabled={e.op === 'remove'}
                     value={e.qty}
                     onChange={(ev) => patchEdit(e.poLineId, { qty: ev.target.value })}
                   />
                   <input
                     className="field"
                     aria-label={`${t('poVersions.amend.unitPrice')} ${i + 1}`}
-                    type="number"
-                    min={0}
-                    step="0.01"
+                    type="text"
+                    inputMode="decimal"
+                    disabled={e.op === 'remove'}
                     value={e.unitPrice}
                     onChange={(ev) => patchEdit(e.poLineId, { unitPrice: ev.target.value })}
                   />
+                  <Select
+                    ariaLabel={`${t('poVersions.d236.taxCode')} ${i + 1}`}
+                    value={e.taxCode}
+                    onChange={(value) => patchEdit(e.poLineId, { taxCode: value })}
+                    options={codeOptions}
+                  />
+                  {e.op === 'add' ? (
+                    <IconButton icon="remove" small context={`${t('poVersions.d236.line')} ${i + 1}`} onClick={() => setEdits((es) => es.filter((x) => x.poLineId !== e.poLineId))} />
+                  ) : e.op === 'remove' ? (
+                    <IconButton icon="restore" small context={`${t('poVersions.d236.line')} ${i + 1}`} onClick={() => patchEdit(e.poLineId, { op: 'change' })} />
+                  ) : (
+                    e.receivedQty === 0 && <IconButton icon="remove" small context={`${t('poVersions.d236.line')} ${i + 1}`} onClick={() => patchEdit(e.poLineId, { op: 'remove' })} />
+                  )}
                 </div>
               ))}
+              {amendmentStatus !== 'pending_approval' && (
+                <IconButton icon="add" small context={t('poVersions.d236.line')} onClick={addLine} />
+              )}
 
               {impact !== null && (
                 <div className="pov-impact" role="group" aria-label={t('poVersions.amend.impactTitle')}>
@@ -481,6 +725,11 @@ export function PurchaseVersions() {
                     {t('poVersions.amend.delta')}:{' '}
                     <strong className="t-money">{signedMoney(impact.committedValueDeltaRappen, detail.currency)}</strong>
                   </p>
+                  {impact.fxRate !== null && (
+                    <p className="pov-impact-rate" data-testid="pov-fx-rate">
+                      {t('poVersions.amend.fxRate', { currency: detail.currency })}: <span className="t-num">{impact.fxRate}</span>
+                    </p>
+                  )}
                   {impact.violations.length > 0 && (
                     <ul className="pov-violations">
                       {impact.violations.map((v, k) => (

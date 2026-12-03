@@ -3,6 +3,7 @@
     "purchasing": "Bestellungen"
   },
   "po": {
+    "d": {"evv": {"title": "Veranlagungsverfügung (eVV)", "number": "eVV-Nummer", "file": "Datei", "noFile": "Keine Datei", "save": "eVV ablegen", "edit": "eVV ändern", "none": "Keine abgelegt"}, "gear": {"columns": "Spalten"}, "column": {"orderDate": "Bestelldatum", "expectedOn": "Liefertermin", "billing": "Verrechnung", "total": "Total", "net": "Netto", "supplierReference": "Referenz Lieferant", "confirmedOn": "Bestätigt am", "mailedAt": "Gemailt am"}, "action": {"mail": "An Lieferanten mailen"}, "bulk": {"label": "Ausgewählte Bestellungen", "count": "{n} ausgewählt", "send": "Senden", "print": "Drucken", "cancel": "Stornieren", "clear": "Auswahl aufheben", "outcome": "Ergebnis", "done": "Erledigt", "refused": "Abgelehnt", "dismiss": "Ergebnis schliessen", "select": "{row} auswählen", "selectAll": "Alle auswählen"}},
     "tab": {
       "orders": "Bestellungen",
       "open": "Offene Mengen",
@@ -73,7 +74,7 @@
       "receipt": "Wareneingang erfassen",
       "closeShort": "Restmenge schliessen",
       "cancel": "Bestellung stornieren",
-      "revise": "Bestellung revidieren",
+      "revise": "Bestellung ändern",
       "match": "Rechnung abgleichen",
       "addLine": "Position hinzufügen",
       "removeLine": "Position entfernen",
@@ -134,7 +135,52 @@
     "matches": {
       "title": "Abgleiche"
     },
+    "facet": { "label": "Ansicht", "toSend": "Zu senden", "unconfirmed": "Unbestätigt", "overdue": "Überfällig" },
+    "range": { "from": "Von", "to": "Bis" },
+    "savedView": "Gespeicherte Ansicht",
+    "savedViewDefault": "Standardansicht",
+    "savedViewPersonal": "Meine Ansichten",
+    "savedViewShared": "Geteilte Ansichten",
+    "billing": { "nothing_to_bill": "Nichts zu verrechnen", "to_bill": "Wartet auf Rechnung", "billed": "Verrechnet" },
+    "priceSource": { "supplier": "Lieferantenpreis in {currency}", "item_cost": "Einstandspreis des Artikels in {currency}" },
+    "detailTab": { "lines": "Positionen", "history": "Verlauf", "files": "Dateien" },
+    "matchStatus": { "matched": "Abgeglichen", "variance": "Abweichung", "overridden": "Trotz Abweichung freigegeben" },
+    "w3": {
+      "field": {"lineProject": "Projekt der Position", "projectOfOrder": "Projekt der Bestellung", "lineDate": "Liefertermin der Position", "deliverToKind": "Lieferung an", "deliverToCustomer": "Kunde", "pick": "Wählen", "confirmBy": "Bestätigung bis", "buyer": "Einkäufer", "project": "Projekt", "kind": "Art", "validFrom": "Gültig ab", "validTo": "Gültig bis", "purchaseUnit": "Einkaufseinheit", "purchaseFactor": "Stück pro Einheit"},
+      "deliverTo": {"own": "Unsere Adresse", "location": "Lagerort", "customer": "Kunde"},
+      "action": {"print": "Als PDF herunterladen", "submit": "Zur Freigabe einreichen", "approve": "Freigeben", "reject": "Ablehnen", "reopen": "Wieder öffnen", "delete": "Entwurf löschen", "callOff": "Abruf erstellen"},
+      "approval": {"pending": "Freigabe offen", "approved": "Freigegeben", "rejected": "Abgelehnt"},
+      "bills": {"title": "Rechnungen", "noNumber": "Ohne Nummer"},
+      "billStatus": {"draft": "Entwurf", "posted": "Gebucht", "void": "Storniert", "partly_paid": "Teilbezahlt", "paid": "Bezahlt"},
+      "kind": {"order": "Bestellung", "blanket": "Rahmenbestellung"},
+      "blanket": {"title": "Rahmenvertrag", "agreed": "Vereinbart", "calledOff": "Abgerufen", "remaining": "Offen", "state": {"open": "Offen", "used_up": "Aufgebraucht", "expired": "Abgelaufen", "draft": "Entwurf", "closed": "Abgeschlossen", "cancelled": "Storniert"}},
+      "dropship": "Strecke"
+    },
+    "d236": {
+      "field": {
+        "orderDate": "Bestelldatum", "billing": "Verrechnung", "total": "Total", "currency": "Währung", "taxCode": "MWST-Code",
+        "taxCodePick": "MWST-Code wählen", "noVat": "Keine MWST", "freeText": "Freier Text", "text": "Text", "priceUnit": "Preiseinheit",
+        "perUnits": "pro {n}", "note": "Interne Notiz", "deliverTo": "Lieferadresse", "incoterm": "Incoterm", "incotermPlace": "Ort",
+        "shipVia": "Versandart", "paymentTerms": "Zahlungsfrist (Tage)", "headerText": "Kopftext", "footerText": "Fusstext",
+        "amount": "Betrag", "supplierReference": "Referenz des Lieferanten", "confirmedDeliveryOn": "Bestätigter Liefertermin",
+        "net": "Netto", "vat": "MWST (erwartet)", "gross": "Brutto", "reason": "Grund", "own": "Eigene Felder"
+      },
+      "action": { "edit": "Entwurf bearbeiten", "duplicate": "Kopieren", "moreFields": "Weitere Angaben", "confirm": "Bestätigung erfassen" }
+    },
     "error": {
+      "needs_supplier_email": "Der Lieferant hat keine E-Mail-Adresse. Ergänze sie beim Kontakt.",
+      "needs_email_config": "Für diesen Arbeitsbereich ist kein Mailversand eingerichtet.",
+      "needs_email_transport": "Der Mailversand ist eingerichtet, aber gerade nicht erreichbar.",
+      "email_send_failed": "Die Mail konnte nicht gesendet werden.",
+      "needs_confirmation": "Das Senden braucht deine Bestätigung.",
+      "send_outcome_unknown": "Ein früherer Versand ist vielleicht schon weg. Kläre es mit dem Lieferanten, bevor du nochmals sendest.",
+      "blanket_not_billable": "Eine Rahmenbestellung wird nicht verrechnet, nur ihre Abrufe.",
+      "blanket_not_receivable": "Eine Rahmenbestellung wird nicht empfangen, nur abgerufen.",
+      "blanket_not_open": "Die Rahmenbestellung ist nicht gesendet oder schon geschlossen.",
+      "blanket_out_of_term": "Das Bestelldatum liegt ausserhalb der Laufzeit der Rahmenbestellung.",
+      "supplier_mismatch": "Die Bestellung gehört zu einem anderen Lieferanten.",
+      "over_delivery": "Mehr geliefert als die Auftragsposition offen hat.",
+      "already_invoiced": "Diese Menge ist schon fakturiert.",
       "transport": "Die Bestellungen konnten nicht geladen werden.",
       "no_lines": "Eine Bestellung braucht mindestens eine Position zum Senden.",
       "over_receipt": "Menge übersteigt die offene Bestellmenge.",
@@ -145,11 +191,59 @@
       "already_matched": "Diese Rechnung wurde bereits abgeglichen.",
       "invalid_transition": "Dieser Schritt ist im aktuellen Status nicht möglich.",
       "invalid_reference": "Diese Referenz existiert nicht.",
-      "invalid_qty": "Gib eine ganze, positive Menge ein.",
+      "supplier_required": "Wähle einen Lieferanten.",
+      "invalid_price": "Gib einen Preis ein, zum Beispiel 12,50.",
+      "not_found": "Diese Bestellung gibt es nicht mehr.",
+      "invalid_input": "Eine Angabe ist ungültig.",
+      "bill_not_convertible": "Diese Rechnung lässt sich nicht in CHF abgleichen.",
+      "tax_code_wrong_direction": "Dieser MWST-Code gehört zum Verkauf. Wähle einen Vorsteuer-Code oder «Keine MWST».",
+      "tax_code_required": "Jede Position braucht einen MWST-Code, auch «Keine MWST».",
+      "currency_mismatch": "Der Lieferantenpreis ist in einer anderen Währung als die Bestellung.",
+      "approval_required": "Diese Bestellung braucht zuerst eine Freigabe.",
+      "approval_not_required": "Diese Bestellung braucht keine Freigabe.",
+      "setting_off": "Das ist in den Einstellungen ausgeschaltet.",
+      "reason_required": "Gib einen Grund an.",
+      "nothing_open": "Es ist keine Menge mehr offen.",
+      "po_linked": "Auf diese Bestellung verweist schon etwas. Storniere sie stattdessen.",
+      "amendment_in_progress": "Für diese Bestellung ist schon eine Änderung offen.",
+      "needs_fx_rate": "Für diese Währung fehlt ein aktueller Kurs.",
+      "invalid_qty": "Gib eine positive Menge ein, höchstens mit drei Dezimalen. Lagerartikel nur ganz.",
       "permissionDenied": {
         "read": "Du hast keine Berechtigung, den Einkauf zu sehen.",
         "write": "Du hast keine Berechtigung, den Einkauf zu ändern."
       }
+    },
+    "marks": {
+      "header": "Kette",
+      "ordered": "Bestellt",
+      "delivered": "Geliefert",
+      "billed": "Verrechnet",
+      "state": {
+        "done": "ja",
+        "part": "teilweise",
+        "none": "noch nicht"
+      }
+    },
+    "panel": {
+      "expand": "Bestellung {number}",
+      "confirmation": "Bestätigung",
+      "version": "Version",
+      "noLines": "Keine Positionen",
+      "delivered": "Geliefert",
+      "price": "Preis",
+      "vat": "MWST",
+      "noCode": "Position ohne MWST-Code",
+      "noReceipts": "Noch kein Wareneingang",
+      "billAndMatch": "Rechnung und Abgleich",
+      "noBill": "Noch keine Rechnung",
+      "bill": "Rechnung",
+      "billDraft": "Entwurf",
+      "billedNet": "Verrechnet netto",
+      "match": "Abgleich",
+      "variance": "Abweichung",
+      "openAll": "Ganze Bestellung öffnen",
+      "openOrders": "Offen",
+      "toReceive": "Zu empfangen"
     }
   },
   "help": {

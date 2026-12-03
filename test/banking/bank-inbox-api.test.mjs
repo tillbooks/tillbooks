@@ -65,8 +65,10 @@ test('B14.3: approving a stale Vorschlag after a human booked the line returns t
   const before = entries();
   const approved = call(w.deps, 'approve_drafted_action', { workspaceId: w.workspaceId, actionId: drafted.actionId });
   assert.equal(approved.ok, false, 'the stale approval is NOT reported as executed');
-  assert.equal(approved.error, 'line_not_open');
-  assert.equal(approved.staleProposal, true);
+  // 18.11.2026 finding (re-cut v3): a wrapper Vorschlag reads as the bank-line decision it stands for, so the
+  // person's booking closes it "Zeile entschieden" (D177), as it closes a book_bank_line one: approval refuses it.
+  assert.equal(approved.error, 'already_rejected', JSON.stringify(approved));
+  assert.equal(w.deps.store.db.prepare('SELECT reject_reason FROM agent_action WHERE id = ?').get(drafted.actionId).reject_reason, 'Zeile entschieden');
   assert.equal(entries(), before, 'no second booking');
   const status = w.deps.store.db.prepare('SELECT status FROM agent_action WHERE id = ?').get(drafted.actionId).status;
   assert.notEqual(status, 'executed', 'the draft is not marked executed (marking it stale is the agent module\'s, recorded in spec A39 §7)');

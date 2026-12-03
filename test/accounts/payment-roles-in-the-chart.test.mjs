@@ -36,6 +36,7 @@ import { recordExchangeRate } from '../../dist/core/fx/index.js';
 import { createContact, createDocument, transitionDocument } from '../../dist/core/sales/index.js';
 import { recordPayment, PAYMENT_INTENTS, ROLE_ACCOUNT_NUMBER } from '../../dist/core/payments/index.js';
 import { KMU_CORE_SEED } from '../../dist/core/accounts/index.js';
+import { pinLegacyIssue } from '../fixtures/s1a-legacy-pin.mjs';
 
 const byNumber = Object.fromEntries(KMU_CORE_SEED.map((a) => [a.number, a]));
 
@@ -48,6 +49,7 @@ function freshWorkspace(at = '2026-07-01T00:00:00.000Z') {
   const ids = sequenceIdGen();
   const store = new SqliteStore({ clock });
   const workspaceId = createWorkspace({ store, clock, ids }, { name: 'Muster Grafik GmbH' }).workspaceId;
+  pinLegacyIssue(store.db, workspaceId); // Verkauf S1a (D232): an existing book (U3), this suite is not about the preflight
   const ctx = makeContext(store, { workspaceId, actor: 'user_1', clock, ids });
 
   const vat = configureVat(ctx, { method: 'effektiv', timing: 'soll', registered: true, idempotencyKey: 'vat' });
@@ -301,8 +303,11 @@ test('a fresh workspace can write off a residual a customer never paid', () => {
   assert.equal(res.ok, true, JSON.stringify(res));
 
   const legs = legsOf(t.store, t.workspaceId, res.entryId);
-  const writeOffLeg = legs.find((l) => l.debit === 100 && l.number !== '1020');
+  // D249 (D233 P0): the 1.00 loss is an Entgeltsminderung (MWSTG Art. 41): its net 0.93 books on 3805 with the
+  // supply's code and its 0.07 VAT (the gross split at 8.1 %) comes off 2200. Before D249 it booked 1.00 gross.
+  const writeOffLeg = legs.find((l) => l.debit === 93 && l.number !== '1020');
   assert.ok(writeOffLeg, 'the residual is written off on its own leg');
+  assert.equal(legs.find((l) => l.number === '2200')?.debit, 7, 'its VAT is released');
   assert.equal(writeOffLeg.number, '3805', 'a receivable loss lands on the receivable-loss account');
   assert.equal(writeOffLeg.name, byNumber['3805'].labels.de, 'and it is the seeded account, not a fixture');
   assert.equal(

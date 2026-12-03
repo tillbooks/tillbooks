@@ -42,11 +42,13 @@ import {
 import type { DocRow } from './payment.js';
 import type { MatchKind } from './payment.js';
 import { baseCurrencyOf } from '../fx/rates.js';
+import { getSetting } from '../settings/settings.js';
 // A15's ONE "is this booked fee LIVE" predicate, and its shared display label (K-29). Imported from
 // the file directly, never the `dunning` barrel: the barrel re-exports `run.ts`, which would close a
 // cycle back through payments. `reads.ts` imports nothing from payments or debtors, so this edge is
 // one-way, exactly as `openItems.ts`'s identical import is.
 import { liveDunningFeeItemsAsOf, dunningFeeLabel } from '../dunning/reads.js';
+import { resolveContactRef } from '../sales/contact.js';
 
 export interface SuggestMatchesInput {
   amountMinor?: number;
@@ -151,6 +153,13 @@ function vendorBillCandidates(
   const candidates: Candidate[] = [];
   let openCount = 0;
   for (const row of rows) {
+    // K1 (code critic finding 4): a posted bill keeps naming a merged-away vendor; the candidate names
+    // and matches the SURVIVOR, the party a payment for it will name.
+    const party = resolveContactRef(ctx, row.contact_id);
+    if (party !== null && party.mergedFrom !== null) {
+      row.contact_id = party.id;
+      row.contact_name = party.name;
+    }
     const paidMinor = settledMinor(ctx, 'vendor_bill', row.id);
     const openMinor = row.payable_minor - paidMinor;
     const isOpen = openMinor > 0;
@@ -163,7 +172,7 @@ function vendorBillCandidates(
     const currencyMismatch = row.currency !== payCurrency;
     const delta = input.amountMinor === undefined ? null : openMinor - input.amountMinor;
     const vendorMatched =
-      input.counterpartyId !== undefined && row.contact_id === input.counterpartyId;
+      input.counterpartyId !== undefined && row.contact_id === (resolveContactRef(ctx, input.counterpartyId)?.id ?? input.counterpartyId);
 
     let kind: MatchKind | null = null;
     if (delta === 0 && vendorMatched) kind = 'exact_amount_customer';
@@ -219,10 +228,12 @@ function dunningFeeCandidates(
   payCurrency: string,
   thresholdMinor: number,
   asOf: string,
-): { candidates: Candidate[]; openCount: number } {
+): { candidates: Candidate[]; openCount: number; feeDocument: Map<string, string> } {
   const baseCurrency = baseCurrencyOf(ctx);
   const items = liveDunningFeeItemsAsOf(ctx, asOf);
-  if (items.length === 0) return { candidates: [], openCount: 0 };
+  // US-A14.14: the invoice each fee rides, for the distribution's order (never a field of the candidate).
+  const feeDocument = new Map(items.map((i) => [i.id, i.documentId] as const));
+  if (items.length === 0) return { candidates: [], openCount: 0, feeDocument };
 
   // One name lookup for the distinct debtors, so the row carries a human name and not a bare id. Not
   // merge-resolved, matching the document loop above, which reads `contact.name` off the join as-is.
@@ -278,7 +289,64 @@ function dunningFeeCandidates(
       disabledReason,
     });
   }
-  return { candidates, openCount };
+  return { candidates, openCount, feeDocument };
+}
+
+/** One step of the "Rest verteilen" proposal (US-A14.14): what to allocate to which open item. */
+export interface DistributionStep {
+  targetKind: 'document' | 'dunning_fee';
+  targetId: string;
+  amountMinor: number;
+}
+
+/**
+ * US-A14.14 (row pay-order, D233 decision 7): the proposal for a payment that names no invoice. One customer's
+ * open invoices in the payment's currency, oldest due first (OR 87); within an invoice its principal before its
+ * booked Mahngebühr, or the fee first with `payments.fees_first` = `on` (OR 85 Abs. 1). Empty when the payment
+ * names an invoice by its reference (the payer's choice wins, OR 86), when no counterparty is given (one payment
+ * settles one debtor's positions, A14's X1) or when there is no amount. A proposal only: nothing is applied.
+ */
+function distributionOf(
+  ctx: WorkspaceContext,
+  candidates: readonly Candidate[],
+  feeDocument: ReadonlyMap<string, string>,
+  input: SuggestMatchesInput,
+  direction: string,
+  referenceNamesInvoice: boolean,
+): { steps: DistributionStep[]; restMinor: number } {
+  const amount = input.amountMinor ?? 0;
+  if (direction !== 'incoming' || amount <= 0 || referenceNamesInvoice || input.counterpartyId === undefined) {
+    return { steps: [], restMinor: amount > 0 ? amount : 0 };
+  }
+  const feesFirst = getSetting<string>(ctx, 'payments.fees_first') === 'on';
+  const usable = candidates.filter(
+    (c) =>
+      (c.targetKind === 'document' || c.targetKind === 'dunning_fee') &&
+      !c.settled &&
+      c.disabledReason === null &&
+      c.openMinor > 0 &&
+      c.contactId === input.counterpartyId,
+  );
+  const due = (c: Candidate) => c.dueDate ?? '9999-12-31';
+  const documents = usable.filter((c) => c.targetKind === 'document').sort((a, b) => (due(a) < due(b) ? -1 : due(a) > due(b) ? 1 : 0));
+  const fees = usable.filter((c) => c.targetKind === 'dunning_fee').sort((a, b) => (due(a) < due(b) ? -1 : due(a) > due(b) ? 1 : 0));
+  const order: Candidate[] = [];
+  for (const doc of documents) {
+    const riding = fees.filter((f) => feeDocument.get(f.targetId) === doc.targetId);
+    if (feesFirst) order.push(...riding, doc);
+    else order.push(doc, ...riding);
+  }
+  // A fee whose invoice is no longer open (paid, a fee left over) comes last, oldest first.
+  for (const f of fees) if (!order.includes(f)) order.push(f);
+  const steps: DistributionStep[] = [];
+  let left = amount;
+  for (const c of order) {
+    if (left <= 0) break;
+    const take = Math.min(left, c.openMinor);
+    steps.push({ targetKind: c.targetKind as 'document' | 'dunning_fee', targetId: c.targetId, amountMinor: take });
+    left -= take;
+  }
+  return { steps, restMinor: left };
 }
 
 export function suggestPaymentMatches(ctx: WorkspaceContext, input: SuggestMatchesInput = {}): Result {
@@ -332,7 +400,7 @@ export function suggestPaymentMatches(ctx: WorkspaceContext, input: SuggestMatch
   const fees =
     direction === 'incoming'
       ? dunningFeeCandidates(ctx, input, payCurrency, thresholdMinor, asOf)
-      : { candidates: [] as Candidate[], openCount: 0 };
+      : { candidates: [] as Candidate[], openCount: 0, feeDocument: new Map<string, string>() };
 
   const candidates: Candidate[] = [...bills.candidates, ...fees.candidates];
   let openItemCount = bills.openCount + fees.openCount;
@@ -441,5 +509,10 @@ export function suggestPaymentMatches(ctx: WorkspaceContext, input: SuggestMatch
     referenceMatchCount,
     writeOffThresholdMinor: thresholdMinor,
     candidates,
+    // US-A14.14: the "Rest verteilen" proposal and what it leaves (a Guthaben, when positive).
+    ...(() => {
+      const d = distributionOf(ctx, candidates, fees.feeDocument, input, direction, referenceMatchCount > 0);
+      return { distribution: d.steps, distributionRestMinor: d.restMinor };
+    })(),
   });
 }

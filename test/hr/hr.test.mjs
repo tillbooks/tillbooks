@@ -33,15 +33,15 @@ test('E02: writing ahv_nr needs hr.sensitive; hr.manage alone is refused; and it
   const t = setup();
   const manageOnly = capCtx(t, 'mgr', ['hr.manage']);
   // hr.manage without hr.sensitive: writing the AHV number is refused, nothing written.
-  const refused = upsertEmployee(manageOnly, { employee: { firstName: 'A', lastName: 'B', employmentPct: 50, startsOn: '2026-01-01', ahvNr: '756.1234.5678.90' }, idempotencyKey: 'a1' });
+  const refused = upsertEmployee(manageOnly, { employee: { firstName: 'A', lastName: 'B', employmentPct: 50, startsOn: '2026-01-01', ahvNr: '756.1234.5678.97' }, idempotencyKey: 'a1' });
   assert.equal(refused.ok, false);
   assert.equal(refused.error, 'forbidden');
 
   // With hr.sensitive it is stored; a read WITHOUT sensitivity masks it.
   const sensitive = capCtx(t, 'hr', ['hr.manage', 'hr.sensitive']);
-  const made = upsertEmployee(sensitive, { employee: { firstName: 'A', lastName: 'B', employmentPct: 50, startsOn: '2026-01-01', ahvNr: '756.1234.5678.90' }, idempotencyKey: 'a2' });
+  const made = upsertEmployee(sensitive, { employee: { firstName: 'A', lastName: 'B', employmentPct: 50, startsOn: '2026-01-01', ahvNr: '756.1234.5678.97' }, idempotencyKey: 'a2' });
   assert.equal(made.ok, true);
-  assert.equal(made.employee.ahvNr, '756.1234.5678.90', 'the writer, holding sensitive, sees it');
+  assert.equal(made.employee.ahvNr, '756.1234.5678.97', 'the writer, holding sensitive, sees it');
 
   const masked = getEmployee(capCtx(t, 'reader', ['hr.read']), { employeeId: made.employeeId, includeSensitive: true });
   assert.equal(masked.ok, true);
@@ -49,12 +49,13 @@ test('E02: writing ahv_nr needs hr.sensitive; hr.manage alone is refused; and it
   assert.equal(masked.employee.ahvRestricted, true);
 
   const revealed = getEmployee(capCtx(t, 'hr', ['hr.read', 'hr.sensitive']), { employeeId: made.employeeId, includeSensitive: true });
-  assert.equal(revealed.employee.ahvNr, '756.1234.5678.90', 'a sensitive reader who asks sees it');
+  assert.equal(revealed.employee.ahvNr, '756.1234.5678.97', 'a sensitive reader who asks sees it');
 });
 
 test('E02: claim writes require spesen.submit, approve/reject require spesen.approve', () => {
   const t = setup();
-  const { employeeId } = addEmployee(t.ctx);
+  // D240 sp-perm-own-writes: a bare submitter writes only their own claims, so the person is `sub`'s own.
+  const { employeeId } = addEmployee(t.ctx, { actorRef: 'sub' });
   const noRights = capCtx(t, 'nobody', ['hr.read']);
   assert.equal(createClaim(noRights, { employeeId, title: 'x', idempotencyKey: 'c' }).error, 'permission_denied');
   const submitter = capCtx(t, 'sub', ['spesen.submit']);
@@ -139,7 +140,7 @@ test('E02: the per-line VAT trace is stored as values and the posting carries it
   const created = createClaim(capCtx(t, 'claimant', ['spesen.submit']), { employeeId, title: 'VAT', idempotencyKey: 'c' });
   const claimId = created.claimId;
   // CHF 40 gross at the 8.1% input rate: net 3700, tax 300 (VST-M is the seeded input code).
-  const line = upsertLine(capCtx(t, 'claimant', ['spesen.submit']), { claimId, line: { expenseDate: '2026-06-15', category: 'supplies', amountMinor: 4000, taxCode: 'VST-M' }, idempotencyKey: 'l' });
+  const line = upsertLine(capCtx(t, 'claimant', ['spesen.submit']), { claimId, line: { expenseDate: '2026-06-15', category: 'supplies', amountMinor: 4000, taxCode: 'VST-M', ownNote: 'Quittung im Ordner' }, idempotencyKey: 'l' }); // D240: a code needs a receipt or an own note
   assert.equal(line.ok, true, JSON.stringify(line));
   const stored = t.store.db.prepare('SELECT tax_code, tax_base_minor, tax_amount_minor, amount_base_minor FROM expense_line WHERE id = ?').get(line.lineId);
   assert.equal(stored.tax_code, 'VST-M');
@@ -182,7 +183,7 @@ test('E02: an overlapping absence is ACCEPTED with overlap:true, never merged', 
 test('E02: employee list masks AHV for non-sensitive readers', () => {
   const t = setup();
   const sensitive = capCtx(t, 'hr', ['hr.manage', 'hr.sensitive']);
-  upsertEmployee(sensitive, { employee: { firstName: 'A', lastName: 'B', employmentPct: 100, startsOn: '2026-01-01', ahvNr: '756.9999.8888.77' }, idempotencyKey: 'e' });
+  upsertEmployee(sensitive, { employee: { firstName: 'A', lastName: 'B', employmentPct: 100, startsOn: '2026-01-01', ahvNr: '756.9999.8888.75' }, idempotencyKey: 'e' });
   const list = listEmployees(capCtx(t, 'r', ['hr.read']), { includeSensitive: true });
   assert.equal(list.ok, true);
   assert.equal(list.employees[0].ahvNr, '756-...', 'masked in the list too');

@@ -57,13 +57,27 @@ const UNCLAIMED = {
   book_bank_lines: 'a dispatcher: every item is one book_bank_line under <idempotencyKey>:<bankTxnId>, claimed and compared there (test/api/n01-agent-ergonomics.test.mjs)',
 };
 
+/*
+ * One prepared `SELECT *` per table per connection, reused. Preparing it on every snapshot left every
+ * statement live until exit as native memory V8 never collects, and the exit then spent minutes
+ * finalizing them (the stall that cancelled test/access/permission-boundary.test.mjs).
+ */
+const rowsStatements = new WeakMap();
+function rowsStatement(store, table) {
+  let byTable = rowsStatements.get(store.db);
+  if (byTable === undefined) rowsStatements.set(store.db, (byTable = new Map()));
+  let statement = byTable.get(table);
+  if (statement === undefined) byTable.set(table, (statement = store.db.prepare(`SELECT * FROM "${table}" ORDER BY rowid`)));
+  return statement;
+}
+
 function snapshot(store) {
   const tables = store.db
     .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
     .all()
     .map((r) => r.name);
   const out = {};
-  for (const t of tables) out[t] = store.db.prepare(`SELECT * FROM "${t}" ORDER BY rowid`).all();
+  for (const t of tables) out[t] = rowsStatement(store, t).all();
   return JSON.stringify(out);
 }
 

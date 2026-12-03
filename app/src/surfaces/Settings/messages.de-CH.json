@@ -12,16 +12,29 @@
     "noneChosen": "Keine",
     "saved": "Gespeichert: {setting}",
     "undo": "Rückgängig",
+    "reason": {
+      "label": "Grund",
+      "save": "Mit Grund speichern"
+    },
+    "numberRanges": {
+      "next": "Nächste Nummer: {number}",
+      "takeHint": "Vorschlag aus der Migration übernehmen: {start}",
+      "hintFrom": "Höchste übernommene Nummer: {number}"
+    },
     "bounds": "Von {min} bis {max}",
     "unit": {
       "days": "Tage",
-      "percent": "%"
+      "percent": "%",
+      "day": "Tag"
     },
     "search": {
       "label": "Einstellung suchen",
-      "placeholder": "Suchen",
+      "placeholder": "Einstellung suchen",
       "results": "Treffer",
-      "none": "Keine Einstellung passt zu «{query}»."
+      "title": "Treffer für «{query}»",
+      "none": "Keine Einstellung passt zu «{query}».",
+      "wholeStudio": "Im ganzen Studio suchen",
+      "askAgent": "Frag den Agenten"
     },
     "lock": {
       "noRight": "Dafür fehlt dir das Recht in diesem Arbeitsbereich."
@@ -41,7 +54,21 @@
       "invalid_setting_value": "Dieser Wert liegt ausserhalb dessen, was die Einstellung erlaubt.",
       "invalid_input": "Dieser Wert passt nicht.",
       "belegnummer_display_clash": "Mit dieser Änderung könnte eine spätere Belegnummer {display} wiederholen, die schon vergeben ist. Wähle ein anderes Präfix, eine andere Startnummer oder eine andere Nummerierung.",
-      "belegnummer_prefix_invalid": "Ein Präfix ist leer oder hat bis zu 12 Zeichen aus {characters}, beginnt mit einem Buchstaben oder einer Ziffer und endet nicht mit einer Ziffer."
+      "belegnummer_prefix_invalid": "Ein Präfix ist leer oder hat bis zu 12 Zeichen aus {characters}, beginnt mit einem Buchstaben oder einer Ziffer und endet nicht mit einer Ziffer.",
+      "number_start_below_issued": "Die Startnummer muss über {highestNumber} liegen, der höchsten Nummer dieses Jahres: mindestens {minimum}.",
+      "reason_required": "Gib einen Grund an. Er bleibt in den Änderungen.",
+      "zone_change_backdates": "In {value} ist heute noch der {today}, vor dem {latestIssueDay}, dem Datum des letzten Belegs. Stell um, sobald dieser Tag da ist."
+    },
+    "changed": "Geändert",
+    "mineOnly": "nur für dich",
+    "paymentDials": {
+      "title": "Abgleich",
+      "qrAutoApply": "QR-Zahlungen mit sicherer Zuordnung automatisch verbuchen",
+      "qrAutoApplyTip": "Bucht eine QR-Zahlung ohne Rückfrage, wenn Referenz und Betrag genau stimmen. Alles andere wartet auf dich.",
+      "threshold": "Ausbuchung mit einem Klick bis",
+      "thresholdTip": "Bis zu diesem Betrag bietet die Werkbank an, eine Differenz mit einem Klick auszubuchen. Standard CHF 1.00.",
+      "on": "Ein",
+      "off": "Aus"
     }
   },
   "help": {

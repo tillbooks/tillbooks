@@ -22,8 +22,8 @@
  *  - **mwst_due**: A07 `listVatPeriods` to find the settlement period containing the range end,
  *    then `computeVatReturn` for exactly that period; `payableMinor` verbatim (MWSTG authority is
  *    A07, F00 recomputes nothing).
- *  - **stock_value**: D01 `valuationReport` at the range end, following the last posted run's
- *    method (the books' method) and defaulting to `weighted_avg`.
+ *  - **stock_value**: D01 `valuationReport` at the range end with no method, so every item is valued
+ *    under its resolved J03 method through the one calculator, the figure J06 posts.
  *  - **bank_inbox** (D142, the Übersicht's Bankeingang band): A39 `bankInboxAttention`, the SAME
  *    per-line definitions `list_bank_inbox` carries (`attention`, `needsReceipt`) counted over every
  *    open line, per Bankkonto; the fetch line from A36 `getBankChannelStatus` (the last fetch, a
@@ -49,7 +49,7 @@ import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { computeGeneralLedger } from '../reports/index.js';
-import { agingReport } from '../debtors/index.js';
+import { agingReport, listOpenItems } from '../debtors/index.js';
 import { listVendorBills } from '../purchase/index.js';
 import { computeVatReturn, listVatPeriods } from '../vat/index.js';
 import { timeList } from '../time/index.js';
@@ -63,6 +63,9 @@ import { DASHBOARD_TILES, TILE_REGISTRY, tileDef } from './tiles.js';
 import type { DashboardTileDef } from './tiles.js';
 import { RUNWAY_MONTHS, booksFreeCash, autoRateFigure, bankFigures, comparisonsOf, dsoFigure, estimateOf, lastWholeMonths, ltmWindow, newKpiEnv, receiptRateFigure, statementFigures, topCustomerFigure } from './kpis.js';
 import { liquidityForecast } from '../liquidity/index.js';
+import { listRegisters } from '../cash/registers.js';
+import { cashBalanceAt } from '../cash/book/balance.js';
+import { getSetting } from '../settings/settings.js';
 import type { KpiEnv, StatementFigures } from './kpis.js';
 import { COMPARE_CUTS } from './compare.js';
 import type { CompareCut } from './compare.js';
@@ -329,6 +332,32 @@ function cashTile(ctx: WorkspaceContext, def: DashboardTileDef, from: string, to
     valueRappen += closingMinor;
     perAccount.push({ bankAccountId: row.id, name: row.name, currency: row.currency, closingMinor });
   }
+  // D243 R01 ka-use-liquid-tile: "Flüssige Mittel" counts the Kassen too (`dashboard.cash_scope=liquidity`, the
+  // default, k16). A Kasse's figure is its Kontoblatt closing balance, the same booked base-currency figure the
+  // bank rows add (no second FX read: a foreign-currency Kasse counts at the base amounts its entries booked),
+  // and `ownCurrencyMinor` states it in the Kasse's own currency. A Kasse on a ledger account a Bankkonto
+  // already counts is not counted twice. `bank_only` keeps the Bankkonten alone and says so in `scope`.
+  const scope = getSetting<string>(ctx, 'dashboard.cash_scope') === 'bank_only' ? 'bank_only' : 'liquidity';
+  const perRegister: Record<string, unknown>[] = [];
+  if (scope === 'liquidity') {
+    const counted = new Set(rows.map((r) => r.ledgerAccountId));
+    for (const reg of listRegisters(ctx)) {
+      if (counted.has(reg.ledgerAccountId)) continue;
+      counted.add(reg.ledgerAccountId);
+      const konto = computeGeneralLedger(ctx, { accountId: reg.ledgerAccountId, periodStart: from, periodEnd: to });
+      if (!konto.ok) return degraded(def, konto.error);
+      const closingMinor = num(konto, 'closingMinor');
+      valueRappen += closingMinor;
+      perRegister.push({
+        registerId: reg.id,
+        name: reg.name,
+        currency: reg.currency,
+        ledgerAccountId: reg.ledgerAccountId,
+        closingMinor,
+        ownCurrencyMinor: cashBalanceAt(ctx, reg, to),
+      });
+    }
+  }
   return {
     tile: def.tile,
     ok: true,
@@ -337,8 +366,16 @@ function cashTile(ctx: WorkspaceContext, def: DashboardTileDef, from: string, to
     asOf: to,
     glyph: def.glyph,
     drill: drillOf(ctx, def, {}),
-    detail: { accounts: perAccount },
+    detail: { accounts: perAccount, registers: perRegister, scope },
   };
+}
+
+/** The negative open items of A16's OP-Liste as of `asOf` (customer credits), in the base currency; 0 or less. */
+function creditPartOf(ctx: WorkspaceContext, asOf: string): number {
+  const listed = listOpenItems(ctx, { asOf });
+  if (!listed.ok) return 0;
+  const items = (listed as unknown as { items: readonly { baseOpenMinor: number }[] }).items;
+  return items.reduce((n, i) => (i.baseOpenMinor < 0 ? n + i.baseOpenMinor : n), 0);
 }
 
 function arAgingTile(ctx: WorkspaceContext, def: DashboardTileDef, _from: string, to: string): Tile {
@@ -354,6 +391,12 @@ function arAgingTile(ctx: WorkspaceContext, def: DashboardTileDef, _from: string
     drill: drillOf(ctx, def, { asOf: to }),
     detail: {
       baseByBucket: report.baseByBucket,
+      // D211: A16's own overdue part of the figure (items past their due date), never total less a bucket.
+      overdueMinor: num(report, 'baseOverdueMinor'),
+      // Judge round 4: the customers' credits inside the figure (credit notes and payments not yet set against an
+      // invoice, negative open items), so the face can say why the overdue part may exceed the open total. A16's
+      // own items as of the same day, summed; zero or negative.
+      creditMinor: creditPartOf(ctx, to),
       boundariesDays: report.boundariesDays,
       reconciled: report.reconciled,
       receivablesBalanceMinor: num(report, 'receivablesBalanceMinor'),
@@ -374,7 +417,8 @@ function apAgingTile(ctx: WorkspaceContext, def: DashboardTileDef, _from: string
     asOf: list.asOf,
     glyph: def.glyph,
     drill: drillOf(ctx, def, {}),
-    detail: { bucketTotals: list.bucketTotals, boundariesDays: list.boundariesDays },
+    // D211: A17's own overdue part of the figure (bills past their due date), never total less a bucket.
+    detail: { bucketTotals: list.bucketTotals, overdueMinor: num(list, 'baseOverdueMinor'), boundariesDays: list.boundariesDays },
   };
 }
 
@@ -489,14 +533,11 @@ function stockValueTile(ctx: WorkspaceContext, def: DashboardTileDef, _from: str
     .get(ctx.workspaceId) as { present: number } | undefined;
   if (anyTracked === undefined) return degraded(def, 'needs_stock_items');
 
-  // Follow the books' method: the report itself says when the last posted run used another method
-  // (`methodChanged` / `priorMethod`), and the tile re-asks D01 under that one rather than showing
-  // a figure the ledger was never valued at. `weighted_avg` is only the first ask, not a policy.
-  let report = valuationReport(ctx, { method: 'weighted_avg', asOf: to });
-  if (report.ok && report.methodChanged === true && typeof report.priorMethod === 'string') {
-    const rerun = valuationReport(ctx, { method: report.priorMethod, asOf: to });
-    if (rerun.ok) report = rerun;
-  }
+  // The books' method (Lager re-critic round 2, 24.11.2026): the report without a method values every
+  // item under its resolved J03 method, the figure J06 posts, through the one calculator. The tile used
+  // to ask D01's own calculator under `weighted_avg` and re-ask under the last run's method, which could
+  // still disagree with J06 (per-location FIFO, periodic average).
+  const report = valuationReport(ctx, { asOf: to });
   if (!report.ok) return degraded(def, report.error);
   return {
     tile: def.tile,
@@ -505,7 +546,7 @@ function stockValueTile(ctx: WorkspaceContext, def: DashboardTileDef, _from: str
     currency: baseCurrencyOf(ctx),
     asOf: to,
     glyph: def.glyph,
-    drill: drillOf(ctx, def, { method: report.method, asOf: to }),
+    drill: drillOf(ctx, def, { asOf: to }),
     detail: {
       method: report.method,
       postedValueMinor: num(report, 'postedValueMinor'),

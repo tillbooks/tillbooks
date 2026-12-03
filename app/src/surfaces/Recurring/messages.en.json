@@ -45,7 +45,8 @@
       "monthly": "Monthly",
       "quarterly": "Quarterly",
       "yearly": "Yearly",
-      "custom": "Custom cadence"
+      "custom": "Custom cadence",
+      "weekly": "Weekly"
     },
     "status": {
       "active": "Active",
@@ -56,14 +57,17 @@
       "edit": "Edit",
       "pause": "Pause",
       "resume": "Resume",
-      "end": "End"
+      "end": "End",
+      "duplicate": "Duplicate",
+      "delete": "Delete"
     },
     "outcome": {
       "drafted": "Draft created",
       "issued": "Invoice issued",
       "discarded": "Period discarded",
       "skipped_locked": "Skipped, period locked",
-      "failed": "Failed"
+      "failed": "Failed",
+      "skipped": "Skipped"
     },
     "history": {
       "title": "Generated invoices",
@@ -99,7 +103,16 @@
       "autoIssueConfirmCancel": "Keep creating drafts",
       "notes": "Notes",
       "save": "Save",
-      "cancel": "Cancel"
+      "cancel": "Cancel",
+      "billingTiming": "Billing",
+      "intervalCount": "Every how many periods?",
+      "effectiveFrom": "Applies from (optional)",
+      "timingChanged": "With the switch, one period's VAT falls into the next return.",
+      "lineUnit": "Unit",
+      "fromItem": "from the item",
+      "currency": "Currency",
+      "prebillPeriods": "Periods ahead",
+      "prebillPeriodsHint": "This many periods in one invoice, one line per period with its own supply date (1 to 12)."
     },
     "error": {
       "needs_customer": "Choose a customer first.",
@@ -108,10 +121,124 @@
       "schedule_ended": "This schedule has ended and cannot be changed. Create a new one if needed.",
       "not_found": "This schedule no longer exists.",
       "invalid_input": "One of the inputs is invalid. Check the cadence and the dates.",
+      "lineTaxCode": "This line needs a VAT code, also for a supply without tax (an export, for example).",
       "as_of_in_future": "A date in the future cannot be run.",
       "period_locked": "The target period is locked. The draft is kept and will be issued once the period is unlocked.",
-      "illegal_transition": "This period's document is in a different state than the schedule expects. Open it from the history."
-    }
+      "illegal_transition": "This period's document is in a different state than the schedule expects. Open it from the history.",
+      "effectiveFrom": "The date is before the next invoice.",
+      "pendingChange": "A planned change is already waiting. Let it apply or withdraw it.",
+      "currency": "The book does not keep this currency. Add a bank account or a rate in it first."
+    },
+    "everyN": "every {n}",
+    "pendingChange": "A planned change applies from {date}.",
+    "timing": {
+      "default": "As set",
+      "advance": "In advance",
+      "arrears": "In arrears"
+    },
+    "skip": {
+      "open": "Skip the period of {date}",
+      "reason": "Reason",
+      "confirm": "Skip",
+      "done": "The period of {date} will not be billed."
+    },
+    "resume": {
+      "title": "Resume the Serie",
+      "body": "What happens to the periods that fell due during the pause?",
+      "bill": "Bill them",
+      "skip": "Skip them",
+      "reason": "Reason, as this differs from the setting"
+    },
+    "due": {
+      "open": "Due until …",
+      "until": "Due until",
+      "show": "Show",
+      "none": "Nothing is due up to this day.",
+      "make": "Make them all",
+      "makeAnyway": "Make them all anyway",
+      "confirm": "That is {n} invoices, more than usual. Check the list."
+    },
+    "preview": {
+      "title": "Preview of the next invoice",
+      "vat": "VAT",
+      "total": "Total",
+      "due": "due on {date}"
+    },
+    "upcoming": {
+      "title": "Next runs",
+      "due": "Runs on",
+      "change": "Change",
+      "skipped": "Skipped",
+      "refused": "Refused",
+      "paused_unpaid": "Paused, unpaid"
+    },
+    "duplicated": "Copy created, without automatic issue.",
+    "deleted": "Serie deleted.",
+    "change": {
+      "group": "Change",
+      "oneOff": "Next invoice only",
+      "oneOffAdd": "Add a one-off line",
+      "introPeriods": "Introductory price for invoices",
+      "introHint": "The lines above bill the next {n} invoices, then the stored ones again.",
+      "indexation": "Index clause",
+      "index": {
+        "none": "None",
+        "percent": "Percent",
+        "lik": "Consumer price index (LIK)"
+      },
+      "indexDate": "Adjust on",
+      "indexPercent": "Percent per year",
+      "indexBothWays": "Also adjust downwards",
+      "indexDue": "Price adjustment due",
+      "likFrom": "LIK before",
+      "likTo": "LIK now",
+      "indexConfirm": "Confirm the adjustment",
+      "indexConfirmed": "The adjustment applies from the next period."
+    },
+    "pauseUntil": {
+      "open": "Pause until ...",
+      "day": "Resume on",
+      "resumesOn": "Resumes on {date}."
+    },
+    "bulk": {
+      "bar": "Selection",
+      "count": "{n} selected",
+      "run": "Create due",
+      "all": "Selection",
+      "results": "Result of the selection",
+      "select": "Select {name}",
+      "selectAll": "Select all"
+    },
+    "changes": {
+      "title": "History",
+      "at": "When",
+      "actor": "Who",
+      "what": "What"
+    },
+    "contract": {
+      "group": "Contract",
+      "noticeDays": "Notice period in days",
+      "minimumTermEnd": "Minimum term until",
+      "renewalMonths": "Renews by months",
+      "lastNoticeDay": "Last day to give notice: {date} (term until {end}).",
+      "endReason": "Ended, reason: {reason}",
+      "endTitle": "End the Serie",
+      "endReasonLabel": "Reason",
+      "endBeforeTerm": "The term runs until {date}. You can still end it.",
+      "endAnyway": "End anyway",
+      "reason": {
+        "price": "Price",
+        "service_missing": "Service missing",
+        "provider_switched": "Switched provider",
+        "not_needed": "No longer needed",
+        "job_done": "Job done",
+        "other": "Other"
+      }
+    },
+    "fields": {
+      "title": "Own fields"
+    },
+    "export": "Export the Serien as CSV"
   },
   "help": {
     "Recurring": {
@@ -119,6 +246,50 @@
       "body": "A recurring schedule is the standing instruction to produce one invoice per period. Here you set rhythm, duration and content, and pause or resume schedules.\n\nThe run log links each generated invoice to its schedule, so you can read for each schedule what every period produced. By default a run produces a draft for review, not an unattended posting.",
       "concepts": [],
       "docsPath": "introduction"
+    }
+  },
+  "attention": {
+    "queue": {
+      "recurringAttention": "Recurring invoices"
+    },
+    "queueLabel": {
+      "recurring_attention": "Recurring invoices"
+    },
+    "item": {
+      "recurringIndexDue": {
+        "title": "{serie}: confirm the price adjustment of {date}"
+      },
+      "recurringUnpaid": {
+        "title": "{serie}: overdue invoices ({count})"
+      },
+      "recurringRunFailed": {
+        "title": "{serie}: invoice from {period} not made"
+      },
+      "recurringRunLocked": {
+        "title": "{serie}: invoice from {period} waits, period locked"
+      },
+      "recurringEndingSoon": {
+        "title": "{serie} ends on {date}"
+      },
+      "recurringNoticeDue": {
+        "title": "Last day to give notice for {serie}: {date}"
+      }
+    }
+  },
+  "wiederkehrend": {
+    "title": "Recurring",
+    "tabs": "Serien and retainers",
+    "tab": {
+      "serien": "Serien",
+      "mandate": "Retainers"
+    },
+    "open": "{n} open",
+    "openDetail": "{serien} Serien, {mandate} retainers",
+    "monthly": "Per month, net",
+    "monthlyHint": "What the running Serien and retainers bill per month, net",
+    "gear": {
+      "serienColumns": "Serien columns",
+      "mandateColumns": "Retainer columns"
     }
   }
 }

@@ -4,11 +4,10 @@
   },
   "mySettings": {
     "title": "My settings",
-    "subtitle": "These apply to you alone and follow you into every browser. TILL stays as it is for everyone else.",
     "loading": "Loading your settings…",
     "search": {
       "label": "Search settings",
-      "placeholder": "For example colour scheme"
+      "placeholder": "Find a setting"
     },
     "empty": {
       "title": "No personal settings yet.",
@@ -29,7 +28,6 @@
     "reset": "Reset",
     "resetKey": "Reset {setting}",
     "resetGroup": "Reset all",
-    "resetGroupContext": "{area}: reset all",
     "yes": "Yes",
     "no": "No",
     "bounds": "From {min} to {max}",

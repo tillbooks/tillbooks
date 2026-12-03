@@ -51,6 +51,9 @@ export type Capability =
   | 'vat_file'
   | 'manage_vat_config'
   | 'inventory.setup'
+  // D241 an-perm-setup: the asset categories and depreciation methods, asserted in the engine only while
+  // `assets.setup_right` is on (see `src/core/assets/setupRight.ts`); the `inventory.setup` shape.
+  | 'assets.setup'
   | 'review'
   | 'export'
   | 'manage_chart'
@@ -101,6 +104,11 @@ export type Capability =
   | 'tasks.write'
   | 'time.read'
   | 'time.write'
+  | 'time.edit_others'
+  // D239 (B00 pj-perm-projects, pj-perm-reopen): the project master's own rights, split out of
+  // `manage_master_data`; reopening a closed project is a right of its own and no rule holds it.
+  | 'projects.manage'
+  | 'projects.reopen'
   | 'time.approve'
   | 'deals.read'
   | 'deals.write'
@@ -130,6 +138,10 @@ export type Capability =
   | 'hr.read'
   | 'hr.manage'
   | 'hr.sensitive'
+  // Q02 (D242, decision l18): a person's own pay (the net-pay list, advances, garnishments, payslips and
+  // Lohnausweise) is read and written only with this right. Absent from `READ_CAPABILITIES` and from every
+  // built-in bundle: owner-only by default, granted through `define_role` (revDSG Art. 6).
+  | 'hr.payroll'
   | 'spesen.submit'
   | 'spesen.approve'
   // E01 e-signature. `sign.write` gates the sign-request lifecycle (create, record events,
@@ -231,7 +243,19 @@ export type Capability =
   // sits ON TOP of `landscape.manage`: NOT in any built-in bundle, owner holds it via CAPABILITY_IDS,
   // and `env_copy retainSecrets=true` resolves here instead of `landscape.manage` (actionCapabilities.ts).
   | 'landscape.retain_secrets'
-  | 'diagnostics.read';
+  | 'diagnostics.read'
+  // D243 R06 (ka-multi-right, ka-multi-read-right): the Kasse's own rights. "Eine Kassierin erfasst und
+  // zählt die Kasse, ohne sonst buchen zu dürfen": `cash.enter` enters cash lines, takings, counter sales
+  // and transfers between Kassen; `cash.count` records and confirms a count; `cash.close` closes and
+  // reopens a cash day. A cash verb posts through `withCashRight` (`../cash/admin/cashRight.ts`), so the
+  // in-engine `post` assert of A02 is answered by the cash right the boundary checked, and a role with the
+  // cash rights alone is still refused `post_entry`. `cash.read` is the cash READ domain (the expected
+  // amount, the cash book, the reports): a read capability, so the viewer anchor and every built-in that
+  // reads the books hold it, "as read_books" by default, and a custom role chooses it.
+  | 'cash.enter'
+  | 'cash.count'
+  | 'cash.close'
+  | 'cash.read';
 
 /** How the Roles tab groups the checkboxes. Presentation only: it grants nothing. */
 export type CapabilityGroup = 'reading' | 'money' | 'compliance' | 'governance';
@@ -300,6 +324,8 @@ export const READ_CAPABILITIES: readonly Capability[] = [
   // books is a safety fact, not a privilege. It is safe in the viewer anchor because it discloses only
   // machine topology (the environments and their paths), never a client's financial data.
   'landscape.read',
+  // D243 R06: the Kasse's read domain (the cash book, the expected amount, the cash reports).
+  'cash.read',
 ];
 
 /**
@@ -450,6 +476,11 @@ export const CAPABILITIES: readonly { id: Capability; group: CapabilityGroup }[]
   // the one thing the force-plus-reason guard on both dated writes exists to make impossible to do
   // quietly. `owner` holds it through CAPABILITY_IDS as it holds everything.
   { id: 'inventory.setup', group: 'compliance' },
+  // D241 an-perm-setup (US-H00.12), the `inventory.setup` reasoning for the fixed assets: a category's
+  // method, life and rate decide every depreciation charge on the balance sheet, so under
+  // `assets.setup_right` (off by default) changing them needs this right beside the master-data one.
+  // Held by `bookkeeper` and `treuhaender` as `inventory.setup` is; `agent` does not hold it.
+  { id: 'assets.setup', group: 'compliance' },
   // A25, both arriving from RESERVED_CAPABILITIES by the standing route: the name lands here in the
   // commit that registers the verbs it gates. `compliance` because both are the fiduciary's half of
   // the close: `review` is the sign-off workflow that precedes the A03 lock (comment/flag/approve on
@@ -511,6 +542,17 @@ export const CAPABILITIES: readonly { id: Capability; group: CapabilityGroup }[]
   // `manage_master_data`, because a freelancer's agent that logs time should not need the
   // contacts/items/bank registers to do it.
   { id: 'time.write', group: 'governance' },
+  // D239 (e20, pj-te-others): editing, stopping or submitting ANOTHER person's time entry. Its own name beside
+  // `time.write` so a custom role can capture its own hours without touching a colleague's; granted wherever
+  // `time.write` is (BUILT_IN_TIME), so no shipped role's effective surface moves.
+  { id: 'time.edit_others', group: 'governance' },
+  // D239 (B00): `projects.manage` is every project write (create, edit, phases, team, status but the reopen),
+  // `projects.reopen` the reopen of a closed project. Both join exactly the built-in bundles that held
+  // `manage_master_data` (the `contacts.merge` shape, minus `projects.reopen` for the agent: a reopen is a person's
+  // act, and `project_reopen` is on the automation denylist). Generation 28 grants both to every custom role
+  // holding `manage_master_data`, so no member loses a project right on upgrade.
+  { id: 'projects.manage', group: 'governance' },
+  { id: 'projects.reopen', group: 'governance' },
   // C01's write half, beside `tasks.write` whose reasoning it borrows whole: creating, moving,
   // marking and annotating deals is operational data entry over the `deal`/`pipeline` registers,
   // not money (a deal never posts; its value is an estimate) and not compliance. Its own NAME
@@ -537,6 +579,8 @@ export const CAPABILITIES: readonly { id: Capability; group: CapabilityGroup }[]
   // product, and a workspace decides deliberately who maintains them.
   { id: 'hr.manage', group: 'governance' },
   { id: 'hr.sensitive', group: 'governance' },
+  // Q02 (D242): per-person pay, `governance` beside `hr.sensitive` and owner-only by default for the same reason.
+  { id: 'hr.payroll', group: 'governance' },
   { id: 'spesen.submit', group: 'governance' },
   // G00. Both arrive here from RESERVED_CAPABILITIES in the same commit that registers the verbs they
   // gate, which is the rule this file states about itself. `governance` and not a fourth group:
@@ -687,6 +731,11 @@ export const CAPABILITIES: readonly { id: Capability; group: CapabilityGroup }[]
   // Phase B (D-ENV-5): the owner-only secret-retaining copy override. `governance`, NOT in any built-in
   // bundle (owner holds it via CAPABILITY_IDS), the `landscape.manage` sub-gate for `env_copy`.
   { id: 'landscape.retain_secrets', group: 'governance' },
+  // D243 R06: the Kasse's rights (see the union above).
+  { id: 'cash.read', group: 'reading' },
+  { id: 'cash.enter', group: 'money' },
+  { id: 'cash.count', group: 'money' },
+  { id: 'cash.close', group: 'money' },
 ];
 
 /** Every capability id, for the `owner` short-circuit and for `define_role` validation. */
@@ -862,7 +911,17 @@ const BUILT_IN_READS: readonly Capability[] = [
   // the viewer anchor: everyone must be able to see which environment (and whether the LIVE one) they
   // are working in. It discloses only machine topology, so widening it costs no confidentiality.
   'landscape.read',
+  // D243 R06 (ka-multi-read-right): the cash read joins every built-in that reads the books, so the
+  // default is "as read_books" (the agent too: it drafts cash entries from what it reads).
+  'cash.read',
 ];
+
+/**
+ * D243 R06 (ka-multi-right): the Kasse's write rights, held by `bookkeeper` and `treuhaender` whole. The
+ * agent holds `cash.enter` only (below): counting and closing the Kasse is a person's act until the owner
+ * grants it (D243 k14), so `cash.count` and `cash.close` stay out of its bundle.
+ */
+const BUILT_IN_CASH: readonly Capability[] = ['cash.enter', 'cash.count', 'cash.close'];
 
 /**
  * E00's PAIR, held by all three editable built-ins and by neither anchor's opposite.
@@ -902,7 +961,7 @@ const BUILT_IN_TASKS: readonly Capability[] = ['tasks.read', 'tasks.write'];
  * it by default. A workspace whose operator approves their own sheets grants it via `define_role`,
  * which is the D50 expressiveness working as intended.
  */
-const BUILT_IN_TIME: readonly Capability[] = ['time.read', 'time.write'];
+const BUILT_IN_TIME: readonly Capability[] = ['time.read', 'time.write', 'time.edit_others'];
 
 /**
  * C01's PAIR, held by `bookkeeper` and `agent` and deliberately NOT by `treuhaender`: that mandate
@@ -1006,6 +1065,8 @@ export const BUILTIN_ROLE_DEFAULTS: ReadonlyMap<string, readonly Capability[]> =
       'manage_periods',
       'manage_master_data',
       'contacts.merge',
+      'projects.manage',
+      'projects.reopen',
       // G22: walking the MWST period checklist IS bookkeeping and posts nothing.
       'manage_checklists',
       // F02: opening a customer's portal access rides beside the sales surface this bundle already
@@ -1017,6 +1078,8 @@ export const BUILTIN_ROLE_DEFAULTS: ReadonlyMap<string, readonly Capability[]> =
       // basis for it, and this bundle already holds `manage_periods` and `manage_master_data`, so
       // the act sits inside a mandate it is already the centre of.
       'inventory.setup',
+      // D241 an-perm-setup: the asset categories and methods, the `inventory.setup` act for fixed assets.
+      'assets.setup',
       // I03: capitalising landed cost is the GmbH bookkeeper's period-end act (persona G), beside the
       // `post` and `manage_periods` this bundle already holds.
       'procurement.landed_cost',
@@ -1027,6 +1090,8 @@ export const BUILTIN_ROLE_DEFAULTS: ReadonlyMap<string, readonly Capability[]> =
       'purchasing.match',
       'purchasing.match_override',
       'diagnostics.read',
+      // D243 R06: keeping the Kasse is bookkeeping.
+      ...BUILT_IN_CASH,
     ],
   ],
   [
@@ -1081,6 +1146,8 @@ export const BUILTIN_ROLE_DEFAULTS: ReadonlyMap<string, readonly Capability[]> =
       // required, so before this the fiduciary who signs off the inventory figure could not decide
       // how it was computed while the day-to-day bookkeeper could.
       'inventory.setup',
+      // D241 an-perm-setup: the depreciation basis of the Bilanz, the `inventory.setup` reasoning.
+      'assets.setup',
       // I03: the fiduciary is answerable for the Bilanz and for demonstrating that inventory is at
       // acquisition cost (OR 960), so capitalising landed cost joins this mandate beside `post` and
       // `inventory.setup`.
@@ -1091,6 +1158,8 @@ export const BUILTIN_ROLE_DEFAULTS: ReadonlyMap<string, readonly Capability[]> =
       'purchasing.match',
       'purchasing.match_override',
       'diagnostics.read',
+      // D243 R06: keeping the Kasse is bookkeeping.
+      ...BUILT_IN_CASH,
     ],
   ],
   // A15's `dun` joins the agent bundle because proposing a Mahnlauf is the agent's whole story
@@ -1115,7 +1184,7 @@ export const BUILTIN_ROLE_DEFAULTS: ReadonlyMap<string, readonly Capability[]> =
   // read the corpus (E05), draft against it (E06) and write the draft back, all without a socket.
   // `bookkeeper` and `treuhaender` hold neither half: Art. 321 correspondence is not the
   // bookkeeping mandate, and widening either is a `define_role` decision the practitioner makes.
-  ['agent', [...BUILT_IN_READS, ...BUILT_IN_FILES, ...BUILT_IN_TASKS, ...BUILT_IN_TIME, ...BUILT_IN_DEALS, ...BUILT_IN_BILLING_READ, ...BUILT_IN_COSTING, ...BUILT_IN_REPORTS, 'billing.generate', 'retainer.manage', ...BUILT_IN_HR, 'post', 'pay', 'issue', 'dun', 'sign.write', 'portal.manage', 'manage_master_data', 'contacts.merge', 'procurement.landed_cost', 'mail.read', 'mail.write', 'voice.read', 'voice.write', 'draft.write', 'purchasing.match', 'manage_checklists']],
+  ['agent', [...BUILT_IN_READS, ...BUILT_IN_FILES, ...BUILT_IN_TASKS, ...BUILT_IN_TIME, ...BUILT_IN_DEALS, ...BUILT_IN_BILLING_READ, ...BUILT_IN_COSTING, ...BUILT_IN_REPORTS, 'billing.generate', 'retainer.manage', ...BUILT_IN_HR, 'post', 'pay', 'issue', 'dun', 'sign.write', 'portal.manage', 'manage_master_data', 'contacts.merge', 'projects.manage', 'procurement.landed_cost', 'mail.read', 'mail.write', 'voice.read', 'voice.write', 'draft.write', 'purchasing.match', 'manage_checklists', 'cash.enter']],
 ]);
 
 /** A default bundle for a role name, or undefined when the name is not an editable built-in. */

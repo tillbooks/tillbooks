@@ -1,34 +1,35 @@
 /**
- * I03, Einkauf -> Landed Costs (Landkosten): the Studio surface over the landed-cost voucher. It
- * collects freight/duty/handling against a posted goods receipt, previews the allocation, and confirms
- * it (which writes the value-only J02 movements and the one balanced A02 entry) or reverses it.
+ * I03, Einkauf -> Bezugskosten (Landkosten): the Studio surface over the landed-cost voucher. It
+ * collects freight, insurance, forwarder fees and, where it is not deductible, the Einfuhrsteuer against
+ * one or more posted goods-receipt lines, previews the allocation, and confirms it (which writes the
+ * value-only J02 movements and the one balanced A02 entry), reverses it, or discards a draft.
  *
  * The money path lives entirely in the engine (`core/procurement/landed_cost.ts`): this surface only
- * calls the six landed_cost_* verbs and RENDERS their results verbatim. Every figure (total cost, base
+ * calls the landed_cost_* verbs and RENDERS their results verbatim. Every figure (total cost, base
  * value, allocated amount, per-unit impact) comes straight from the read verb; nothing is recomputed,
- * re-rounded or re-allocated here. `chf()` only formats integer Rappen for display. Writes are
- * pre-disabled without `procurement.landed_cost` (spec §6: never shown-then-rejected); the engine is
- * the real gate.
+ * re-rounded or re-allocated here. `chf()` only formats integer Rappen for display, and `parseAmountCh`
+ * only reads what the person typed ("12,50" is 12.50, D236 ek-line-comma). Writes are pre-disabled
+ * without `procurement.landed_cost` (spec §6: never shown-then-rejected); the engine is the real gate.
  *
- * ## BUILT ON THE SHARED UI PRIMITIVES (D118, money-path wave)
+ * ## D236 Einkauf (slice LC)
  *
- * The voucher list and the per-voucher allocation preview are both the shared `DataTable` (frame
- * overflow, sticky header, density and the five states in one place), with the money columns numeric
- * and right-aligned; a reversed voucher dims through the `rowClassName` hook while its status glyph
- * still carries the state (never colour alone). The page header and the create action are the shared
- * `SurfaceHeader`. The voucher detail rides the shared `DetailDrawer` (focus trap, Escape, scrim the
- * bespoke section lacked). The capitalise/reverse writes are confirmed through the shared `Modal` as
- * an alertdialog (no scrim-dismiss on a consequential question), and the drawer's own trap stands down
- * while that confirm is open (`trapActive`). What stays bespoke is genuinely surface-specific: the
- * create form (an allocation form, not a plain list table).
- *
- * No `Provenance` line (C3): the landed-cost read model names no actor or author, only the effective
- * business date, so there is no who/when to show. No `ConsequenceLine` copy renders (C4): every
- * landed_cost verb carries a null `dialCapability`, so the engine offers no consequence sentence; the
- * component is placed against the confirm verbs so it lights up automatically if the engine ever adds
- * one. See the report's NEEDS-ENGINE-DATA note.
+ * - ek-lc-picker: the receipt lines come from the engine's own `landed_cost_sources` read (the old
+ *   picker read a field `goods_receipt_list` never returns, so it was always empty).
+ * - ek-lc-many: several cost lines and any subset of receipt lines (checkbox rows) in one voucher.
+ * - ek-lc-from-bill: a posted supplier bill fills the first cost line, the currency and the rate, and is
+ *   linked on the voucher (`sourceBillIds`); the bill screen itself is untouched (area 07's).
+ * - ek-lc-fx: a voucher in another currency than CHF asks for its rate.
+ * - ek-lc-variance: an optional variance account on the voucher (the workspace default is a setting).
+ * - ek-lc-manual: a manual split shows a share column on the draft and sends the shares on confirm.
+ * - ek-lc-weight: by weight / by volume are not offered here (the Studio has no measure to split by;
+ *   the engine refuses them with words when a caller names them without one).
+ * - ek-lc-draft: a draft is discarded from the drawer's overflow (`landed_cost_voucher_cancel`).
+ * - ek-lc-reason: the reverse sends the person's own optional reason (D204 `audit.ask_reason`), never a
+ *   canned sentence.
+ * - ek-ch-evv: the Veranlagungsverfügung number is filed on a voucher that carries Einfuhrsteuer.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
@@ -44,17 +45,36 @@ import { FilterBar } from '../../components/FilterBar';
 import { DetailDrawer } from '../../components/DetailDrawer';
 import { Modal } from '../../components/Modal';
 import { Tooltip } from '../../components/Tooltip';
+import { IconButton } from '../../components/IconButton';
 import { ConsequenceLine } from '../../components/ConsequenceLine';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { OverflowMenu } from '../../components/OverflowMenu';
 import { Status, type StatusKind } from '../../components/Status';
 import { formatCalendar } from '../../lib/format';
+import { optionalReason, useAskReason } from '../../lib/useAskReason';
+import { normaliseDecimalCh, parseAmountCh } from './parseAmount';
 import './LandedCosts.css';
 
 /** A voucher's state as the one `Status` word (K-22), never a text glyph. */
-const STATUS_KIND: Record<string, StatusKind> = { draft: 'neutral', allocated: 'success', reversed: 'inactive' };
-const COMPONENT_TYPES = ['freight', 'duty', 'insurance', 'handling', 'brokerage', 'other'] as const;
+const STATUS_KIND: Record<string, StatusKind> = { draft: 'neutral', allocated: 'success', reversed: 'inactive', cancelled: 'inactive' };
+const COMPONENT_TYPES = ['freight', 'duty', 'insurance', 'handling', 'brokerage', 'import_vat', 'other'] as const;
 const METHODS = ['by_value', 'by_qty', 'by_weight', 'by_volume', 'equal', 'manual'] as const;
+// D236 ek-lc-weight: by weight / by volume split by a measure per receipt line, the item's own or one typed
+// here; a picked line without one is refused (`missing_measure`), never split by value instead. A typed
+// measure is stored in the item's unit (grams; cubic millimetres) so a typed line and an item line compare.
+const MEASURE_SCALE = { by_weight: 1000, by_volume: 1_000_000 } as const;
+type MeasureMethod = keyof typeof MEASURE_SCALE;
+const isMeasureMethod = (m: string): m is MeasureMethod => m === 'by_weight' || m === 'by_volume';
+
+/**
+ * D236 ek-lc-default-method: the split a voucher gets when the person names none, mirroring the engine
+ * (`landed_cost.ts` defaultMethodFor): the one default every cost line's type shares, else by value.
+ */
+export function defaultMethodOf(componentTypes: readonly string[], defaults: Readonly<Record<string, string>>): string {
+  const methods = new Set(componentTypes.map((t) => defaults[t] ?? 'by_value'));
+  return methods.size === 1 ? ([...methods][0] as string) : 'by_value';
+}
+const CURRENCIES = ['CHF', 'EUR', 'USD', 'GBP'] as const;
 
 const newKey = (): string => crypto.randomUUID();
 
@@ -82,6 +102,7 @@ interface VoucherRow {
   allocationMethod: string;
   effectiveDate: string;
   journalEntryId: string | null;
+  isEstimated?: boolean;
 }
 
 interface Target {
@@ -104,6 +125,7 @@ interface VoucherDetail {
   effectiveDate: string;
   journalEntryId: string | null;
   reverseJournalEntryId: string | null;
+  evvNumber?: string | null;
   lines: Array<{ id: string; componentType: string; amountBaseMinor: number; description: string | null }>;
   targets: Target[];
 }
@@ -123,9 +145,31 @@ interface Account {
   name: string;
 }
 
-interface GrOption {
+/** A receipt line a voucher may target, as `landed_cost_sources` returns it. */
+interface SourceLine {
   id: string;
-  number: string;
+  grNumber: string;
+  receivedAt: string;
+  supplierName: string | null;
+  itemId: string;
+  itemName: string | null;
+  qty: number;
+  valueMinor: number;
+  heldBy: string | null;
+  /** D236 ek-lc-weight: the item's measure (grams; cubic millimetres), null when the item has none. */
+  weightMilli?: number | null;
+  volumeMilli?: number | null;
+}
+
+/** A posted supplier bill a voucher may be made from. */
+interface SourceBill {
+  id: string;
+  contactName: string | null;
+  vendorReference: string | null;
+  billDate: string;
+  currency: string;
+  netMinor: number;
+  fxRate: string | null;
 }
 
 /** An item as the client needs it here: just enough to humanize the raw itemId in the allocation table. */
@@ -143,15 +187,32 @@ interface AllocRow {
   unitImpactMinor: number;
 }
 
+/** One cost line of the create form, as typed. */
+interface CostDraft {
+  key: string;
+  componentType: string;
+  amount: string;
+  deductiblePercent: string;
+}
+
 const asArray = <T,>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
 const str = (v: unknown, fallback = ''): string => (typeof v === 'string' ? v : fallback);
+const blankCost = (componentType = 'freight'): CostDraft => ({ key: newKey(), componentType, amount: '', deductiblePercent: '' });
 
-export function LandedCosts(): React.ReactElement {
+/** `embedded`: a tab of the Einkauf page, which carries the title and the help (UI pass 25.11.2026). */
+export function LandedCosts({ embedded = false }: { embedded?: boolean } = {}): React.ReactElement {
   const t = useT();
   const client = useClient();
   const workspaceId = useWorkspaceId();
   const { can } = useCapabilities();
   const mayWrite = can(CAP.procurementLandedCost);
+  const askReason = useAskReason();
+  // Deep links: `?voucher=<id>` opens a voucher (the eVV Pendenz), `?fromBill=<id>` opens the create form
+  // made from that posted bill (the seam a "Landkosten erfassen" on the bill screen can link to, ek-lc-from-bill).
+  const [params] = useSearchParams();
+  const deepVoucher = params.get('voucher');
+  const deepBill = params.get('fromBill');
+  const deepBillDone = useRef(false);
 
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<Err | null>(null);
@@ -162,7 +223,8 @@ export function LandedCosts(): React.ReactElement {
     return needle === '' ? rows : rows.filter((r) => `${r.number}`.toLowerCase().includes(needle));
   }, [rows, search]);
   const [accounts, setAccounts] = useState<Account[]>([]);
-  const [grs, setGrs] = useState<GrOption[]>([]);
+  const [sourceLines, setSourceLines] = useState<SourceLine[]>([]);
+  const [sourceBills, setSourceBills] = useState<SourceBill[]>([]);
   const [items, setItems] = useState<ItemLabel[]>([]);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -170,25 +232,41 @@ export function LandedCosts(): React.ReactElement {
   const [preview, setPreview] = useState<PreviewLine[] | null>(null);
   const [writeError, setWriteError] = useState<Err | null>(null);
   const [creating, setCreating] = useState(false);
-  // The pending money-path write awaiting its alertdialog confirmation, or null when none is open.
-  const [pendingWrite, setPendingWrite] = useState<'confirm' | 'reverse' | null>(null);
+  // The pending write awaiting its alertdialog confirmation, or null when none is open.
+  const [pendingWrite, setPendingWrite] = useState<'confirm' | 'reverse' | 'discard' | null>(null);
+  const [reverseReason, setReverseReason] = useState('');
+  // Manual split (ek-lc-manual): the percent typed per target of the open draft.
+  const [manualPercent, setManualPercent] = useState<Record<string, string>>({});
+  const [evvInput, setEvvInput] = useState('');
 
   // Create-form state.
-  const [formGr, setFormGr] = useState('');
-  const [formComponent, setFormComponent] = useState<string>('freight');
-  const [formAmount, setFormAmount] = useState('');
+  const [formLines, setFormLines] = useState<Set<string>>(new Set());
+  const [formCosts, setFormCosts] = useState<CostDraft[]>([blankCost()]);
+  const [formBill, setFormBill] = useState('');
+  const [formCurrency, setFormCurrency] = useState<string>('CHF');
+  const [formRate, setFormRate] = useState('');
   const [formInvAcc, setFormInvAcc] = useState('');
   const [formClrAcc, setFormClrAcc] = useState('');
-  const [formMethod, setFormMethod] = useState<string>('by_value');
+  const [formVarAcc, setFormVarAcc] = useState('');
+  // D236 ek-lc-default-method: '' until the person chooses; the form then shows the workspace default
+  // for the cost types and sends no method, so the engine applies `landed_costs.default_method.<type>`.
+  const [formMethod, setFormMethod] = useState<string>('');
+  const [defaultMethods, setDefaultMethods] = useState<Record<string, string>>({});
+  // D236 ek-lc-weight: the measure typed per receipt line, in kg or litres.
+  const [formMeasures, setFormMeasures] = useState<Record<string, string>>({});
+  // ek-lc-estimate (setting `landed_costs.estimates`, off by default): '' actual costs, 'estimate' an estimate,
+  // or the id of the allocated estimate this voucher clears with the actual bill.
+  const [estimatesOn, setEstimatesOn] = useState(false);
+  const [formEstimate, setFormEstimate] = useState('');
 
   const loadList = useCallback(async () => {
     if (workspaceId === null) return;
     setLoading(true);
     setLoadError(null);
-    const [listRes, accRes, grRes, itemRes] = await Promise.all([
+    const [listRes, accRes, srcRes, itemRes] = await Promise.all([
       client.call('landed_cost_list', { workspaceId }),
       client.call('list_accounts', { workspaceId }),
-      client.call('goods_receipt_list', { workspaceId, status: 'posted' }),
+      client.call('landed_cost_sources', { workspaceId }),
       // The read model carries only itemId (no name): a client-side lookup humanizes it for display.
       // Purely cosmetic, never on the wire, so a denied or failed read just leaves the raw id showing.
       client.call('list_items', { workspaceId }),
@@ -208,14 +286,8 @@ export function LandedCosts(): React.ReactElement {
             name: str(a.name),
           })),
     );
-    setGrs(
-      isErr(grRes.body)
-        ? []
-        : asArray<Record<string, unknown>>((grRes.body as { items?: unknown }).items).map((g) => ({
-            id: str(g.id),
-            number: str(g.number),
-          })),
-    );
+    setSourceLines(isErr(srcRes.body) ? [] : asArray<SourceLine>((srcRes.body as { receiptLines?: unknown }).receiptLines));
+    setSourceBills(isErr(srcRes.body) ? [] : asArray<SourceBill>((srcRes.body as { bills?: unknown }).bills));
     setItems(
       isErr(itemRes.body)
         ? []
@@ -237,7 +309,9 @@ export function LandedCosts(): React.ReactElement {
       }
       const v = (getRes.body as unknown as { voucher: VoucherDetail }).voucher;
       setDetail(v);
-      if (v.status === 'draft') {
+      setManualPercent({});
+      setEvvInput('');
+      if (v.status === 'draft' && v.allocationMethod !== 'manual') {
         const prevRes = await client.call('landed_cost_allocate_preview', { workspaceId, voucherId });
         setPreview(isErr(prevRes.body) ? null : asArray<PreviewLine>((prevRes.body as { lines?: unknown }).lines));
       } else {
@@ -250,6 +324,38 @@ export function LandedCosts(): React.ReactElement {
   useEffect(() => {
     void loadList();
   }, [loadList]);
+
+  useEffect(() => {
+    if (workspaceId === null) return undefined;
+    let live = true;
+    void client.call('settings_get', { workspaceId, key: 'landed_costs.estimates' }).then(
+      ({ body }) => {
+        const setting = isErr(body) ? undefined : (body as { setting?: { value?: unknown } }).setting;
+        if (live) setEstimatesOn(setting?.value === 'on');
+      },
+      () => undefined,
+    );
+    void Promise.all(
+      COMPONENT_TYPES.map((type) =>
+        client.call('settings_get', { workspaceId, key: `landed_costs.default_method.${type}` }).then(
+          ({ body }) => {
+            const value = isErr(body) ? undefined : (body as { setting?: { value?: unknown } }).setting?.value;
+            return [type, typeof value === 'string' ? value : 'by_value'] as const;
+          },
+          () => [type, 'by_value'] as const,
+        ),
+      ),
+    ).then((pairs) => {
+      if (live) setDefaultMethods(Object.fromEntries(pairs));
+    });
+    return () => {
+      live = false;
+    };
+  }, [client, workspaceId]);
+
+  useEffect(() => {
+    if (deepVoucher !== null && deepVoucher !== '') setSelectedId(deepVoucher);
+  }, [deepVoucher]);
 
   useEffect(() => {
     if (selectedId !== null) void loadDetail(selectedId);
@@ -280,46 +386,152 @@ export function LandedCosts(): React.ReactElement {
     [client, workspaceId, refresh],
   );
 
+  // ek-lc-from-bill: a posted bill fills the first cost line, the currency and the rate.
+  const pickBill = useCallback(
+    (billId: string) => {
+      setFormBill(billId);
+      const bill = sourceBills.find((b) => b.id === billId);
+      if (bill === undefined) return;
+      setFormCurrency(bill.currency);
+      setFormRate(bill.fxRate ?? '');
+      setFormCosts((costs) => {
+        const [first, ...rest] = costs.length > 0 ? costs : [blankCost()];
+        return [{ ...(first as CostDraft), amount: chf(bill.netMinor).replace(/'/g, '') }, ...rest];
+      });
+    },
+    [sourceBills],
+  );
+
+  useEffect(() => {
+    if (deepBillDone.current || deepBill === null || !mayWrite) return;
+    if (!sourceBills.some((b) => b.id === deepBill)) return;
+    deepBillDone.current = true;
+    pickBill(deepBill);
+    setCreating(true);
+  }, [deepBill, sourceBills, mayWrite, pickBill]);
+
+  const effectiveMethod = formMethod !== '' ? formMethod : defaultMethodOf(formCosts.map((c) => c.componentType), defaultMethods);
+
+  // ek-lc-weight: the measure a line splits by, in the item's unit: the one typed here, else the item's own.
+  const measureOf = useCallback(
+    (lineId: string, method: MeasureMethod): number | null => {
+      const typed = formMeasures[lineId];
+      if (typed !== undefined && typed.trim() !== '') {
+        const text = normaliseDecimalCh(typed);
+        const value = text === null ? NaN : Math.round(Number(text) * MEASURE_SCALE[method]);
+        return Number.isInteger(value) && value > 0 ? value : null;
+      }
+      const line = sourceLines.find((l) => l.id === lineId);
+      const own = method === 'by_weight' ? line?.weightMilli : line?.volumeMilli;
+      return typeof own === 'number' && Number.isInteger(own) && own > 0 ? own : null;
+    },
+    [formMeasures, sourceLines],
+  );
+
+  const resetForm = useCallback(() => {
+    setFormLines(new Set());
+    setFormCosts([blankCost()]);
+    setFormBill('');
+    setFormCurrency('CHF');
+    setFormRate('');
+    setFormVarAcc('');
+    setFormMethod('');
+    setFormMeasures({});
+    setFormEstimate('');
+  }, []);
+
   const submitCreate = useCallback(async () => {
-    const amount = Math.round(Number.parseFloat(formAmount) * 100);
-    if (!Number.isInteger(amount) || amount <= 0 || formGr === '' || formInvAcc === '' || formClrAcc === '') return;
-    // Resolve the recognised lines of the chosen receipt into target ids.
-    const getRes = await client.call('goods_receipt_get', { workspaceId: workspaceId ?? '', grId: formGr });
-    if (isErr(getRes.body)) {
-      setWriteError(getRes.body);
-      return;
-    }
-    const lines = asArray<Record<string, unknown>>((getRes.body as { goodsReceipt?: { lines?: unknown } }).goodsReceipt?.lines);
-    const targetGrLineIds = lines.filter((l) => typeof l.movementId === 'string').map((l) => str(l.id));
-    if (targetGrLineIds.length === 0) {
+    if (formInvAcc === '' || formClrAcc === '') return;
+    if (formLines.size === 0) {
       setWriteError({ ok: false, error: 'nothing_to_allocate' });
       return;
     }
-    const created = await run('landed_cost_voucher_create', {
-      costLines: [{ componentType: formComponent, amountMinor: amount }],
-      targetGrLineIds,
+    const costLines: Array<Record<string, unknown>> = [];
+    for (const c of formCosts) {
+      const amountMinor = parseAmountCh(c.amount);
+      if (amountMinor === null || amountMinor <= 0) {
+        setWriteError({ ok: false, error: 'invalid_amount' });
+        return;
+      }
+      const line: Record<string, unknown> = { componentType: c.componentType, amountMinor };
+      if (c.componentType === 'import_vat' && c.deductiblePercent.trim() !== '') {
+        // The deducted share in percent, two places, to basis points (exact: hundredths of a percent).
+        const bp = parseAmountCh(c.deductiblePercent);
+        if (bp === null || bp > 10000) {
+          setWriteError({ ok: false, error: 'invalid_input' });
+          return;
+        }
+        line.deductibleShareBp = bp;
+      }
+      costLines.push(line);
+    }
+    const input: Record<string, unknown> = {
+      costLines,
+      targetGrLineIds: [...formLines],
       inventoryAccountId: formInvAcc,
       clearingAccountId: formClrAcc,
-      allocationMethod: formMethod,
-    });
+      currency: formCurrency,
+    };
+    // ek-lc-default-method: a method the person chose travels; otherwise the engine's default applies.
+    if (formMethod !== '') input.allocationMethod = formMethod;
+    if (isMeasureMethod(effectiveMethod)) {
+      const field = effectiveMethod === 'by_weight' ? 'weightMilli' : 'volumeMilli';
+      const targetMeasures: Record<string, Record<string, number>> = {};
+      for (const lineId of formLines) {
+        const measure = measureOf(lineId, effectiveMethod);
+        if (measure === null) {
+          setWriteError({ ok: false, error: 'missing_measure' });
+          return;
+        }
+        targetMeasures[lineId] = { [field]: measure };
+      }
+      input.targetMeasures = targetMeasures;
+    }
+    if (formCurrency !== 'CHF') {
+      const rate = normaliseDecimalCh(formRate);
+      if (rate !== null) input.fxRate = rate;
+    }
+    if (formVarAcc !== '') input.varianceAccountId = formVarAcc;
+    if (formBill !== '') input.sourceBillIds = [formBill];
+    if (estimatesOn && formEstimate === 'estimate') input.isEstimated = true;
+    else if (estimatesOn && formEstimate !== '') input.trueUpOfVoucherId = formEstimate;
+    const created = await run('landed_cost_voucher_create', input);
     if (created !== null) {
       setCreating(false);
-      setFormAmount('');
+      resetForm();
       if (created !== 'ok') setSelectedId(created);
     }
-  }, [formAmount, formGr, formInvAcc, formClrAcc, formComponent, formMethod, client, workspaceId, run]);
+  }, [formInvAcc, formClrAcc, formLines, formCosts, formMethod, effectiveMethod, measureOf, formCurrency, formRate, formVarAcc, formBill, estimatesOn, formEstimate, run, resetForm]);
 
-  // The alertdialog "yes": run the pending money-path write, then close the confirm. The drawer
-  // reopens with the refreshed voucher.
+  // The alertdialog "yes": run the pending write, then close the confirm. The drawer reopens with the
+  // refreshed voucher.
   const confirmPending = useCallback(async () => {
     if (detail === null || pendingWrite === null) return;
     if (pendingWrite === 'confirm') {
-      await run('landed_cost_allocate_confirm', { voucherId: detail.id });
+      const input: Record<string, unknown> = { voucherId: detail.id };
+      if (detail.allocationMethod === 'manual') {
+        const shares: Record<string, number> = {};
+        for (const tg of detail.targets) {
+          const pct = parseAmountCh(manualPercent[tg.id] ?? '');
+          shares[tg.id] = pct === null ? 0 : pct / 10000;
+        }
+        input.manualShares = shares;
+      }
+      await run('landed_cost_allocate_confirm', input);
+    } else if (pendingWrite === 'reverse') {
+      const reason = optionalReason(reverseReason);
+      await run('landed_cost_reverse', reason === undefined ? { voucherId: detail.id } : { voucherId: detail.id, reason });
+      setReverseReason('');
     } else {
-      await run('landed_cost_reverse', { voucherId: detail.id, reason: t('landedCosts.reverseReason') });
+      await run('landed_cost_voucher_cancel', { voucherId: detail.id });
     }
     setPendingWrite(null);
-  }, [detail, pendingWrite, run, t]);
+  }, [detail, pendingWrite, run, manualPercent, reverseReason]);
+
+  const fileEvv = useCallback(async () => {
+    if (detail === null || evvInput.trim() === '') return;
+    await run('landed_cost_set_evv', { voucherId: detail.id, evvNumber: evvInput.trim() });
+  }, [detail, evvInput, run]);
 
   const errorText = useMemo(
     () => (e: Err | null): string | undefined => (e === null ? undefined : refusalText(t, e, { own: 'landedCosts.errors' })),
@@ -327,7 +539,7 @@ export function LandedCosts(): React.ReactElement {
   );
 
   // The voucher list columns: text left, the money total a numeric right-aligned `.t-num` cell. Every
-  // figure is the engine's, formatted for display only. A reversed voucher dims via `rowClassName`.
+  // figure is the engine's, formatted for display only. A reversed or discarded voucher dims.
   const columns: DataTableColumn<VoucherRow>[] = [
     { key: 'number', header: t('landedCosts.col.number'), render: (r) => r.number },
     {
@@ -366,6 +578,8 @@ export function LandedCosts(): React.ReactElement {
     return m;
   }, [items]);
 
+  const manualDraft = detail !== null && detail.status === 'draft' && detail.allocationMethod === 'manual';
+
   const allocColumns: DataTableColumn<AllocRow>[] = [
     {
       key: 'item',
@@ -385,9 +599,71 @@ export function LandedCosts(): React.ReactElement {
       },
     },
     { key: 'baseValue', header: t('landedCosts.col.baseValue'), numeric: true, render: (l) => chf(l.baseValueMinor) },
-    { key: 'allocated', header: t('landedCosts.col.allocated'), numeric: true, render: (l) => chf(l.allocatedMinor) },
-    { key: 'unitImpact', header: t('landedCosts.col.unitImpact'), numeric: true, render: (l) => chf(l.unitImpactMinor) },
+    ...(manualDraft
+      ? [
+          {
+            key: 'share',
+            header: t('landedCosts.col.share'),
+            numeric: true,
+            render: (l: AllocRow) => (
+              <input
+                className="field lc-share"
+                inputMode="decimal"
+                aria-label={t('landedCosts.form.shareFor', { item: itemNameById.get(l.itemId) ?? l.itemId })}
+                value={manualPercent[l.targetId] ?? ''}
+                onChange={(e) => setManualPercent((m) => ({ ...m, [l.targetId]: e.target.value }))}
+                placeholder="0"
+              />
+            ),
+          } satisfies DataTableColumn<AllocRow>,
+        ]
+      : [
+          { key: 'allocated', header: t('landedCosts.col.allocated'), numeric: true, render: (l: AllocRow) => chf(l.allocatedMinor) } satisfies DataTableColumn<AllocRow>,
+          { key: 'unitImpact', header: t('landedCosts.col.unitImpact'), numeric: true, render: (l: AllocRow) => chf(l.unitImpactMinor) } satisfies DataTableColumn<AllocRow>,
+        ]),
   ];
+
+  // The create form's receipt lines (ek-lc-picker, ek-lc-many): a checkbox per posted line; a line an
+  // allocated voucher already holds is shown, disabled, so the person sees why it is not offered.
+  const lineColumns: DataTableColumn<SourceLine>[] = [
+    { key: 'receipt', header: t('landedCosts.col.receipt'), render: (l) => l.grNumber },
+    { key: 'item', header: t('landedCosts.col.item'), render: (l) => l.itemName ?? l.itemId },
+    { key: 'qty', header: t('landedCosts.col.qty'), numeric: true, render: (l) => String(l.qty) },
+    { key: 'value', header: t('landedCosts.col.baseValue'), numeric: true, render: (l) => chf(l.valueMinor) },
+    { key: 'held', header: t('landedCosts.col.heldBy'), render: (l) => l.heldBy ?? '' },
+  ];
+  // ek-lc-weight: under by weight / by volume each picked line shows its measure, the item's or one to type.
+  if (isMeasureMethod(effectiveMethod)) {
+    const method = effectiveMethod;
+    const scale = MEASURE_SCALE[method];
+    lineColumns.push({
+      key: 'measure',
+      header: t(`landedCosts.col.${method === 'by_weight' ? 'weightKg' : 'volumeL'}`),
+      numeric: true,
+      render: (l) => {
+        const own = method === 'by_weight' ? l.weightMilli : l.volumeMilli;
+        const placeholder = typeof own === 'number' && own > 0 ? String(own / scale) : '';
+        return (
+          <input
+            className="field field--measure"
+            inputMode="decimal"
+            disabled={!formLines.has(l.id)}
+            aria-label={t(`landedCosts.form.${method === 'by_weight' ? 'weightOf' : 'volumeOf'}`, { receipt: l.grNumber, item: l.itemName ?? l.itemId })}
+            value={formMeasures[l.id] ?? placeholder}
+            onChange={(e) => setFormMeasures((m) => ({ ...m, [l.id]: e.target.value }))}
+          />
+        );
+      },
+    });
+  }
+
+  const accountOptions = useMemo(
+    () => [{ value: '', label: '·' }, ...accounts.map((a) => ({ value: a.id, label: `${a.number} ${a.name}` }))],
+    [accounts],
+  );
+
+  const updateCost = (key: string, patch: Partial<CostDraft>): void =>
+    setFormCosts((costs) => costs.map((c) => (c.key === key ? { ...c, ...patch } : c)));
 
   // The disabled-create reason is exposed as a VISIBLE lock-note associated by aria-describedby, never
   // a hover-only `title` (DESIGN.md: real tooltips, never the title attribute; a lock is a fact stated
@@ -407,9 +683,15 @@ export function LandedCosts(): React.ReactElement {
 
   if (workspaceId === null) return <NoWorkspaceState />;
 
+  const hasImportVat = detail !== null && detail.lines.some((l) => l.componentType === 'import_vat');
+
   return (
     <div className="landed-costs">
-      <SurfaceHeader title={t('landedCosts.title')} help={<SurfaceHelp surface="LandedCosts" />} actions={headerActions} count={shown.length} />
+      {embedded ? (
+        <div className="einkauf-tool">{headerActions}</div>
+      ) : (
+        <SurfaceHeader title={t('landedCosts.title')} help={<SurfaceHelp surface="LandedCosts" />} actions={headerActions} count={shown.length} />
+      )}
 
       <FilterBar
         searchValue={search}
@@ -437,66 +719,129 @@ export function LandedCosts(): React.ReactElement {
       >
         {writeError !== null ? <ErrorBanner error={writeError} message={errorText(writeError)} /> : null}
         <div className="form-stack">
-          <div className="form-line">
-            <Field label={t('landedCosts.form.receipt')} size="short">
+          {sourceBills.length > 0 ? (
+            <Field label={t('landedCosts.form.fromBill')}>
               <Select
-                value={formGr}
-                onChange={setFormGr}
+                value={formBill}
+                onChange={pickBill}
                 options={[
                   { value: '', label: '·' },
-                  ...grs.map((g) => ({ value: g.id, label: g.number })),
+                  ...sourceBills.map((b) => ({
+                    value: b.id,
+                    label: `${b.contactName ?? ''} ${b.vendorReference ?? ''} ${b.currency} ${chf(b.netMinor)}`.trim(),
+                  })),
                 ]}
-                ariaLabel={t('landedCosts.form.receipt')}
+                ariaLabel={t('landedCosts.form.fromBill')}
               />
             </Field>
-            <Field label={t('landedCosts.form.component')} size="short">
-              <Select
-                value={formComponent}
-                onChange={setFormComponent}
-                options={COMPONENT_TYPES.map((c) => ({ value: c, label: t(`landedCosts.component.${c}`) }))}
-                ariaLabel={t('landedCosts.form.component')}
-              />
-            </Field>
+          ) : null}
+          {formCosts.map((c, i) => (
+            <div className="form-line" key={c.key}>
+              <Field label={t('landedCosts.form.component')} size="short">
+                <Select
+                  value={c.componentType}
+                  onChange={(v) => updateCost(c.key, { componentType: v })}
+                  options={COMPONENT_TYPES.map((x) => ({ value: x, label: t(`landedCosts.component.${x}`) }))}
+                  ariaLabel={t('landedCosts.form.component')}
+                />
+              </Field>
+              <Field label={t('landedCosts.form.amount', { currency: formCurrency })} size="amount">
+                <input className="field" inputMode="decimal" value={c.amount} onChange={(e) => updateCost(c.key, { amount: e.target.value })} placeholder="0.00" />
+              </Field>
+              {c.componentType === 'import_vat' ? (
+                <Field
+                  label={t('landedCosts.form.deductiblePercent')}
+                  size="code"
+                  info={t('landedCosts.form.deductibleInfo')}
+                >
+                  <input className="field" inputMode="decimal" value={c.deductiblePercent} onChange={(e) => updateCost(c.key, { deductiblePercent: e.target.value })} placeholder="0" />
+                </Field>
+              ) : null}
+              {formCosts.length > 1 ? (
+                <IconButton
+                  icon="remove"
+                  small
+                  context={t('landedCosts.form.costLine', { n: i + 1 })}
+                  onClick={() => setFormCosts((costs) => costs.filter((x) => x.key !== c.key))}
+                />
+              ) : null}
+            </div>
+          ))}
+          <div className="form-line">
+            <IconButton icon="add" small context={t('landedCosts.form.addCostLine')} onClick={() => setFormCosts((costs) => [...costs, blankCost('insurance')])} />
           </div>
           <div className="form-line">
-            <Field label={t('landedCosts.form.amount')} size="amount">
-              <input className="field" inputMode="decimal" value={formAmount} onChange={(e) => setFormAmount(e.target.value)} placeholder="0.00" />
+            <Field label={t('landedCosts.form.currency')} size="code">
+              <Select
+                value={formCurrency}
+                onChange={setFormCurrency}
+                options={(CURRENCIES as readonly string[]).includes(formCurrency) ? CURRENCIES.map((x) => ({ value: x, label: x })) : [...CURRENCIES, formCurrency].map((x) => ({ value: x, label: x }))}
+                ariaLabel={t('landedCosts.form.currency')}
+              />
             </Field>
+            {formCurrency !== 'CHF' ? (
+              <Field label={t('landedCosts.form.fxRate')} size="code">
+                <input className="field" inputMode="decimal" value={formRate} onChange={(e) => setFormRate(e.target.value)} placeholder="0.0000" />
+              </Field>
+            ) : null}
             <Field label={t('landedCosts.form.method')} size="short">
               <Select
-                value={formMethod}
+                value={effectiveMethod}
                 onChange={setFormMethod}
                 options={METHODS.map((m) => ({ value: m, label: t(`landedCosts.method.${m}`) }))}
                 ariaLabel={t('landedCosts.form.method')}
               />
             </Field>
           </div>
+          <DataTable
+            columns={lineColumns}
+            rows={sourceLines}
+            rowKey={(l) => l.id}
+            caption={t('landedCosts.form.receiptLines')}
+            selection={{
+              isSelected: (l) => formLines.has(l.id),
+              onToggle: (l) =>
+                setFormLines((s) => {
+                  const next = new Set(s);
+                  if (next.has(l.id)) next.delete(l.id);
+                  else next.add(l.id);
+                  return next;
+                }),
+              label: (l) => t('landedCosts.form.pickLine', { receipt: l.grNumber, item: l.itemName ?? l.itemId }),
+              isDisabled: (l) => l.heldBy !== null,
+              allLabel: t('landedCosts.form.pickAll'),
+              onToggleAll: (next) => setFormLines(next ? new Set(sourceLines.filter((l) => l.heldBy === null).map((l) => l.id)) : new Set()),
+            }}
+          />
           <Field label={t('landedCosts.form.inventoryAccount')}>
-            <Select
-              value={formInvAcc}
-              onChange={setFormInvAcc}
-              options={[
-                { value: '', label: '·' },
-                ...accounts.map((a) => ({ value: a.id, label: `${a.number} ${a.name}` })),
-              ]}
-              ariaLabel={t('landedCosts.form.inventoryAccount')}
-            />
+            <Select value={formInvAcc} onChange={setFormInvAcc} options={accountOptions} ariaLabel={t('landedCosts.form.inventoryAccount')} />
           </Field>
           <Field label={t('landedCosts.form.clearingAccount')}>
-            <Select
-              value={formClrAcc}
-              onChange={setFormClrAcc}
-              options={[
-                { value: '', label: '·' },
-                ...accounts.map((a) => ({ value: a.id, label: `${a.number} ${a.name}` })),
-              ]}
-              ariaLabel={t('landedCosts.form.clearingAccount')}
-            />
+            <Select value={formClrAcc} onChange={setFormClrAcc} options={accountOptions} ariaLabel={t('landedCosts.form.clearingAccount')} />
           </Field>
+          <Field label={t('landedCosts.form.varianceAccount')} info={t('landedCosts.form.varianceInfo')}>
+            <Select value={formVarAcc} onChange={setFormVarAcc} options={accountOptions} ariaLabel={t('landedCosts.form.varianceAccount')} />
+          </Field>
+          {estimatesOn ? (
+            <Field label={t('landedCosts.form.estimate')}>
+              <Select
+                value={formEstimate}
+                onChange={setFormEstimate}
+                options={[
+                  { value: '', label: t('landedCosts.form.estimateActual') },
+                  { value: 'estimate', label: t('landedCosts.form.estimateNew') },
+                  ...rows
+                    .filter((r) => r.isEstimated === true && r.status === 'allocated')
+                    .map((r) => ({ value: r.id, label: t('landedCosts.form.estimateClears', { number: r.number }) })),
+                ]}
+                ariaLabel={t('landedCosts.form.estimate')}
+              />
+            </Field>
+          ) : null}
         </div>
       </DetailDrawer>
 
-      {writeError !== null && !creating ? <ErrorBanner error={writeError} message={errorText(writeError)} /> : null}
+      {writeError !== null && !creating && detail === null ? <ErrorBanner error={writeError} message={errorText(writeError)} /> : null}
 
       <DataTable
         columns={columns}
@@ -510,8 +855,14 @@ export function LandedCosts(): React.ReactElement {
         onRowClick={(r) => setSelectedId(r.id)}
         rowLabel={(r) => r.number}
         isRowCurrent={(r) => r.id === selectedId}
-        rowClassName={(r) => (r.status === 'reversed' ? 'lc-row--reversed' : undefined)}
-        emptyState={<EmptyState title={t('landedCosts.empty')} />}
+        rowClassName={(r) => (r.status === 'reversed' || r.status === 'cancelled' ? 'lc-row--reversed' : undefined)}
+        emptyState={
+          search.trim() !== '' ? (
+            <EmptyState title={t('landedCosts.empty')} filtered={{ onClear: () => setSearch(''), clearLabel: t('landedCosts.clearSearch') }} />
+          ) : (
+            <EmptyState title={t('landedCosts.empty')} {...(mayWrite ? { action: { label: t('landedCosts.create'), onClick: () => setCreating(true) } } : {})} />
+          )
+        }
       />
 
       <DetailDrawer
@@ -530,13 +881,19 @@ export function LandedCosts(): React.ReactElement {
                   {t('landedCosts.journal')}: {detail.journalEntryId}
                 </span>
               ) : null}
-              {/* K-08: Stornieren is destructive, so it lives in the foot's overflow (it still asks
-                  first); capitalising is the commit of a money write behind its confirm, the one role
-                  of the tint. */}
+              {/* K-08: Stornieren and Verwerfen are destructive, so they live in the foot's overflow (each
+                  still asks first); capitalising is the commit of a money write behind its confirm, the
+                  one role of the tint. */}
               {detail.status === 'allocated' && mayWrite ? (
                 <OverflowMenu
                   label={t('landedCosts.moreActions', { number: detail.number })}
                   items={[{ key: 'reverse', label: t('landedCosts.reverse'), danger: true, onSelect: () => setPendingWrite('reverse') }]}
+                />
+              ) : null}
+              {detail.status === 'draft' && mayWrite ? (
+                <OverflowMenu
+                  label={t('landedCosts.moreActions', { number: detail.number })}
+                  items={[{ key: 'discard', label: t('landedCosts.discard'), danger: true, onSelect: () => setPendingWrite('discard') }]}
                 />
               ) : null}
               {detail.status === 'draft' && mayWrite ? (
@@ -548,6 +905,9 @@ export function LandedCosts(): React.ReactElement {
           ) : undefined
         }
       >
+        {detail !== null && writeError !== null && pendingWrite === null && !creating ? (
+          <ErrorBanner error={writeError} message={errorText(writeError)} />
+        ) : null}
         {detail !== null ? (
           <DataTable
             columns={allocColumns}
@@ -557,13 +917,35 @@ export function LandedCosts(): React.ReactElement {
             emptyState={<EmptyState title={t('landedCosts.detail.empty')} />}
           />
         ) : null}
+        {detail !== null && hasImportVat && detail.status !== 'cancelled' ? (
+          <div className="form-line lc-evv">
+            {detail.evvNumber !== null && detail.evvNumber !== undefined && detail.evvNumber !== '' ? (
+              <Field label={t('landedCosts.evv.label')} size="name">
+                <span>{detail.evvNumber}</span>
+              </Field>
+            ) : (
+              <>
+                <Field label={t('landedCosts.evv.label')} size="name">
+                  <input className="field" value={evvInput} onChange={(e) => setEvvInput(e.target.value)} disabled={!mayWrite} />
+                </Field>
+                {mayWrite ? <IconButton icon="done" small context={t('landedCosts.evv.save')} onClick={() => void fileEvv()} /> : null}
+              </>
+            )}
+          </div>
+        ) : null}
       </DetailDrawer>
 
       <Modal
         open={pendingWrite !== null}
         onClose={() => setPendingWrite(null)}
         role={ALERT_DIALOG}
-        title={pendingWrite === 'reverse' ? t('landedCosts.reverseDialog.title') : t('landedCosts.confirmDialog.title')}
+        title={
+          pendingWrite === 'reverse'
+            ? t('landedCosts.reverseDialog.title')
+            : pendingWrite === 'discard'
+              ? t('landedCosts.discardDialog.title')
+              : t('landedCosts.confirmDialog.title')
+        }
         closeLabel={t('landedCosts.confirmDialog.cancel')}
         describedById="lc-confirm-body"
         footer={
@@ -573,11 +955,11 @@ export function LandedCosts(): React.ReactElement {
             </button>
             <button
               type="button"
-              className={pendingWrite === 'reverse' ? 'btn btn--danger' : 'btn btn--accent'}
-              data-money-commit={pendingWrite === 'reverse' ? undefined : 'landed_cost_allocate_confirm'}
+              className={pendingWrite === 'confirm' ? 'btn btn--accent' : 'btn btn--danger'}
+              data-money-commit={pendingWrite === 'confirm' ? 'landed_cost_allocate_confirm' : undefined}
               onClick={() => void confirmPending()}
             >
-              {pendingWrite === 'reverse' ? t('landedCosts.reverse') : t('landedCosts.confirm')}
+              {pendingWrite === 'reverse' ? t('landedCosts.reverse') : pendingWrite === 'discard' ? t('landedCosts.discard') : t('landedCosts.confirm')}
             </button>
           </>
         }
@@ -586,12 +968,22 @@ export function LandedCosts(): React.ReactElement {
           <p>
             {pendingWrite === 'reverse'
               ? t('landedCosts.reverseDialog.body')
-              : t('landedCosts.confirmDialog.body', { total: detail !== null ? chf(detail.totalCostMinor) : '' })}
+              : pendingWrite === 'discard'
+                ? t('landedCosts.discardDialog.body')
+                : t('landedCosts.confirmDialog.body', { total: detail !== null ? chf(detail.totalCostMinor) : '' })}
           </p>
           {/* C4: the shared consequence line. It renders nothing while the landed_cost verbs carry a
               null dialCapability (NEEDS-ENGINE-DATA), and lights up automatically if one is added. */}
-          <ConsequenceLine verb={pendingWrite === 'reverse' ? 'landed_cost_reverse' : 'landed_cost_allocate_confirm'} />
+          {pendingWrite !== 'discard' ? (
+            <ConsequenceLine verb={pendingWrite === 'reverse' ? 'landed_cost_reverse' : 'landed_cost_allocate_confirm'} />
+          ) : null}
         </div>
+        {pendingWrite === 'reverse' && askReason ? (
+          <Field label={t('landedCosts.reverseDialog.reason')} id="lc-reverse-reason">
+            <input className="field" id="lc-reverse-reason" value={reverseReason} onChange={(e) => setReverseReason(e.target.value)} />
+          </Field>
+        ) : null}
+        {pendingWrite !== null && writeError !== null ? <ErrorBanner error={writeError} message={errorText(writeError)} /> : null}
       </Modal>
     </div>
   );

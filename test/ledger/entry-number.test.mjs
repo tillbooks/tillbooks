@@ -148,10 +148,17 @@ test('the guards bite: no UPDATE or DELETE of a number, no number on a draft or 
     /entry_number_counter_backwards/,
   );
   assert.throws(() => db.prepare("DELETE FROM document_number_seq WHERE workspace_id = 'ws_1' AND type = 'journal'").run(), /entry_number_counter_backwards/);
-  // A10's own rows are not the journal's: the guard is fenced to type 'journal'.
+  // A10's own rows are not the journal's: the journal guard is fenced to type 'journal'. Since A10 US-A10.15 an A10
+  // counter has its OWN guard (`document_number_counter_backwards`, test/sales/number-ranges-continue.test.mjs); a
+  // counter neither guard names (the sales-order run) still moves freely.
   db.prepare("INSERT INTO document_number_seq (workspace_id, type, year, next_value) VALUES ('ws_1', 'invoice', '2026', 5)").run();
-  db.prepare("UPDATE document_number_seq SET next_value = 3 WHERE workspace_id = 'ws_1' AND type = 'invoice'").run();
-  db.prepare("DELETE FROM document_number_seq WHERE workspace_id = 'ws_1' AND type = 'invoice'").run();
+  assert.throws(
+    () => db.prepare("UPDATE document_number_seq SET next_value = 3 WHERE workspace_id = 'ws_1' AND type = 'invoice'").run(),
+    /document_number_counter_backwards/,
+  );
+  db.prepare("INSERT INTO document_number_seq (workspace_id, type, year, next_value) VALUES ('ws_1', 'sales_order', '2026', 5)").run();
+  db.prepare("UPDATE document_number_seq SET next_value = 3 WHERE workspace_id = 'ws_1' AND type = 'sales_order'").run();
+  db.prepare("DELETE FROM document_number_seq WHERE workspace_id = 'ws_1' AND type = 'sales_order'").run();
 });
 
 test('journal_number_withheld is append-only by construction: an UPDATE and a DELETE are refused, a backup and a restore keep the guards (critic r3 confirmation)', () => {

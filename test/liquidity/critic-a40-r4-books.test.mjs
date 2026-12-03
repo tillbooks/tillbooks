@@ -15,6 +15,7 @@ import { getAction } from '../../dist/api/registry.js';
 import { SqliteStore } from '../../dist/core/store/sqlite-store.js';
 import { fixedClock } from '../../dist/core/clock.js';
 import { sequenceIdGen } from '../../dist/core/ids.js';
+import { pinLegacyIssue } from '../fixtures/s1a-legacy-pin.mjs';
 
 const IBAN = 'CH93 0076 2011 6238 5295 7';
 
@@ -24,6 +25,7 @@ function depsAt(iso) {
 
 function book(deps, { method = 'effektiv', timing = 'soll' } = {}) {
   const res = getAction('create_workspace').run(deps, { name: 'Beispiel Werkstatt GmbH', idempotencyKey: 'ws' });
+  pinLegacyIssue(deps.store.db, res.workspaceId); // Verkauf S1a (D232): an existing book (U3), this suite is not about the preflight
   assert.equal(res.ok, true, JSON.stringify(res));
   const workspaceId = res.workspaceId;
   const call = (n, i = {}) => getAction(n).run(deps, { workspaceId, ...i });
@@ -189,6 +191,7 @@ test('[HOLDS] Saldo: the H1 semester is due 60 days after 30.6. (29.8.) and debi
   const july = { ...may, clock: fixedClock('2026-07-10T08:00:00.000Z') };
   let deps = may;
   const ws = getAction('create_workspace').run(deps, { name: 'Beispiel Atelier GmbH', idempotencyKey: 'ws' });
+  pinLegacyIssue(deps.store.db, ws.workspaceId); // Verkauf S1a (D232): an existing book (U3), this suite is not about the preflight
   const workspaceId = ws.workspaceId;
   const call = (n, i = {}) => getAction(n).run(deps, { workspaceId, ...i });
   const accId = (n) => deps.store.db.prepare('SELECT id FROM account WHERE workspace_id = ? AND number = ?').get(workspaceId, n).id;

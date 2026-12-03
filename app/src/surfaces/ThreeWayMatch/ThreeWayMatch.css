@@ -40,9 +40,13 @@
   font-weight: 600;
 }
 
-/* A line that holds one Status word (the evaluation, the outcome, a refusal). */
+/* A line of Status words (the evaluation, the outcome, a refusal; since D236 also a draft's preview, the
+   VAT flag and a held payment, side by side). */
 .twm-state {
   margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-1);
 }
 
 /* The three-way totals summary. NOT a plain column sum (expected value, billed base-net and the
@@ -90,4 +94,11 @@
 .twm-note {
   margin: 0;
   color: var(--t-text-dim);
+}
+
+/* D236 (ek-match-exceptions): the bill or order number with its open icon, on one line. */
+.twm-ref {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
 }

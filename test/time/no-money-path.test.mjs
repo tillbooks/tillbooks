@@ -28,7 +28,9 @@ test('B01: the only money columns are the rate snapshot, and no stored line valu
   const entryColumns = store.db.prepare('PRAGMA table_info(time_entry)').all().map((c) => c.name);
   assert.ok(entryColumns.length >= 15, 'PRAGMA answered nothing: the probe is broken');
   const entryMoney = entryColumns.filter((n) => n.includes('_rappen') || n.includes('_minor') || n.includes('amount'));
-  assert.deepEqual(entryMoney, ['rate_minor', 'cost_rate_minor'], 'time_entry may carry the two rate SNAPSHOTS and nothing else');
+  // D239 pj-te-travel: `travel_cost_minor` is a captured travel expense the person types, not a derived line value;
+  // it posts nothing here either (billing it is B02's).
+  assert.deepEqual(entryMoney, ['rate_minor', 'cost_rate_minor', 'travel_cost_minor'], 'time_entry may carry the two rate SNAPSHOTS and the captured travel cost, nothing else');
 
   const cardColumns = store.db.prepare('PRAGMA table_info(rate_card)').all().map((c) => c.name);
   assert.ok(cardColumns.length >= 8, 'PRAGMA answered nothing: the probe is broken');

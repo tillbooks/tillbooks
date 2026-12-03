@@ -3,6 +3,7 @@
     "purchasing": "Purchase orders"
   },
   "po": {
+    "d": {"evv": {"title": "Assessment notice (eVV)", "number": "eVV number", "file": "File", "noFile": "No file", "save": "File the eVV", "edit": "Change the eVV", "none": "None filed"}, "gear": {"columns": "Columns"}, "column": {"orderDate": "Order date", "expectedOn": "Delivery date", "billing": "Billing", "total": "Total", "net": "Net", "supplierReference": "Supplier reference", "confirmedOn": "Confirmed on", "mailedAt": "Mailed on"}, "action": {"mail": "Mail to the supplier"}, "bulk": {"label": "Selected orders", "count": "{n} selected", "send": "Send", "print": "Print", "cancel": "Cancel", "clear": "Clear selection", "outcome": "Result", "done": "Done", "refused": "Refused", "dismiss": "Close result", "select": "Select {row}", "selectAll": "Select all"}},
     "tab": {
       "orders": "Purchase orders",
       "open": "Open quantities",
@@ -73,7 +74,7 @@
       "receipt": "Record goods receipt",
       "closeShort": "Close remaining quantity",
       "cancel": "Cancel purchase order",
-      "revise": "Revise purchase order",
+      "revise": "Change purchase order",
       "match": "Match bill",
       "addLine": "Add line",
       "removeLine": "Remove line",
@@ -134,7 +135,52 @@
     "matches": {
       "title": "Matches"
     },
+    "facet": { "label": "View", "toSend": "To send", "unconfirmed": "Unconfirmed", "overdue": "Overdue" },
+    "range": { "from": "From", "to": "To" },
+    "savedView": "Saved view",
+    "savedViewDefault": "Default view",
+    "savedViewPersonal": "My views",
+    "savedViewShared": "Shared views",
+    "billing": { "nothing_to_bill": "Nothing to bill", "to_bill": "Waiting for a bill", "billed": "Billed" },
+    "priceSource": { "supplier": "Supplier price in {currency}", "item_cost": "Item cost price in {currency}" },
+    "detailTab": { "lines": "Lines", "history": "History", "files": "Files" },
+    "matchStatus": { "matched": "Matched", "variance": "Variance", "overridden": "Released despite the variance" },
+    "w3": {
+      "field": {"lineProject": "Line project", "projectOfOrder": "Project of the order", "lineDate": "Line delivery date", "deliverToKind": "Deliver to", "deliverToCustomer": "Customer", "pick": "Choose", "confirmBy": "Confirm by", "buyer": "Buyer", "project": "Project", "kind": "Kind", "validFrom": "Valid from", "validTo": "Valid to", "purchaseUnit": "Purchase unit", "purchaseFactor": "Pieces per unit"},
+      "deliverTo": {"own": "Our address", "location": "Location", "customer": "Customer"},
+      "action": {"print": "Download as PDF", "submit": "Submit for approval", "approve": "Approve", "reject": "Reject", "reopen": "Reopen", "delete": "Delete draft", "callOff": "Create a call-off"},
+      "approval": {"pending": "Approval pending", "approved": "Approved", "rejected": "Rejected"},
+      "bills": {"title": "Bills", "noNumber": "No number"},
+      "billStatus": {"draft": "Draft", "posted": "Posted", "void": "Voided", "partly_paid": "Partly paid", "paid": "Paid"},
+      "kind": {"order": "Order", "blanket": "Blanket order"},
+      "blanket": {"title": "Agreement", "agreed": "Agreed", "calledOff": "Called off", "remaining": "Remaining", "state": {"open": "Open", "used_up": "Used up", "expired": "Expired", "draft": "Draft", "closed": "Closed", "cancelled": "Cancelled"}},
+      "dropship": "Drop ship"
+    },
+    "d236": {
+      "field": {
+        "orderDate": "Order date", "billing": "Billing", "total": "Total", "currency": "Currency", "taxCode": "VAT code",
+        "taxCodePick": "Choose a VAT code", "noVat": "No VAT", "freeText": "Free text", "text": "Text", "priceUnit": "Price unit",
+        "perUnits": "per {n}", "note": "Internal note", "deliverTo": "Deliver to", "incoterm": "Incoterm", "incotermPlace": "Place",
+        "shipVia": "Ship via", "paymentTerms": "Payment terms (days)", "headerText": "Header text", "footerText": "Footer text",
+        "amount": "Amount", "supplierReference": "Supplier reference", "confirmedDeliveryOn": "Confirmed delivery date",
+        "net": "Net", "vat": "VAT (expected)", "gross": "Gross", "reason": "Reason", "own": "Own fields"
+      },
+      "action": { "edit": "Edit draft", "duplicate": "Copy", "moreFields": "More details", "confirm": "Record confirmation" }
+    },
     "error": {
+      "needs_supplier_email": "The supplier has no email address. Add one to the contact.",
+      "needs_email_config": "No mail sending is set up for this workspace.",
+      "needs_email_transport": "Mail sending is set up but not reachable right now.",
+      "email_send_failed": "The mail could not be sent.",
+      "needs_confirmation": "Sending needs your confirmation.",
+      "send_outcome_unknown": "An earlier send may have left. Check with the supplier before sending again.",
+      "blanket_not_billable": "A blanket order is not billed, only its call-offs.",
+      "blanket_not_receivable": "A blanket order is not received, only called off.",
+      "blanket_not_open": "The blanket order is not sent or is already closed.",
+      "blanket_out_of_term": "The order date is outside the term of the blanket order.",
+      "supplier_mismatch": "The order belongs to another supplier.",
+      "over_delivery": "More delivered than the sales line has open.",
+      "already_invoiced": "This quantity is already invoiced.",
       "transport": "The purchase orders could not be loaded.",
       "no_lines": "A purchase order needs at least one line to send.",
       "over_receipt": "Quantity exceeds the open order quantity.",
@@ -145,11 +191,59 @@
       "already_matched": "This bill has already been matched.",
       "invalid_transition": "This step is not possible in the current status.",
       "invalid_reference": "This reference does not exist.",
-      "invalid_qty": "Enter a whole, positive quantity.",
+      "supplier_required": "Choose a supplier.",
+      "invalid_price": "Enter a price, for example 12.50.",
+      "not_found": "This purchase order no longer exists.",
+      "invalid_input": "One of the entries is not valid.",
+      "bill_not_convertible": "This bill cannot be matched in CHF.",
+      "tax_code_wrong_direction": "This VAT code belongs to sales. Choose an input tax code or No VAT.",
+      "tax_code_required": "Every line needs a VAT code, No VAT included.",
+      "currency_mismatch": "The supplier price is in another currency than the order.",
+      "approval_required": "This order needs an approval first.",
+      "approval_not_required": "This order needs no approval.",
+      "setting_off": "This is turned off in the settings.",
+      "reason_required": "Enter a reason.",
+      "nothing_open": "No quantity is open any more.",
+      "po_linked": "Something already refers to this order. Cancel it instead.",
+      "amendment_in_progress": "A change of this order is already open.",
+      "needs_fx_rate": "A current rate for this currency is missing.",
+      "invalid_qty": "Enter a positive quantity with at most three decimals. Stock items take whole units.",
       "permissionDenied": {
         "read": "You do not have permission to see purchasing.",
         "write": "You do not have permission to change purchasing."
       }
+    },
+    "marks": {
+      "header": "Chain",
+      "ordered": "Ordered",
+      "delivered": "Delivered",
+      "billed": "Billed",
+      "state": {
+        "done": "yes",
+        "part": "in part",
+        "none": "not yet"
+      }
+    },
+    "panel": {
+      "expand": "Order {number}",
+      "confirmation": "Confirmation",
+      "version": "Version",
+      "noLines": "No lines",
+      "delivered": "Delivered",
+      "price": "Price",
+      "vat": "VAT",
+      "noCode": "Line without a VAT code",
+      "noReceipts": "No goods receipt yet",
+      "billAndMatch": "Bill and match",
+      "noBill": "No bill yet",
+      "bill": "Bill",
+      "billDraft": "Draft",
+      "billedNet": "Billed net",
+      "match": "Match",
+      "variance": "Variance",
+      "openAll": "Open the whole order",
+      "openOrders": "Open",
+      "toReceive": "To receive"
     }
   },
   "help": {

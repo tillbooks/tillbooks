@@ -1,0 +1,83 @@
+{
+  "sup": {
+    "field": {
+      "currency": "Währung",
+      "sku": "Lieferanten-Nr.",
+      "minQty": "Ab Menge",
+      "validTo": "Gültig bis",
+      "rank": "Reihenfolge",
+      "source": "Herkunft"
+    },
+    "source": {
+      "manual": "Erfasst",
+      "import": "Import",
+      "learned": "Aus Bestellung",
+      "migrated": "Übernommen"
+    },
+    "prices": {
+      "today": "Heute gültig",
+      "history": "Verlauf",
+      "up": "Nach vorne",
+      "down": "Nach hinten",
+      "import": "Preisliste importieren",
+      "export": "Preisliste exportieren"
+    },
+    "import": {
+      "title": "Datei importieren",
+      "file": "CSV-Datei",
+      "check": "Prüfen",
+      "apply": "Importieren",
+      "counts": "{new} neu, {duplicate} schon vorhanden, {refused} abgelehnt",
+      "orderCounts": "{orders} Bestellungen, {refused} abgelehnt",
+      "done": "{n} übernommen",
+      "already": "Diese Datei ist schon importiert.",
+      "line": "Zeile {line}"
+    },
+    "io": {
+      "export": "Exportieren",
+      "import": "Bestellungen importieren",
+      "table": {
+        "orders": "Bestellungen",
+        "lines": "Positionen",
+        "receipts": "Wareneingänge",
+        "open": "Offene Mengen"
+      }
+    },
+    "item": {
+      "title": "Lieferanten"
+    },
+    "contact": {
+      "title": "Einkauf",
+      "orders": "Bestellungen",
+      "receipts": "Wareneingänge",
+      "open": "Offene Mengen",
+      "scorecard": "Bewertung",
+      "empty": "Noch keine Bestellungen"
+    },
+    "perf": {
+      "trend": "Verlauf",
+      "explain": "Herleitung",
+      "sources": "{n} Belege",
+      "close": "Schliessen"
+    },
+    "ana": {
+      "history": "Bestellverlauf",
+      "priceTrend": "Einkaufspreis",
+      "poPick": "Bestellung wählen",
+      "itemPick": "Artikel wählen",
+      "order": "Bestellung",
+      "price_list": "Preisliste",
+      "empty": "Keine Daten"
+    },
+    "error": {
+      "price_breaks_off": "Staffelpreise sind ausgeschaltet. Schalte sie in den Einstellungen ein.",
+      "price_valid_to_off": "Enddaten für Preise sind ausgeschaltet. Schalte sie in den Einstellungen ein.",
+      "price_import_off": "Der Import von Preislisten ist ausgeschaltet. Schalte ihn in den Einstellungen ein.",
+      "po_import_off": "Der Import von Bestellungen ist ausgeschaltet. Schalte ihn in den Einstellungen ein.",
+      "import_has_errors": "Die Datei hat abgelehnte Zeilen. Es wurde nichts importiert.",
+      "import_order_refused": "Eine Bestellung der Datei wurde abgelehnt. Es wurde nichts importiert.",
+      "invalid_reference": "Lieferant oder Artikel ist unbekannt.",
+      "invalid_input": "Eine Angabe ist ungültig."
+    }
+  }
+}

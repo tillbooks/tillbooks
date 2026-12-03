@@ -19,6 +19,7 @@ import { ThemeProvider, type Theme } from '../app/theme';
 import { WorkspaceProvider } from '../app/workspace';
 import { TillClientProvider } from '../lib/client-context';
 import { TillClient, type RestResponse, type Transport } from '../lib/client';
+import { PrefsProvider, PrefsStore } from '../lib/prefs';
 import { FeedbackProvider, useFeedback, type FeedbackRequest } from './FeedbackProvider';
 import type { DiagnosticEntry } from '../../../src/core/support/redact.js';
 
@@ -80,6 +81,19 @@ interface HarnessOptions {
   /** The default is effectively "never", so a suite that is not about the preview never races it. */
   previewDebounceMs?: number;
   openMailto?: (uri: string) => void;
+  openExternal?: (url: string) => void;
+  /**
+   * D217: the hand-off route. The five-state and design suites below were written for the mail app
+   * and keep covering it, so they seed `email`; the GitHub suite passes `github`, and `default`
+   * mounts no preference store at all, which is what the crash path sees.
+   */
+  channel?: 'email' | 'github' | 'default';
+}
+
+function seededPrefs(channel: 'email' | 'github'): PrefsStore {
+  const store = new PrefsStore(null, null, { useCache: false });
+  store.seed('feedback.channel', channel);
+  return store;
 }
 
 function renderDialogHost({
@@ -88,15 +102,20 @@ function renderDialogHost({
   theme = 'light',
   previewDebounceMs = 1_000_000,
   openMailto = () => {},
+  openExternal = () => {},
+  channel = 'email',
 }: HarnessOptions = {}) {
+  const host = (
+    <FeedbackProvider previewDebounceMs={previewDebounceMs} openMailto={openMailto} openExternal={openExternal}>
+      <Opener request={request} />
+    </FeedbackProvider>
+  );
   return render(
     <ThemeProvider initialTheme={theme}>
       <TillClientProvider client={makeClient(routes)}>
         <I18nProvider>
           <WorkspaceProvider initialId="ws_test">
-            <FeedbackProvider previewDebounceMs={previewDebounceMs} openMailto={openMailto}>
-              <Opener request={request} />
-            </FeedbackProvider>
+            {channel === 'default' ? host : <PrefsProvider store={seededPrefs(channel)}>{host}</PrefsProvider>}
           </WorkspaceProvider>
         </I18nProvider>
       </TillClientProvider>
@@ -329,9 +348,11 @@ describe('FeedbackDialog, the crash path with the engine dead', () => {
         <TillClientProvider client={new TillClient(transport)}>
           <I18nProvider>
             <WorkspaceProvider initialId="ws_test">
-              <FeedbackProvider previewDebounceMs={0} openMailto={openMailto}>
-                <Opener request={{ kind: 'bug', localOnly: true, diagnostic: CRASH_ENTRY }} />
-              </FeedbackProvider>
+              <PrefsProvider store={seededPrefs('email')}>
+                <FeedbackProvider previewDebounceMs={0} openMailto={openMailto}>
+                  <Opener request={{ kind: 'bug', localOnly: true, diagnostic: CRASH_ENTRY }} />
+                </FeedbackProvider>
+              </PrefsProvider>
             </WorkspaceProvider>
           </I18nProvider>
         </TillClientProvider>
@@ -445,5 +466,82 @@ describe('FeedbackDialog, the design gates', () => {
       rules: { region: { enabled: false }, 'page-has-heading-one': { enabled: false } },
     });
     expect(results).toHaveNoViolations();
+  });
+});
+
+describe('FeedbackDialog, the GitHub hand-off (D217)', () => {
+  const PREPARED_BODY = PREPARED.body as Record<string, unknown>;
+
+  it('opens a prefilled bug report on the public repo inside the click, then saves', async () => {
+    const order: string[] = [];
+    const openExternal = vi.fn((url: string) => order.push(`open ${url}`));
+    const openMailto = vi.fn();
+    const transport = vi.fn<Transport>(async (action) => {
+      order.push(`call ${action}`);
+      return action === 'prepare_feedback' ? ok(PREPARED_BODY) : { status: 404, body: { ok: false, error: 'unknown_action' } };
+    });
+    render(
+      <ThemeProvider initialTheme="light">
+        <TillClientProvider client={new TillClient(transport)}>
+          <I18nProvider>
+            <WorkspaceProvider initialId="ws_test">
+              <FeedbackProvider previewDebounceMs={1_000_000} openMailto={openMailto} openExternal={openExternal}>
+                <Opener request={{ kind: 'bug', subject: 'Buchen' }} />
+              </FeedbackProvider>
+            </WorkspaceProvider>
+          </I18nProvider>
+        </TillClientProvider>
+      </ThemeProvider>,
+    );
+    await userEvent.click(screen.getByRole('button', { name: OPENER }));
+    await userEvent.type(screen.getByLabelText('Was ist passiert, und was hast du erwartet?'), 'Grüezi, die Zeile fehlt.');
+    expect(screen.getByText(/Issues sind dort öffentlich/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Auf GitHub öffnen' }));
+    await screen.findByText(/ein vorausgefülltes Issue auf GitHub geöffnet/);
+
+    // No preference store mounted: the default route is GitHub.
+    const url = new URL(openExternal.mock.calls[0]?.[0] as string);
+    expect(`${url.origin}${url.pathname}`).toBe('https://github.com/tillbooks/tillbooks/issues/new');
+    expect(url.searchParams.get('template')).toBe('bug_report.yml');
+    expect(url.searchParams.get('title')).toBe('[bug] Buchen');
+    expect(url.searchParams.get('what-happened')).toBe('Grüezi, die Zeile fehlt.');
+    // The tab opened before the engine round trip, inside the user gesture a popup blocker checks.
+    expect(order[0]?.startsWith('open ')).toBe(true);
+    expect(order).toContain('call prepare_feedback');
+    expect(openMailto).not.toHaveBeenCalled();
+
+    // The success state keeps a real link to the same issue, for a blocked first tab.
+    const again = screen.getByRole('link', { name: 'Auf GitHub öffnen' });
+    expect(again).toHaveAttribute('href', url.toString());
+    expect(again).toHaveAttribute('target', '_blank');
+    expect(again.getAttribute('rel')).toContain('noopener');
+    expect(screen.getByRole('button', { name: 'Bericht kopieren' })).toBeInTheDocument();
+  });
+
+  it.each([
+    ['idea', 'Eine Idee', 'feature_request.yml', 'problem', '[feature]'],
+    ['question', 'Eine Frage', 'question.yml', 'question', '[question]'],
+  ] as const)('routes %s to its own issue form', async (_kind, label, template, field, prefix) => {
+    const openExternal = vi.fn();
+    await openDialog({ channel: 'github', openExternal });
+    await userEvent.click(screen.getByRole('radio', { name: label }));
+    await fillForm('Betreff', 'Mein Text');
+    await userEvent.click(screen.getByRole('button', { name: 'Auf GitHub öffnen' }));
+    const url = new URL(openExternal.mock.calls[0]?.[0] as string);
+    expect(url.searchParams.get('template')).toBe(template);
+    expect(url.searchParams.get(field)).toBe('Mein Text');
+    expect(url.searchParams.get('title')).toBe(`${prefix} Betreff`);
+    // The version is a field of the bug form only.
+    expect(url.searchParams.has('version')).toBe(false);
+  });
+
+  it('with the setting on email, the mail app gets the report and no tab opens', async () => {
+    const openExternal = vi.fn();
+    const openMailto = vi.fn();
+    await openDialog({ channel: 'email', openExternal, openMailto });
+    await fillForm();
+    await userEvent.click(screen.getByRole('button', { name: 'Im Mail-Programm öffnen' }));
+    await waitFor(() => expect(openMailto).toHaveBeenCalledTimes(1));
+    expect(openExternal).not.toHaveBeenCalled();
   });
 });

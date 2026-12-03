@@ -16,9 +16,10 @@
  * figure copied onto the header. That is why the header carries no inventory-value column: it would be
  * a second copy of a number J03 already derives from the movements.
  *
- * The status machine (P7): `draft -> allocated -> reversed`. A draft has no movements and no journal;
- * `allocate_confirm` writes both and moves it to `allocated`; `reverse` writes the compensating
- * movements and journal and moves it to `reversed`. The transitions are validated at the verb
+ * The status machine (P7): `draft -> allocated -> reversed`, and `draft -> cancelled` (D236 ek-lc-draft).
+ * A draft has no movements and no journal and holds no receipt line; `allocate_confirm` writes both and
+ * moves it to `allocated`; `reverse` writes the compensating movements and journal and moves it to
+ * `reversed`; `voucher_cancel` discards a draft. The transitions are validated at the verb
  * boundary (the D02/I02/J02 convention), never by a CHECK constraint.
  */
 
@@ -33,7 +34,7 @@ CREATE TABLE IF NOT EXISTS landed_cost_voucher (
   id                      TEXT PRIMARY KEY,
   workspace_id            TEXT NOT NULL REFERENCES workspace(id),
   number                  TEXT NOT NULL,
-  -- draft | allocated | reversed
+  -- draft | allocated | reversed | cancelled (D236)
   status                  TEXT NOT NULL,
   is_estimated            INTEGER NOT NULL DEFAULT 0,
   currency                TEXT NOT NULL,
@@ -114,3 +115,31 @@ CREATE TABLE IF NOT EXISTS landed_cost_target (
 CREATE INDEX IF NOT EXISTS landed_cost_target_by_voucher ON landed_cost_target (workspace_id, voucher_id);
 CREATE INDEX IF NOT EXISTS landed_cost_target_by_gr_line ON landed_cost_target (workspace_id, goods_receipt_line_id);
 `;
+
+/**
+ * D236 Einkauf, Bezugskosten (slice LC): the voucher's and the cost line's new columns, widened on open
+ * through `ADDITIVE_COLUMNS` (`core/store/schema.ts`), every one nullable so a book written before reads
+ * NULL (today's behaviour) on every existing row.
+ *
+ *  - `landed_cost_line.capitalisable_minor`: the part of the entered amount (original currency) that
+ *    joins the stock value. Equal to `amount_minor` on every line but an Einfuhrsteuer line under a
+ *    Vorsteuerkürzung, where it is the non-deductible part only (ek-lc-import-vat).
+ *  - `landed_cost_line.deductible_share_bp` / `vat_method`: the deductible share (basis points) an
+ *    Einfuhrsteuer line declared, and the VAT method era (A05 `methodOn`) it was judged under, so a
+ *    confirm on a date of another era is refused rather than silently re-judged.
+ *  - `landed_cost_voucher.cancelled_*`: a draft discarded (ek-lc-draft); it never held anything.
+ *  - `landed_cost_voucher.true_up_of_voucher_id`: the estimated voucher this one clears (ek-lc-estimate).
+ *  - `landed_cost_voucher.evv_number` / `evv_document_id`: the BAZG Veranlagungsverfügung filed as the
+ *    proof of the Einfuhrsteuer (ek-ch-evv).
+ */
+export const LANDED_COST_ADDITIVE_COLUMNS: readonly { table: string; column: string; ddl: string }[] = [
+  { table: 'landed_cost_line', column: 'capitalisable_minor', ddl: 'capitalisable_minor INTEGER' },
+  { table: 'landed_cost_line', column: 'deductible_share_bp', ddl: 'deductible_share_bp INTEGER' },
+  { table: 'landed_cost_line', column: 'vat_method', ddl: 'vat_method TEXT' },
+  { table: 'landed_cost_voucher', column: 'cancelled_at', ddl: 'cancelled_at TEXT' },
+  { table: 'landed_cost_voucher', column: 'cancelled_by', ddl: 'cancelled_by TEXT' },
+  { table: 'landed_cost_voucher', column: 'cancel_reason', ddl: 'cancel_reason TEXT' },
+  { table: 'landed_cost_voucher', column: 'true_up_of_voucher_id', ddl: 'true_up_of_voucher_id TEXT REFERENCES landed_cost_voucher(id)' },
+  { table: 'landed_cost_voucher', column: 'evv_number', ddl: 'evv_number TEXT' },
+  { table: 'landed_cost_voucher', column: 'evv_document_id', ddl: 'evv_document_id TEXT' },
+];

@@ -43,6 +43,7 @@ import { ConsequenceLine } from '../../components/ConsequenceLine';
 import type { Err } from '../../lib/client';
 import { ActivityGlyph, KindGlyph } from './glyphs';
 import { VendorPortalPanel } from './VendorPortalPanel';
+import { SupplierPurchasing } from '../Purchasing/supplier/SupplierPurchasing';
 import { LinkedFiles } from '../Files/LinkedFiles';
 import {
   ACTIVITY_KINDS,
@@ -54,6 +55,7 @@ import {
   type ActivityKind,
   type Contact,
 } from './model';
+import { ContactDeals } from '../Deals/ContactDeals';
 
 type Tab = 'master' | 'timeline' | 'finance' | 'portal';
 const TABS: readonly Tab[] = ['master', 'timeline', 'finance', 'portal'];
@@ -124,7 +126,14 @@ export function ContactDrawer({
             <MasterTab contact={contact} contacts={contacts} workspaceId={workspaceId} onChanged={onChanged} />
           )}
           {tab === 'timeline' && <TimelineTab contact={contact} workspaceId={workspaceId} />}
-          {tab === 'finance' && <FinanceTab />}
+          {tab === 'finance' && (
+            <>
+              {/* D235 W3 (C01 US-C01.14): the contact's deals and its derived sales state, a read panel C01 owns. */}
+              <ContactDeals workspaceId={workspaceId} contactId={contact.id} />
+              <FinanceTab />
+              {contact.partyRole !== 'customer' && <SupplierPurchasing workspaceId={workspaceId} contactId={contact.id} contactName={contact.name} />}
+            </>
+          )}
           {tab === 'portal' && (
             <>
               {/* F02 customer portal for a customer/both contact; F03 vendor portal for a vendor/both

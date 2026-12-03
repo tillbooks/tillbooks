@@ -111,6 +111,11 @@ export const CHECKLIST_CHECK_KEYS = [
   'lock_on_month',
   'soft_lock_on_year',
   'seal_on_year',
+  // D243 R02: the Kasse's checks (`src/core/cash/count/checks.ts`), for the templates kasse_monat and kasse_jahr.
+  'cash_days_closed',
+  'cash_never_negative',
+  'cash_counted',
+  'cash_year_end_counted',
 ] as const;
 export type ChecklistCheckKey = (typeof CHECKLIST_CHECK_KEYS)[number];
 
@@ -168,7 +173,18 @@ export const CHECKLIST_ANCHORS = ['vat_return', 'statements'] as const;
 export type ChecklistAnchor = (typeof CHECKLIST_ANCHORS)[number];
 
 /** What a `choice` item can derive its answer from, until a human overrules it. */
-export const CHECKLIST_DERIVE_KEYS = ['legal_form', 'vat_method', 'has_fc_positions', 'has_assets'] as const;
+export const CHECKLIST_DERIVE_KEYS = [
+  'legal_form',
+  'vat_method',
+  'has_fc_positions',
+  'has_assets',
+  // Q04 (D242): the Lohn checklists' steps that are off by default (`src/core/payroll/checklistDerive.ts`).
+  'payroll_new_person',
+  'payroll_exit',
+  'payroll_source_tax',
+  'payroll_elm_manual',
+  'payroll_check_2270',
+] as const;
 export type ChecklistDeriveKey = (typeof CHECKLIST_DERIVE_KEYS)[number];
 
 /** How the run's period maps onto a preview or posting verb's input (spec §10.1). */

@@ -52,6 +52,13 @@ const ROOT = fileURLToPath(new URL('../..', import.meta.url));
  * the code, checkable by a reader; "not needed" is not one.
  */
 const NOT_GOVERNED = {
+  // D241 an-disp-to-date: with assets.depreciate_to_disposal on, the preview runs the real run and plan inside a
+  // transaction it always rolls back (discardingChanges), so nothing it posts survives (test/assets/an1-money-rows.test.mjs
+  // counts every table before and after).
+  asset_disposal_preview: 'read: runs the to-date depreciation run inside a transaction it always rolls back (discardingChanges)',
+  // D241 an-io-import: the read twin of the asset import writes each row inside `discardingChanges`, a transaction it
+  // always rolls back, so nothing it posts survives (test/assets/an-import-register.test.mjs: never commits).
+  asset_import_check: 'read: runs each row of the import inside a transaction it always rolls back (discardingChanges)',
   // `set_opening_balances` left this list under D158: it is governed under `post`, and the seam runs
   // the verb's own checks before it drafts, so A04's parity holds (test/agent/dial-covers-d158.test.mjs).
   // Reads. A read verb is never dial-governed; these two only reach a minting symbol on a branch a

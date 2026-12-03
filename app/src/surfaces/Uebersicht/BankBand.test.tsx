@@ -752,7 +752,7 @@ describe('the Bankeingang band', () => {
 
   it('ERROR: a failed read is a muted line with a retry, never a fake zero', async () => {
     renderBand(transportFor({ dashboard_tile: refuse('store_busy') }));
-    expect(await screen.findByText('Der Bankeingang konnte nicht geladen werden.')).toBeInTheDocument();
+    expect(await screen.findByText('Die Bankzeilen konnten nicht geladen werden.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Erneut versuchen' })).toBeInTheDocument();
   });
 

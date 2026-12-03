@@ -20,6 +20,8 @@ export const ITEM_KINDS = ['product', 'service'] as const;
 export type ItemKind = (typeof ITEM_KINDS)[number];
 export const ITEM_UNITS = ['piece', 'hour', 'day', 'kg', 'g', 'l', 'm', 'm2', 'm3', 'flat'] as const;
 export type ItemUnit = (typeof ITEM_UNITS)[number];
+/** D00 US-D00.10: an item's own state next to `archived`, MIRRORED from `ITEM_STATUSES` in `itemEnums.ts`. */
+export const ITEM_STATUSES = ['active', 'draft'] as const;
 
 /** An item (product/service) read model, extended with the D00 products/items master fields. */
 export interface Item {
@@ -39,7 +41,7 @@ export interface Item {
   variantOfId?: string | null;
   /** D00: whether D01 tracks stock (products only). */
   trackStock?: boolean;
-  /** D00: the low-stock threshold in thousandths, or null. */
+  /** D00: the low-stock threshold in whole units (the stock ledger's unit), or null. */
   reorderPointQty?: number | null;
   /**
    * What `defaultUnitPriceMinor` is priced in.
@@ -55,6 +57,11 @@ export interface Item {
   revenueAccountId?: string | null;
   unit?: string | null;
   archived?: boolean;
+  /** D00 US-D00.10: the sales text, the internal note (never printed), and `active` or `draft`. */
+  description?: string | null;
+  note?: string | null;
+  status?: string | null;
+  createdAt?: string;
 }
 
 /** A minimal account read model, enough to drive the income-only revenue picker (A01). */
@@ -71,6 +78,8 @@ export interface VatCode {
   label: string;
   /** The rate in integer basis points (810 is 8.1%), as `vat_codes` sends it. */
   rateBp?: number;
+  /** D00 S5a: the A06 kind (`output`, `zero`, `exempt`, `input`, ...); only a sale kind is an item's sales code. */
+  kind?: string;
 }
 
 /** An item category (D00 US-D00.3), the two-level grouping tree. */
@@ -210,9 +219,9 @@ export function minorToInput(minor: number): string {
 }
 
 /**
- * Parse a quantity string ("10", "2.5") into integer thousandths, matching D01's `stock_movement.qty`
- * convention. Returns `null` for empty or non-numeric input, so an untouched reorder-point field
- * stores nothing rather than a zero.
+ * Parse a quantity string ("10", "2.5") into integer thousandths, the document-line convention (a set
+ * component's quantity). NOT for stock: the stock ledger counts whole units, see `parseWholeQty`.
+ * Returns `null` for empty or non-numeric input.
  */
 export function parseQtyToMilli(raw: string): number | null {
   const cleaned = commaDecimalToPeriod(raw.trim().replace(/[\s']/g, ''));
@@ -233,6 +242,19 @@ export function milliToQtyInput(milli: number): string {
 }
 
 /**
+ * Parse a stock quantity ("10", "1'000") into WHOLE units, the stock ledger's convention (J02
+ * `inventory_move`, D01 `stock_low_stock`, both compare whole units; decision e2 and e15 of the Lager
+ * benchmark, row lg-use-qty-unit). A fraction ("10,5") or anything non-numeric returns `null`, so the
+ * caller can refuse it beside the field rather than store a figure 1000 times too high.
+ */
+export function parseWholeQty(raw: string): number | null {
+  const cleaned = raw.trim().replace(/[\s']/g, '');
+  if (!/^\d+$/.test(cleaned)) return null;
+  const n = Number(cleaned);
+  return Number.isSafeInteger(n) ? n : null;
+}
+
+/**
  * Whether a string is a real ISO calendar day, the only `validFrom` the engine accepts.
  *
  * MIRRORS the engine boundary rather than approximating it: `setPriceListPrice` runs `validFrom`
@@ -250,6 +272,16 @@ export function isIsoDay(raw: string): boolean {
   return (
     asDate.getUTCFullYear() === year && asDate.getUTCMonth() === month - 1 && asDate.getUTCDate() === day
   );
+}
+
+/**
+ * D00 US-D00.12 (display only): what an item earns on its NET price, as text percentages with one decimal. Margin
+ * is of the price, markup is on the cost; null when the price or the cost is missing (never a guessed 100 %).
+ */
+export function marginFacts(priceMinor: number | null, costMinor: number | null): { marginPct: string; markupPct: string | null } | null {
+  if (priceMinor === null || costMinor === null || priceMinor <= 0) return null;
+  const pct = (num: number, den: number) => `${(Math.round((num * 1000) / den) / 10).toFixed(1)}%`;
+  return { marginPct: pct(priceMinor - costMinor, priceMinor), markupPct: costMinor > 0 ? pct(priceMinor - costMinor, costMinor) : null };
 }
 
 /** A short, stable idempotency key for agent-safe creates (§H-IDEMPOTENT). */

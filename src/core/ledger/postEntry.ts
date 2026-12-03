@@ -20,6 +20,8 @@ import type { ResolvedRate } from '../fx/rates.js';
 // hash, and this file's runtime closure is held browser-pure by `studio-sees-payloads.test.mjs`.
 import { deriveStatutoryOnPost } from '../files/postedFloor.js';
 import { assignEntryNumber } from './entryNumber.js';
+import { checkPostingGuards } from './postingGuards.js';
+import { tieoutHoldRefusal } from '../migration/tieoutEntries.js';
 
 /**
  * §H-FX disclosure, the ONE predicate: does this posting state a conversion basis?
@@ -693,6 +695,11 @@ const VALID_SOURCES = new Set([
   // `source='reversal'` of the entry plus a compensating asset_transaction (§H-AUDIT; there is no
   // un-dispose verb).
   'asset_disposal',
+  // D241 an-ch-private-use: the private share of a business vehicle, VAT included (Ziffer 200 in an
+  // effektiv book). Its own value for the same two reasons as the other asset sources, absent from
+  // `POST_ENTRY_SOURCES`: only `assetPrivateSharePost` writes one, and its undo is
+  // `assetPrivateShareReverse` (the entry's owner).
+  'asset_private_share',
   // J06, the period-end inventory valuation posting that links the sub-ledger to the GL (OP11). Its
   // own value for the same two reasons as `stock`/`landed_cost`: `list_journal` filters on this column
   // and a Bestandesbewertung that carries J03's advanced valuation (incl. I03 landed cost) to the
@@ -721,6 +728,11 @@ const VALID_SOURCES = new Set([
   // allow-list), so only `vatSettlementPost` (`src/core/accruals/vatSettlement.ts`) can reach the
   // relaxation; a correction is a `source='reversal'` of the settlement entry (`vatSettlementReverse`).
   'vat_settlement',
+  // D243 R04: the counter sale (Verkauf am Tresen). Engine-only for the usual two reasons: `list_journal`
+  // filters on it, and only `pos_sale_post` / `pos_refund_post` (`src/core/cash/pos/sale.ts`) write it, so it
+  // stays out of `POST_ENTRY_SOURCES`; a sale is undone by `pos_sale_void` (an owned reversal) or refunded by a
+  // new `pos` entry, never edited.
+  'pos',
 ]);
 
 /**
@@ -1171,6 +1183,12 @@ export function previewPostingLines(
       .get(ctx.workspaceId, input.reversesEntryId) as { status: string } | undefined;
     if (target === undefined) return refuse(err('not_found', { entryId: input.reversesEntryId }));
     if (target.status !== 'posted') return refuse(err('not_posted', { entryId: input.reversesEntryId }));
+    // G09 critic round 3 (02.12.2026): the ONE chokepoint every reversal passes (A02's `reverse`, an owning
+    // verb, and a composite posting its own mirror such as the landed-cost reversal). An entry a migrated
+    // stock or asset register tied out against stays unreversible while the step stands; a person's audited
+    // override on `reverse_entry` releases it first (`releaseTieoutHoldFor`).
+    const held = tieoutHoldRefusal(ctx, input.reversesEntryId);
+    if (held !== undefined) return refuse(held);
     const already = ctx.store.db
       .prepare('SELECT id FROM journal_entry WHERE workspace_id = ? AND reverses_entry_id = ?')
       .get(ctx.workspaceId, input.reversesEntryId) as { id: string } | undefined;
@@ -1239,6 +1257,10 @@ export function previewPostingLines(
     if (vatErr) return refuse(vatErr);
   }
 
+  // D243 R02: the registered posting guards (`postingGuards.ts`), e.g. a closed Kassentag on its Kasse's account.
+  const guarded = checkPostingGuards(ctx, { date: input.date, source: input.source, reversesEntryId: input.reversesEntryId, lines: validated.lines });
+  if (guarded) return refuse(guarded);
+
   const periodOpen = ctx.periods.assertOpen(input.date);
   if (!periodOpen.ok) {
     // The year-close sealing entry may post over a soft/filing lock, but never into a year-close seal;
@@ -1300,6 +1322,10 @@ export type InternalPostScope = typeof YEAR_CLOSE_POST_SCOPE | (typeof K1_INTERN
  * named `<verb>_internal`, so a sub-entry's memo says which composite wrote it.
  */
 export const K1_INTERNAL_POST_SCOPES = [
+  // D243 R01: the Kassenbuch posts one entry per cash entry under the verb's own scope (book_cash_entry), and
+  // the cash book import one per row under a derived key.
+  'book_cash_entry_internal',
+  'import_cash_book_internal',
   'wage_journal_post_internal',
   'vat_settlement_post_internal',
   'set_bank_opening_balance_internal',
@@ -1317,6 +1343,14 @@ export const K1_INTERNAL_POST_SCOPES = [
   'asset_depreciation_run_post_internal',
   // D185: one entry per booked settlement event, keyed on the event's external identity.
   'import_settlement_internal',
+  // Q01 (D242): the payroll settlement posts under its own scope.
+  'payroll_settlement_post_internal',
+  // Q02 (D242): the net-pay run (Debit the clearing account / Credit the bank) and the salary advance.
+  'payroll_net_pay_internal',
+  'payroll_advance_post_internal',
+  // D243 R03 / R05: the Tagesumsatz and a voucher sale, each one entry under the verb's own memo and key.
+  'post_cash_takings_internal',
+  'sell_voucher_internal',
 ] as const;
 
 /**

@@ -83,7 +83,7 @@ test('R2-2 restore beside the original: a committed capture\'s target_id names t
     const intake = captureIntake(t.ctx, { contentBase64: b64(spc()), mime: 'application/pdf', filename: 'beleg.pdf', idempotencyKey: 'doc' });
     const commit = captureCommit(t.ctx, {
       captureId: intake.captureId,
-      target: { kind: 'vendor_bill', vendorId: vendor.contact.id, billDate: '2026-03-01', expenseAccountId: t.acc('6500') },
+      target: { taxCode: 'none', kind: 'vendor_bill', vendorId: vendor.contact.id, billDate: '2026-03-01', expenseAccountId: t.acc('6500') },
       idempotencyKey: 'c',
     });
     assert.equal(commit.ok, true, JSON.stringify(commit));

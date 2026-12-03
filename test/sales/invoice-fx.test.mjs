@@ -29,6 +29,7 @@ import {
   QR_IBAN_CHF_ONLY_FROM,
 } from '../../dist/core/sales/index.js';
 import { recordExchangeRate } from '../../dist/core/fx/index.js';
+import { pinLegacyIssue } from '../fixtures/s1a-legacy-pin.mjs';
 
 const AT = '2026-07-16T00:00:00.000Z';
 
@@ -38,6 +39,7 @@ function setup({ at = AT, qrIban = 'CH4431999123000889012' } = {}) {
   const store = new SqliteStore({ clock });
   const deps = { store, clock, ids };
   const workspaceId = createWorkspace(deps, { name: 'Nomadik GmbH' }).workspaceId;
+  pinLegacyIssue(deps.store.db, workspaceId); // Verkauf S1a (D232): an existing book (U3), this suite is not about the preflight
   const ctx = makeContext(store, { workspaceId, actor: 'user_1', clock, ids });
   seedTaxCodes(ctx);
   store.db

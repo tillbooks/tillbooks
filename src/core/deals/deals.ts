@@ -44,7 +44,41 @@ import {
 } from './pipelines.js';
 import type { PipelineRow, StageRow } from './pipelines.js';
 import { buildQuoteInput, QUOTE_CREATE_TOOL, quoteIdOf } from './quoteSeam.js';
+import { getSetting } from '../settings/index.js';
+import { vatRegisteredOn } from '../vat/needsTaxCode.js';
+import { refuseWrongVatDirection } from '../sales/lineGuards.js';
+
+/**
+ * D235 W0 (US-C01.6): the VAT code a deal's seed line carries in a VAT-registered book: the default of the
+ * account `invoices.default_revenue_account` names (the account a line without an item books). None when the
+ * book is not registered (it seeds as before) or the account has no default; then the quote stays a draft and
+ * its send answers `needs_tax_code`, so nothing leaves at 0 %.
+ */
+function seedTaxCode(ctx: WorkspaceContext): string | null {
+  if (!vatRegisteredOn(ctx, ctx.clock.now().slice(0, 10))) return null;
+  const number = getSetting<string>(ctx, 'invoices.default_revenue_account');
+  const row = ctx.store.db
+    .prepare('SELECT vat_code_default FROM account WHERE workspace_id = ? AND number = ?')
+    .get(ctx.workspaceId, number) as { vat_code_default: string | null } | undefined;
+  return row?.vat_code_default ?? null;
+}
 import { idempotentWrite } from './memo.js';
+import {
+  validateDealMore,
+  writeDealMore,
+  moreOf,
+  dealSourceList,
+  activityTypes,
+  resolveActivityType,
+  leadsOn,
+  ensureLeadInbox,
+  crossPipelineTarget,
+  idleOf,
+  isUnweighted,
+  rotDaysByStage,
+} from './dealsW5.js';
+import type { DealMoreInput } from './dealsW5.js';
+import { recordDealHistory, refuseLostReason, lostReasonList, contactLifecycle, normaliseLabels, labelsOf, nextTaskOf, timelineOf, chainOf, dealsCsv } from './dealsW3.js';
 
 /** The dispatch hand the api layer passes in, so a delegated verb's own gate is re-checked live. */
 export type DealInvoker = (
@@ -72,6 +106,18 @@ export interface DealRow {
   quote_id: string | null;
   created_at: string;
   updated_at: string;
+  /** D235 W3 (US-C01.9): the won or lost moment `deals_mark` wrote; NULL while open (a reopen clears it). */
+  closed_at: string | null;
+  /** D235 W3 (US-C01.11): when the deal was archived; NULL when it is not. */
+  archived_at: string | null;
+  /** D235 W3 (US-C01.10): the labels as a JSON array; NULL is none. */
+  labels?: string | null;
+  /** D235 W5 (US-C01.10): the owning member, the company's persons (JSON ids), the source. */
+  owner_id?: string | null;
+  participant_ids?: string | null;
+  source?: string | null;
+  /** D235 W5 (US-C01.19): the survivor this deal was merged into. */
+  merged_into?: string | null;
 }
 
 /** `round-once(valueBaseMinor * probability / 100)`, half away from zero, in integer Rappen (P2). */
@@ -103,7 +149,117 @@ function mapDeal(row: DealRow) {
     quoteId: row.quote_id,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    closedAt: row.closed_at ?? null,
+    archivedAt: row.archived_at ?? null,
+    labels: labelsOf(row.labels),
+    ...moreOf(row),
   };
+}
+
+// --- Deal lines (D235 W1, US-C01.7, row prod-line) -------------------------------------------------
+
+/** A line a deal sells: the quote line whitelist. */
+export interface DealLineInput {
+  itemId?: string | null;
+  description?: string | null;
+  quantityMilli?: number;
+  unitPriceMinor?: number;
+  taxCode?: string | null;
+}
+
+interface DealLineRow {
+  id: string;
+  position: number;
+  item_id: string | null;
+  description: string | null;
+  quantity_milli: number;
+  unit_price_minor: number;
+  tax_code: string | null;
+}
+
+/** A deal's lines in order (§H-TENANT). */
+export function readDealLines(ctx: WorkspaceContext, dealId: string): DealLineRow[] {
+  return ctx.store.db
+    .prepare('SELECT id, position, item_id, description, quantity_milli, unit_price_minor, tax_code FROM deal_line WHERE workspace_id = ? AND deal_id = ? ORDER BY position')
+    .all(ctx.workspaceId, dealId) as DealLineRow[];
+}
+
+const mapDealLine = (l: DealLineRow) => ({
+  id: l.id,
+  position: l.position,
+  itemId: l.item_id,
+  description: l.description,
+  quantityMilli: l.quantity_milli,
+  unitPriceMinor: l.unit_price_minor,
+  taxCode: l.tax_code,
+  netMinor: lineNet(l.quantity_milli, l.unit_price_minor),
+});
+
+/** A line's net amount in Rappen: quantity (thousandths) times the unit price, rounded once (the quote's rule). */
+function lineNet(quantityMilli: number, unitPriceMinor: number): number {
+  return Math.round((quantityMilli * unitPriceMinor) / 1000);
+}
+
+/**
+ * Validate a deal's lines against the quote line whitelist, a pure read: an item of this workspace (its default
+ * price and VAT code fill what the line leaves out), else a text; a positive integer quantity in thousandths
+ * (default one unit); a non-negative integer price; a VAT code that is an active sales code of this book. A
+ * refusal answers `invalid_input` naming `lines[n].<field>`.
+ */
+function validateDealLines(
+  ctx: WorkspaceContext,
+  lines: unknown,
+): Result | { lines: { itemId: string | null; description: string | null; quantityMilli: number; unitPriceMinor: number; taxCode: string | null }[] } {
+  if (!Array.isArray(lines)) return err('invalid_input', { field: 'lines', reason: 'a list' });
+  if (lines.length > 200) return err('invalid_input', { field: 'lines', maxItems: 200 });
+  const item = ctx.store.db.prepare('SELECT id, name, default_unit_price_minor, default_tax_code FROM item WHERE workspace_id = ? AND id = ?');
+  const code = ctx.store.db.prepare('SELECT code, kind, active FROM tax_code WHERE workspace_id = ? AND code = ?');
+  const out: { itemId: string | null; description: string | null; quantityMilli: number; unitPriceMinor: number; taxCode: string | null }[] = [];
+  for (const [i, raw] of lines.entries()) {
+    const l = (raw ?? {}) as DealLineInput;
+    const field = (f: string) => `lines[${i}].${f}`;
+    let found: { id: string; name: string; default_unit_price_minor: number | null; default_tax_code: string | null } | undefined;
+    if (l.itemId !== undefined && l.itemId !== null) {
+      found = typeof l.itemId === 'string' ? (item.get(ctx.workspaceId, l.itemId) as typeof found) : undefined;
+      if (found === undefined) return err('invalid_input', { field: field('itemId'), itemId: l.itemId });
+    }
+    const description = typeof l.description === 'string' && l.description.trim() !== '' ? l.description.trim() : null;
+    if (found === undefined && description === null) return err('invalid_input', { field: field('description'), reason: 'an item or a text' });
+    if (description !== null && description.length > 500) return err('invalid_input', { field: field('description'), maxLength: 500 });
+    const quantityMilli = l.quantityMilli ?? 1000;
+    if (!Number.isInteger(quantityMilli) || quantityMilli <= 0) return err('invalid_input', { field: field('quantityMilli') });
+    const unitPriceMinor = l.unitPriceMinor ?? found?.default_unit_price_minor ?? undefined;
+    if (unitPriceMinor === undefined || !Number.isInteger(unitPriceMinor) || unitPriceMinor < 0) return err('invalid_input', { field: field('unitPriceMinor') });
+    const taxCode = l.taxCode !== undefined && l.taxCode !== null && l.taxCode !== '' ? l.taxCode : (found?.default_tax_code ?? null);
+    if (taxCode !== null) {
+      const row = typeof taxCode === 'string' ? (code.get(ctx.workspaceId, taxCode) as { kind: string; active: number } | undefined) : undefined;
+      if (row === undefined || row.active !== 1) return err('invalid_input', { field: field('taxCode'), taxCode });
+      // The quote's own direction guard (a purchase code never seeds a sales line), one chokepoint.
+      if (refuseWrongVatDirection(ctx, [{ taxCode }]) !== null) return err('invalid_input', { field: field('taxCode'), taxCode, reason: 'tax_code_wrong_direction' });
+    }
+    out.push({ itemId: found?.id ?? null, description, quantityMilli, unitPriceMinor, taxCode });
+  }
+  return { lines: out };
+}
+
+/** Replace a deal's lines (within the caller's transaction); answers their net sum. */
+function writeDealLines(ctx: WorkspaceContext, dealId: string, lines: readonly { itemId: string | null; description: string | null; quantityMilli: number; unitPriceMinor: number; taxCode: string | null }[]): number {
+  ctx.store.db.prepare('DELETE FROM deal_line WHERE workspace_id = ? AND deal_id = ?').run(ctx.workspaceId, dealId);
+  const insert = ctx.store.db.prepare(
+    `INSERT INTO deal_line (id, workspace_id, deal_id, position, item_id, description, quantity_milli, unit_price_minor, tax_code, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  let sum = 0;
+  lines.forEach((l, i) => {
+    insert.run(ctx.ids.next('dline'), ctx.workspaceId, dealId, i + 1, l.itemId, l.description, l.quantityMilli, l.unitPriceMinor, l.taxCode, ctx.clock.now());
+    sum += lineNet(l.quantityMilli, l.unitPriceMinor);
+  });
+  return sum;
+}
+
+/** The deal with its lines (the create and update answer). */
+function dealWithLines(ctx: WorkspaceContext, id: string) {
+  return { ...mapDeal(readDeal(ctx, id) as DealRow), lines: readDealLines(ctx, id).map(mapDealLine) };
 }
 
 export function readDeal(ctx: WorkspaceContext, dealId: string): DealRow | undefined {
@@ -125,6 +281,23 @@ function captureValue(
   return ok({ valueBaseMinor: convertMinor(valueMinor, rateScaled), fxRate: rate });
 }
 
+/**
+ * D235 W5 (US-C01.19): re-freeze a deal's value from its lines (a merge moved lines onto it), the §H-FX capture
+ * exactly as a lines patch runs it. Within the caller's transaction.
+ */
+export function revalueDealFromLines(ctx: WorkspaceContext, dealId: string): Result {
+  const deal = readDeal(ctx, dealId);
+  if (deal === undefined) return err('not_found', { dealId });
+  const sum = readDealLines(ctx, dealId).reduce((n, l) => n + lineNet(l.quantity_milli, l.unit_price_minor), 0);
+  const captured = captureValue(ctx, sum, deal.currency);
+  if (!captured.ok) return captured;
+  recordDealHistory(ctx, deal.id, 'deals_merge', [{ field: 'valueMinor', from: deal.value_minor, to: sum }]);
+  ctx.store.db
+    .prepare('UPDATE deal SET value_minor = ?, value_base_minor = ?, fx_rate = ?, updated_at = ? WHERE workspace_id = ? AND id = ?')
+    .run(sum, captured.valueBaseMinor, captured.fxRate, ctx.clock.now(), ctx.workspaceId, deal.id);
+  return ok({ dealId: deal.id, valueMinor: sum });
+}
+
 // --- createDeal ---------------------------------------------------------------------------------
 
 export interface CreateDealInput {
@@ -136,6 +309,16 @@ export interface CreateDealInput {
   stageId?: string;
   expectedCloseOn?: string;
   idempotencyKey?: string;
+  /** D235 W1 (US-C01.7): what the deal sells; when given, the value is their net sum. */
+  lines?: DealLineInput[];
+  /** D235 W3 (US-C01.10): the deal's labels. */
+  labels?: string[];
+  /** D235 W5 (US-C01.10): the owning member, the company's persons, the source (`deals.sources`). */
+  ownerId?: string | null;
+  participantIds?: string[] | null;
+  source?: string | null;
+  /** D235 W5 (US-C01.16): true creates the deal in the lead inbox (under `deals.leads = on`, seeding it once). */
+  lead?: boolean;
 }
 
 export function createDeal(ctx: WorkspaceContext, input: CreateDealInput): Result {
@@ -144,17 +327,32 @@ export function createDeal(ctx: WorkspaceContext, input: CreateDealInput): Resul
   if (typeof input.title !== 'string' || input.title.trim().length === 0) {
     return err('invalid_input', { field: 'title' });
   }
+  // D235 W1 (US-C01.7): lines make the value (their net sum); without lines the typed value is required.
+  const validLines = input.lines === undefined ? undefined : validateDealLines(ctx, input.lines);
+  if (validLines !== undefined && 'ok' in validLines) return validLines;
+  const lineSum = validLines === undefined || validLines.lines.length === 0 ? undefined : validLines.lines.reduce((n, l) => n + lineNet(l.quantityMilli, l.unitPriceMinor), 0);
+  if (lineSum !== undefined) input = { ...input, valueMinor: lineSum };
   if (!Number.isInteger(input.valueMinor) || input.valueMinor < 0) {
     return err('invalid_input', { field: 'valueMinor' });
   }
   if (input.currency !== undefined && !isCurrencyCode(input.currency)) {
     return err('invalid_input', { field: 'currency' });
   }
+  const createLabels = input.labels === undefined ? undefined : normaliseLabels(input.labels);
+  if (createLabels !== undefined && 'ok' in createLabels) return createLabels;
+  // D235 W5 (US-C01.10): owner, participants (persons of the company the deal lands on), source.
+  const createMore = validateDealMore(ctx, input as DealMoreInput, resolveMergeChain(ctx, contact).id);
+  if ('ok' in createMore) return createMore;
+  if (input.lead !== undefined && typeof input.lead !== 'boolean') return err('invalid_input', { field: 'lead' });
+  if (input.lead === true && !leadsOn(ctx)) return err('invalid_state', { reason: 'deals.leads is off', setting: 'deals.leads' });
+  if (input.lead === true && (input.pipelineId !== undefined || input.stageId !== undefined)) {
+    return err('invalid_input', { field: 'lead', reason: 'a lead lands in the lead inbox; leave pipelineId and stageId out' });
+  }
 
   const run = (): Result => {
     // Seeding is a write-side act: the first deal write mints the default funnel (spec §2 Empty).
     const pipeline: PipelineRow | undefined =
-      input.pipelineId !== undefined ? readPipeline(ctx, input.pipelineId) : ensureDefaultPipeline(ctx);
+      input.lead === true ? ensureLeadInbox(ctx) : input.pipelineId !== undefined ? readPipeline(ctx, input.pipelineId) : ensureDefaultPipeline(ctx);
     if (pipeline === undefined) return err('not_found', { pipelineId: input.pipelineId });
 
     let stage: StageRow | undefined;
@@ -208,7 +406,12 @@ export function createDeal(ctx: WorkspaceContext, input: CreateDealInput): Resul
       kind: 'note',
       body: `Deal angelegt: ${input.title.trim()}`,
     });
-    return ok({ dealId: id, deal: mapDeal(readDeal(ctx, id) as DealRow) });
+    if (validLines !== undefined && validLines.lines.length > 0) writeDealLines(ctx, id, validLines.lines);
+    if (createLabels !== undefined && createLabels.labels.length > 0) {
+      ctx.store.db.prepare('UPDATE deal SET labels = ? WHERE workspace_id = ? AND id = ?').run(JSON.stringify(createLabels.labels), ctx.workspaceId, id);
+    }
+    writeDealMore(ctx, id, 'deals_create', createMore.more, {});
+    return ok({ dealId: id, deal: dealWithLines(ctx, id) });
   };
 
   return idempotentWrite(ctx, 'deals_create', input.idempotencyKey, run);
@@ -229,8 +432,16 @@ export interface DealPatch {
   valueMinor?: number;
   currency?: string;
   expectedCloseOn?: string | null;
-  /** A manual probability pins the deal until the next stage move clears the override. */
-  probability?: number;
+  /** A manual probability pins the deal (stage moves then keep it); `null` unpins it back to its stage's (D235 W3, US-C01.8). */
+  probability?: number | null;
+  /** D235 W1 (US-C01.7): replaces the deal's lines; the value becomes their net sum ([] removes them, the value stays). */
+  lines?: DealLineInput[];
+  /** D235 W3 (US-C01.10): replaces the deal's labels ([] removes them). */
+  labels?: string[];
+  /** D235 W5 (US-C01.10): the owning member, the company's persons, the source; null clears each. */
+  ownerId?: string | null;
+  participantIds?: string[] | null;
+  source?: string | null;
 }
 
 export function updateDeal(
@@ -251,10 +462,17 @@ export function updateDeal(
   if (patch.currency !== undefined && !isCurrencyCode(patch.currency)) {
     return err('invalid_input', { field: 'currency' });
   }
-  if (patch.probability !== undefined) {
+  if (patch.probability !== undefined && patch.probability !== null) {
     if (!Number.isInteger(patch.probability) || patch.probability < 0 || patch.probability > 100) {
       return err('invalid_input', { field: 'probability' });
     }
+  }
+  const patchLabels = patch.labels === undefined ? undefined : normaliseLabels(patch.labels);
+  if (patchLabels !== undefined && 'ok' in patchLabels) return patchLabels;
+  const validLines = patch.lines === undefined ? undefined : validateDealLines(ctx, patch.lines);
+  if (validLines !== undefined && 'ok' in validLines) return validLines;
+  if (validLines !== undefined && validLines.lines.length > 0 && patch.valueMinor !== undefined) {
+    return err('invalid_input', { field: 'valueMinor', reason: 'the lines make the value' });
   }
   let contactId = deal.contact_id;
   if (patch.contactId !== undefined) {
@@ -262,20 +480,61 @@ export function updateDeal(
     if (contact === undefined) return err('contact_not_found', { contactId: patch.contactId });
     contactId = resolveMergeChain(ctx, contact).id;
   }
+  // D235 W5 (US-C01.10): participants are persons of the company the deal is on after this patch; a re-pointed
+  // contact with participants left as they are refuses unless the patch names them again.
+  const patchMore = validateDealMore(
+    ctx,
+    contactId !== deal.contact_id && patch.participantIds === undefined && moreOf(deal).participantIds.length > 0
+      ? { ...(patch as DealMoreInput), participantIds: moreOf(deal).participantIds }
+      : (patch as DealMoreInput),
+    contactId,
+  );
+  if ('ok' in patchMore) return patchMore;
 
   const run = (): Result => {
+    writeDealMore(ctx, deal.id, 'deals_update', patchMore.more, deal);
     // The §H-FX freeze: only a patch naming value or currency re-derives the trio (spec §4).
     let valueMinor = deal.value_minor;
     let currency = deal.currency;
     let valueBaseMinor = deal.value_base_minor;
     let fxRate = deal.fx_rate;
-    if (patch.valueMinor !== undefined || patch.currency !== undefined) {
-      valueMinor = patch.valueMinor ?? deal.value_minor;
+    // D235 W1 (US-C01.7): new lines write first and their net sum is the value; the FX trio re-freezes with it.
+    const lineSum = validLines === undefined ? undefined : writeDealLines(ctx, deal.id, validLines.lines);
+    const linesValue = validLines !== undefined && validLines.lines.length > 0 ? lineSum : undefined;
+    if (patch.valueMinor !== undefined || patch.currency !== undefined || (linesValue !== undefined && linesValue !== deal.value_minor)) {
+      valueMinor = linesValue ?? patch.valueMinor ?? deal.value_minor;
       currency = patch.currency ?? deal.currency;
       const captured = captureValue(ctx, valueMinor, currency);
       if (!captured.ok) return captured;
       valueBaseMinor = captured.valueBaseMinor;
       fxRate = captured.fxRate;
+    }
+    // D235 W3 (US-C01.8): a number pins the probability; null unpins it to the current stage's default.
+    let probability = deal.probability;
+    let overridden = deal.probability_overridden;
+    if (patch.probability === null) {
+      probability = readStage(ctx, deal.stage_id)?.probability ?? deal.probability;
+      overridden = 0;
+    } else if (patch.probability !== undefined) {
+      probability = patch.probability;
+      overridden = 1;
+    }
+    const title = patch.title !== undefined ? patch.title.trim() : deal.title;
+    const expectedCloseOn = patch.expectedCloseOn === undefined ? deal.expected_close_on : patch.expectedCloseOn;
+    recordDealHistory(ctx, deal.id, 'deals_update', [
+      { field: 'title', from: deal.title, to: title },
+      { field: 'contactId', from: deal.contact_id, to: contactId },
+      { field: 'valueMinor', from: deal.value_minor, to: valueMinor },
+      { field: 'currency', from: deal.currency, to: currency },
+      { field: 'expectedCloseOn', from: deal.expected_close_on, to: expectedCloseOn },
+      { field: 'probability', from: deal.probability, to: probability },
+      { field: 'probabilityPinned', from: deal.probability_overridden === 1 ? 'yes' : 'no', to: overridden === 1 ? 'yes' : 'no' },
+      ...(patchLabels !== undefined ? [{ field: 'labels', from: labelsOf(deal.labels).join(', ') || null, to: patchLabels.labels.join(', ') || null }] : []),
+    ]);
+    if (patchLabels !== undefined) {
+      ctx.store.db
+        .prepare('UPDATE deal SET labels = ? WHERE workspace_id = ? AND id = ?')
+        .run(patchLabels.labels.length === 0 ? null : JSON.stringify(patchLabels.labels), ctx.workspaceId, deal.id);
     }
     ctx.store.db
       .prepare(
@@ -285,20 +544,20 @@ export function updateDeal(
          WHERE workspace_id = ? AND id = ?`,
       )
       .run(
-        patch.title !== undefined ? patch.title.trim() : deal.title,
+        title,
         contactId,
         valueMinor,
         currency,
         valueBaseMinor,
         fxRate,
-        patch.expectedCloseOn === undefined ? deal.expected_close_on : patch.expectedCloseOn,
-        patch.probability ?? deal.probability,
-        patch.probability !== undefined ? 1 : deal.probability_overridden,
+        expectedCloseOn,
+        probability,
+        overridden,
         ctx.clock.now(),
         ctx.workspaceId,
         deal.id,
       );
-    return ok({ dealId: deal.id, deal: mapDeal(readDeal(ctx, deal.id) as DealRow) });
+    return ok({ dealId: deal.id, deal: dealWithLines(ctx, deal.id) });
   };
 
   return idempotentWrite(ctx, 'deals_update', input.idempotencyKey, run);
@@ -308,11 +567,14 @@ export function updateDeal(
 
 export function moveDeal(
   ctx: WorkspaceContext,
-  input: { dealId: string; stageId: string; idempotencyKey?: string },
+  input: { dealId: string; stageId?: string; pipelineId?: string; idempotencyKey?: string },
 ): Result {
   const deal = readDeal(ctx, input.dealId);
   if (deal === undefined) return err('not_found', { dealId: input.dealId });
   if (deal.status !== 'open') return err('deal_closed', { dealId: deal.id, status: deal.status });
+  // D235 W5 (US-C01.16, lead-convert): a pipelineId other than the deal's moves it across pipelines.
+  if (input.pipelineId !== undefined && input.pipelineId !== deal.pipeline_id) return moveDealAcross(ctx, deal, input.pipelineId, input);
+  if (typeof input.stageId !== 'string') return err('invalid_input', { field: 'stageId' });
   const stage = readStage(ctx, input.stageId);
   if (stage === undefined || stage.pipeline_id !== deal.pipeline_id) {
     return err('stage_not_in_pipeline', { stageId: input.stageId, pipelineId: deal.pipeline_id });
@@ -320,18 +582,25 @@ export function moveDeal(
   if (stage.outcome !== null) {
     return err('terminal_stage_use_mark', { stageId: stage.id, outcome: stage.outcome });
   }
+  // D235 W3 (US-C01.15): an archived stage takes no deal.
+  if (stage.archived_at != null) return err('invalid_input', { field: 'stageId', reason: 'an archived stage', stageId: stage.id });
 
   const run = (): Result => {
     if (stage.id === deal.stage_id) {
       return ok({ dealId: deal.id, deal: mapDeal(deal) });
     }
     const from = readStage(ctx, deal.stage_id);
+    const nextProbability = deal.probability_overridden === 1 ? deal.probability : stage.probability;
+    recordDealHistory(ctx, deal.id, 'deals_move', [
+      { field: 'stageId', from: deal.stage_id, to: stage.id },
+      { field: 'probability', from: deal.probability, to: nextProbability },
+    ]);
     // A stage move re-defaults the probability unless a hand pinned it (US-C01.2).
     ctx.store.db
       .prepare('UPDATE deal SET stage_id = ?, probability = ?, updated_at = ? WHERE workspace_id = ? AND id = ?')
       .run(
         stage.id,
-        deal.probability_overridden === 1 ? deal.probability : stage.probability,
+        nextProbability,
         ctx.clock.now(),
         ctx.workspaceId,
         deal.id,
@@ -345,6 +614,36 @@ export function moveDeal(
     return ok({ dealId: deal.id, deal: mapDeal(readDeal(ctx, deal.id) as DealRow) });
   };
 
+  return idempotentWrite(ctx, 'deals_move', input.idempotencyKey, run);
+}
+
+/**
+ * D235 W5 (US-C01.16): move a deal into another pipeline, into the named stage of it or its first open stage. The
+ * deal keeps its id, so its timeline, history and quote stay with it; the probability re-defaults unless pinned.
+ */
+function moveDealAcross(ctx: WorkspaceContext, deal: DealRow, pipelineId: string, input: { stageId?: string; idempotencyKey?: string }): Result {
+  const target = crossPipelineTarget(ctx, pipelineId, input.stageId);
+  if ('ok' in target) return target;
+  const run = (): Result => {
+    const fromPipeline = readPipeline(ctx, deal.pipeline_id);
+    const toPipeline = readPipeline(ctx, pipelineId) as PipelineRow;
+    const nextProbability = deal.probability_overridden === 1 ? deal.probability : target.probability;
+    recordDealHistory(ctx, deal.id, 'deals_move', [
+      { field: 'pipelineId', from: deal.pipeline_id, to: pipelineId },
+      { field: 'stageId', from: deal.stage_id, to: target.stageId },
+      { field: 'probability', from: deal.probability, to: nextProbability },
+    ]);
+    ctx.store.db
+      .prepare('UPDATE deal SET pipeline_id = ?, stage_id = ?, probability = ?, updated_at = ? WHERE workspace_id = ? AND id = ?')
+      .run(pipelineId, target.stageId, nextProbability, ctx.clock.now(), ctx.workspaceId, deal.id);
+    logActivity(ctx, {
+      contactId: deal.contact_id,
+      dealId: deal.id,
+      kind: 'note',
+      body: `Pipeline gewechselt: ${fromPipeline?.name ?? '?'} zu ${toPipeline.name}, ${target.name} (${deal.title})`,
+    });
+    return ok({ dealId: deal.id, deal: mapDeal(readDeal(ctx, deal.id) as DealRow), movedFromPipelineId: deal.pipeline_id });
+  };
   return idempotentWrite(ctx, 'deals_move', input.idempotencyKey, run);
 }
 
@@ -374,6 +673,11 @@ export function markDeal(ctx: WorkspaceContext, input: MarkDealInput): Result {
   // activity row keeps who and when, and the lost stage itself says what happened.
   const givenLostReason =
     typeof input.lostReason === 'string' && input.lostReason.trim().length > 0 ? input.lostReason.trim() : null;
+  // D235 W3 (US-C01.17): under deals.lost_reason_mode = list a given reason must be an entry of the list.
+  if (input.status === 'lost' && deal.status !== 'lost') {
+    const refused = refuseLostReason(ctx, givenLostReason);
+    if (refused !== null) return refused;
+  }
 
   const run = (): Result => {
     if (deal.status === input.status) {
@@ -395,12 +699,20 @@ export function markDeal(ctx: WorkspaceContext, input: MarkDealInput): Result {
       probability = input.status === 'won' ? 100 : 0;
       lostReason = input.status === 'lost' ? givenLostReason : null;
     }
+    // D235 W3 (US-C01.9): the won or lost moment is stored once here, the one door; a reopen clears it.
+    const closedAt = input.status === 'open' ? null : now;
+    recordDealHistory(ctx, deal.id, 'deals_mark', [
+      { field: 'status', from: deal.status, to: input.status },
+      { field: 'stageId', from: deal.stage_id, to: stageId },
+      { field: 'probability', from: deal.probability, to: probability },
+      { field: 'closedAt', from: deal.closed_at ?? null, to: closedAt },
+    ]);
     ctx.store.db
       .prepare(
-        `UPDATE deal SET status = ?, stage_id = ?, probability = ?, lost_reason = ?, updated_at = ?
+        `UPDATE deal SET status = ?, stage_id = ?, probability = ?, lost_reason = ?, closed_at = ?, updated_at = ?
           WHERE workspace_id = ? AND id = ?`,
       )
-      .run(input.status, stageId, probability, lostReason, now, ctx.workspaceId, deal.id);
+      .run(input.status, stageId, probability, lostReason, closedAt, now, ctx.workspaceId, deal.id);
     const bodies: Record<string, string> = {
       won: `Deal gewonnen: ${deal.title}`,
       lost: lostReason === null ? `Deal verloren: ${deal.title}` : `Deal verloren: ${deal.title} (${lostReason})`,
@@ -427,7 +739,10 @@ export function markDeal(ctx: WorkspaceContext, input: MarkDealInput): Result {
 
 export interface LogDealActivityInput {
   dealId: string;
+  /** The OP5 kind; may be left out when `type` names an own activity type (D235 W5, US-C01.20). */
   kind: string;
+  /** D235 W5 (US-C01.20, act-types): an entry of `deals.activity_types`; its kind is stored, its label beside it. */
+  type?: string;
   body: string;
   occurredAt?: string;
   reminderAt?: string;
@@ -447,16 +762,28 @@ export function logDealActivity(
 ): Result {
   const deal = readDeal(ctx, input.dealId);
   if (deal === undefined) return err('not_found', { dealId: input.dealId });
+  let typeLabel: string | null = null;
+  let kind = input.kind;
+  if (input.type !== undefined) {
+    const resolved = resolveActivityType(ctx, input.type, input.kind);
+    if ('ok' in resolved) return resolved;
+    typeLabel = resolved.label;
+    kind = resolved.kind;
+  }
 
   const run = (): Result => {
     const logged = logActivity(ctx, {
       contactId: deal.contact_id,
       dealId: deal.id,
-      kind: input.kind,
+      kind,
       body: input.body,
       ...(input.occurredAt !== undefined ? { occurredAt: input.occurredAt } : {}),
     });
     if (!logged.ok) return logged;
+    const activityRow = (logged as Record<string, unknown>)['activity'] as { id?: string } | undefined;
+    if (typeLabel !== null && typeof activityRow?.id === 'string') {
+      ctx.store.db.prepare('UPDATE contact_activity SET type_label = ? WHERE workspace_id = ? AND id = ?').run(typeLabel, ctx.workspaceId, activityRow.id);
+    }
 
     let taskId: string | null = null;
     if (input.reminderAt !== undefined) {
@@ -478,7 +805,7 @@ export function logDealActivity(
       if (!task.ok) return task;
       taskId = typeof task['taskId'] === 'string' ? (task['taskId'] as string) : null;
     }
-    return ok({ activity: (logged as Record<string, unknown>)['activity'], taskId });
+    return ok({ activity: typeLabel === null ? activityRow : { ...activityRow, typeLabel }, taskId });
   };
 
   return idempotentWrite(ctx, 'deals_log_activity', input.idempotencyKey, run);
@@ -492,6 +819,18 @@ export interface ListDealsFilter {
   contactId?: string;
   includeClosed?: boolean;
   savedViewId?: string;
+  /** D235 W3 (US-C01.13): a search over the title and the contact's name (case-insensitive). */
+  q?: string;
+  /** D235 W3 (US-C01.11): true lists the archived deals only; absent or false hides them. */
+  archived?: boolean;
+  /** D235 W3 (US-C01.12): each row gains its own timeline (newest first). */
+  includeTimeline?: boolean;
+  /** D235 W3 (US-C01.13): `csv` adds the deal CSV (the shared formula guard). */
+  format?: string;
+  /** D235 W3 (US-C01.10): only deals carrying this label (case-insensitive). */
+  label?: string;
+  /** D235 W5 (US-C01.10): only deals this member owns. */
+  ownerId?: string;
 }
 
 /**
@@ -508,17 +847,23 @@ export function listDeals(ctx: WorkspaceContext, filter: ListDealsFilter = {}): 
   if (filter.status !== undefined && !isDealStatus(filter.status)) {
     return err('invalid_input', { field: 'status', allowed: ['open', 'won', 'lost'] });
   }
+  if (filter.format !== undefined && filter.format !== 'csv') return err('invalid_input', { field: 'format', reason: 'csv or absent' });
+  if (filter.q !== undefined && (typeof filter.q !== 'string' || filter.q.length > 200)) return err('invalid_input', { field: 'q', maxLength: 200 });
 
-  const pipelines = ctx.store.db
+  const allPipelines = ctx.store.db
     .prepare('SELECT * FROM pipeline WHERE workspace_id = ? ORDER BY created_at')
     .all(ctx.workspaceId) as PipelineRow[];
+  // D235 W3 (US-C01.15): an archived pipeline leaves the picker; named by id it still reads.
+  // D235 W5 (US-C01.16): the lead inbox is in the picker only under deals.leads = on, and never the default.
+  const leads = leadsOn(ctx);
+  const pipelines = allPipelines.filter((p) => p.archived_at == null && (leads || p.is_lead_inbox !== 1));
 
   let pipeline: PipelineRow | undefined;
   if (filter.pipelineId !== undefined) {
-    pipeline = pipelines.find((p) => p.id === filter.pipelineId);
+    pipeline = allPipelines.find((p) => p.id === filter.pipelineId);
     if (pipeline === undefined) return err('not_found', { pipelineId: filter.pipelineId });
   } else {
-    pipeline = pipelines[0];
+    pipeline = pipelines.find((p) => p.is_lead_inbox !== 1) ?? pipelines[0];
   }
 
   if (pipeline === undefined) {
@@ -530,6 +875,7 @@ export function listDeals(ctx: WorkspaceContext, filter: ListDealsFilter = {}): 
       weightedTotalMinor: 0,
       total: 0,
       baseCurrency: baseCurrency(ctx),
+      ...(filter.contactId !== undefined ? { contactLifecycle: contactLifecycle(ctx, filter.contactId) } : {}),
     });
   }
 
@@ -545,25 +891,94 @@ export function listDeals(ctx: WorkspaceContext, filter: ListDealsFilter = {}): 
     clauses.push('contact_id = ?');
     params.push(filter.contactId);
   }
-  const rows = ctx.store.db
+  if (typeof filter.ownerId === 'string' && filter.ownerId !== '') {
+    clauses.push('owner_id = ?');
+    params.push(filter.ownerId);
+  }
+  clauses.push(filter.archived === true ? 'archived_at IS NOT NULL' : 'archived_at IS NULL');
+  const q = filter.q?.trim() ?? '';
+  if (q !== '') {
+    // The term is a LIKE pattern with its own wildcards escaped, so a "%" in a search finds a "%".
+    const like = `%${q.toLowerCase().replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+    clauses.push(
+      `(lower(title) LIKE ? ESCAPE '\\' OR contact_id IN (SELECT c.id FROM contact c WHERE c.workspace_id = deal.workspace_id AND lower(c.name) LIKE ? ESCAPE '\\'))`,
+    );
+    params.push(like, like);
+  }
+  const labelWanted = typeof filter.label === 'string' && filter.label.trim() !== '' ? filter.label.trim().toLowerCase() : null;
+  const rows = (ctx.store.db
     .prepare(`SELECT * FROM deal WHERE ${clauses.join(' AND ')} ORDER BY created_at`)
-    .all(...params) as DealRow[];
+    .all(...params) as DealRow[]).filter((row) => labelWanted === null || labelsOf(row.labels).some((l) => l.toLowerCase() === labelWanted));
 
-  const deals = rows.map(mapDeal);
+  // D235 W3 (US-C01.12, .14): the next open task (the Studio shows it on the card under the person pref
+  // deals.card_next_activity), the chain, the timeline on request. Reads only.
+  const rot = rotDaysByStage(ctx, pipeline.id);
+  const deals = rows.map((row) => ({
+    ...mapDeal(row),
+    // D235 W5 (US-C01.15, pipe-rot): days in the stage, and whether that is past the stage's rotDays.
+    ...(idleOf(ctx, row, rot.get(row.stage_id) ?? null) ?? { idleDays: null, rotting: false }),
+    nextTask: nextTaskOf(ctx, row.id),
+    chain: chainOf(ctx, row.quote_id),
+    ...(filter.includeTimeline === true ? { timeline: timelineOf(ctx, row.id) } : {}),
+  }));
+  // D235 W5 (US-C01.15, pipe-weighted): an unweighted pipeline sums the full base values.
+  const unweighted = isUnweighted(pipeline);
   const weightedTotalMinor = rows
     .filter((row) => row.status === 'open')
-    .reduce((sum, row) => sum + weightedMinor(row.value_base_minor, row.probability), 0);
+    .reduce((sum, row) => sum + (unweighted ? row.value_base_minor : weightedMinor(row.value_base_minor, row.probability)), 0);
+
+  const stages = listStages(ctx, pipeline.id).map(mapStage);
+  let csv: Record<string, string> = {};
+  if (filter.format === 'csv') {
+    const contactName = ctx.store.db.prepare('SELECT name FROM contact WHERE workspace_id = ? AND id = ?');
+    const stageName = new Map(stages.map((st) => [st.id, st.name]));
+    csv = {
+      csv: dealsCsv(
+        deals.map((d) => ({
+          title: d.title,
+          contactName: (contactName.get(ctx.workspaceId, d.contactId) as { name: string } | undefined)?.name ?? '',
+          stageName: stageName.get(d.stageId) ?? '',
+          status: d.status,
+          valueMinor: d.valueMinor,
+          currency: d.currency,
+          weightedMinor: d.weightedMinor,
+          expectedCloseOn: d.expectedCloseOn,
+          closedAt: d.closedAt,
+        })),
+        baseCurrency(ctx),
+      ),
+      mime: 'text/csv',
+      filename: 'deals.csv',
+    };
+  }
 
   return ok({
+    ...csv,
     pipelines: pipelines.map(mapPipeline),
+    archivedPipelines: allPipelines.filter((p) => p.archived_at != null).map(mapPipeline),
     pipeline: mapPipeline(pipeline),
-    stages: listStages(ctx, pipeline.id).map(mapStage),
+    stages,
     deals,
     weightedTotalMinor,
     total: deals.length,
     // The one figure the board's weighted pill is denominated in (§H-FX: the total sums base
     // amounts, so the label must say whose base).
     baseCurrency: baseCurrency(ctx),
+    // D235 W3 (US-C01.17): what the lost dialog offers, from deals.lost_reasons and deals.lost_reason_mode.
+    lostReasons: lostReasonList(ctx),
+    lostReasonMode: getSetting<string>(ctx, 'deals.lost_reason_mode'),
+    // D235 W5: what the Studio shows, each off by default (D172).
+    lostReasonRequired: getSetting<string>(ctx, 'deals.lost_reason_required') === 'on',
+    sources: dealSourceList(ctx),
+    activityTypes: activityTypes(ctx).types,
+    options: {
+      moreFields: getSetting<string>(ctx, 'deals.more_fields') === 'shown',
+      allowDelete: getSetting<string>(ctx, 'deals.allow_delete') === 'on',
+      allowMerge: getSetting<string>(ctx, 'deals.allow_merge') === 'on',
+      leads,
+    },
+    // D235 W3 (US-C01.14, id-lifecycle): the contact's derived sales state, on a contact's own list only.
+    ...(filter.contactId !== undefined ? { contactLifecycle: contactLifecycle(ctx, filter.contactId) } : {}),
   });
 }
 
@@ -600,6 +1015,15 @@ export function dealToQuote(
           valueMinor: deal.value_minor,
           currency: deal.currency,
           idempotencyKey: `deal-quote-${deal.id}`,
+          taxCode: seedTaxCode(ctx),
+          // D235 W1 (US-C01.7): a deal with lines seeds the quote with them, each with its own VAT code.
+          lines: readDealLines(ctx, deal.id).map((l) => ({
+            itemId: l.item_id,
+            description: l.description,
+            quantityMilli: l.quantity_milli,
+            unitPriceMinor: l.unit_price_minor,
+            taxCode: l.tax_code,
+          })),
         }),
         ctx.actor,
       ),

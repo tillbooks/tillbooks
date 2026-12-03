@@ -21,6 +21,7 @@ import { ledgerPorts } from '../../dist/core/ledger/index.js';
 import { recordExchangeRate } from '../../dist/core/fx/index.js';
 import { createContact, createDocument, transitionDocument } from '../../dist/core/sales/index.js';
 import { KMU_CORE_SEED } from '../../dist/core/accounts/index.js';
+import { pinLegacyIssue } from '../fixtures/s1a-legacy-pin.mjs';
 
 export const AT = '2026-07-19T00:00:00.000Z';
 /** The canonical fixture, in Rappen: net 100000 + 8.1% 8100 = gross 108100. */
@@ -54,6 +55,7 @@ export function setup({ timing = 'soll', realPeriods = false, at = AT, baseCurre
     name: 'Muster Grafik GmbH',
     ...(baseCurrency !== undefined ? { baseCurrency } : {}),
   }).workspaceId;
+  pinLegacyIssue(deps.store.db, workspaceId); // Verkauf S1a (D232): an existing book (U3)
   const ctx = makeContext(store, {
     workspaceId,
     actor: 'user_1',
@@ -149,6 +151,7 @@ export function seedRate(ctx, { currency, rate, asOf, key }) {
  */
 export function secondWorkspace(t, name = 'Nachbar AG') {
   const workspaceId = createWorkspace(t.deps, { name }).workspaceId;
+  pinLegacyIssue(t.deps.store.db, workspaceId); // Verkauf S1a (D232): an existing book (U3)
   const ctx = makeContext(t.store, { workspaceId, actor: 'user_2', clock: t.clock, ids: t.ids });
   const vat = configureVat(ctx, { method: 'effektiv', timing: 'soll', registered: true, idempotencyKey: 'vat-2' });
   if (!vat.ok) throw new Error(`vat config failed: ${vat.error}`);

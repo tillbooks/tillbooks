@@ -49,7 +49,7 @@ test('critic D186-R2-3 (re-cut): duplicate payment lines: free_cash owes both bi
   const t = world();
   const vendor = must(createContact(t.ctx, { partyRole: 'vendor', name: 'Druckerei Lindenhof AG', idempotencyKey: 'v3' })).contact.id;
   for (const [k, amt] of [['a', 50000], ['b', 70000]]) {
-    const bill = must(createVendorBill(t.ctx, { vendorId: vendor, billDate: '2026-07-01', dueDate: '2026-07-20', amountMinor: amt, expenseAccountId: t.acc('6500'), idempotencyKey: `b3${k}` }));
+    const bill = must(createVendorBill(t.ctx, { taxCode: 'none', vendorId: vendor, billDate: '2026-07-01', dueDate: '2026-07-20', amountMinor: amt, expenseAccountId: t.acc('6500'), idempotencyKey: `b3${k}` }));
     must(postVendorBill(t.ctx, { vendorBillId: bill.vendorBillId, idempotencyKey: `p3${k}` }));
   }
   const entries = (ref) => [{ ref, amountMinor: 50000, cd: 'DBIT', date: '2026-07-05', name: 'Druckerei Lindenhof AG' }];

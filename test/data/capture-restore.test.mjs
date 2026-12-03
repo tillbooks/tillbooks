@@ -72,7 +72,7 @@ function seeded() {
   const committed = take(b64(spc('45.10', 'Gebucht')), 'application/pdf', 'committed');
   const commit = captureCommit(t.ctx, {
     captureId: committed,
-    target: { kind: 'vendor_bill', vendorId: vendor.contact.id, billDate: '2026-03-01', expenseAccountId: t.acc('6500') },
+    target: { taxCode: 'none', kind: 'vendor_bill', vendorId: vendor.contact.id, billDate: '2026-03-01', expenseAccountId: t.acc('6500') },
     idempotencyKey: 'cm',
   });
   assert.equal(commit.ok, true, JSON.stringify(commit));
@@ -167,7 +167,7 @@ function assertRestoredWorks(store, clock, ids, ws, source) {
   const vendorId = store.db.prepare("SELECT id FROM contact WHERE workspace_id = ? AND name = 'Beispiel Druckerei GmbH'").get(ws).id;
   const commit = captureCommit(ctx, {
     captureId: pending.capture.id,
-    target: { kind: 'vendor_bill', vendorId, billDate: '2026-03-02', expenseAccountId: acc(store, ws, '6500') },
+    target: { taxCode: 'none', kind: 'vendor_bill', vendorId, billDate: '2026-03-02', expenseAccountId: acc(store, ws, '6500') },
     idempotencyKey: 'commit-after-restore',
   });
   assert.equal(commit.ok, true, JSON.stringify(commit));

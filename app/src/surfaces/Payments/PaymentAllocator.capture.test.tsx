@@ -785,3 +785,31 @@ describe('6. allocation mode spends a parked Guthaben', () => {
     expect(within(dialog).queryByRole('button', { name: 'Zahlung buchen' })).not.toBeInTheDocument();
   });
 });
+
+describe('the Konto picker reads the money-account rule (D243 R01 ka-use-pay-account)', () => {
+  it('offers exactly the accounts list_money_accounts names, never another 10xx account', async () => {
+    // 1010 is an account the operator CREATED (the shipped chart has none): the recorded 1020 row's shape,
+    // renumbered, so the case is a real 10xx account outside the money-account rule, not a typed chart row.
+    const bankRow = listAccounts.accounts.find((a) => a.number === '1020');
+    if (bankRow === undefined) throw new Error('the recording has no 1020');
+    const created = { ...bankRow, id: 'acc_card', name: 'Kartenkonto' };
+    created.number = '1010';
+    const withCard = ok({ accounts: [...listAccounts.accounts, created] });
+    const dialog = await settled('/payments/new', {
+      ...HAPPY,
+      list_accounts: withCard,
+      list_money_accounts: ok({ rule: 'registered', accounts: [{ id: 'acc_2', number: '1020', name: 'Bankkonto', kind: 'bank', ref: 'b', implicit: false }] }),
+    });
+    await userEvent.click(within(dialog).getByLabelText('Konto'));
+    expect(await screen.findByRole('option', { name: '1020 Bankkonto' })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: '1000 Kassenbestand' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: '1010 Kartenkonto' })).not.toBeInTheDocument();
+  });
+
+  it('a missing rule read (an older engine) keeps the 10xx range', async () => {
+    const dialog = await settled('/payments/new');
+    await userEvent.click(within(dialog).getByLabelText('Konto'));
+    expect(await screen.findByRole('option', { name: '1020 Bankkonto' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: '1000 Kassenbestand' })).toBeInTheDocument();
+  });
+});

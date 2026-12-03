@@ -8,10 +8,57 @@
   position: relative;
 }
 
+/* D214 M1: the strip opened in place. Every row keeps its 40px height and its icon cell at the same x; only
+   the label column is new, sliding in with the rail's width. */
+.rail-icons--labelled {
+  align-items: stretch;
+}
+
+.rail-icons--labelled .rail-icons-group {
+  align-items: stretch;
+}
+
+.rail-icons--labelled .rail-icon-entry {
+  justify-content: flex-start;
+  padding: 0 var(--t-space-0-5);
+}
+
+.rail-icons--labelled .rail-icon-btn {
+  justify-content: flex-start;
+  width: 100%;
+  min-width: 40px;
+  gap: var(--t-space-0-5);
+}
+
+.rail-icons--labelled .rail-icons-sep {
+  align-self: flex-start;
+  margin-left: calc(var(--t-space-1) + var(--t-space-0-5));
+}
+
+.rail-icon-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  font-size: var(--t-font-body);
+  line-height: var(--t-lh-body);
+  color: var(--t-text);
+}
+
+.rail-icon-btn--active .rail-icon-label,
+.rail-icon-btn--soft .rail-icon-label {
+  color: inherit;
+}
+
+/* The labels need no motion of their own: the rail's width slides open over them (its own transition, which
+   the reduced-motion kill switch zeroes), and the rail clips what does not fit yet. */
+
 .rail-icon-count {
   position: absolute;
-  top: 1px;
-  right: 1px;
+  top: 0;
+  right: 0;
   min-width: 1rem;
   padding: 0 3px;
   font-size: var(--t-font-xs);
@@ -25,7 +72,39 @@
   pointer-events: none;
 }
 
+/* D214 M1: the icon's fixed cell, the same 38px in the strip and in the strip opened in place, so the icon
+   never moves sideways when the labels slide in. The count is pinned to the cell, not to the button. */
+.rail-icon-cell {
+  position: relative;
+  flex: 0 0 38px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+}
+
 /* A count that could not be read: the warning glyph in the warn ink (the glyph carries it too). */
 .rail-icon-count--warn {
   color: var(--t-warn);
+}
+
+/* D215 point 12 (`nav.peek_groups = in_place`): in the strip opened under a resting pointer, a group opens IN
+   PLACE, its pages under its row, indented to the label column, never as a flyout beside the open menu. */
+.rail-icon-entry--placed {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.rail-inplace {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 0 var(--t-space-0-5) calc(38px + var(--t-space-0-5));
+}
+
+.rail-inplace .rail-flyout-link {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

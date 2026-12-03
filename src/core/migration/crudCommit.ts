@@ -86,6 +86,39 @@ const FIELD_ALIASES: Readonly<Record<string, Readonly<Record<string, readonly st
     currency: ['currency', 'währung', 'monnaie', 'valuta'],
     ledgerAccount: ['ledgeraccount', 'konto', 'kontonummer', 'sachkonto', 'fibukonto', 'account'],
   },
+  // Owner 02.12.2026: the stock opening position (`subledgerOpening.ts`). Not a CRUD class; it shares
+  // this table so its rows map through exactly the same two layers. `fixed_assets` reads H09's own
+  // header words instead (one reading of an asset row), and `payroll_master` lives below.
+  inventory: {
+    sku: ['sku', 'artikelnummer', 'artikelnr', 'artnr', 'itemnumber', 'itemsku', 'nummer'],
+    item: ['item', 'artikel', 'artikelname', 'bezeichnung', 'name', 'description', 'article', 'articolo'],
+    location: ['location', 'lagerort', 'lager', 'standort', 'warehouse', 'emplacement', 'magazzino'],
+    quantity: ['quantity', 'qty', 'menge', 'bestand', 'lagerbestand', 'anzahl', 'quantité', 'quantità'],
+    unitCostMinor: ['unitcostminor', 'unitcostrappen', 'einstandspreisrappen'],
+    unitCost: ['unitcost', 'einstandspreis', 'stückkosten', 'stückpreis', 'einkaufspreis', 'coûtunitaire', 'costounitario'],
+    valueMinor: ['valueminor', 'wertrappen'],
+    value: ['value', 'wert', 'lagerwert', 'bestandeswert', 'inventarwert', 'totalvalue', 'valeur', 'valore'],
+  },
+  // Owner 02.12.2026: Lohnstammdaten (`payrollMaster.ts`). The field ids are E02's and Q04's own.
+  payroll_master: {
+    firstName: ['firstname', 'vorname', 'prénom', 'prenom', 'nome'],
+    lastName: ['lastname', 'nachname', 'familienname', 'nom', 'cognome', 'name'],
+    startsOn: ['startson', 'eintritt', 'eintrittsdatum', 'startdate', 'anstellungsbeginn', 'beginn', 'datedentrée', 'entrata'],
+    endsOn: ['endson', 'austritt', 'austrittsdatum', 'enddate', 'datedesortie', 'uscita'],
+    employmentPct: ['employmentpct', 'pensum', 'beschäftigungsgrad', 'arbeitspensum', 'tauxdactivité', 'gradodioccupazione'],
+    ahvNr: ['ahvnr', 'ahv', 'ahvnummer', 'ahvnumber', 'ahvn13', 'sozialversicherungsnummer', 'svnr', 'avs', 'navs'],
+    personnelNumber: ['personnelnumber', 'personalnummer', 'personalnr', 'persnr', 'mitarbeiternummer', 'personalnumber'],
+    birthDate: ['birthdate', 'geburtsdatum', 'dateofbirth', 'datedenaissance', 'datadinascita'],
+    sex: ['sex', 'geschlecht', 'sexe', 'sesso'],
+    nationality: ['nationality', 'nationalität', 'staatsangehörigkeit', 'nationalité', 'nazionalità'],
+    permit: ['permit', 'bewilligung', 'ausweis', 'aufenthaltsbewilligung', 'permis', 'permesso'],
+    civilStatus: ['civilstatus', 'zivilstand', 'étatcivil', 'statocivile'],
+    residenceCanton: ['residencecanton', 'wohnkanton', 'cantondedomicile'],
+    workCanton: ['workcanton', 'arbeitskanton', 'arbeitsortkanton'],
+    weeklyHours: ['weeklyhours', 'wochenstunden', 'stundenprowoche'],
+    holidayWeeks: ['holidayweeks', 'ferienwochen'],
+    iban: ['iban', 'lohniban', 'salaryiban', 'lohnkonto'],
+  },
 };
 
 /** A G10 applied-column-map entry, as `getMap` returns it: source header -> neutral field id. */
@@ -140,6 +173,38 @@ export function normalizeCrudRow(
       }
     }
   }
+  return out;
+}
+
+/**
+ * The field one source header feeds for a class (the applied column map first, then the alias table), or
+ * `undefined` when no field reads it. The payroll preview masks by this, so an unrecognised column is
+ * never shown as if it were harmless.
+ */
+export function crudFieldForHeader(dataClass: string, header: string, map: readonly AppliedColumnEntry[]): string | undefined {
+  const token = normalizeToken(header);
+  const known = FIELD_ALIASES[dataClass] ?? {};
+  for (const e of map) {
+    if (e.target === null || e.target === undefined || e.target === '') continue;
+    // A map target that is not a field of THIS class is unrecognised: it never falls back to a reading.
+    if (e.source === header || normalizeToken(e.source) === token) return Object.hasOwn(known, e.target) ? e.target : undefined;
+  }
+  return crudAliasFieldForHeader(dataClass, header);
+}
+
+/** The field the alias table alone reads a header as (the map ignored), or `undefined`. */
+export function crudAliasFieldForHeader(dataClass: string, header: string): string | undefined {
+  const token = normalizeToken(header);
+  for (const [field, headers] of Object.entries(FIELD_ALIASES[dataClass] ?? {})) {
+    if (headers.some((h) => normalizeToken(h) === token)) return field;
+  }
+  return undefined;
+}
+
+/** Every field id any CRUD-style class reads (the column-map target vocabulary `setMap` admits). */
+export function allCrudFieldIds(): ReadonlySet<string> {
+  const out = new Set<string>();
+  for (const fields of Object.values(FIELD_ALIASES)) for (const f of Object.keys(fields)) out.add(f);
   return out;
 }
 

@@ -148,4 +148,48 @@ CREATE TABLE IF NOT EXISTS goods_receipt_config (
   updated_at         TEXT NOT NULL,
   updated_by         TEXT
 );
+
+-- D236 (ek-gr-multi-po, off by default behind goods_receipts.multi_po): the orders ONE receipt carries
+-- lines of, all of the same supplier. Written only for a receipt created with several orders; a receipt
+-- with no row here carries its header po_id alone (every receipt before D236, and every one while the
+-- setting is off). Append-only: a receipt's order set is fixed at create.
+CREATE TABLE IF NOT EXISTS goods_receipt_doc_po (
+  workspace_id TEXT NOT NULL REFERENCES workspace(id),
+  gr_id        TEXT NOT NULL REFERENCES goods_receipt_doc(id),
+  po_id        TEXT NOT NULL REFERENCES purchase_order(id),
+  sort         INTEGER NOT NULL,
+  PRIMARY KEY (workspace_id, gr_id, po_id)
+);
 `;
+
+/**
+ * D236 Einkauf (slice RCV), the receipt's additive columns. Every one is nullable or defaulted, so a row
+ * written before reads as today's behaviour, and an existing database gains them on open through
+ * `ADDITIVE_COLUMNS` (`core/store/schema.ts`).
+ *
+ *  - `goods_receipt_doc.supplier_delivery_note` (ek-gr-dn-ref): the supplier's Lieferschein number, a Beleg.
+ *  - `goods_receipt_doc.carrier` / `.tracking` (ek-gr-carrier): who brought it and the shipment number.
+ *  - `goods_receipt_doc.rest_closed` (ek-gr-short): 1 when this receipt's post also closed the order's rest.
+ *  - `goods_receipt_doc_line.fx_rate` (ek-use-receipt-fx): the rate the line's CHF unit cost was taken at,
+ *    NULL for a base-currency order. `fx_rate_basis` says which rule chose it (`receipt_day` | `order`).
+ *  - `goods_receipt_doc_line.tax_code` / `.po_version_no` (ek-use-snapshot-vat): the order line's VAT code
+ *    and the order version in force the moment the quantity was recognised, frozen with it, so a later
+ *    amendment never re-codes a delivery that came before it. The three-way match reads `tax_code`.
+ *  - `goods_receipt_doc_line.cost_overridden` (ek-gr-cost-override): 1 when the line's unit cost was set by
+ *    the per-call override instead of being taken from the order.
+ *  - `goods_receipt_doc_line.value_rappen` (ek-ch-unit-precision): the line's CHF value, rounded ONCE from the order
+ *    line's totals (a sub-Rappen unit price stays exact: 10'000 x CHF 0.1235 = CHF 1'235.00, never 10'000 x 0.12).
+ *    NULL on a row written before it, which reads as qty x `unit_cost_rappen` (exactly its old figure).
+ */
+export const RECEIPT_ADDITIVE_COLUMNS: readonly { table: string; column: string; ddl: string }[] = [
+  { table: 'goods_receipt_doc', column: 'supplier_delivery_note', ddl: 'supplier_delivery_note TEXT' },
+  { table: 'goods_receipt_doc', column: 'carrier', ddl: 'carrier TEXT' },
+  { table: 'goods_receipt_doc', column: 'tracking', ddl: 'tracking TEXT' },
+  { table: 'goods_receipt_doc', column: 'rest_closed', ddl: 'rest_closed INTEGER NOT NULL DEFAULT 0' },
+  { table: 'goods_receipt_doc_line', column: 'fx_rate', ddl: 'fx_rate TEXT' },
+  { table: 'goods_receipt_doc_line', column: 'fx_rate_basis', ddl: 'fx_rate_basis TEXT' },
+  { table: 'goods_receipt_doc_line', column: 'tax_code', ddl: 'tax_code TEXT' },
+  { table: 'goods_receipt_doc_line', column: 'po_version_no', ddl: 'po_version_no INTEGER' },
+  { table: 'goods_receipt_doc_line', column: 'cost_overridden', ddl: 'cost_overridden INTEGER NOT NULL DEFAULT 0' },
+  { table: 'goods_receipt_doc_line', column: 'value_rappen', ddl: 'value_rappen INTEGER' },
+];

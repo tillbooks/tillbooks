@@ -46,6 +46,7 @@
       "qty": "Menge",
       "unitPrice": "Einzelpreis",
       "impactTitle": "Auswirkung",
+      "fxRate": "Kurs {currency}/CHF",
       "delta": "Verpflichtungsänderung"
     },
     "violation": {
@@ -60,6 +61,20 @@
       "preview": "Vorschau",
       "submit": "Zur Genehmigung",
       "apply": "Anwenden"
+    },
+    "d236": {
+      "bad": { "qty": "Gib eine positive Menge ein.", "price": "Gib einen Preis ein, zum Beispiel 12,50.", "text": "Eine neue Position braucht einen Text." },
+      "keepCode": "MWST-Code behalten",
+      "noVat": "Keine MWST",
+      "reject": "Ablehnen",
+      "pdf": "PDF der neuen Version",
+      "diffTitle": "Änderungen in Version {n}",
+      "noChange": "Keine Änderung.",
+      "added": "Neu",
+      "removed": "Entfernt",
+      "text": "Text",
+      "taxCode": "MWST-Code",
+      "line": "Position"
     },
     "search": "Bestellungen suchen"
   },

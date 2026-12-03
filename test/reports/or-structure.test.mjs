@@ -262,11 +262,27 @@ test('every account in the shipped KMU seed lands in the section its number and 
     '1510': 'anlagevermoegen',
     '1520': 'anlagevermoegen',
     '1530': 'anlagevermoegen',
+    // D241 an-ch-accounts: the asset groups and their Wertberichtigungen (contra, OR 960a Abs. 3).
+    '1509': 'anlagevermoegen',
+    '1519': 'anlagevermoegen',
+    '1529': 'anlagevermoegen',
+    '1539': 'anlagevermoegen',
+    '1540': 'anlagevermoegen',
+    '1549': 'anlagevermoegen',
+    '1600': 'anlagevermoegen',
+    '1609': 'anlagevermoegen',
+    '1700': 'anlagevermoegen',
+    '1709': 'anlagevermoegen',
     '2000': 'kurzfristiges_fremdkapital',
     '2100': 'kurzfristiges_fremdkapital',
     '2200': 'kurzfristiges_fremdkapital',
     '2201': 'kurzfristiges_fremdkapital',
     '2260': 'kurzfristiges_fremdkapital',
+    // Q01 (D242) payroll liabilities: owed to the insurers and the tax office within the month, so
+    // Abs. 2 Ziff. 1 lit. c, übrige kurzfristige Verbindlichkeiten (KMU-Kontenrahmen group 22; 2270 is the
+    // Schulkontenrahmen KMU's own "Sozialversicherungen und Vorsorgeeinrichtungen").
+    '2270': 'kurzfristiges_fremdkapital',
+    '2279': 'kurzfristiges_fremdkapital',
     '2300': 'kurzfristiges_fremdkapital',
     // 2330 kurzfristige Rückstellungen: Abs. 2 Ziff. 1 lit. e, SHORT term unlike 2600 (A38).
     '2330': 'kurzfristiges_fremdkapital',
@@ -304,6 +320,12 @@ test('every result account in the shipped KMU seed lands in its OR Art. 959b pos
     '4906': 'materialaufwand',
     '5000': 'personalaufwand',
     '5700': 'personalaufwand',
+    // Q01 (D242) the employer's social charges, KMU-Kontenrahmen 57 Sozialversicherungsaufwand: part of
+    // Ziff. 3 Personalaufwand (wages AND social charges), never übriger betrieblicher Aufwand.
+    '5710': 'personalaufwand',
+    '5720': 'personalaufwand',
+    '5730': 'personalaufwand',
+    '5740': 'personalaufwand',
     '5800': 'personalaufwand',
     '6000': 'uebriger_betrieblicher_aufwand',
     '6100': 'uebriger_betrieblicher_aufwand',
@@ -317,6 +339,8 @@ test('every result account in the shipped KMU seed lands in its OR Art. 959b pos
     '6800': 'abschreibungen',
     '6900': 'finanzergebnis',
     '6949': 'finanzergebnis',
+    // D241 an-ch-accounts: the gain on a disposal of a fixed asset, in the 85xx band.
+    '8514': 'ausserordentlicher_erfolg',
     // Ziff. 10 direkte Steuern: the 89xx band, never ausserordentlicher Erfolg (A38).
     '8900': 'direkte_steuern',
   };

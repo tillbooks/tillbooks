@@ -43,6 +43,7 @@ import {
   EXCHANGE_RATE_SOURCES,
 } from '../../dist/core/fx/index.js';
 import { getAction } from '../../dist/api/registry.js';
+import { pinLegacyIssue } from '../fixtures/s1a-legacy-pin.mjs';
 
 const DIR = new URL('../../app/src/surfaces/Documents/', import.meta.url);
 const FIXTURE = JSON.parse(readFileSync(new URL('exchange-rate.fixture.json', DIR), 'utf8'));
@@ -75,6 +76,7 @@ function liveWorld({ at = '2026-07-16T00:00:00.000Z' } = {}) {
   const ids = sequenceIdGen();
   const store = new SqliteStore({ clock });
   const workspaceId = createWorkspace({ store, clock, ids }, { name: 'Muster Grafik' }).workspaceId;
+  pinLegacyIssue(store.db, workspaceId); // Verkauf S1a (D232): an existing book (U3), this suite is not about the preflight
   const ctx = makeContext(store, { workspaceId, actor: 'user_1', clock, ids });
   store.db
     .prepare('UPDATE workspace SET creditor_iban=?, creditor_name=?, creditor_address=? WHERE id=?')

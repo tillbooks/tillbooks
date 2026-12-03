@@ -114,7 +114,8 @@ function world(deps = freshDeps(), name = 'Beispiel GmbH', wsKey = 'ws') {
   assert.equal(skontoBill.ok, true, JSON.stringify(skontoBill));
   assert.equal(plainBill.ok, true, JSON.stringify(plainBill));
   assert.equal(euroBill.ok, true, JSON.stringify(euroBill));
-  call('set_creditor_bank_profile', { vendorId: plainVendor, iban: IBAN, idempotencyKey: 'cbp-plain' });
+  // D237 (kr-ven-iban-approve): an IBAN from a governed seat is only a proposal, so a person sets it.
+  getAction('set_creditor_bank_profile').run({ ...deps, actor: 'studio' }, { workspaceId, vendorId: plainVendor, iban: IBAN, idempotencyKey: 'cbp-plain' });
   call('liquidity_skonto_set', { vendorId: skontoVendor, rateBp: 200, days: 10, idempotencyKey: 'sk-v1' });
   call('liquidity_flow_set', {
     label: 'Miete Büro',

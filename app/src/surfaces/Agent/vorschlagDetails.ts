@@ -136,6 +136,17 @@ function listRows(t: T, key: string, list: unknown[], currency: string, accounts
   const rows: DetailRow[] = [];
   list.slice(0, MAX_LIST_ROWS).forEach((raw, index) => {
     if (raw === null || typeof raw !== 'object') return;
+    // D221 (critic r1, not checked): a payout rule's kept account move { kind, fromAccountId, accountId } reads as one
+    // line, "Servicegebühr: 6940 Zahlungsgebühren → 6575 Software-Abos", never left out for having no amount.
+    const move = raw as { kind?: unknown; fromAccountId?: unknown; accountId?: unknown };
+    if (typeof move.kind === 'string' && typeof move.fromAccountId === 'string' && typeof move.accountId === 'string') {
+      const kindKey = `umsatz.kind.${move.kind}`;
+      const kindWord = t(kindKey) === kindKey ? move.kind : t(kindKey);
+      const from = accounts.get(move.fromAccountId) ?? move.fromAccountId;
+      const to = accounts.get(move.accountId) ?? move.accountId;
+      rows.push({ key: `${key}-${index}`, label: t('agent.field.payoutMove'), value: `${kindWord}: ${from} → ${to}`, title: `${move.fromAccountId} → ${move.accountId}` });
+      return;
+    }
     const line = raw as LineLike;
     const account = typeof line.account === 'string' ? line.account : typeof line.accountId === 'string' ? line.accountId : null;
     if (account === null) return;

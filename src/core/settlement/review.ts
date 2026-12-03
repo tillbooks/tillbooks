@@ -57,9 +57,13 @@
  * NO SOURCE (D203 point 3): no file, no source named and none saved answers `mode: 'none'`, no rows, nothing
  * to book: a calm start the page offers a file and a source from, never `settlement_source_missing`.
  *
- * WHO. Needs `post` (it runs the import, rolled back). Only a PERSON reviews the feed (paper critic r2 M1: a read
- * is not dialled, and the fetch spends the owner's token; an agent's pull is drafted): a governed seat reviews a
- * file it is given, and is refused `feed_review_person_only` without one.
+ * WHO. Needs `post` (it runs the import, rolled back). D213 R3 (owner, 20.11.2026): an agent seat reviews the FEED
+ * too while `agent.review_settlement_feed` is `on` (the default), so it can hand the digest to the pull it drafts.
+ * TILL fetches through the pull's own path (`preparePull`, `fetchFeedDocument`: the address binding, the reference
+ * kinds' settings, the unowned-item gate, the reference resolved in memory only); the agent sees the review and its
+ * `reviewSha256`, never the token, a reference's value or the feed URL. With it `off` (paper critic r2 M1: a read is
+ * not dialled, and the fetch spends the owner's token) a governed seat reviews a file it is given, and is refused
+ * `feed_review_person_only` without one.
  * §H-TENANT on every query. Writes nothing.
  */
 
@@ -231,6 +235,18 @@ export function reviewPeriodOf(ctx: WorkspaceContext): ReviewPeriodUnit {
     return v === 'month' || v === 'year' ? v : 'quarter';
   } catch {
     return 'quarter';
+  }
+}
+
+/** D213 R3: the setting that lets an agent seat review the feed. */
+export const AGENT_REVIEWS_FEED_SETTING = 'agent.review_settlement_feed';
+
+/** `agent.review_settlement_feed`: `on` (default) | `off`; a setting that cannot be read is `off` (fail closed). */
+export function agentReviewsFeed(ctx: WorkspaceContext): boolean {
+  try {
+    return getSetting<string>(ctx, AGENT_REVIEWS_FEED_SETTING) === 'on';
+  } catch {
+    return false;
   }
 }
 
@@ -452,8 +468,11 @@ export function settlementReview(ctx: WorkspaceContext, input: SettlementReviewI
   if (input.from !== undefined && (input.from as string) > (input.to as string)) return err('invalid_input', { field: 'to', reason: 'to lies before from' }) as Err;
   const isFile = (input.settlement !== undefined && input.settlement !== null) || (typeof input.content === 'string' && input.content.length > 0);
   const governed = isGovernedSeat(ctx.store, ctx.actor);
-  if (!isFile && governed) {
-    return err('feed_review_person_only', { reason: 'only a person reviews the feed (it is fetched with the stored token); an agent reviews a settlement file it is given, or proposes pull_settlement' }) as Err;
+  if (!isFile && governed && !agentReviewsFeed(ctx)) {
+    return err('feed_review_person_only', {
+      reason: 'only a person reviews the feed here (it is fetched with the stored token); an agent reviews a settlement file it is given, or proposes pull_settlement',
+      setting: AGENT_REVIEWS_FEED_SETTING,
+    }) as Err;
   }
   const unit = reviewPeriodOf(ctx);
   const today = zurichParts(ctx.clock.now()).date;

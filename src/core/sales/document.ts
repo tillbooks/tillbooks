@@ -16,17 +16,20 @@
 
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
-import type { Result } from '../result.js';
+import type { Err, Result } from '../result.js';
 import { reverseOwnedEntry, DOCUMENT_REVERSAL_OWNER } from '../ledger/reverseEntry.js';
 import { statesConversionBasis } from '../ledger/postEntry.js';
 import { baseCurrencyOf } from '../fx/rates.js';
-import { isValidRateDate } from '../vat/rateEras.js';
+import { isCurrencyCode } from '../fx/rateMath.js';
+import { isValidRateDate, toIsoDay } from '../vat/rateEras.js';
 // D164: the one line-date rule, re-exported so the posters reach it through the module they already import.
 export { lineSupplyDate } from './supplyDate.js';
 import { ROLE_ACCOUNT_NUMBER } from '../payments/accounts.js';
 // D78: A14 owns the ONE settlement-status derivation, and the credit-note transitions call it
 // rather than restate it. A leaf-safe import: `payment.ts` imports nothing from `sales/`.
 import { refreshSettledByCredit } from '../payments/payment.js';
+// D249 guard 3: a LEAF of payments (SQL only).
+import { liveReductionPayments } from '../payments/writeOffReads.js';
 // G00's saved-view seam. A leaf import: the customization module knows nothing about documents.
 import { applySavedView } from '../customization/views.js';
 // G05: freeze the default template (id + snapshot) at issue, the same moment the number does.
@@ -34,7 +37,20 @@ import { freezeRenderedTemplate } from '../customization/documentTemplates.js';
 // The LEAF module, never the files barrel: the barrel pulls `node:crypto` in through the upload
 // hash, and the posting paths' runtime closure is held browser-pure by `studio-sees-payloads.test.mjs`.
 import { deriveStatutoryOnPost } from '../files/postedFloor.js';
-import { dueDateFor } from '../setup/paymentTerms.js';
+import { dueDateFor, deriveDueDate } from '../setup/paymentTerms.js';
+import { contactDocumentGuard, documentCurrencyFor, recordArchivedContactOverride } from './contact.js';
+// D235 W0 (US-D03.9): the one chokepoint between an order line and the document lines that bill it.
+import { captureLinks, repointLinks, validateRewriteLinks, creditCancelGuard, refreshForDocument, orderIssueGuard, recordOrderOverride, recordChargeRounding, orderOfDocument } from './orderInvoiceLink.js';
+import { afterDraftLinesRewritten, beforeDraftDeleted, captureDraftLines, documentIssuedHooks, duplicateWarnings, guardDraftLineChange } from './draftLineHooks.js';
+import type { ChargeRounding, OrderDeviation } from './orderInvoiceLink.js';
+// D232 S3a: the VAT-direction and service-period guards every sales line passes (US-A10.7, US-A10.14).
+import { judgeLinePeriods, refuseWrongVatDirection } from './lineGuards.js';
+import type { PeriodWarning } from './lineGuards.js';
+// D00 S1: the one line filler (legacy mode fills nothing here; `fillFromItem: true` is the explicit act).
+import { fillLines, fillLineFromItem, anyLineFills, anyLineFilled } from './lineFill.js';
+import { isMandateInvoice, mandateInvoiceLockedRefusal } from '../retainers/voidDraft.js';
+import { documentDayOf, nextDocumentNumber } from './documentNumbering.js';
+import type { LineFillInput, FilledLine } from './lineFill.js';
 
 // --- The two fixed §H-ENUM value lists this spec owns (spec §4) --------------------------------
 
@@ -132,13 +148,7 @@ const CONVERSIONS: Partial<Record<DocumentType, { from: DocumentStatus; toTypes:
   order: { from: 'confirmed', toTypes: ['invoice'] },
 };
 
-/** The number-mask prefix per type (D32): R Rechnung, O Offerte, A Auftrag, G Gutschrift. */
-const NUMBER_PREFIX: Record<DocumentType, string> = {
-  invoice: 'R',
-  quote: 'O',
-  order: 'A',
-  credit_note: 'G',
-};
+// The number-mask prefix per type (D32) and the series counter live in `./documentNumbering.ts` (US-A10.15).
 
 /** D34: `listDocuments` loads all rows up to this documented ceiling, flagging truncation past it. */
 export const DOCUMENT_LIST_CEILING = 1000;
@@ -159,6 +169,12 @@ export interface DocumentPoster {
   onIssue(ctx: WorkspaceContext, doc: DocumentRow): Result;
   /** Reverse the posted entry on cancel (posted documents only). `ok({ reversalEntryId })` or `ok({})`. */
   onCancel(ctx: WorkspaceContext, doc: DocumentRow): Result;
+  /**
+   * Verkauf S1a (D232, US-A10.6): run in the issue transaction AFTER the number, the posting, the status UPDATE
+   * and the template freeze. A11 writes the invoice's write-once artifacts here; a refusal rolls the whole issue
+   * back (number included). Optional: a type without artifacts has none.
+   */
+  onIssued?(ctx: WorkspaceContext, doc: DocumentRow): Result;
 }
 
 const NO_OP_POSTER: DocumentPoster = {
@@ -227,6 +243,8 @@ export interface DocumentRow {
   /** D164: the document-level Leistungsdatum (the Studio's "Datum"); NULL means the issue date. A
    *  line's own date wins: `lineSupplyDate` in ./supplyDate.ts is the one rule. */
   supply_date: string | null;
+  /** D235 W1 (US-D03.18): the Zahlungsfrist an invoice from a sales order carries from its order; NULL: the contact's. */
+  payment_terms_days?: number | null;
   /** A11's column: who an invoice was emailed to. Null until a REAL transmission (GAP A). */
   sent_to_email: string | null;
   /** A13's column: the invoice a Gutschrift credits. NULL for every other type, and for a
@@ -269,8 +287,17 @@ interface DocumentLineRow {
   line_total_minor: number;
   tax_code: string | null;
   supply_date: string | null;
+  /** US-A10.14: the end of the line's service period (the start is the resolved Leistungsdatum). */
+  supply_period_end?: string | null;
   /** A13 §4b.1: the invoice position a derived credit line attributes to. NULL everywhere else. */
   credited_line_position: number | null;
+  /** C02 US-C02.11 (S5a): 1 on an optional quote position, 0 everywhere else. Never counts in a total. */
+  optional: number;
+  /** C02 S5.3: the source position a converted line came from; NULL on every other line (and on
+   *  lines converted before S5a, which a same-conversion check reads as "every line"). */
+  source_line_position: number | null;
+  /** D00 S1: when the line was filled from its item under `fillFromItem` (NULL: typed, copied or older). */
+  filled_from_item_at?: string | null;
 }
 
 export interface DocumentLineInput {
@@ -281,6 +308,8 @@ export interface DocumentLineInput {
   unitPriceMinor: number;
   taxCode?: string | null;
   supplyDate?: string | null;
+  /** US-A10.14: the last day of the line's service period; the start stays `supplyDate` (D164). */
+  supplyPeriodEnd?: string | null;
   /**
    * A13 §4b.1, the ATTRIBUTION: which invoice position this credit line derives from. Only
    * `createCreditNote`'s derivation ever sets it (the one writer); `updateDocument` refuses line
@@ -289,23 +318,48 @@ export interface DocumentLineInput {
    * requires.
    */
   creditedLinePosition?: number | null;
+  /**
+   * C02 US-C02.11 (S5a): an optional quote position the customer may pick. A QUOTE field only
+   * (`validateLines` refuses it on every other type, S5.8), and never counted in a total (S5.4).
+   */
+  optional?: boolean;
+  /**
+   * C02 S5.3: the source position this line was converted from. Written ONLY by the conversion
+   * (`copyLine(row, 'convert')`); a public create or update that names it is refused, so the
+   * same-conversion comparison reads nothing a caller forged.
+   */
+  sourceLinePosition?: number | null;
+  /**
+   * D00 S1 (US-D00.8): when this line was filled from its item. Set by the filler under `fillFromItem: true`,
+   * carried through by a rewrite (`update_document`, `quotes_update`: the Studio sends it back on every save),
+   * and dropped by every copier, which builds its lines field by field (a copy is never a fill).
+   */
+  filledFromItemAt?: string | null;
 }
 
 export interface CreateDocumentInput {
   type: string;
   contactId?: string | null;
-  lines?: DocumentLineInput[];
+  /** A line may omit its price only with `fillFromItem: true` (US-D00.7); see `sales/lineFill.ts`. */
+  lines?: LineFillInput[];
   currency?: string;
   /** D164: the document-level Leistungsdatum, ISO day; absent or null means the issue date. */
   supplyDate?: string | null;
   dueDate?: string | null;
   notes?: string | null;
   idempotencyKey?: string;
+  /** US-C00.10 (K2): the audited reason that accepts an ARCHIVED contact (`contact_archived`). */
+  overrideReason?: string;
+  /** D235 W1 (US-D03.18): the header and footer text an invoice from a sales order carries (not in the verb's schema). */
+  intro?: string | null;
+  outro?: string | null;
+  /** D235 W1 (US-D03.18): the order's Zahlungsfrist, frozen on the draft; the due date counts it at issue. */
+  paymentTermsDays?: number | null;
 }
 
 export interface UpdateDocumentPatch {
   contactId?: string | null;
-  lines?: DocumentLineInput[];
+  lines?: LineFillInput[];
   currency?: string;
   /** D164: the document-level Leistungsdatum; null clears it back to the issue date. */
   supplyDate?: string | null;
@@ -481,7 +535,11 @@ function mapLine(row: DocumentLineRow) {
     lineTotalMinor: row.line_total_minor,
     taxCode: row.tax_code,
     supplyDate: row.supply_date,
+    supplyPeriodEnd: row.supply_period_end ?? null,
     creditedLinePosition: row.credited_line_position ?? null,
+    optional: row.optional === 1,
+    sourceLinePosition: row.source_line_position ?? null,
+    filledFromItemAt: row.filled_from_item_at ?? null,
   };
 }
 
@@ -554,12 +612,39 @@ function validateSupplyDate(value: unknown): Result | null {
   return null;
 }
 
-function validateLines(lines: DocumentLineInput[] | undefined): Result | null {
+/** A filled line as `validateLines` reads it: D00 S1's filled shape plus C02 S5a's two line keys. */
+type ValidatedLine = FilledLine & { optional?: unknown; sourceLinePosition?: unknown };
+
+/**
+ * The line checks every document write passes, on the lines the D00 filler handed back. D232 S3a made it
+ * the ONE chokepoint for the sales-line guards (`lineGuards.ts`): the VAT direction (US-A10.7) and the
+ * service period (US-A10.14), judged against the document date this write knows of. A proposed-era
+ * warning is pushed into `warnings`. C02 S5a judges the optional flag against the document type here too.
+ */
+function validateLines(
+  ctx: WorkspaceContext,
+  lines: readonly ValidatedLine[] | undefined,
+  type: DocumentType,
+  documentSupplyDate: string | null = null,
+  warnings: PeriodWarning[] = [],
+): Result | null {
   if (lines === undefined) return null;
   if (!Array.isArray(lines)) return err('invalid_input', { field: 'lines' });
   for (const [index, line] of lines.entries()) {
     const position = index + 1;
-    if (!Number.isInteger(line.unitPriceMinor)) {
+    // C02 S5.8: an optional position is a quote's content; on any other type it would be a line that
+    // counts in no total and still reaches nothing, so it is refused, naming the line.
+    if (line.optional !== undefined && line.optional !== null) {
+      if (typeof line.optional !== 'boolean') return err('invalid_input', { field: 'optional', position });
+      if (line.optional && type !== 'quote') {
+        return err('invalid_input', { field: 'optional', position, type, reason: 'only a quote has optional positions' });
+      }
+    }
+    // C02 S5.3: the conversion provenance is engine-written only.
+    if (line.sourceLinePosition !== undefined && line.sourceLinePosition !== null) {
+      return err('invalid_input', { field: 'sourceLinePosition', position, reason: 'written only by a conversion' });
+    }
+    if (typeof line.unitPriceMinor !== 'number' || !Number.isInteger(line.unitPriceMinor)) {
       return err('invalid_input', { field: 'unitPriceMinor', position });
     }
     if (line.unitPriceMinor < 0) return negativeLineRejection('unitPriceMinor', position, line.unitPriceMinor);
@@ -570,7 +655,14 @@ function validateLines(lines: DocumentLineInput[] | undefined): Result | null {
       if (line.quantityMilli < 0) return negativeLineRejection('quantityMilli', position, line.quantityMilli);
     }
   }
-  return null;
+  const direction = refuseWrongVatDirection(ctx, lines);
+  if (direction !== null) return direction;
+  return judgeLinePeriods(ctx, lines, documentSupplyDate, warnings);
+}
+
+/** D232 S3a: a write's proposed-era warnings ride on its result (the `warnings[]` shape A13 returns). */
+function withWarnings(result: Result, warnings: readonly PeriodWarning[]): Result {
+  return result.ok && warnings.length > 0 ? { ...result, warnings: [...warnings] } : result;
 }
 
 /**
@@ -583,7 +675,7 @@ function validateLines(lines: DocumentLineInput[] | undefined): Result | null {
 function validateReferences(
   ctx: WorkspaceContext,
   contactId: string | null | undefined,
-  lines: DocumentLineInput[] | undefined,
+  lines: readonly FilledLine[] | undefined,
 ): Result | null {
   if (typeof contactId === 'string') {
     const contact = ctx.store.db
@@ -605,18 +697,24 @@ function validateReferences(
   return null;
 }
 
-/** Insert the lines for a document and return the net subtotal (A10 posts no VAT; A11 fills tax). */
+/**
+ * Insert the lines for a document and return the net subtotal (A10 posts no VAT; A11 fills tax).
+ *
+ * C02 S5.4, THE ONE COUNTED-LINES RULE: a line counts into the subtotal unless it is `optional`. Only
+ * a quote can carry the flag (`validateLines`, S5.8), so every reader of `total_minor` (the forecast,
+ * the Studio list and drawer, the portal) gets the quote's REQUIRED total without a filter of its own.
+ */
 function writeLines(ctx: WorkspaceContext, documentId: string, lines: DocumentLineInput[]): number {
   let subtotal = 0;
   const insert = ctx.store.db.prepare(
     `INSERT INTO document_line
-       (id, document_id, workspace_id, position, item_id, description, quantity_milli, unit_price_minor, line_total_minor, tax_code, supply_date, credited_line_position)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (id, document_id, workspace_id, position, item_id, description, quantity_milli, unit_price_minor, line_total_minor, tax_code, supply_date, credited_line_position, optional, source_line_position, supply_period_end, filled_from_item_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   lines.forEach((line, index) => {
     const quantityMilli = line.quantityMilli ?? 1000;
     const total = lineTotal(quantityMilli, line.unitPriceMinor);
-    subtotal += total;
+    if (line.optional !== true) subtotal += total;
     insert.run(
       ctx.ids.next('docline'),
       documentId,
@@ -630,9 +728,55 @@ function writeLines(ctx: WorkspaceContext, documentId: string, lines: DocumentLi
       line.taxCode ?? null,
       line.supplyDate ?? null,
       line.creditedLinePosition ?? null,
+      line.optional === true ? 1 : 0,
+      line.sourceLinePosition ?? null,
+      // S3a critic (minor 5): stored as its day, whatever form the caller sent (a full timestamp included).
+      line.supplyPeriodEnd != null ? toIsoDay(line.supplyPeriodEnd) : null,
+      line.filledFromItemAt ?? null,
     );
   });
   return subtotal;
+}
+
+/**
+ * C02 S5a: the two line keys D00 S1's filler does not know (`optional`, `sourceLinePosition`) are the
+ * caller's own; the filler answers one line per input line, in order, so they are re-attached by index
+ * (a fill act builds its line field by field). `validateLines` then judges them as before the merge.
+ * D232 S3a's `supplyPeriodEnd` is re-attached the same way whenever the filler answered without it.
+ */
+function withLineKeys(input: readonly LineFillInput[] | undefined, filled: FilledLine[] | undefined): ValidatedLine[] | undefined {
+  if (!Array.isArray(filled) || !Array.isArray(input)) return filled;
+  return filled.map((line, index) => {
+    const given = input[index] as (LineFillInput & { optional?: unknown; sourceLinePosition?: unknown }) | undefined;
+    if (given === undefined) return line;
+    return {
+      ...line,
+      ...(line.supplyPeriodEnd === undefined && given.supplyPeriodEnd !== undefined ? { supplyPeriodEnd: given.supplyPeriodEnd } : {}),
+      ...(given.optional !== undefined ? { optional: given.optional } : {}),
+      ...(given.sourceLinePosition !== undefined ? { sourceLinePosition: given.sourceLinePosition } : {}),
+    };
+  });
+}
+
+/**
+ * D00 S1: run every line of a write through the one filler. A line without `fillFromItem` comes back exactly
+ * as given (A10 fills nothing in legacy mode), so a call that exists today keeps its figures and refusals; a
+ * line with it is filled at its date for the document's contact and stamped. A non-array is handed back
+ * untouched for `validateLines` to refuse as before.
+ */
+function fillDocumentLines(
+  ctx: WorkspaceContext,
+  lines: LineFillInput[] | undefined,
+  scope: { contactId: string | null; currency: string; supplyDate: string | null },
+): Result {
+  if (!Array.isArray(lines)) return ok({ lines });
+  return fillLines(ctx, lines, { verb: 'document', legacyContactId: scope.contactId, ...scope });
+}
+
+/** A replay of a keyed fill call answers its first result before anything is re-read (the item may have moved). */
+function replayOfFill(ctx: WorkspaceContext, lines: unknown, key: string | undefined, verb: string): Result | undefined {
+  if (!anyLineFills(lines) || typeof key !== 'string' || key.length === 0) return undefined;
+  return ctx.store.recallIdempotent<Result>(ctx.workspaceId, key, verb);
 }
 
 function recordHistory(
@@ -650,24 +794,12 @@ function recordHistory(
 }
 
 /**
- * Consume the next gap-free number for a type/year (D32). Runs inside the issue transaction, so a
- * rolled-back issue leaves the counter untouched: the number is spent only on a committed issue.
+ * Consume the next gap-free number for a type/year (D32), from the start in force (US-A10.15,
+ * `documents.number_start.<type>`). Runs inside the issue transaction, so a rolled-back issue leaves the
+ * counter untouched: the number is spent only on a committed issue. The one writer is `nextDocumentNumber`.
  */
 function nextNumber(ctx: WorkspaceContext, type: DocumentType, year: string): string {
-  const row = ctx.store.db
-    .prepare('SELECT next_value FROM document_number_seq WHERE workspace_id = ? AND type = ? AND year = ?')
-    .get(ctx.workspaceId, type, year) as { next_value: number } | undefined;
-  const value = row?.next_value ?? 1;
-  if (row === undefined) {
-    ctx.store.db
-      .prepare('INSERT INTO document_number_seq (workspace_id, type, year, next_value) VALUES (?, ?, ?, ?)')
-      .run(ctx.workspaceId, type, year, value + 1);
-  } else {
-    ctx.store.db
-      .prepare('UPDATE document_number_seq SET next_value = ? WHERE workspace_id = ? AND type = ? AND year = ?')
-      .run(value + 1, ctx.workspaceId, type, year);
-  }
-  return `${NUMBER_PREFIX[type]}-${year}-${String(value).padStart(4, '0')}`;
+  return nextDocumentNumber(ctx, type, year);
 }
 
 function isDocumentType(value: unknown): value is DocumentType {
@@ -740,17 +872,45 @@ export function assertTransition(
 // --- Verbs -------------------------------------------------------------------------------------
 
 export function createDocument(ctx: WorkspaceContext, input: CreateDocumentInput): Result {
+  // S3a critic (minor 4): a replay answers the first result BEFORE any rule re-judges a state that has moved
+  // since (a code redefined after the create, say): the memo is the answer, never a second judgement.
+  if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
+    const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, input.idempotencyKey, 'create_document');
+    if (replayed !== undefined) return replayed;
+  }
   if (!isDocumentType(input.type)) return err('invalid_type', { type: input.type });
-  const linesErr = validateLines(input.lines);
-  if (linesErr) return linesErr;
+  if (input.currency !== undefined && !isCurrencyCode(input.currency)) {
+    return err('invalid_currency', { currency: input.currency });
+  }
+  const replay = replayOfFill(ctx, input.lines, input.idempotencyKey, 'create_document');
+  if (replay !== undefined) return replay;
+  const filledRes = fillDocumentLines(ctx, input.lines, {
+    contactId: input.contactId ?? null,
+    // Legacy mode reads no currency, so a call without a fill reads nothing it did not read before.
+    // K2 x S1: a fill prices in the currency the row will carry (`documentCurrencyFor`), never in the base
+    // currency under a EUR document.
+    currency: input.currency ?? (anyLineFills(input.lines) ? documentCurrencyFor(ctx, input.contactId) : ''),
+    supplyDate: input.supplyDate ?? null,
+  });
+  if (!filledRes.ok) return filledRes;
+  const filledLines = withLineKeys(input.lines, (filledRes as unknown as { lines: FilledLine[] | undefined }).lines);
   const dateErr = validateSupplyDate(input.supplyDate);
   if (dateErr) return dateErr;
-  const refErr = validateReferences(ctx, input.contactId, input.lines);
+  // D232 S3a: the direction and period guards run on the filled lines, against the document date.
+  const warnings: PeriodWarning[] = [];
+  const linesErr = validateLines(ctx, filledLines, input.type, input.supplyDate ?? null, warnings);
+  if (linesErr) return linesErr;
+  const refErr = validateReferences(ctx, input.contactId, filledLines);
   if (refErr) return refErr;
+  // US-C00.10 defect 8 (K2): a tombstone refuses `contact_merged`, an archived contact warns.
+  const contactGuard = contactDocumentGuard(ctx, input.contactId, input.overrideReason);
+  if (contactGuard !== null && 'ok' in contactGuard) return contactGuard;
+  const archivedOverride = contactGuard?.archivedOverride ?? null;
 
   const run = (): Result => {
     const id = ctx.ids.next('doc');
-    const lines = input.lines ?? [];
+    // Validated above: every line carries an integer, non-negative price.
+    const lines = (filledLines ?? []) as DocumentLineInput[];
     const at = ctx.clock.now();
     ctx.store.db
       .prepare(
@@ -776,7 +936,10 @@ export function createDocument(ctx: WorkspaceContext, input: CreateDocumentInput
         // The column's own `DEFAULT 'CHF'` never applies (this statement always names the column), so
         // this read is the single place an unnamed document currency is decided, and it now agrees
         // with `mapDocument` and `listDocuments`, which have always read `baseCurrencyOf(ctx)`.
-        input.currency ?? baseCurrencyOf(ctx),
+        //
+        // US-C00.10 defect 6 (K2): an unnamed currency is now `documentCurrencyFor`, the contact's own
+        // currency under `contacts.document_currency` = `contact` (default), the base under `base`.
+        input.currency ?? documentCurrencyFor(ctx, input.contactId),
         input.dueDate ?? null,
         input.notes ?? null,
         input.supplyDate ?? null,
@@ -786,8 +949,25 @@ export function createDocument(ctx: WorkspaceContext, input: CreateDocumentInput
     ctx.store.db
       .prepare('UPDATE document SET subtotal_minor = ?, total_minor = ? WHERE id = ?')
       .run(subtotal, subtotal, id);
+    // D235 W1 (US-D03.18): the C02 text columns (one column each, US-A10.10), written only when a caller names them.
+    if ((input.intro ?? null) !== null || (input.outro ?? null) !== null || (input.paymentTermsDays ?? null) !== null) {
+      ctx.store.db
+        .prepare('UPDATE document SET intro = ?, outro = ?, payment_terms_days = ? WHERE workspace_id = ? AND id = ?')
+        .run(input.intro ?? null, input.outro ?? null, input.paymentTermsDays ?? null, ctx.workspaceId, id);
+    }
     recordHistory(ctx, id, null, 'draft');
-    return ok(documentView(ctx, readDocument(ctx, id) as DocumentRow));
+    const created = withWarnings(ok(documentView(ctx, readDocument(ctx, id) as DocumentRow)), warnings);
+    // K2 (US-C00.10): an accepted archived-contact override is recorded here and rides the same
+    // `warnings[]` as S3a's period warnings.
+    if (archivedOverride !== null && typeof input.contactId === 'string') {
+      recordArchivedContactOverride(ctx, { contactId: input.contactId, documentId: id, reason: archivedOverride });
+      const prior = (created as { warnings?: unknown[] }).warnings ?? [];
+      return {
+        ...created,
+        warnings: [...prior, { code: 'contact_archived', contactId: input.contactId, overrideReason: archivedOverride }],
+      } as Result;
+    }
+    return created;
   };
 
   if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
@@ -798,10 +978,58 @@ export function createDocument(ctx: WorkspaceContext, input: CreateDocumentInput
   return ctx.store.tx(run);
 }
 
+/**
+ * D00 S1 (US-D00.7): a currency patch on a draft that holds a FILLED line is refused (`currency_mismatch`): the
+ * filled price was resolved in the old currency and is never converted implicitly. The lines read are the ones
+ * the draft will hold after the patch: the patch's own (a line filled in this very call was resolved in the new
+ * currency and is fine; a carried stamp is not), else the stored ones. Re-picking the items is the way out.
+ */
+function filledCurrencyPatchRefusal(
+  ctx: WorkspaceContext,
+  existing: DocumentRow,
+  patch: UpdateDocumentPatch,
+  filledLines: readonly FilledLine[] | undefined,
+  freshFill?: readonly boolean[],
+): Result | null {
+  if (patch.currency === undefined || patch.currency === existing.currency) return null;
+  let positions: number[];
+  if (filledLines !== undefined && Array.isArray(patch.lines)) {
+    const given = patch.lines;
+    positions = filledLines
+      .map((l, i) => ({ l, i, fresh: given[i]?.fillFromItem === true || freshFill?.[i] === true }))
+      .filter(({ l, fresh }) => !fresh && anyLineFilled([l]))
+      .map(({ i }) => i + 1);
+  } else {
+    positions = (
+      ctx.store.db
+        .prepare('SELECT position FROM document_line WHERE workspace_id = ? AND document_id = ? AND filled_from_item_at IS NOT NULL ORDER BY position')
+        .all(ctx.workspaceId, existing.id) as { position: number }[]
+    ).map((r) => r.position);
+  }
+  if (positions.length === 0) return null;
+  return err('currency_mismatch', {
+    documentId: existing.id,
+    from: existing.currency,
+    to: patch.currency,
+    positions,
+    reason: 'the draft holds lines filled from items at the old currency; re-pick those items after the currency change',
+  });
+}
+
 export function updateDocument(
   ctx: WorkspaceContext,
   input: { documentId: string; patch: UpdateDocumentPatch; idempotencyKey?: string },
+  /**
+   * ENGINE-ONLY (no verb schema reaches it): C02 fills its lines itself and hands them over already filled, so
+   * it names which positions it filled in this very call (`freshFill[i]`), for the currency-patch refusal.
+   */
+  internal?: { freshFill?: readonly boolean[] },
 ): Result {
+  // S3a critic (minor 4): the replay first, as in createDocument (a draft issued since still replays its patch).
+  if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
+    const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, input.idempotencyKey, 'update_document');
+    if (replayed !== undefined) return replayed;
+  }
   const existing = readDocument(ctx, input.documentId);
   if (existing === undefined) return err('not_found', { documentId: input.documentId });
   // A posted/issued document is immutable (§H-AUDIT): correct it with a reversing entry, never an
@@ -832,12 +1060,64 @@ export function updateDocument(
       }
     }
   }
-  const linesErr = validateLines(patch.lines);
-  if (linesErr) return linesErr;
+  // Critic 0424 (B04, hole 3): a Mandat draft's lines are what its retainer draws and its time entries point
+  // at. A line rewrite mints new line ids, stranding `retainer_draws.invoice_line_id` and
+  // `time_entry.invoice_line_id`, and could change the money the draws record. So every patch that touches
+  // the money (lines, currency, contact, the document Leistungsdatum) refuses `mandate_invoice`, as B02's
+  // releaseLines does; `notes` and `dueDate` stay patchable.
+  if (existing.type === 'invoice' && isMandateInvoice(ctx, input.documentId)) {
+    for (const field of ['lines', 'currency', 'contactId', 'supplyDate'] as const) {
+      if (patch[field] !== undefined) {
+        return err('mandate_invoice', {
+          documentId: input.documentId,
+          field,
+          message: 'Dieser Entwurf gehört zu einem Mandat: Positionen, Währung, Kunde und Leistungsdatum sind gesperrt. Stelle ihn aus und korrigiere ihn mit einer Gutschrift.',
+        });
+      }
+    }
+  }
+  // K2 critic r2: a draft re-pointed to a merged tombstone could never be issued to anyone live and would
+  // not follow a later merge (already_merged), so the patch refuses `contact_merged` naming the survivor,
+  // with the same guard createDocument runs. Re-saving the contact it already names is no change.
+  if (typeof patch.contactId === 'string' && patch.contactId !== existing.contact_id) {
+    const guard = contactDocumentGuard(ctx, patch.contactId, undefined);
+    if (guard !== null && 'ok' in guard && guard.ok === false && guard.error === 'contact_merged') return guard;
+  }
+  const replay = replayOfFill(ctx, patch.lines, input.idempotencyKey, 'update_document');
+  if (replay !== undefined) return replay;
+  const filledRes = fillDocumentLines(ctx, patch.lines, {
+    contactId: patch.contactId !== undefined ? patch.contactId : existing.contact_id,
+    currency: patch.currency ?? existing.currency,
+    supplyDate: patch.supplyDate !== undefined ? patch.supplyDate : (existing.supply_date ?? null),
+  });
+  if (!filledRes.ok) return filledRes;
+  const filledLines = withLineKeys(patch.lines, (filledRes as unknown as { lines: FilledLine[] | undefined }).lines);
+  const currencyErr = filledCurrencyPatchRefusal(ctx, existing, patch, filledLines, internal?.freshFill);
+  if (currencyErr) return currencyErr;
   const dateErr = validateSupplyDate(patch.supplyDate);
   if (dateErr) return dateErr;
-  const refErr = validateReferences(ctx, patch.contactId, patch.lines);
+  // D232 S3a: the direction and period guards run on the filled lines, against the date the draft will hold.
+  const warnings: PeriodWarning[] = [];
+  const knownDocumentDate = patch.supplyDate !== undefined ? patch.supplyDate : existing.supply_date;
+  const linesErr = validateLines(ctx, filledLines, existing.type, knownDocumentDate ?? null, warnings);
+  if (linesErr) return linesErr;
+  const refErr = validateReferences(ctx, patch.contactId, filledLines);
   if (refErr) return refErr;
+
+  // D235 critic B1: a rewritten line keeps its order link only when it is the same order line. A line may name it
+  // (`lines[n].soLineId`); a name this draft does not bill refuses before any write.
+  const namedLinks: (string | undefined)[] = Array.isArray(patch.lines)
+    ? (patch.lines as { soLineId?: unknown }[]).map((l) => (l?.soLineId === undefined || l?.soLineId === null ? undefined : (l.soLineId as string)))
+    : [];
+  if (filledLines !== undefined && namedLinks.some((n) => n !== undefined)) {
+    const linkErr = validateRewriteLinks(captureLinks(ctx, input.documentId), namedLinks);
+    if (linkErr) return linkErr;
+  }
+  // D239 (pj-use-draft-cancel): a capability holding state on these lines may refuse the rewrite (a pure read).
+  if (filledLines !== undefined) {
+    const hookErr = guardDraftLineChange(ctx, input.documentId, 'rewrite');
+    if (hookErr) return hookErr;
+  }
 
   const run = (): Result => {
     const sets: string[] = [];
@@ -862,9 +1142,15 @@ export function updateDocument(
       sets.push('notes = ?');
       params.push(patch.notes);
     }
-    if (patch.lines !== undefined) {
+    if (filledLines !== undefined) {
+      // D235 W0 (inv-edit-guard), critic B1: the rewrite mints new line ids, so an order link follows its order line.
+      const links = captureLinks(ctx, input.documentId);
+      const hooked = captureDraftLines(ctx, input.documentId);
       ctx.store.db.prepare('DELETE FROM document_line WHERE document_id = ?').run(input.documentId);
-      const subtotal = writeLines(ctx, input.documentId, patch.lines);
+      const subtotal = writeLines(ctx, input.documentId, filledLines as DocumentLineInput[]);
+      repointLinks(ctx, input.documentId, links, namedLinks);
+      // D239 (pj-use-draft-cancel): billed hours follow their line or go back to "Nicht verrechnet", in this transaction.
+      warnings.push(...(afterDraftLinesRewritten(ctx, input.documentId, hooked) as PeriodWarning[]));
       sets.push('subtotal_minor = ?', 'total_minor = ?');
       params.push(subtotal, subtotal);
     }
@@ -873,7 +1159,7 @@ export function updateDocument(
         .prepare(`UPDATE document SET ${sets.join(', ')} WHERE workspace_id = ? AND id = ?`)
         .run(...params, ctx.workspaceId, input.documentId);
     }
-    return ok(documentView(ctx, readDocument(ctx, input.documentId) as DocumentRow));
+    return withWarnings(ok(documentView(ctx, readDocument(ctx, input.documentId) as DocumentRow)), warnings);
   };
 
   if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
@@ -894,12 +1180,18 @@ export function updateDocument(
  */
 function issueDueDate(ctx: WorkspaceContext, doc: DocumentRow, issueDate: string): string | null {
   if (doc.type !== 'invoice' || (doc.due_date !== null && doc.due_date !== '')) return doc.due_date;
+  // D235 W1 (US-D03.18, use-header-carry): an invoice made from a sales order carries the ORDER's own terms, frozen
+  // on the draft when the order named some (`payment_terms_days`, pinned with the document), so a term edited on
+  // the order wins for the next invoice and never moves this one. Without them, the contact's, as before.
+  if (doc.payment_terms_days != null) {
+    return deriveDueDate({ documentDate: issueDate, contactTermsDays: doc.payment_terms_days }).dueDate;
+  }
   return dueDateFor(ctx, { contactId: doc.contact_id, documentDate: issueDate });
 }
 
 export function transitionDocument(
   ctx: WorkspaceContext,
-  input: { documentId: string; to: string; idempotencyKey?: string },
+  input: { documentId: string; to: string; idempotencyKey?: string; overrideReason?: string },
 ): Result {
   // The transition's idempotency identity is (this document, this key), the reverseEntry pattern:
   // folding the target into the key keeps a key reused on a DIFFERENT document from replaying the
@@ -931,6 +1223,20 @@ export function transitionDocument(
   const guard = assertTransition(existing.status, to, existing.type, existing.origin);
   if (!guard.ok) return guard;
 
+  // Critic 0424 (B04, void parked after three FAILs): a document carrying live Mandat draws is neither deleted
+  // nor cancelled, draft or issued. The ONE chokepoint, a pure read before any write: `mandate_invoice_locked`
+  // names the correction path (issue it, then a credit note, plus a manual invoice when more is owed).
+  if (to === 'cancelled' && existing.type === 'invoice') {
+    const locked = mandateInvoiceLockedRefusal(ctx, input.documentId, existing.status);
+    if (locked !== null) return locked;
+  }
+  // D239 (pj-use-draft-cancel): a capability holding state on a draft's lines may refuse its cancel (a pure read).
+  // After the Mandat lock, so a Mandat draft names its own correction path first.
+  if (to === 'cancelled' && existing.status === 'draft') {
+    const hookErr = guardDraftLineChange(ctx, existing.id, 'cancel');
+    if (hookErr) return hookErr;
+  }
+
   // A13 (the round-1 F1 finding, HIGH): an invoice that an issued, non-cancelled credit note has
   // relieved refuses cancellation. Without this, four calls on a default workspace reverse one sale
   // TWICE and file a VAT refund never owed, while the credit's own negative open item legitimately
@@ -956,6 +1262,27 @@ export function transitionDocument(
     }
   }
 
+  // D249 guard 3: an invoice a live write-off or Skonto reduced refuses cancellation, or the cancel would reverse
+  // the whole output VAT and the reduction's VAT would be released a second time. The order that always works:
+  // reverse the payment first. Before the transaction, so the refusal is never memoised.
+  if (to === 'cancelled' && existing.type === 'invoice' && existing.status !== 'draft') {
+    const reducing = liveReductionPayments(ctx, input.documentId);
+    if (reducing.length > 0) {
+      return err('has_write_off', {
+        documentId: input.documentId,
+        paymentIds: reducing,
+        reason: 'reverse the payment with the write-off or the Skonto first, then cancel the invoice',
+      });
+    }
+  }
+
+  // D235 critic M3: an issued credit note whose released order quantity was billed again cannot be cancelled, or
+  // the order line would be billed twice (`already_rebilled`). Before the transaction, so it is never memoised.
+  if (to === 'cancelled' && existing.type === 'credit_note' && existing.status !== 'draft') {
+    const rebilled = creditCancelGuard(ctx, input.documentId);
+    if (rebilled !== null) return rebilled;
+  }
+
   // Issue preconditions (US-A10.1): a document cannot issue without a customer and at least one line.
   if (to === 'issued') {
     if (existing.contact_id === null) return err('needs_customer', { documentId: input.documentId });
@@ -963,6 +1290,18 @@ export function transitionDocument(
       .prepare('SELECT COUNT(*) AS n FROM document_line WHERE document_id = ?')
       .get(input.documentId) as { n: number };
     if (lineCount.n === 0) return err('needs_lines', { documentId: input.documentId });
+  }
+  // D235 W0 (inv-edit-guard): an invoice made from a sales order never bills more than its order line still
+  // allows (`exceeds_order`), and a differing price or VAT code needs `overrideReason` (audited). A pure read
+  // before the transaction, so a refusal is never memoised; an invoice with no order link passes untouched.
+  let orderOverride: string | null = null;
+  let chargeRounding: ChargeRounding[] = [];
+  // D235 critic r3 MINOR 5: the deviations the override accepts, recorded beside its reason.
+  let orderDeviations: OrderDeviation[] = [];
+  if (to === 'issued' && existing.type === 'invoice') {
+    const judged = orderIssueGuard(ctx, input.documentId, input.overrideReason);
+    if (!judged.ok) return judged;
+    orderOverride = (judged as unknown as { reason: string | null }).reason;
   }
 
   const runTransition = (): Result => {
@@ -973,10 +1312,19 @@ export function transitionDocument(
     // cancelled. Delete happens before any status write so the row is gone cleanly.
     if (to === 'cancelled') {
       if (doc.status === 'draft') {
+        // D239 (pj-use-draft-cancel): what the draft's lines carry (billed hours) goes back first, in this transaction.
+        beforeDraftDeleted(ctx, doc.id);
         ctx.store.db.prepare('DELETE FROM document_line WHERE document_id = ?').run(doc.id);
         ctx.store.db.prepare('DELETE FROM document_status_history WHERE document_id = ?').run(doc.id);
         ctx.store.db.prepare('DELETE FROM document WHERE workspace_id = ? AND id = ?').run(ctx.workspaceId, doc.id);
+        // D235 W0 (use-invoice-release): a deleted draft releases what it billed on its order.
+        refreshForDocument(ctx, doc.id);
         return ok({ deleted: true, documentId: doc.id });
+      }
+      // D235 critic M3: the rebilled check again under the write lock, so a racing invoice cannot slip past.
+      if (doc.type === 'credit_note') {
+        const rebilled = creditCancelGuard(ctx, doc.id);
+        if (rebilled !== null) throw new TransitionAbort(rebilled);
       }
       const cancelled = posterFor(doc.type).onCancel(ctx, doc);
       if (!cancelled.ok) throw new TransitionAbort(cancelled);
@@ -984,6 +1332,9 @@ export function transitionDocument(
         .prepare("UPDATE document SET status = 'cancelled' WHERE workspace_id = ? AND id = ?")
         .run(ctx.workspaceId, doc.id);
       recordHistory(ctx, doc.id, doc.status, 'cancelled');
+      // D235 W0 (use-invoice-release): a cancelled invoice releases its order quantity; a cancelled credit takes
+      // back what it released.
+      refreshForDocument(ctx, doc.id);
       // D78: a cancelled credit note stops offsetting its invoice, so the invoice's settlement
       // status is re-derived HERE, after this row's status landed (A14's cover query reads it),
       // inside the same transaction: an invoice that was settled by payment-plus-credit re-opens
@@ -1000,13 +1351,28 @@ export function transitionDocument(
     // aborts the whole thing, rolling the counter back too, so a failed issue still consumes no
     // number (gap-free, §H-PERIOD honoured by the poster's own postEntry period check).
     if (to === 'issued') {
+      // Verkauf S1a (D232): the artifacts are produced exactly once, so the row must still be a draft INSIDE the
+      // transaction (the guard above read it before the write lock).
+      if (doc.status !== 'draft') {
+        throw new TransitionAbort(err('illegal_transition', { from: doc.status, to: 'issued', type: doc.type, reason: 'not_a_draft' }));
+      }
+      // D235 W0: the order guard again under the write lock, so a draft billed by a racing call cannot slip past.
+      if (doc.type === 'invoice') {
+        const again = orderIssueGuard(ctx, doc.id, input.overrideReason);
+        if (!again.ok) throw new TransitionAbort(again);
+        chargeRounding = (again as unknown as { roundedParts?: ChargeRounding[] }).roundedParts ?? [];
+        orderDeviations = (again as unknown as { deviations?: OrderDeviation[] }).deviations ?? [];
+      }
+      // ONE clock read decides the issue date, the number's year and (through `year`) the start that holds for it
+      // (critic r1 blocker). The day is the book's zone day (`time.zone`, Europe/Zurich by
+      // default, critic r1: MWSTG Art. 26 Abs. 2), and the poster dates its entry with this same day.
       const at = ctx.clock.now();
-      const year = at.slice(0, 4);
-      const issueDate = at.slice(0, 10);
+      const issueDate = documentDayOf(ctx, at);
+      const year = issueDate.slice(0, 4);
       const dueDate = issueDueDate(ctx, doc, issueDate);
       const number = nextNumber(ctx, doc.type, year);
       const poster = posterFor(doc.type);
-      const issued = poster.onIssue(ctx, { ...doc, number, due_date: dueDate });
+      const issued = poster.onIssue(ctx, { ...doc, number, issue_date: issueDate, due_date: dueDate });
       if (!issued.ok) throw new TransitionAbort(issued);
       const postedEntryId = typeof issued.postedEntryId === 'string' ? issued.postedEntryId : null;
       ctx.store.db
@@ -1015,6 +1381,13 @@ export function transitionDocument(
         )
         .run(number, issueDate, dueDate, postedEntryId, ctx.workspaceId, doc.id);
       recordHistory(ctx, doc.id, doc.status, 'issued');
+      // D235 W0: an issued invoice is what `invoiced` means on its order; an issued credit releases the lines it names.
+      if (orderOverride !== null) recordOrderOverride(ctx, doc.id, orderOverride, orderDeviations);
+      // Critic m2: each charge part exempted from the price guard for its Rappen rounding is audited.
+      recordChargeRounding(ctx, chargeRounding);
+      refreshForDocument(ctx, doc.id);
+      // D239 (pj-use-credit): a capability whose state hangs on the credited lines reacts in this transaction.
+      if (doc.type === 'credit_note') documentIssuedHooks(ctx, doc.id);
       // G05: freeze the workspace's default template (id + content snapshot) onto the document, in
       // the SAME transaction the number crystallises in, because the two are the same promise: what
       // the customer was mailed is what a later reprint shows. Write-once by construction
@@ -1029,6 +1402,11 @@ export function transitionDocument(
       // nothing: their poster is the no-op and `posted_entry_id` stays NULL, and an Offerte with a
       // number is still not a Buchungsbeleg (OR 957a Abs. 3).
       deriveStatutoryOnPost(ctx, 'document', doc.id);
+      // Verkauf S1a (D232, US-A10.6): the write-once artifacts of an issued invoice, in this transaction.
+      if (poster.onIssued !== undefined) {
+        const artifacts = poster.onIssued(ctx, readDocument(ctx, doc.id) as DocumentRow);
+        if (!artifacts.ok) throw new TransitionAbort(artifacts);
+      }
       // D78: an ISSUED credit note starts offsetting its invoice, so the invoice's settlement
       // status is re-derived HERE, after this row's status landed (A14's cover query filters on
       // it), inside the same transaction. Payments plus issued credits covering the invoice
@@ -1062,9 +1440,291 @@ export function transitionDocument(
   }
 }
 
+// --- C02 slice S5a: the one line copy, the one selection, the one conversion check ---------------
+
+/** Why a line is being copied (C02 S5.7): each clone site names its purpose, and the helper decides. */
+export type LineCopyPurpose = 'revise' | 'duplicate' | 'convert';
+
+/** The stored row shape `copyLine` reads (snake_case, straight off `document_line`). */
+export interface DocumentLineCopySource {
+  position: number;
+  item_id: string | null;
+  description: string | null;
+  quantity_milli: number;
+  unit_price_minor: number;
+  tax_code: string | null;
+  supply_date: string | null;
+  /** D232 S3a (US-A10.14): the end of the line's service period; absent on rows read before S3a. */
+  supply_period_end?: string | null;
+  optional: number;
+}
+
+/**
+ * C02 S5.7, THE ONE LINE COPY. Every clone site (`reviseQuote`, `convertDocument`,
+ * `salesOrderFromQuote`, `duplicateDocument`) copies a line through here, so a line field added later
+ * (US-A10.13's kinds, S5b's alternative fields) is added once. Revise and duplicate keep `optional`
+ * (it is the quote's content); a conversion never writes it (the target has no options, every one of
+ * its lines counts) and records the source position instead (S5.3). The frozen literals (price, VAT
+ * code, the line's own Leistungsdatum and its service period end) travel byte for byte; whether a duplicate
+ * keeps the dates is the duplicate's call (`supplyDate: false`), because a repeat job is a new supply.
+ */
+export function copyLine(
+  row: DocumentLineCopySource,
+  purpose: LineCopyPurpose,
+  options: { supplyDate?: boolean } = {},
+): DocumentLineInput {
+  const line: DocumentLineInput = {
+    itemId: row.item_id,
+    description: row.description,
+    quantityMilli: row.quantity_milli,
+    unitPriceMinor: row.unit_price_minor,
+    taxCode: row.tax_code,
+    supplyDate: options.supplyDate === false ? null : row.supply_date,
+  };
+  // D232 S3a (US-A10.14): the service period end travels with its start. Revise and convert keep it; a
+  // duplicate that drops the line's date (a repeat, a new supply) drops the end too, a correction keeps it.
+  const periodEnd = row.supply_period_end ?? null;
+  if (periodEnd !== null && options.supplyDate !== false) line.supplyPeriodEnd = periodEnd;
+  if (purpose === 'convert') {
+    line.sourceLinePosition = row.position;
+  } else if (row.optional === 1) {
+    line.optional = true;
+  }
+  return line;
+}
+
+/** The picks a quote's acceptance stored (S5.5). NULL (accepted before S5a, or not accepted) is "none". */
+export function acceptedSelectionOf(raw: string | null | undefined): { pickedOptions: number[] } {
+  if (typeof raw !== 'string' || raw.length === 0) return { pickedOptions: [] };
+  try {
+    const parsed = JSON.parse(raw) as { pickedOptions?: unknown };
+    const picked = Array.isArray(parsed.pickedOptions)
+      ? parsed.pickedOptions.filter((p): p is number => Number.isInteger(p))
+      : [];
+    return { pickedOptions: picked };
+  } catch {
+    return { pickedOptions: [] };
+  }
+}
+
+/** Validate a caller's list of positions: an array of positive integers, de-duplicated, sorted. */
+export function positionList(field: string, value: unknown): Result {
+  if (!Array.isArray(value) || value.some((p) => !Number.isInteger(p) || (p as number) < 1)) {
+    return err('invalid_input', { field, reason: 'a list of position numbers (1, 2, ...)' });
+  }
+  return ok({ positions: [...new Set(value as number[])].sort((a, b) => a - b) });
+}
+
+/** Read a document's stored lines, §H-TENANT scoped (S5.14): the rows `copyLine` copies. */
+export function readDocumentLines(ctx: WorkspaceContext, documentId: string): DocumentLineCopySource[] {
+  return readLinesScoped(ctx, documentId);
+}
+
+function readLinesScoped(ctx: WorkspaceContext, documentId: string): DocumentLineRow[] {
+  return ctx.store.db
+    .prepare('SELECT * FROM document_line WHERE workspace_id = ? AND document_id = ? ORDER BY position')
+    .all(ctx.workspaceId, documentId) as DocumentLineRow[];
+}
+
+/**
+ * C02 S5.1, THE ONE SELECTION CHOKEPOINT: which source lines become target lines. `convertDocument`
+ * and `salesOrderFromQuote` both take their lines from here and from nowhere else, so an option the
+ * customer did not pick reaches no invoice, A10 order or D03 sales order by any verb.
+ *
+ * The convertible set is every required line plus the picked options. `positions` (per call, US-C02.11
+ * subset) narrows it: a position the source does not have is `unknown_position`, an option that was
+ * not picked is `option_not_picked`, an empty list or an empty result is `no_lines`.
+ */
+export function convertLineSet(
+  ctx: WorkspaceContext,
+  source: { id: string; accepted_selection?: string | null },
+  positions?: unknown,
+): Result {
+  const lines = readLinesScoped(ctx, source.id);
+  const picked = new Set(acceptedSelectionOf(source.accepted_selection).pickedOptions);
+  const convertible = lines.filter((l) => l.optional !== 1 || picked.has(l.position));
+
+  let chosen = convertible;
+  if (positions !== undefined && positions !== null) {
+    const list = positionList('positions', positions);
+    if (!list.ok) return list;
+    const wantedList = (list as unknown as { positions: number[] }).positions;
+    if (wantedList.length === 0) return err('no_lines', { documentId: source.id, field: 'positions' });
+    const byPosition = new Map(lines.map((l) => [l.position, l]));
+    for (const p of wantedList) {
+      const line = byPosition.get(p);
+      if (line === undefined) return err('unknown_position', { documentId: source.id, position: p });
+      if (line.optional === 1 && !picked.has(p)) {
+        return err('option_not_picked', { documentId: source.id, position: p, picked: [...picked].sort((a, b) => a - b) });
+      }
+    }
+    const wanted = new Set(wantedList);
+    chosen = convertible.filter((l) => wanted.has(l.position));
+  }
+  if (chosen.length === 0) return err('no_lines', { documentId: source.id });
+  return ok({ lines: chosen, positions: chosen.map((l) => l.position), convertiblePositions: convertible.map((l) => l.position) });
+}
+
+/** What a source already converted into (C02 S5.2): one entry per target, oldest first. */
+export interface ConversionTarget {
+  kind: DocumentType | 'sales_order';
+  id: string;
+  number: string | null;
+  status: string;
+  /** The source positions the target holds; null when every line predates S5a (= the whole source). */
+  positions: number[] | null;
+}
+
+function positionsOf(rows: { source_line_position: number | null }[]): number[] | null {
+  if (rows.every((r) => r.source_line_position === null)) return null;
+  return rows
+    .map((r) => r.source_line_position)
+    .filter((p): p is number => p !== null)
+    .sort((a, b) => a - b);
+}
+
+/**
+ * C02 S5.2 (b): every target a source has, of any kind: an A10 document whose `source_document_id`
+ * is the source, and, for a quote, a D03 `sales_order` whose `quote_id` is it. Reading BOTH is what
+ * stops one quote becoming a sales order and an invoice, including the pairs written before the fix
+ * (their quote still reads `accepted`). §H-TENANT on every query (S5.14).
+ */
+export function conversionTargets(ctx: WorkspaceContext, source: { id: string; type: DocumentType }): ConversionTarget[] {
+  const targets: ConversionTarget[] = [];
+  const docs = ctx.store.db
+    .prepare('SELECT id, type, number, status FROM document WHERE workspace_id = ? AND source_document_id = ? ORDER BY created_at, rowid')
+    .all(ctx.workspaceId, source.id) as { id: string; type: DocumentType; number: string | null; status: string }[];
+  for (const d of docs) {
+    const rows = ctx.store.db
+      .prepare('SELECT source_line_position FROM document_line WHERE workspace_id = ? AND document_id = ?')
+      .all(ctx.workspaceId, d.id) as { source_line_position: number | null }[];
+    targets.push({ kind: d.type, id: d.id, number: d.number, status: d.status, positions: positionsOf(rows) });
+  }
+  if (source.type === 'quote') {
+    const orders = ctx.store.db
+      .prepare('SELECT id, number, status FROM sales_order WHERE workspace_id = ? AND quote_id = ? ORDER BY created_at, rowid')
+      .all(ctx.workspaceId, source.id) as { id: string; number: string | null; status: string }[];
+    for (const o of orders) {
+      const rows = ctx.store.db
+        .prepare('SELECT source_line_position FROM so_line WHERE workspace_id = ? AND sales_order_id = ?')
+        .all(ctx.workspaceId, o.id) as { source_line_position: number | null }[];
+      targets.push({ kind: 'sales_order', id: o.id, number: o.number, status: o.status, positions: positionsOf(rows) });
+    }
+  }
+  return targets;
+}
+
+/** The refusal of a second, different conversion: the target it already became, and the way out. */
+function alreadyConverted(source: { id: string }, target: ConversionTarget | null): Result {
+  return err('already_converted', {
+    documentId: source.id,
+    target:
+      target === null
+        ? null
+        : { kind: target.kind, id: target.id, number: target.number, status: target.status, positions: target.positions },
+    ...(target === null ? { reason: 'target_deleted' } : {}),
+    // S5.2: there is no `converted -> accepted` edge (the acceptance was spent on that conversion);
+    // a new draft with the same lines is one call away.
+    wayOut: 'duplicate_document',
+  });
+}
+
+/**
+ * The plan a conversion of `source` into `kind` resolves to, shared by `convertDocument` and
+ * `salesOrderFromQuote` so the two can never disagree (S5.1 to S5.3):
+ *  - `replay`: the same conversion already happened (same target kind, same positions; a target from
+ *    before S5a stands for every line): its target is returned, nothing is written;
+ *  - `refuse`: another conversion happened (`already_converted`), the source is `converted` with its
+ *    target gone, the source is not in its convertible state, or the selection is invalid;
+ *  - `convert`: the lines to write, each copied through `copyLine(row, 'convert')`.
+ * `expected` is the status a conversion starts from (a quote: `accepted`); `notExpected` lets a
+ * caller keep its own historic refusal for that one case.
+ */
+export type ConversionPlan =
+  | { action: 'replay'; target: ConversionTarget }
+  | { action: 'convert'; lines: DocumentLineInput[]; positions: number[] }
+  | { action: 'refuse'; result: Result };
+
+export function planConversion(
+  ctx: WorkspaceContext,
+  source: DocumentRow & { accepted_selection?: string | null },
+  kind: ConversionTarget['kind'],
+  expected: DocumentStatus,
+  positions?: unknown,
+  notExpected?: () => Result,
+): ConversionPlan {
+  const targets = conversionTargets(ctx, source);
+  if (targets.length > 0 || source.status === 'converted') {
+    const first = targets[0];
+    if (first === undefined) return { action: 'refuse', result: alreadyConverted(source, null) };
+    const set = convertLineSet(ctx, source, positions);
+    if (!set.ok) return { action: 'refuse', result: set };
+    const requested = set as unknown as { positions: number[]; convertiblePositions: number[] };
+    // S5.3 / re-check 7: a target whose lines all predate S5a holds "every line of the source".
+    const held = first.positions ?? requested.convertiblePositions;
+    const same =
+      targets.length === 1 &&
+      first.kind === kind &&
+      held.length === requested.positions.length &&
+      held.every((p, i) => p === requested.positions[i]);
+    // Critic minor 4: replaying a target that has since been cancelled would report a dead conversion
+    // as a live `ok:true`; it refuses instead, naming the target and its status.
+    if (same && first.status !== 'cancelled') return { action: 'replay', target: first };
+    return { action: 'refuse', result: alreadyConverted(source, first) };
+  }
+  if (source.status !== expected) {
+    return {
+      action: 'refuse',
+      result:
+        notExpected !== undefined
+          ? notExpected()
+          : err('illegal_transition', { from: source.status, to: 'converted', type: source.type, expected }),
+    };
+  }
+  const set = convertLineSet(ctx, source, positions);
+  if (!set.ok) return { action: 'refuse', result: set };
+  const chosen = set as unknown as { lines: DocumentLineRow[]; positions: number[] };
+  return { action: 'convert', lines: chosen.lines.map((l) => copyLine(l, 'convert')), positions: chosen.positions };
+}
+
+/**
+ * Mark a source terminal `converted`, with its status-trail row (S5.2 (a)). The one flip both
+ * conversion paths use, inside the transaction that writes the target, so a quote that became a
+ * sales order reads `converted` exactly as one that became an invoice.
+ *
+ * CONDITIONAL (critic, 23.11.2026): the flip only moves a source still in the status the plan read
+ * (`AND status = ?`). `false` means another conversion got there first; the caller throws, so the
+ * target it just wrote rolls back with nothing else written.
+ */
+export function markConverted(ctx: WorkspaceContext, source: { id: string; status: DocumentStatus }): boolean {
+  const changed = ctx.store.db
+    .prepare("UPDATE document SET status = 'converted' WHERE workspace_id = ? AND id = ? AND status = ?")
+    .run(ctx.workspaceId, source.id, source.status).changes;
+  if (changed !== 1) return false;
+  recordHistory(ctx, source.id, source.status, 'converted');
+  return true;
+}
+
+/** The refusal a lost flip earns: the conversion that got there first, read inside the transaction. */
+export function alreadyConvertedNow(ctx: WorkspaceContext, source: { id: string; type: DocumentType }): Result {
+  return alreadyConverted(source, conversionTargets(ctx, source)[0] ?? null);
+}
+
+/** Carries a refusal out of a conversion transaction, so the target rolls back and nothing is memoised. */
+export class ConversionAbort {
+  constructor(public readonly result: Result) {}
+}
+
+/** A document row with its C02 selection column, for the conversion paths outside this file. */
+export type ConvertSource = DocumentRow & { accepted_selection: string | null };
+
+export function readConvertSource(ctx: WorkspaceContext, documentId: string): ConvertSource | undefined {
+  return readDocument(ctx, documentId) as ConvertSource | undefined;
+}
+
 export function convertDocument(
   ctx: WorkspaceContext,
-  input: { documentId: string; toType: string; idempotencyKey?: string },
+  input: { documentId: string; toType: string; positions?: number[]; idempotencyKey?: string },
 ): Result {
   // The conversion's idempotency identity is (this source document, this key), the reverseEntry
   // pattern: folding the source into the key keeps a key reused on a DIFFERENT document from
@@ -1081,7 +1741,7 @@ export function convertDocument(
     if (replayed !== undefined) return replayed;
   }
 
-  const source = readDocument(ctx, input.documentId);
+  const source = readConvertSource(ctx, input.documentId);
   if (source === undefined) return err('not_found', { documentId: input.documentId });
   if (!isDocumentType(input.toType)) return err('invalid_type', { type: input.toType });
 
@@ -1089,21 +1749,22 @@ export function convertDocument(
   if (rule === undefined || !rule.toTypes.includes(input.toType)) {
     return err('illegal_transition', { from: source.type, to: input.toType, reason: 'not_convertible' });
   }
-  // The source must be in the convertible state (quote: accepted; order: confirmed). An already
-  // `converted` source returns its existing target so a retry (or a double click) lands on the same
-  // document, never a duplicate (§H-IDEMPOTENT structural guard, complementing the key replay below).
-  if (source.status !== rule.from) {
-    if (source.status === 'converted') {
-      const target = ctx.store.db
-        .prepare(`${DOCUMENT_SELECT} WHERE d.workspace_id = ? AND d.source_document_id = ? AND d.type = ?`)
-        .get(ctx.workspaceId, source.id, input.toType) as DocumentRow | undefined;
-      if (target !== undefined) return ok(documentView(ctx, target));
-    }
-    return err('illegal_transition', { from: source.status, to: 'converted', type: source.type, expected: rule.from });
-  }
+  const toType = input.toType;
+  const from = rule.from;
 
   const run = (): Result => {
-    const lines = readLines(ctx, source.id);
+    // C02 S5.1 to S5.3: one plan for every conversion path, read INSIDE the transaction that writes
+    // (critic, 23.11.2026: a plan read before it could be stale by the time the target was written).
+    // The same conversion (same target kind, same positions) returns its target, so a retry or a
+    // double click lands on the same document; any other conversion of a source that already has a
+    // target (a document, or a D03 sales order) refuses `already_converted`, naming it.
+    const fresh = readConvertSource(ctx, input.documentId) as ConvertSource;
+    const plan = planConversion(ctx, fresh, toType, from, input.positions);
+    if (plan.action === 'refuse') throw new ConversionAbort(plan.result);
+    if (plan.action === 'replay') {
+      return ok({ ...documentView(ctx, readDocument(ctx, plan.target.id) as DocumentRow), sourceDocumentId: fresh.id });
+    }
+    const lines = plan.lines;
     const targetId = ctx.ids.next('doc');
     const at = ctx.clock.now();
     ctx.store.db
@@ -1116,46 +1777,278 @@ export function convertDocument(
       .run(
         targetId,
         ctx.workspaceId,
-        input.toType,
-        source.contact_id,
-        source.currency,
-        source.id,
-        source.due_date,
-        source.notes,
+        toType,
+        fresh.contact_id,
+        fresh.currency,
+        fresh.id,
+        fresh.due_date,
+        fresh.notes,
         // D164: the document-level Leistungsdatum travels with the lines' own dates: a statement
         // made on the source is a statement about the same supply.
-        source.supply_date ?? null,
+        fresh.supply_date ?? null,
         at,
       );
-    const cloned: DocumentLineInput[] = lines.map((l) => ({
-      itemId: l.item_id,
-      description: l.description,
-      quantityMilli: l.quantity_milli,
-      unitPriceMinor: l.unit_price_minor,
-      taxCode: l.tax_code,
-      supplyDate: l.supply_date,
-    }));
-    const subtotal = writeLines(ctx, targetId, cloned);
+    // S5.1 / S5.7: the plan's lines, each copied by the one helper (no `optional`, its source position).
+    const subtotal = writeLines(ctx, targetId, lines);
     ctx.store.db
       .prepare('UPDATE document SET subtotal_minor = ?, total_minor = ? WHERE id = ?')
       .run(subtotal, subtotal, targetId);
     recordHistory(ctx, targetId, null, 'draft');
 
-    // Mark the source terminal: it is no longer editable, and its status chip links forward.
-    ctx.store.db
-      .prepare("UPDATE document SET status = 'converted' WHERE workspace_id = ? AND id = ?")
-      .run(ctx.workspaceId, source.id);
-    recordHistory(ctx, source.id, source.status, 'converted');
+    // Mark the source terminal: it is no longer editable, and its status chip links forward. A flip
+    // that finds the source moved on rolls the whole conversion back.
+    if (!markConverted(ctx, fresh)) throw new ConversionAbort(alreadyConvertedNow(ctx, fresh));
 
-    return ok({ ...documentView(ctx, readDocument(ctx, targetId) as DocumentRow), sourceDocumentId: source.id });
+    return ok({ ...documentView(ctx, readDocument(ctx, targetId) as DocumentRow), sourceDocumentId: fresh.id });
   };
 
-  if (scopedKey !== undefined) {
-    return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'convert_document', run);
-  }
   // The unkeyed path is a transaction too: the target insert, the cloned lines, and the source's
-  // terminal flip must land together or not at all (no half-converted pair).
-  return ctx.store.tx(run);
+  // terminal flip must land together or not at all (no half-converted pair). A refusal THROWS out of
+  // it, so nothing is written and nothing is memoised under the key.
+  try {
+    if (scopedKey !== undefined) {
+      return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'convert_document', run);
+    }
+    return ctx.store.tx(run);
+  } catch (e) {
+    if (e instanceof ConversionAbort) return e.result;
+    throw e;
+  }
+}
+
+// --- A10 US-A10.18 (slice S5a): duplicate a document as a new draft ------------------------------
+
+/** Why a document is duplicated: a repeat job (the verb today) or, from S1b on, a correction. */
+export type DuplicatePurpose = 'repeat' | 'correction';
+
+/**
+ * The setting that decides a repeat's prices (US-A10.18, decision 14): `as_copied` (default) or
+ * `current`. Read by the verb's handler (`src/api/registry.ts`) and passed in, so this module keeps
+ * its leaf imports (the Studio's runtime closure is held browser-pure).
+ */
+export const DUPLICATE_PRICES_KEY = 'documents.duplicate.prices';
+export type DuplicatePrices = 'as_copied' | 'current';
+
+/** Follow a merged contact to the live one it merged into (C00); bounded so a bad chain cannot loop. */
+function survivorOf(ctx: WorkspaceContext, contactId: string): string {
+  let id = contactId;
+  for (let hop = 0; hop < 50; hop += 1) {
+    const row = ctx.store.db
+      .prepare('SELECT merged_into_id FROM contact WHERE workspace_id = ? AND id = ?')
+      .get(ctx.workspaceId, id) as { merged_into_id: string | null } | undefined;
+    if (row === undefined || row.merged_into_id === null) return id;
+    id = row.merged_into_id;
+  }
+  return id;
+}
+
+/** The C02 columns a duplicated quote carries over (intro, outro, a validity still ahead). */
+interface DuplicateQuoteColumns {
+  intro: string | null;
+  outro: string | null;
+  validUntil: string | null;
+}
+
+/**
+ * US-A10.18: what a duplicate of `documentId` would be, written nowhere. The plan is the
+ * `createDocument` input plus, on a quote, its texts and validity, so a duplicate passes every create
+ * guard again and copies nothing `createDocument` would not write (S5.11: the column allowlist test
+ * in `test/sales/document-duplicate.test.mjs` holds this per purpose).
+ *
+ *  - `repeat` (the verb): a new supply. No Leistungsdatum (document or line), prices as copied or,
+ *    with `documents.duplicate.prices = current`, item lines re-priced through D00.
+ *  - `correction` (S1b, written now and refused at the verb until then): the same supply issued
+ *    again. It keeps the Leistungsdatum and the copied prices; only the terms are re-read, at issue.
+ */
+export function planDuplicate(
+  ctx: WorkspaceContext,
+  documentId: string,
+  purpose: DuplicatePurpose,
+  prices: DuplicatePrices = 'as_copied',
+): Result {
+  const source = readDocument(ctx, documentId);
+  if (source === undefined) return err('not_found', { documentId });
+  if (source.type === 'credit_note') {
+    return err('invalid_type', {
+      type: source.type,
+      documentId,
+      reason: 'credit_note_is_derived',
+      wayOut: 'create_credit_note',
+    });
+  }
+  // The C00 guard, checked here because `createDocument` checks existence only: a merged contact is a
+  // tombstone, and the person picks the survivor.
+  if (source.contact_id !== null) {
+    const contact = ctx.store.db
+      .prepare('SELECT merged_into_id FROM contact WHERE workspace_id = ? AND id = ?')
+      .get(ctx.workspaceId, source.contact_id) as { merged_into_id: string | null } | undefined;
+    if (contact !== undefined && contact.merged_into_id !== null) {
+      return err('contact_merged', { contactId: source.contact_id, survivorId: survivorOf(ctx, source.contact_id) });
+    }
+  }
+
+  const keepDates = purpose === 'correction';
+  const rows = readLinesScoped(ctx, source.id);
+  const lines = rows.map((row) => copyLine(row, 'duplicate', { supplyDate: keepDates }));
+  if (purpose === 'repeat' && prices === 'current') {
+    // Through D00 S1's ONE filler (no module but the filler prices a line from an item): a fill act that
+    // states the text, the quantity and the VAT code, so only the price is the item's current one.
+    for (const [index, line] of lines.entries()) {
+      if (typeof line.itemId !== 'string') continue; // a free line keeps its price
+      const filled = fillLineFromItem(
+        ctx,
+        {
+          itemId: line.itemId,
+          description: line.description ?? null,
+          ...(line.quantityMilli !== undefined ? { quantityMilli: line.quantityMilli } : {}),
+          taxCode: line.taxCode ?? null,
+          fillFromItem: true,
+        },
+        index + 1,
+        { verb: 'document', legacyContactId: source.contact_id, contactId: source.contact_id, currency: source.currency, supplyDate: null },
+      );
+      // Critic minor 5: a price stated in another currency than the document's is not this line's
+      // price; the copied one stays (a franc figure must never land on a EUR document as euros).
+      if (!filled.ok && (filled as { error?: string }).error === 'currency_mismatch') continue;
+      if (!filled.ok) return filled;
+      const price = (filled as unknown as { line: { unitPriceMinor?: number } }).line.unitPriceMinor;
+      if (typeof price === 'number') lines[index] = { ...line, unitPriceMinor: price };
+    }
+  }
+
+  const create: CreateDocumentInput = {
+    type: source.type,
+    contactId: source.contact_id,
+    lines,
+    currency: source.currency,
+    supplyDate: keepDates ? source.supply_date : null,
+    dueDate: null,
+    notes: source.notes,
+  };
+  let quote: DuplicateQuoteColumns | undefined;
+  if (source.type === 'quote') {
+    const cols = ctx.store.db
+      .prepare('SELECT intro, outro, valid_until FROM document WHERE workspace_id = ? AND id = ?')
+      .get(ctx.workspaceId, source.id) as { intro: string | null; outro: string | null; valid_until: string | null };
+    const day = ctx.clock.now().slice(0, 10);
+    quote = {
+      intro: cols.intro,
+      outro: cols.outro,
+      // A duplicate is never born expired: a validity that has passed is left empty.
+      validUntil: cols.valid_until !== null && cols.valid_until >= day ? cols.valid_until : null,
+    };
+  }
+  return ok({ create, ...(quote !== undefined ? { quote } : {}) });
+}
+
+/** Carries a refusal out of the duplicate transaction so it rolls back. */
+class DuplicateAbort {
+  constructor(public readonly result: Result) {}
+}
+
+/**
+ * US-A10.18 `duplicate_document`: a new draft of the same type with no number, built through
+ * `createDocument` (S5.11). The idempotency identity is (this source, this key), as `convertDocument`'s:
+ * a replay returns the first duplicate, and the same key on another document makes that one's own.
+ * `correctsDocumentId` is accepted and refused `not_available` until S1b builds the correction.
+ */
+/**
+ * K2 critic r2 (probe G5): the warnings a `createDocument` answer carried (the archived-contact override
+ * above all), as a spread for a continuation's own answer, so a caller that builds its own result never
+ * drops them. `extra` are the caller's own warnings; nothing at all yields no `warnings` key.
+ */
+export function passWarnings(created: Result, extra: readonly unknown[] = []): { warnings?: unknown[] } {
+  const own = (created as { warnings?: unknown }).warnings;
+  const all = [...(Array.isArray(own) ? own : []), ...extra];
+  return all.length > 0 ? { warnings: all } : {};
+}
+
+/** True when an issued, non-cancelled credit note relieves the invoice (A13). Tenant-scoped. */
+/**
+ * Critic 0424 round 5: the net of a Mandat invoice that issued, live credit notes have NOT yet credited (Rappen,
+ * never below 0). One credit note of any amount used to unlock the copy; only a fully credited invoice may be
+ * copied, or the copy bills the uncredited remainder a second time.
+ */
+function uncreditedNetMinor(ctx: WorkspaceContext, invoiceId: string): number {
+  const row = ctx.store.db
+    .prepare(
+      `SELECT
+         (SELECT COALESCE(SUM(line_total_minor), 0) FROM document_line WHERE workspace_id = ? AND document_id = ?) AS invoiced,
+         (SELECT COALESCE(SUM(ABS(dl.line_total_minor)), 0)
+            FROM document_line dl
+            JOIN document d ON d.id = dl.document_id AND d.workspace_id = dl.workspace_id
+           WHERE dl.workspace_id = ? AND d.type = 'credit_note' AND d.credited_document_id = ?
+             AND d.status NOT IN ('draft', 'cancelled')) AS credited`,
+    )
+    .get(ctx.workspaceId, invoiceId, ctx.workspaceId, invoiceId) as { invoiced: number; credited: number };
+  return Math.max(0, Math.abs(row.invoiced) - row.credited);
+}
+
+export function duplicateDocument(
+  ctx: WorkspaceContext,
+  input: { documentId: string; correctsDocumentId?: string; idempotencyKey?: string },
+  options: { prices?: DuplicatePrices } = {},
+): Result {
+  if (input.correctsDocumentId !== undefined && input.correctsDocumentId !== null) {
+    return err('not_available', {
+      field: 'correctsDocumentId',
+      reason: 'a correction lands with slice S1b (A11 US-A11.9); duplicate without it for a repeat job',
+    });
+  }
+  const scopedKey =
+    typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0
+      ? JSON.stringify([input.documentId, input.idempotencyKey])
+      : undefined;
+  if (scopedKey !== undefined) {
+    const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, scopedKey, 'duplicate_document');
+    if (replayed !== undefined) return replayed;
+  }
+
+  // Critic 0424 round 4 (minor 3): a copy of a Mandat invoice bills its fee and hours a second time, outside the
+  // Mandat ledger. It is the "manual invoice" half of the correction path only once the invoice is credited (an
+  // issued, live credit note relieves it); before that it refuses mandate_invoice_locked, before any write.
+  // Round 5: only once the issued credit notes sum to the invoice's net; the refusal names the remainder.
+  const uncreditedMinor = isMandateInvoice(ctx, input.documentId) ? uncreditedNetMinor(ctx, input.documentId) : 0;
+  if (uncreditedMinor > 0) {
+    const status = readDocument(ctx, input.documentId)?.status ?? 'draft';
+    return err('mandate_invoice_locked', {
+      documentId: input.documentId,
+      status,
+      uncreditedMinor,
+      correction: status === 'draft' ? ['issue', 'credit_note', 'manual_invoice'] : ['credit_note', 'manual_invoice'],
+      message: 'Eine Mandat-Rechnung lässt sich erst kopieren, wenn Gutschriften sie ganz ausgleichen; sonst wäre der Rest doppelt verrechnet.',
+    });
+  }
+  const planned = planDuplicate(ctx, input.documentId, 'repeat', options.prices ?? 'as_copied');
+  if (!planned.ok) return planned;
+  const plan = planned as unknown as { create: CreateDocumentInput; quote?: DuplicateQuoteColumns };
+
+  const run = (): Result => {
+    // K2 integration critic 23.11.2026: a repeat continues an existing document, so an archived contact
+    // is recorded as an audited override naming the source, never a refusal (warn, don't block).
+    const source = readDocument(ctx, input.documentId);
+    const created = createDocument(ctx, {
+      ...plan.create,
+      overrideReason: plan.create.overrideReason ?? `Fortsetzung: Kopie von ${source?.number ?? input.documentId}`,
+    });
+    if (!created.ok) throw new DuplicateAbort(created);
+    const id = (created as unknown as { document: { id: string } }).document.id;
+    if (plan.quote !== undefined) {
+      ctx.store.db
+        .prepare('UPDATE document SET intro = ?, outro = ?, valid_until = ? WHERE workspace_id = ? AND id = ?')
+        .run(plan.quote.intro, plan.quote.outro, plan.quote.validUntil, ctx.workspaceId, id);
+    }
+    // D239 (pj-use-duplicate): the copy carries no hours link; a capability names what the copy does not carry.
+    return ok({ ...documentView(ctx, readDocument(ctx, id) as DocumentRow), duplicatedFromId: input.documentId, ...passWarnings(created, duplicateWarnings(ctx, input.documentId)) });
+  };
+  try {
+    return scopedKey !== undefined
+      ? ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'duplicate_document', run)
+      : ctx.store.tx(run);
+  } catch (e) {
+    if (e instanceof DuplicateAbort) return e.result;
+    throw e;
+  }
 }
 
 // --- G21: the migrated open-item writer ---------------------------------------------------------
@@ -1171,6 +2064,8 @@ export interface MigratedDocumentLineInput {
   taxCode?: string | null;
   /** The Leistungsdatum that priced the VAT (P6 / §H-VAT-TRACE). */
   supplyDate?: string | null;
+  /** US-A10.14: the end of the service period, stored for reading (a migrated item posts nothing). */
+  supplyPeriodEnd?: string | null;
 }
 
 export interface CreateMigratedDocumentInput {
@@ -1192,6 +2087,33 @@ export interface CreateMigratedDocumentInput {
    * revenue). Defaults false: the ordinary case is a genuinely open item written at `issued`.
    */
   settled?: boolean;
+}
+
+/**
+ * A10 US-A10.15 (critic r1, SHOULD 2; coordinator 02.12.2026: per TYPE): the numbers a batch of migrated documents
+ * would write, judged BEFORE any is written. A number another document of the same type already carries in this
+ * book, or one the batch names twice for the same type, refuses the whole batch `number_taken`. An invoice and a
+ * credit note may share a source number (bexio numbers them in separate ranges). Null when every number is free.
+ */
+export function refuseTakenNumbers(ctx: WorkspaceContext, items: readonly { type: DocumentType; number: string }[]): Err | null {
+  const seen = new Set<string>();
+  const taken: Array<{ type: DocumentType; number: string; documentId: string | null }> = [];
+  const lookup = ctx.store.db.prepare('SELECT id FROM document WHERE workspace_id = ? AND type = ? AND number = ? LIMIT 1');
+  for (const { type, number } of items) {
+    const key = `${type}\u0000${number}`;
+    if (seen.has(key)) {
+      taken.push({ type, number, documentId: null });
+      continue;
+    }
+    seen.add(key);
+    const row = lookup.get(ctx.workspaceId, type, number) as { id: string } | undefined;
+    if (row !== undefined) taken.push({ type, number, documentId: row.id });
+  }
+  if (taken.length === 0) return null;
+  return err('number_taken', {
+    numbers: taken,
+    reason: 'two documents of one type never share a number in a book: a listed number is already carried by that type here, or named twice in this batch',
+  }) as Err;
 }
 
 /**
@@ -1218,6 +2140,10 @@ export function createMigratedDocument(ctx: WorkspaceContext, input: CreateMigra
   if (!Array.isArray(input.lines) || input.lines.length === 0) {
     return err('invalid_input', { field: 'lines', reason: 'a migrated open item has at least one line' });
   }
+  // S3a critic (MAJOR 2, D232 US-A10.7): a migrated issued invoice holding an input-side code would let a
+  // later Skonto book to 1170 under an input trace (Ziffer 400 instead of 303). The one direction rule.
+  const direction = refuseWrongVatDirection(ctx, input.lines);
+  if (direction !== null) return direction;
   let subtotal = 0;
   let tax = 0;
   for (const [index, line] of input.lines.entries()) {
@@ -1227,10 +2153,36 @@ export function createMigratedDocument(ctx: WorkspaceContext, input: CreateMigra
     if (!Number.isSafeInteger(line.taxMinor) || line.taxMinor < 0) {
       return err('invalid_line', { field: 'taxMinor', position: index + 1, reason: 'integer Rappen, not negative' });
     }
+    // US-A10.14: a migrated period is checked for its order only (it posts nothing, so no rate check).
+    const rawEnd = line.supplyPeriodEnd ?? null;
+    if (rawEnd !== null) {
+      if (!isValidRateDate(rawEnd)) return err('invalid_date', { field: 'supplyPeriodEnd', position: index + 1, supplyPeriodEnd: String(rawEnd) });
+      const end = toIsoDay(rawEnd);
+      const start = line.supplyDate ?? input.issueDate;
+      if (typeof start === 'string' && end < start) {
+        return err('invalid_period', { field: 'supplyPeriodEnd', position: index + 1, start, end });
+      }
+    }
     subtotal += line.netMinor;
     tax += line.taxMinor;
   }
   const total = subtotal + tax;
+  // A10 US-A10.15 (critic r1, SHOULD 2; coordinator: per TYPE): two documents of one type never share a number in a
+  // book. The payment reference (QRR/SCOR) and every lookup by number read it as unique, and a native series may
+  // already have handed this number out (R-2026-0001 issued here, then an open item R-2026-0001 migrated). An
+  // invoice and a credit note may share one. Refused before anything is written; the storage trigger
+  // `document_number_unique_insert` holds it for every other path too.
+  const taken = ctx.store.db
+    .prepare('SELECT id, type, origin FROM document WHERE workspace_id = ? AND type = ? AND number = ? LIMIT 1')
+    .get(ctx.workspaceId, input.type, input.number) as { id: string; type: string; origin: string } | undefined;
+  if (taken !== undefined) {
+    return err('number_taken', {
+      number: input.number,
+      documentId: taken.id,
+      takenBy: { type: taken.type, origin: taken.origin },
+      reason: 'a document of this type already carries this number in this book, and two never share one',
+    });
+  }
 
   const id = ctx.ids.next('doc');
   const at = ctx.clock.now();
@@ -1260,8 +2212,8 @@ export function createMigratedDocument(ctx: WorkspaceContext, input: CreateMigra
 
   const insertLine = ctx.store.db.prepare(
     `INSERT INTO document_line
-       (id, document_id, workspace_id, position, item_id, description, quantity_milli, unit_price_minor, line_total_minor, tax_code, supply_date, credited_line_position)
-     VALUES (?, ?, ?, ?, NULL, ?, 1000, ?, ?, ?, ?, NULL)`,
+       (id, document_id, workspace_id, position, item_id, description, quantity_milli, unit_price_minor, line_total_minor, tax_code, supply_date, credited_line_position, supply_period_end)
+     VALUES (?, ?, ?, ?, NULL, ?, 1000, ?, ?, ?, ?, NULL, ?)`,
   );
   input.lines.forEach((line, index) => {
     insertLine.run(
@@ -1274,6 +2226,7 @@ export function createMigratedDocument(ctx: WorkspaceContext, input: CreateMigra
       line.netMinor,
       line.taxCode ?? null,
       line.supplyDate ?? null,
+      line.supplyPeriodEnd != null ? toIsoDay(line.supplyPeriodEnd) : null,
     );
   });
 
@@ -1287,21 +2240,37 @@ export function createMigratedDocument(ctx: WorkspaceContext, input: CreateMigra
 export function getDocument(ctx: WorkspaceContext, input: { documentId: string }): Result {
   const row = readDocument(ctx, input.documentId);
   if (row === undefined) return err('not_found', { documentId: input.documentId });
-  return ok(documentView(ctx, row));
+  // D235 W1 (US-D03.18, use-origin): an invoice made from a D03 order names it. (`origin` is G21's native/migrated.)
+  const order = row.type === 'invoice' ? orderOfDocument(ctx, row.id) : undefined;
+  const view = documentView(ctx, row) as unknown as Record<string, unknown>;
+  return ok({ ...view, ...(row.type === 'invoice' ? { originOrder: order === undefined ? null : { kind: 'sales_order', id: order.id, number: order.number } } : {}) });
+}
+
+/** The filter `listDocuments` and `countDocuments` share (the saved view is the list's alone). */
+export interface DocumentFilter {
+  type?: string;
+  status?: string;
+  contactId?: string;
+  /** A13: "the credit notes of invoice X" as one read (the `document_credited` partial index). */
+  creditedDocumentId?: string;
+  from?: string;
+  to?: string;
+}
+
+/**
+ * D211: how many documents `listDocuments` lists under the same filter, as one COUNT and never a list
+ * length (the list stops at its ceiling, the count does not). The WHERE is the list's own builder, so
+ * the two can never answer for different rows. The area figures read it.
+ */
+export function countDocuments(ctx: WorkspaceContext, filter: DocumentFilter = {}): number {
+  const { clauses, params } = documentWhere(ctx, filter);
+  const row = ctx.store.db.prepare(`SELECT COUNT(*) AS n FROM document d WHERE ${clauses.join(' AND ')}`).get(...params) as { n: number };
+  return row.n;
 }
 
 export function listDocuments(
   ctx: WorkspaceContext,
-  filter: {
-    type?: string;
-    status?: string;
-    contactId?: string;
-    /** A13: "the credit notes of invoice X" as one read (the `document_credited` partial index). */
-    creditedDocumentId?: string;
-    from?: string;
-    to?: string;
-    savedViewId?: string;
-  } = {},
+  filter: DocumentFilter & { savedViewId?: string } = {},
 ): Result {
   // G00 HAS LANDED, so this parameter works instead of refusing. It used to return `unsupported` with
   // reason `saved_views_not_built`, which was the honest answer while there was nothing to resolve.
@@ -1312,8 +2281,34 @@ export function listDocuments(
   const viewed = applySavedView(ctx, 'document', filter);
   if (!viewed.ok) return viewed;
   filter = viewed.filter;
-  // Every clause is qualified with the `d` alias DOCUMENT_SELECT introduces, so the correlated
-  // target subquery inside it can never be shadowed by an unqualified column name.
+  const { clauses, params } = documentWhere(ctx, filter);
+  // D34: load all up to the documented ceiling, fetching one extra to detect (and flag) truncation
+  // rather than silently dropping rows.
+  const rows = ctx.store.db
+    .prepare(
+      `${DOCUMENT_SELECT} WHERE ${clauses.join(' AND ')} ORDER BY d.created_at DESC, d.rowid DESC LIMIT ?`,
+    )
+    .all(...params, DOCUMENT_LIST_CEILING + 1) as DocumentRow[];
+  const truncated = rows.length > DOCUMENT_LIST_CEILING;
+  // Resolved once for the page rather than per row: the base currency is a workspace fact, and
+  // `.map(mapDocument)` would otherwise pass the array index in as the second argument.
+  const listBase = baseCurrencyOf(ctx);
+  const documents = (truncated ? rows.slice(0, DOCUMENT_LIST_CEILING) : rows).map((r) =>
+    mapDocument(r, listBase),
+  );
+  // The true row count under the same filters, so a truncated client can say "the first 1000 of N"
+  // instead of guessing. Cheap (a COUNT over the same indexed WHERE) and only diverges from
+  // documents.length when the ceiling bit.
+  const total = truncated ? countDocuments(ctx, filter) : documents.length;
+  return ok({ documents, truncated, total, ceiling: DOCUMENT_LIST_CEILING });
+}
+
+/**
+ * The ONE WHERE `listDocuments` and `countDocuments` run (D211). Every clause is qualified with the `d`
+ * alias DOCUMENT_SELECT introduces, so the correlated target subquery inside it can never be shadowed
+ * by an unqualified column name.
+ */
+function documentWhere(ctx: WorkspaceContext, filter: DocumentFilter): { clauses: string[]; params: string[] } {
   const clauses = ['d.workspace_id = ?'];
   const params: string[] = [ctx.workspaceId];
   if (filter.type !== undefined) {
@@ -1342,29 +2337,5 @@ export function listDocuments(
     clauses.push('d.issue_date <= ?');
     params.push(filter.to);
   }
-  // D34: load all up to the documented ceiling, fetching one extra to detect (and flag) truncation
-  // rather than silently dropping rows.
-  const rows = ctx.store.db
-    .prepare(
-      `${DOCUMENT_SELECT} WHERE ${clauses.join(' AND ')} ORDER BY d.created_at DESC, d.rowid DESC LIMIT ?`,
-    )
-    .all(...params, DOCUMENT_LIST_CEILING + 1) as DocumentRow[];
-  const truncated = rows.length > DOCUMENT_LIST_CEILING;
-  // Resolved once for the page rather than per row: the base currency is a workspace fact, and
-  // `.map(mapDocument)` would otherwise pass the array index in as the second argument.
-  const listBase = baseCurrencyOf(ctx);
-  const documents = (truncated ? rows.slice(0, DOCUMENT_LIST_CEILING) : rows).map((r) =>
-    mapDocument(r, listBase),
-  );
-  // The true row count under the same filters, so a truncated client can say "the first 1000 of N"
-  // instead of guessing. Cheap (a COUNT over the same indexed WHERE) and only diverges from
-  // documents.length when the ceiling bit.
-  const total = truncated
-    ? (
-        ctx.store.db
-          .prepare(`SELECT COUNT(*) AS n FROM document d WHERE ${clauses.join(' AND ')}`)
-          .get(...params) as { n: number }
-      ).n
-    : documents.length;
-  return ok({ documents, truncated, total, ceiling: DOCUMENT_LIST_CEILING });
+  return { clauses, params };
 }

@@ -161,7 +161,9 @@ describe('D201 pick B: the suggestions card', () => {
   });
 
   it('twenty-three open: the top five show, and Alle 23 ansehen opens Pendenzen', async () => {
-    renderSurface(canned(Array.from({ length: 23 }, (_, i) => suggestion(i + 1))));
+    // D215 point 9: under the default row_filled the card adds fill rows that only a real layout can
+    // hide; the top five of D201 hold for content-height cards.
+    renderSurface(canned(Array.from({ length: 23 }, (_, i) => suggestion(i + 1))), { 'overview.item_height': 'content' });
     const region = await card();
     await within(region).findByText('Beispiel Lieferant 1');
     expect(region.querySelectorAll('.uebersicht-sugg__row')).toHaveLength(5);

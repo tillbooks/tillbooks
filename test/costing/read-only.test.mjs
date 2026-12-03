@@ -78,6 +78,38 @@ test('B03 owns no schema: no costing DDL module exists and no schema is exported
   const names = [...sources().keys()];
   assert.ok(!names.includes('schema.ts'), 'src/core/costing/schema.ts exists; B03 owns zero tables (P5).');
   for (const [name, code] of sources()) {
+    // The barrel re-exports the PLANNING schema of `./plan/` (D239), the one writing corner, by name; no read-model
+    // file may reference any DDL.
+    if (name === 'index.ts') {
+      const refs = code.match(/\b\w*SCHEMA_SQL\b/g) ?? [];
+      assert.deepEqual([...new Set(refs)], ['COSTING_PLAN_SCHEMA_SQL'], 'the barrel may re-export the planning DDL only');
+      assert.match(code, /from '\.\/plan\/schema\.js'/);
+      continue;
+    }
     assert.ok(!/SCHEMA_SQL/.test(code), `${name} references SCHEMA_SQL; a read model concatenates no DDL.`);
+  }
+});
+
+/** Comment-stripped source of the planning corner, `src/core/costing/plan/`. */
+function planSources() {
+  /** @type {Map<string, string>} */
+  const out = new Map();
+  const dir = join(COSTING_DIR, 'plan');
+  for (const name of readdirSync(dir)) {
+    if (!name.endsWith('.ts')) continue;
+    const raw = readFileSync(join(dir, name), 'utf8');
+    out.set(name, raw.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(^|[^:])\/\/[^\n]*/g, '$1'));
+  }
+  return out;
+}
+
+test('D239 planning corner: writes only its own three planning tables, never a ledger or payments path', () => {
+  const own = new Set(['project_budget_policy', 'project_budget_split', 'person_capacity']);
+  for (const [name, code] of planSources()) {
+    for (const m of code.matchAll(/\b(?:INSERT\s+INTO|DELETE\s+FROM|UPDATE)\s+(\w+)/gi)) {
+      assert.ok(own.has(String(m[1])), `${name} writes ${m[1]}; the planning corner writes its own tables only`);
+    }
+    assert.ok(!/\b(postEntry|recordPayment|reverseEntry|saveDraft)\b/.test(code), `${name} names a posting verb`);
+    assert.ok(!/from\s+'[^']*\/(ledger|payments)\//.test(code), `${name} imports the ledger or payments module`);
   }
 });

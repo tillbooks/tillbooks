@@ -68,6 +68,7 @@ import {
 } from './proceedsLink.js';
 import type { ProceedsLink, ProceedsWarning, ProceedsBookingMode, CrossYearSaleMode } from './proceedsLink.js';
 import { getSetting } from '../settings/settings.js';
+import { assetDepreciationRunCreate, assetDepreciationRunPost } from './depreciationRun.js';
 import { fiscalYearOf } from '../ledger/periods.js';
 import { firstDayAfter, postDisposalAbgrenzungWithin } from '../accruals/index.js';
 
@@ -97,6 +98,9 @@ interface AssetRow {
   net_book_value_rappen: number;
   gl_asset_account_id: string;
   gl_accum_depr_account_id: string;
+  // D241
+  last_depreciation_period: string | null;
+  category_id: string;
 }
 
 interface AccountRow {
@@ -173,7 +177,8 @@ function readAsset(ctx: WorkspaceContext, id: string): AssetRow | undefined {
   return ctx.store.db
     .prepare(
       `SELECT id, workspace_id, number, name, status, acquisition_cost_rappen, accumulated_depr_rappen,
-              net_book_value_rappen, gl_asset_account_id, gl_accum_depr_account_id
+              net_book_value_rappen, gl_asset_account_id, gl_accum_depr_account_id,
+              last_depreciation_period, category_id
          FROM asset WHERE workspace_id = ? AND id = ?`,
     )
     .get(ctx.workspaceId, id) as AssetRow | undefined;
@@ -271,6 +276,13 @@ export interface AssetDisposalInputBase {
   /** D192: a per-call `assets.cross_year_sale` (D172); differing from the setting needs the reason. */
   crossYearSale?: string;
   crossYearSaleReason?: string;
+  /** D241 an-disp-related: the buyer is a shareholder or relative; with the value between independent
+   * parties when known (else the book value is the floor the warning names). */
+  relatedParty?: boolean;
+  marketValueRappen?: number;
+  /** D241 an-disp-trade-in: the asset is traded in against a new purchase; the proceeds are its market
+   * value, booked against the supplier (a liability or clearing account). */
+  tradeIn?: boolean;
 }
 
 /** The workspace's `fiscal_year_start` (`MM-DD`, A03's default `01-01`). §H-TENANT by the workspace id. */
@@ -395,12 +407,14 @@ function planDisposal(ctx: WorkspaceContext, input: AssetDisposalInputBase): Res
   // The gain/loss account is validated ALWAYS: income or expense (spec §4). Most disposals realise a
   // gain or a loss, so requiring it up front is honest even in the rare G == 0 case where its line is
   // omitted; the account still has to be a real, correctly-typed workspace account.
-  if (typeof input.gainLossAccountId !== 'string' || input.gainLossAccountId.length === 0) {
-    return err('invalid_gain_loss_account', { reason: 'missing' });
-  }
-  const gainLossAcc = readAccount(ctx, input.gainLossAccountId);
+  // an-disp-accounts (D241): no account named = the workspace default for a gain or a loss
+  // (`assets.gain_account`, `assets.loss_account`), resolved once the sign is known (below).
+  const namedGainLoss = typeof input.gainLossAccountId === 'string' && input.gainLossAccountId.length > 0;
+  let gainLossAcc = namedGainLoss ? readAccount(ctx, input.gainLossAccountId as string) : defaultGainLossAccount(ctx, asset, input.proceedsRappen);
   if (gainLossAcc === undefined) {
-    return err('invalid_gain_loss_account', { gainLossAccountId: input.gainLossAccountId, reason: 'not_found' });
+    return err('invalid_gain_loss_account', namedGainLoss
+      ? { gainLossAccountId: input.gainLossAccountId, reason: 'not_found' }
+      : { reason: 'default_not_found', settings: ['assets.gain_account', 'assets.loss_account'] });
   }
   if (!GAIN_LOSS_ACCOUNT_TYPES.has(gainLossAcc.type)) {
     return err('invalid_gain_loss_account', {
@@ -600,6 +614,80 @@ function planDisposal(ctx: WorkspaceContext, input: AssetDisposalInputBase): Res
   const NBV = C - A; // the net book value leaving the books
   const P = proceeds;
   const G = P - NBV; // signed: +gain / -loss / 0
+  if (!namedGainLoss) {
+    // The default follows the sign: a gain on the gain account, a loss (or nothing) on the loss account.
+    const byNumber = (n: string): AccountRow | undefined => {
+      const row = ctx.store.db.prepare('SELECT id FROM account WHERE workspace_id = ? AND number = ?').get(ctx.workspaceId, n) as { id: string } | undefined;
+      return row === undefined ? undefined : readAccount(ctx, row.id);
+    };
+    const resolved = byNumber(String(getSetting<string>(ctx, G > 0 ? 'assets.gain_account' : 'assets.loss_account')));
+    if (resolved === undefined || !GAIN_LOSS_ACCOUNT_TYPES.has(resolved.type)) {
+      return err('invalid_gain_loss_account', { reason: 'default_not_found', setting: G > 0 ? 'assets.gain_account' : 'assets.loss_account' });
+    }
+    gainLossAcc = resolved;
+  }
+
+  // an-use-after-disposal (Fix, D241): a disposal dated before the last month a run charged leaves that
+  // charge standing for months the asset was gone. Warn (default) and name the runs to reverse first,
+  // or refuse (`assets.disposal_after_depreciation`).
+  const disposalMonth = disposalDate.slice(0, 7);
+  if (asset.last_depreciation_period !== null && asset.last_depreciation_period > disposalMonth) {
+    const runs = (ctx.store.db
+      .prepare(
+        `SELECT DISTINCT r.id, r.period FROM asset_depreciation_run r
+           JOIN asset_depreciation_line l ON l.run_id = r.id AND l.workspace_id = r.workspace_id
+          WHERE r.workspace_id = ? AND l.asset_id = ? AND r.status = 'posted' AND COALESCE(r.period_end, r.period) > ?
+          ORDER BY COALESCE(r.period_end, r.period) DESC`,
+      )
+      .all(ctx.workspaceId, asset.id, disposalMonth) as { id: string; period: string }[]);
+    const detail = { disposalDate, lastDepreciationPeriod: asset.last_depreciation_period, runIds: runs.map((r) => r.id), periods: runs.map((r) => r.period) };
+    if (getSetting<string>(ctx, 'assets.disposal_after_depreciation') === 'refuse') {
+      return err('depreciated_past_disposal', { ...detail, hint: 'reverse these runs (newest first), then dispose' });
+    }
+    warnings.push({ code: 'depreciated_past_disposal', ...detail, hint: 'reverse these runs (newest first) so the months after the disposal carry no depreciation' });
+  }
+
+  // an-use-sale-vat-direct (Fix, D241): proceeds booked straight to a money account, with no invoice,
+  // carry no output VAT. In a VAT-registered book the sale of a used business asset is taxable unless
+  // it served only exempt activity (MWSTG 21 Abs. 2 Ziff. 24), so the missing invoice is named.
+  if (P > 0 && (link === null || link.invoice === null)) {
+    const mode = getSetting<string>(ctx, 'assets.direct_sale_vat');
+    const vat = ctx.store.db.prepare('SELECT vat_method FROM workspace WHERE id = ?').get(ctx.workspaceId) as { vat_method: string | null } | undefined;
+    if (mode !== 'off' && typeof vat?.vat_method === 'string' && vat.vat_method.length > 0) {
+      if (mode === 'refuse') {
+        return err('sale_without_vat_document', { proceedsRappen: P, hint: 'issue the invoice (create_invoice), then dispose with proceedsInvoiceId' });
+      }
+      warnings.push({ code: 'sale_without_vat_document', proceedsRappen: P, vatMethod: vat.vat_method, hint: 'issue the invoice (create_invoice), then dispose with proceedsInvoiceId; a sale of an asset used only for exempt activity is exempt (MWSTG 21 Abs. 2 Ziff. 24)' });
+    }
+    // an-ch-saldo: in a Saldo book the sale takes the rate of the activity the asset served (the
+    // category's Saldosteuersatz), named so the invoice carries it.
+    if (vat?.vat_method === 'saldo') {
+      const cat = ctx.store.db.prepare('SELECT saldo_rate_bp FROM asset_category WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, asset.category_id) as { saldo_rate_bp: number | null } | undefined;
+      if (typeof cat?.saldo_rate_bp === 'number') warnings.push({ code: 'saldo_rate_of_activity', saldoRateBp: cat.saldo_rate_bp });
+    }
+  } else if (link !== null && link.invoice !== null) {
+    const vat = ctx.store.db.prepare('SELECT vat_method FROM workspace WHERE id = ?').get(ctx.workspaceId) as { vat_method: string | null } | undefined;
+    if (vat?.vat_method === 'saldo') {
+      const cat = ctx.store.db.prepare('SELECT saldo_rate_bp FROM asset_category WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, asset.category_id) as { saldo_rate_bp: number | null } | undefined;
+      if (typeof cat?.saldo_rate_bp === 'number') warnings.push({ code: 'saldo_rate_of_activity', saldoRateBp: cat.saldo_rate_bp });
+    }
+  }
+
+  // an-disp-related (D241, off by default): a sale to a shareholder or relative below its value is a
+  // hidden profit distribution for the tax office; the warning names the value between independent
+  // parties (the market value given, else the book value as the floor).
+  if (input.relatedParty === true && getSetting<boolean>(ctx, 'assets.related_party_check') === true) {
+    const fair = typeof input.marketValueRappen === 'number' && input.marketValueRappen > 0 ? input.marketValueRappen : NBV;
+    if (P < fair) warnings.push({ code: 'related_party_below_value', proceedsRappen: P, valueRappen: fair, netBookValueRappen: NBV });
+  }
+  // an-disp-trade-in (D241): the old asset leaves at its market value against the supplier; the VAT
+  // of that sale is due like any other (the invoice or the supplier's credit carries it).
+  if (input.tradeIn === true) {
+    if (typeof input.marketValueRappen === 'number' && input.marketValueRappen !== P) {
+      return err('invalid_input', { field: 'proceedsRappen', reason: 'trade_in_at_market_value', marketValueRappen: input.marketValueRappen });
+    }
+    warnings.push({ code: 'trade_in', proceedsRappen: P });
+  }
 
   // The asset cost account and the accumulated-depreciation contra come from the asset itself, so a
   // disposal always clears the exact accounts the acquisition and depreciation posted against (OP11).
@@ -663,6 +751,17 @@ function planDisposal(ctx: WorkspaceContext, input: AssetDisposalInputBase): Res
     overrides,
     warnings,
   };
+}
+
+/** an-disp-accounts: the gain or loss account a disposal uses when the caller names none; the loss
+ * account as the provisional pick (the sign is only known once the proceeds are resolved). */
+function defaultGainLossAccount(ctx: WorkspaceContext, _asset: AssetRow, _proceeds: unknown): AccountRow | undefined {
+  const n = String(getSetting<string>(ctx, 'assets.loss_account'));
+  const row = ctx.store.db.prepare('SELECT id FROM account WHERE workspace_id = ? AND number = ?').get(ctx.workspaceId, n) as { id: string } | undefined;
+  if (row !== undefined) return readAccount(ctx, row.id);
+  const g = String(getSetting<string>(ctx, 'assets.gain_account'));
+  const gr = ctx.store.db.prepare('SELECT id FROM account WHERE workspace_id = ? AND number = ?').get(ctx.workspaceId, g) as { id: string } | undefined;
+  return gr === undefined ? undefined : readAccount(ctx, gr.id);
 }
 
 /** The journal / transaction description: the operator's reason, or an auto sentence, plus the optional
@@ -769,7 +868,47 @@ function proceedsDocumentPayload(link: ProceedsLink | null) {
 
 export type AssetDisposalPreviewInput = AssetDisposalInputBase;
 
+class PreviewRollback {}
+
 export function assetDisposalPreview(ctx: WorkspaceContext, input: AssetDisposalPreviewInput): Result {
+  // an-disp-to-date (US-H06.11): with `assets.depreciate_to_disposal` on, the disposal first charges the
+  // months up to its day, so the preview must state the gain or loss on THAT book value. It runs the real
+  // run and plan inside a transaction it always rolls back (the import check's dry run), so this read
+  // writes nothing, and names the charge as its own line.
+  if (getSetting<boolean>(ctx, 'assets.depreciate_to_disposal') === true && typeof input.disposalDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input.disposalDate) && typeof input.assetId === 'string') {
+    let captured: Result | undefined;
+    try {
+      ctx.store.discardingChanges(() =>
+        ctx.store.tx(() => {
+          const runKey = ctx.ids.next('adpv');
+          const run = assetDepreciationRunCreate(ctx, { period: (input.disposalDate as string).slice(0, 7), assetIds: [input.assetId as string], idempotencyKey: JSON.stringify(['asset_disposal_preview', runKey, 'create']) });
+          let toDate: { amount_rappen: number; from_period: string | null; months: number; date: string } | null = null;
+          if (run.ok && run.run !== null) {
+            const line = ((run.lines ?? []) as { assetId: string; amountRappen: number; fromPeriod?: string | null; months?: number }[]).find((l) => l.assetId === input.assetId);
+            const posted = assetDepreciationRunPost(ctx, { runId: (run.run as { id: string }).id, postingDate: input.disposalDate as string, idempotencyKey: JSON.stringify(['asset_disposal_preview', runKey, 'post']) });
+            if (posted.ok && line !== undefined && line.amountRappen > 0) {
+              toDate = { amount_rappen: line.amountRappen, from_period: line.fromPeriod ?? null, months: line.months ?? 0, date: input.disposalDate as string };
+            }
+          }
+          const plan = planDisposal(ctx, input);
+          if ('ok' in plan) {
+            captured = plan;
+          } else {
+            const payload = previewPayload(ctx, plan) as Record<string, unknown>;
+            if (!run.ok) {
+              const warnings = Array.isArray(payload.warnings) ? (payload.warnings as unknown[]) : [];
+              payload.warnings = [...warnings, { code: 'depreciation_to_date_not_previewed', error: run.error }];
+            }
+            captured = ok({ preview: { ...payload, depreciation_to_date: toDate } });
+          }
+          throw new PreviewRollback();
+        }),
+      );
+    } catch (e) {
+      if (!(e instanceof PreviewRollback)) throw e;
+    }
+    if (captured !== undefined) return captured;
+  }
   const plan = planDisposal(ctx, input);
   if ('ok' in plan) return plan; // a rejection Result
   return ok({ preview: previewPayload(ctx, plan) });
@@ -825,6 +964,21 @@ export function assetDispose(ctx: WorkspaceContext, input: AssetDisposeInput): R
 
   return runGuarded(() =>
     ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey as string, 'asset_dispose', () => {
+      // an-disp-to-date (D241, `assets.depreciate_to_disposal`, off by default): charge the months up to
+      // the disposal first, through the run verb itself (same engine, same immutable rows), dated on the
+      // disposal day, so the gain or loss is stated on the book value of that day.
+      if (getSetting<boolean>(ctx, 'assets.depreciate_to_disposal') === true && typeof input.disposalDate === 'string' && typeof input.assetId === 'string') {
+        const month = input.disposalDate.slice(0, 7);
+        // K1: the inner keys are minted, so no caller can pre-claim them; the disposal's own key replays the whole.
+        const runKey = ctx.ids.next('adtd');
+        const run = assetDepreciationRunCreate(ctx, { period: month, assetIds: [input.assetId], idempotencyKey: JSON.stringify(['asset_dispose_to_date', runKey, 'create']) });
+        if (!run.ok) throw new DisposalAbort(run);
+        const created = run.run as { id: string } | null;
+        if (created !== null) {
+          const posted = assetDepreciationRunPost(ctx, { runId: created.id, postingDate: input.disposalDate, idempotencyKey: JSON.stringify(['asset_dispose_to_date', runKey, 'post']) });
+          if (!posted.ok) throw new DisposalAbort(posted);
+        }
+      }
       // D192 (D12): the plan is rebuilt INSIDE the write transaction, so the settings, the invoice's sale
       // line, its reductions, the year and the one-disposal-per-invoice rule are read where the write
       // happens. A change between the pre-check and here is honoured, never a stale plan posted.

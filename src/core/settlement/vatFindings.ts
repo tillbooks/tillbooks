@@ -59,6 +59,7 @@ import type { SettlementTemplate } from './template.js';
 import { loadTestIndex, testEventsModeOf, testFeesModeOf, testSkips } from './flags.js';
 import { figureChanges, foldStated, restatementsOf } from './restated.js';
 import { activeOverridesOf } from './resolution.js';
+import { standingMarksOf } from './overrides.js';
 
 /** The format reader's own refusal codes (S3): the event's figures were never readable. */
 const READER_REFUSAL_CODES: readonly string[] = Object.keys(SETTLEMENT_EVENT_REFUSALS);
@@ -80,8 +81,11 @@ export interface Provenance {
 export interface LinkedEntry {
   entryId: string;
   date: string;
-  /** `import`: the event's own `settlement_event` entry (the one booking TILL links to an event). */
-  link: 'import';
+  /**
+   * `import`: the event's own `settlement_event` entry (the one booking TILL links to an event); `payout` (D216
+   * critic F1): an entry a payout's booking marked the event with, while it stands.
+   */
+  link: 'import' | 'payout';
 }
 
 export interface AmendmentChange {
@@ -359,6 +363,8 @@ export function settlementVatFindings(ctx: WorkspaceContext, periodStart: string
     // The producer's restatements, in arrival order, and the person's active overrides.
     const restatements = restatementsOf(ctx, system, processor);
     const overrides = activeOverridesOf(ctx, system, processor);
+    const marks = standingMarksOf(ctx, system, processor);
+    const dateOf = ctx.store.db.prepare('SELECT date FROM journal_entry WHERE workspace_id = ? AND id = ?');
     // Every observed event, its figures the LATEST STATED ones (its day stays the first sighting's: the
     // period is decided once).
     const events = eventsOf(ctx, system, processor).map((e): CheckEvent => {
@@ -416,6 +422,10 @@ export function settlementVatFindings(ctx: WorkspaceContext, periodStart: string
       // THE IMPORT ENTRY: the one booking TILL links to an event.
       const entries: LinkedEntry[] = importEntryId !== null ? [{ entryId: importEntryId, date: importChain[0]?.date ?? '', link: 'import' }] : [];
       const figure = importEntryId !== null ? countThrough(importEntryId) : 0;
+      // D216 critic F1: the entries a payout's booking marked the event with, while they stand. One of them beside
+      // the import's own booking, or two of them, is the same money booked twice.
+      const markEntries = marks.get(e.eventId) ?? [];
+      for (const id of markEntries) entries.push({ entryId: id, date: (dateOf.get(ctx.workspaceId, id) as { date: string } | undefined)?.date ?? '', link: 'payout' });
       const override = overrides.get(e.eventId);
       const restatedLists = restatements.get(e.eventId) ?? [];
 
@@ -477,7 +487,7 @@ export function settlementVatFindings(ctx: WorkspaceContext, periodStart: string
         }
         if (override !== undefined && restatedLists.length > override.amendmentsSeen) found.push(item('override_check', entries, { changed: restatedLists.slice(override.amendmentsSeen).flat() }));
       }
-      if (figure >= 2) found.push(item('booked_twice', entries));
+      if (figure + markEntries.length >= 2) found.push(item('booked_twice', entries));
       // AMENDED: the import booking stands exactly once and does not carry the latest stated figures.
       if (importRow !== undefined && figure === 1 && e.kind !== null && e.amountMinor !== null && e.netMinor !== null) {
         const latest = { kind: e.kind, day: e.latestDay ?? e.day, amountMinor: e.amountMinor, netMinor: e.netMinor, vatMinor: e.vatMinor };

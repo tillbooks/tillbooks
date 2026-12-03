@@ -211,8 +211,9 @@ export const ENTITY_KINDS: readonly EntityKindDef[] = [
   // `src/core/projects/schema.ts`: the tables really are `project` / `project_phase` and each
   // primary key really is `id`; both are workspace_id-scoped, so no tenantColumn override. A custom
   // field can never express `PROJECT_STATUS` or any other §H-ENUM state (spec §6b, fixed).
-  { kind: 'project', table: 'project', idColumn: 'id', editCapability: 'manage_master_data' },
-  { kind: 'project_phase', table: 'project_phase', idColumn: 'id', editCapability: 'manage_master_data' },
+  // D239 (pj-perm-projects): the project writes moved to their own right, `projects.manage`, and the fields follow.
+  { kind: 'project', table: 'project', idColumn: 'id', editCapability: 'projects.manage' },
+  { kind: 'project_phase', table: 'project_phase', idColumn: 'id', editCapability: 'projects.manage' },
   // E03 tasks & reminders (spec §6b: a `priority` select, a `project_tag` text, workspace-defined
   // task categories as select/multiselect fields, never a shadow of the fixed `status` enum). The
   // spec's own §7 claimed this row already existed; it did not, so E03 registers it (reconciled
@@ -495,6 +496,16 @@ export const ENTITY_KINDS: readonly EntityKindDef[] = [
   // `src/core/payroll/handoffSchema.ts`: the table really is `payroll_handoff_exports`, its primary
   // key really is `id`, and it is workspace_id-scoped, so no tenantColumn override.
   { kind: 'payroll_handoff', table: 'payroll_handoff_exports', idColumn: 'id', editCapability: 'hr.manage' },
+  // Q01 (D242) lo-use-file-gate: the provider wage file's record (`src/core/payroll/ledgerSchema.ts`, table
+  // `payroll_wage_files`, primary key `id`, workspace_id-scoped). `hr.manage`, the hand-off's own right.
+  { kind: 'payroll_wage_file', table: 'payroll_wage_files', idColumn: 'id', editCapability: 'hr.manage' },
+  // Q02 (D242): the net-pay run, the salary advance and the filed slip are OP3 kinds, so their E00 files link to
+  // the record and `fileContentRefusal` gates reading them back on `hr.payroll`. A custom field annotates the
+  // record; it never carries a person's amount (the amounts live on the append-only Q02 rows). Verified against
+  // `src/core/payroll/payoutSchema.ts`: the tables, their `id` primary keys and their `workspace_id` columns.
+  { kind: 'payroll_net_pay_run', table: 'payroll_net_pay_runs', idColumn: 'id', editCapability: 'hr.payroll' },
+  { kind: 'payroll_advance', table: 'payroll_advances', idColumn: 'id', editCapability: 'hr.payroll' },
+  { kind: 'payroll_slip', table: 'payroll_slips', idColumn: 'id', editCapability: 'hr.payroll' },
   // A32, the eBill delivery record (spec §6b): custom fields annotate a delivery (a "Freigabe-Referenz"
   // text, a "Kanal-Notiz", a select tagging why a customer prefers eBill) and saved views group the
   // delivery read model ("Abgelehnte eBill-Zustellungen", "Übermittelt, noch nicht freigegeben"). A

@@ -17,6 +17,11 @@ import { CapabilitiesContext, type Capabilities } from '../../lib/capabilities';
 import { Attention } from './index';
 import listAccountsFixture from '../Accounts/list-accounts.fixture.json';
 import { groupedOf } from './testing';
+import { prefsStore as compactPrefs } from '../Bank/test-prefs';
+import { PrefsProvider } from '../../lib/prefs';
+
+/** D215 point 8: this suite pins D208's compact line, now the setting value `attention.open_line = compact`. */
+const COMPACT_LINE = { 'attention.open_line': 'compact' } as const;
 
 const ok = (data: Record<string, unknown> = {}): RestResponse => ({ status: 200, body: { ok: true, ...data } });
 
@@ -58,11 +63,13 @@ function renderHub(transport: Transport) {
     <TillClientProvider client={new TillClient(transport)}>
       <I18nProvider>
         <WorkspaceProvider initialId="ws_test">
+          <PrefsProvider store={compactPrefs(COMPACT_LINE)}>
           <CapabilitiesContext.Provider value={capabilities}>
             <MemoryRouter initialEntries={['/attention']}>
               <Attention />
             </MemoryRouter>
           </CapabilitiesContext.Provider>
+          </PrefsProvider>
         </WorkspaceProvider>
       </I18nProvider>
     </TillClientProvider>,
@@ -119,14 +126,14 @@ describe('the hub row of a pinned Vorschlag', () => {
               actor: 'agent',
               dialCapability: 'post',
               actionTool: 'post_entry',
-              payload: { workspaceId: 'ws_test', date: '2026-10-10', source: 'manual', idempotencyKey: 'kp', lines: [{ account: 'acc_50', debit: 4850 }, { account: 'acc_2', credit: 4850 }] },
+              payload: { workspaceId: 'ws_test', date: '2026-10-10', source: 'manual', idempotencyKey: 'kp', lines: [{ account: 'acc_56', debit: 4850 }, { account: 'acc_2', credit: 4850 }] },
               status: 'pending',
               createdAt: '2026-10-10T09:00:00.000Z',
             },
           ],
         });
       }
-      // The PINNED recording (acc_50 is 6500, acc_2 is 1020), never hand-typed accounts.
+      // The PINNED recording (acc_56 is 6500, acc_2 is 1020), never hand-typed accounts.
       if (action === 'list_accounts') return ok({ accounts: listAccountsFixture.accounts });
       return ok();
     };
