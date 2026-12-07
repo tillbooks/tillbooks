@@ -1,0 +1,119 @@
+---
+title: "Ten areas, deepened in 1.0.0-beta.7"
+description: "What contacts, sales, open items, recurring billing, orders, purchasing, payables, projects, expenses and assets gained."
+---
+
+For 1.0.0-beta.7 we compared ten areas of TILL with the public documentation of other tools, picked
+what was missing, and built it (D231 to D241). Most new behaviour is a setting with a default, and
+much of it is off until you switch it on. This page lists what each area gained; the verbs are reached
+through [call_tool](/mcp/tool-profiles).
+
+## Contacts (first slices)
+
+- Merging two contacts now moves or revokes what the duplicate held: portal access is revoked, the
+  surviving contact's bank details win, and a price list moves only to a contact that has none.
+- Erasing a contact is refused while money is still open with it: open documents, a credit balance
+  or a down payment.
+- A new document takes the contact's currency (`contacts.document_currency`).
+- A document for a merged contact is refused; one for an archived contact needs a reason, which the
+  contact's timeline keeps.
+- An import reports the duplicates it found, with the candidates.
+
+## Sales (first slices)
+
+- An issued invoice keeps a frozen record of what it was issued with: debtor, creditor, the account it
+  is paid into, the language. The Studio shows it beside today's data.
+- The PDF is stored at issue (`documents.archive_pdf`, on).
+- An invoice without a payment part needs a reason (`invoices.issue_without_payment_part`).
+- A line with an input tax code on a sale is refused, and so is a period that crosses a VAT rate change
+  unless `invoices.period_across_rate_change` says otherwise.
+- A quote converts with its required lines plus the options you pick. Any document except a credit note
+  can be duplicated, at the copied or the current prices.
+- [Number ranges](/setup/number-ranges) carry on from your old system.
+
+## Open items and reminders (first slices)
+
+- A bank fee can be booked with an incoming payment (`feeMinor`), and camt charges can be proposed
+  (`payments.camt_charges`).
+- A write-off corrects its VAT per line, and a later recovery declares it again.
+- Each reminder level has its own payment deadline, frozen with the reminder. Default interest runs
+  from the first reminder's deadline by default (`dunning.interest_from`).
+
+## Recurring invoices and retainers
+
+- A series bills in advance or in arrears (`recurring.billing_timing`) and decides what to do with
+  missed periods (`recurring.resume_missed`).
+- Preview the next invoice, see the history, copy a series, delete one that never ran.
+- A change can take effect from a date, and an index clause (percent or the LIK) can raise the price.
+  Notice periods and minimum terms are shown and reminded, never enforced.
+- A series that ends soon, fails, or is flagged unpaid becomes a Pendenz.
+- Retainers (Mandate) gained half-yearly and yearly periods, included minutes, rollover and caps.
+
+## Orders, delivery notes and deals
+
+- An order can be changed, duplicated, sent, and its remainder closed. It is invoiced as delivered or
+  as ordered (`sales_orders.invoicing_policy`).
+- Holds and pro forma invoices exist behind settings, off by default.
+- Delivery notes issue at once or as a draft first, and several print at once.
+- Deals can be copied, archived and turned into a quote, and merged or deleted where a setting allows it.
+  Pipelines and their stages are editable.
+
+## Purchasing
+
+- Purchase orders can be approved above a threshold, revised, duplicated, reopened and mailed, and a
+  sent one cancelled with a PDF.
+- Blanket orders with call-offs, drop shipment from a sales order, and purchase units.
+- Supplier prices with price breaks and validity, imported and exported.
+- Reorder by policy, and requisitions that become a purchase order, with a list of what waits for your
+  approval.
+- A three-way match between order, receipt and bill, with a tolerance and an optional hold on payment.
+- Landed costs entered from a posted bill or estimated, and allocated by weight or volume.
+
+## Payables and payments
+
+- A supplier bill can carry lines, each with its account and VAT code.
+- Draft bills can be corrected, held, reclassified, and their VAT corrected, with a history.
+- Supplier credit notes and down payments, and recurring bills.
+- Duplicate check on bills (`bills.duplicate_check`, warn by default).
+- Skonto reduces the cost and its input tax, also from a payment run.
+- A payment run can drop a bill, wait for a second person above a threshold, and read the bank's
+  pain.002 status report.
+- A [changed supplier IBAN](/features/supplier-iban) waits for a person.
+
+## Projects and time
+
+- A project can be reopened with a reason, duplicated, created from a quote, imported and exported.
+  Budgets can warn or block (`projects.budget_cap`).
+- Time entries are submitted, approved, locked, rejected and reopened, and keep the rate they were
+  captured at. Rounding and overlap are settings.
+- Unbilled time, fixed fees and milestones are invoiced from one place; billable expenses go on the
+  invoice at cost or with a mark-up.
+
+## Expenses and staff
+
+- Nobody approves their own expense claim by default (`spesen.self_approval`).
+- Categories with an account, a default VAT code, and a unit: an amount, kilometres or meals.
+- Receipts required above an amount, duplicate warnings, advances offset against the next
+  reimbursement, and payout by bank or to the owner's account.
+- Employees and absences have their own records. The payroll itself is a [hand-off](/features/lohn).
+
+## Fixed assets
+
+- A depreciation run charges every month that is due since the start of depreciation.
+- An asset can be capitalised from a supplier bill; a purchase below the limit is booked as an expense.
+- Extra depreciation, impairment, a change of method, a split, and a private share, each behind a
+  setting.
+- Swiss defaults: the ESTV declining-balance categories, immediate write-off, and the energy-saving
+  write-off.
+- The asset register (Anlagespiegel), forecasts and tax schedules as CSV and PDF, and an import at a
+  cutover date. See [Moving in](/setup/moving-in#the-asset-register).
+
+## Smaller changes
+
+- **Feedback** from the Studio opens a prefilled issue on GitHub. If you prefer email, set the
+  preference `feedback.channel` to `email`.
+- **A Vorschlag goes stale** when a record it depends on changes before a person approves it, such as
+  the bank account an invoice would be paid into. Approving it then runs nothing, and the agent is
+  asked to propose again.
+- **CSV exports** of the Kassenbuch, time, expense claims, supplier bills and the payroll hand-off write
+  a cell that a spreadsheet would run as a formula as plain text.

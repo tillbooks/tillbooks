@@ -18,6 +18,20 @@ TILL puts the Swiss QR Code on the invoice PDF, with the invoice number and the 
 creditor, debtor and reference are inside the QR code but not yet printed beside it, and the full
 payment part with the receipt, laid out to the SIX style guide, is not drawn yet. TILL does not send the invoice either: you send the PDF from your own mail program.
 
+## EUR invoices and the QR-IBAN
+
+Since 14 November 2026 (SIX implementation guidelines v2.4), a QR-IBAN and its QR reference carry CHF
+only. A EUR QR-bill names a plain IBAN with a Creditor Reference (SCOR).
+
+Most Swiss companies keep a QR-IBAN on their company profile for CHF. When you issue a EUR invoice,
+TILL pays it into the book's own EUR bank account instead: the one active account in the invoice's
+currency whose IBAN can carry the bill. Reminders, and invoices issued before the change, follow the same
+account. If the book holds two such accounts, TILL does not guess: the issue is refused, and you name
+the account per currency in `invoices.bank_account_by_currency`.
+
+The setting `invoices.currency_account_fallback` carries this: `use` by default, `off` to use only the
+profile's IBAN, as before 1.0.0-beta.7. Only a person changes it.
+
 <Note>
   Public beta. Before your first real invoices go out, scan one QR-bill with your own banking app and
   check the account, the amount and the reference it shows.

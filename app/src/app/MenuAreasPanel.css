@@ -1,0 +1,82 @@
+/* D260 point 5 (M2): "Menü und Bereiche", the book's areas beside the menu editor. Two cards side by side, one
+   column on a phone. The editor rows keep the rail's look (global.css, `.rail-edit-*`). */
+.menu-areas {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--t-space-3);
+  align-items: start;
+  /* The panel fills its topic: two equal columns of the full width, up to 1200px. */
+  width: 100%;
+  max-width: 1200px;
+}
+
+.menu-areas-card {
+  min-width: 0;
+  padding: var(--t-space-1) var(--t-space-2) var(--t-space-2);
+  border-radius: var(--t-radius-card);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-card);
+}
+
+.menu-areas-head {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  min-height: 36px;
+  margin-bottom: var(--t-space-0-5);
+}
+
+.menu-areas-title {
+  margin: 0;
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-body);
+  font-weight: 600;
+}
+
+.menu-areas-spacer {
+  flex: 1 1 auto;
+}
+
+.menu-areas-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.menu-areas-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: var(--t-space-1);
+  align-items: center;
+  min-height: 40px;
+  padding: var(--t-space-0-5) var(--t-space-0-5);
+  border-top: 1px solid var(--t-border);
+}
+
+.menu-areas-name {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* The pages an area brings wrap to a further line rather than being cut. */
+.menu-areas-pages {
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  color: var(--t-text-dim);
+  overflow-wrap: anywhere;
+}
+
+.menu-areas-wait {
+  font-size: var(--t-font-sm);
+  color: var(--t-warn);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 767px) {
+  .menu-areas {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--t-space-2);
+  }
+}

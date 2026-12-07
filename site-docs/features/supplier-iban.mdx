@@ -1,0 +1,43 @@
+---
+title: "A changed supplier IBAN"
+description: "A new IBAN for a supplier you already pay waits for a person's confirmation before TILL pays it."
+---
+
+A supplier's IBAN rarely changes. When it does, it is worth a second look: a forged invoice with a new
+IBAN is one of the commonest ways money goes to the wrong place. Since 1.0.0-beta.7 a changed IBAN can
+wait for a person before any payment run uses it (D237).
+
+## How it works
+
+When a supplier who already has an IBAN gets a new one, TILL keeps the old one and parks the new one as
+waiting for confirmation. Every change is kept in the supplier's history: old IBAN, new IBAN, who and
+when.
+
+While a new IBAN waits, the supplier's bills cannot go into a payment run. `create_payment_batch`
+refuses them with `iban_change_pending`, and the list of payable bills shows why. TILL never pays the
+old IBAN in its place.
+
+Under **Creditor payments** (`/creditor-payments`), **Check IBAN** shows the IBAN until now and the one
+waiting. **Confirm** makes the new one the IBAN that runs pay. **Reject** drops it and keeps the old one.
+
+## The setting
+
+`vendors.iban_change_confirm`, under the Kreditoren settings:
+
+| Value | What happens |
+|---|---|
+| `confirm` | A changed IBAN waits for a person. The default in a new book. |
+| `direct` | A person's change applies at once. |
+
+A book that existed before 1.0.0-beta.7 keeps `direct`, so it pays as it did, until you switch it to
+`confirm`. Only a person changes the setting.
+
+Whatever the setting, an IBAN that an agent enters, or that TILL reads from a QR-bill, always waits for
+a person. A first IBAN for a new supplier is payable at once when a person enters it; set
+`vendors.new_iban_confirm` to `confirm` to make that wait too.
+
+## For agents
+
+`confirm_creditor_iban { vendorId, confirm, iban }` decides a waiting IBAN. An agent's call becomes a
+Vorschlag for a person. The call names the IBAN it decides, so if yet another IBAN arrived after the
+proposal was made, the approval is refused (`iban_changed`) instead of confirming an IBAN nobody saw.

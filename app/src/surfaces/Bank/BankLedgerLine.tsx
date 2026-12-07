@@ -28,7 +28,7 @@ import { Tooltip } from '../../components/Tooltip';
 import { StatusWarnGlyph, VOCABULARY } from '../../components/icons';
 import { usePref } from '../../lib/prefs';
 import { BzBooking, useBookingView } from '../../components/Buchungszeile/BzBooking';
-import { readableBankText, throughSteps, type BookingPart, type BookingStep } from '../../components/Buchungszeile/steps';
+import { captionsPerLeg, draftedSteps, foldVatParts, inputTaxCodeFor, readableBankText, throughSteps, type BookingPart, type BookingStep } from '../../components/Buchungszeile/steps';
 import { usePayoutMatch } from './usePayoutMatch';
 import {
   BzFacts,
@@ -45,15 +45,16 @@ import {
   bzFigure,
   bzListDate,
   useBzNarrow,
+  useBzRoom,
   type BzBooks,
   type BzLeg,
   type BzRareAction,
   type BzSide,
 } from '../../components/Buchungszeile/Buchungszeile';
 import { legPairsOf, netOn } from '../../components/Buchungszeile/legs';
-import { ruleDisplayName, ruleMatchWords } from '../../components/Buchungszeile/ruleEffect';
+import { ruleColumnWords, ruleDisplayName, ruleMatchWords } from '../../components/Buchungszeile/ruleEffect';
 import type { BankInboxLine, BankStandard, DraftTarget, LineVorschlag, RowDraft } from './model';
-import { absAmount, accountsKey, bookTargetOf, composeVerdictError, draftTargetOf, isBookable, isCredit, isPayoutTarget, lineDate, lineRuleIds, needsRuleChoice, parseMoneyInput, payoutBreakdownOf, proposalTarget } from './model';
+import { VAT_ACCOUNT_NUMBERS, absAmount, accountsKey, bookTargetOf, composeVerdictError, draftTargetOf, isBookable, isCredit, isPayoutTarget, lineDate, lineRuleIds, needsRuleChoice, parseMoneyInput, payoutBreakdownOf, proposalTarget } from './model';
 import type { ProposalPrecedence } from './useProposalPrecedence';
 import { payoutRefusalWords } from './payoutWarning';
 import type { Lookups } from './lookups';
@@ -208,7 +209,11 @@ export function BankLedgerLine(p: BankLedgerLineProps) {
     return a === undefined ? undefined : { number: a.number, name: a.name };
   };
   const taxKind = (code: string) => lookups.taxByCode.get(code)?.kind;
-  const ruleName = (rule: BankStandard) => ruleDisplayName(t, p.ruleNameMode, { outcome: rule.outcome, legs: rule.legs, viaAccountId: rule.viaAccountId, label: rule.label, counterpartyLabel: rule.counterpartyLabel }, accountOf, taxKind);
+  const ruleShape = (rule: BankStandard) => ({ outcome: rule.outcome, legs: rule.legs, viaAccountId: rule.viaAccountId, label: rule.label, counterpartyLabel: rule.counterpartyLabel });
+  const ruleName = (rule: BankStandard) => ruleDisplayName(t, p.ruleNameMode, ruleShape(rule), accountOf, taxKind);
+  // D262 round 3, item 1 (`lines.account_room`): in the row's "Buchen auf" column a one-account rule shows its account.
+  const room = useBzRoom();
+  const ruleColumn = (rule: BankStandard) => ruleColumnWords(t, p.ruleNameMode, ruleShape(rule), accountOf, taxKind, room);
 
   // --- Buchen's state, exactly the D195 row's ------------------------------------------------------------
   const ruleTarget = target?.kind === 'rule' ? target : null;
@@ -243,7 +248,7 @@ export function BankLedgerLine(p: BankLedgerLineProps) {
   const books: BzBooks = ((): BzBooks => {
     if (target === null) return { words: t(choosing ? 'bankInbox.rules.chooser.placeholder' : 'lines.chooseAccount'), source: null, empty: true };
     if (payout !== null) return { words: t('bankInbox.reason.payout_breakdown'), source: pilot ? 'payout' : 'new', sourceTip: pilot ? t('lines.source.payout') : t('bankInbox.payoutPlan.tip') };
-    if (appliedRule !== undefined) return { words: ruleName(appliedRule), source: 'rule', sourceTip: t('lines.rule.ruleTip', { match: ruleMatchWords(t, appliedRule) }) };
+    if (appliedRule !== undefined) return { ...ruleColumn(appliedRule), source: 'rule', sourceTip: t('lines.rule.ruleTip', { match: ruleMatchWords(t, appliedRule) }) };
     // D216 Z7: a rule the draft names that is no longer live: the cell still shows an account (what the engine
     // proposes for the line now), and "changed" is said once, by the glyph before the date.
     if (target.kind === 'rule' && lookups.standardById.size > 0 && lookups.standardById.get(target.standardId) === undefined) {
@@ -320,6 +325,8 @@ export function BankLedgerLine(p: BankLedgerLineProps) {
         className="bz-field"
         aria-label={t('bankInbox.inline.textLabel', { party })}
         value={shownText}
+        // D261 fix 2 (a): as wide as its words, so the open row's rule gives way before the text is cut.
+        size={Math.max(16, shownText.length + 2)}
         disabled={busy}
         onChange={(e) => setTextDraft(e.target.value)}
         onBlur={() => {
@@ -652,6 +659,9 @@ export function BankLedgerLine(p: BankLedgerLineProps) {
       return c === undefined ? code : taxCodeName(t, c, date);
     };
     const part = (x: Omit<BookingPart, 'note' | 'vatAccountId'> & Partial<Pick<BookingPart, 'note' | 'vatAccountId'>>): BookingPart => ({ note: null, vatAccountId: null, ...x });
+    // D261 fix 2 (c): a VAT account, and the input-tax code a VAT line on it reads as (display only, never booked).
+    const isVatLedger = (id: string) => vatIds.has(id) || VAT_ACCOUNT_NUMBERS.includes(lookups.chartById.get(id)?.number ?? '');
+    const vatCodeFor = (vatAccountId: string, vatMinor: number, netMinor: number) => inputTaxCodeFor(lookups.taxCodes, lookups.chartById.get(vatAccountId)?.number ?? null, vatMinor, netMinor);
     let steps: BookingStep[] = [];
     let viaId: string | null = null;
     let bNote: ReactNode = null;
@@ -764,6 +774,14 @@ export function BankLedgerLine(p: BankLedgerLineProps) {
       const vatAccount = vatAccountId === null ? undefined : lookups.chartById.get(vatAccountId);
       fieldOfPart = () => accountPicker('target', t('bankInbox.row.targetLabel', { party }), accountId, onRowPick, true);
       vatOfPart = () => (singleLeg !== undefined ? vatSelect(singleLeg.taxCode, singleLeg.accountId, t('bankInbox.row.vatLabel', { party }), p.onVat, vatAccount?.number ?? null) : null);
+    } else if (target?.kind === 'accounts' && target.legs.length > 1 && (target.viaAccountId ?? '') === '' && preset === null && target.settlement === undefined) {
+      // D261 fix 2: several legs against the bank, read off the draft: each part with its own words and its own VAT
+      // (its code, the VAT under its amount); a Sammelauftrag's creditor payments each a step. Read, as on Pendenzen:
+      // a field inside "Buchung 1" would look like it changes that payment, while choosing again rebooks the whole
+      // line (the rule field and Aufteilen do that, in plain sight).
+      const legs = target.legs.map((l) => ({ accountId: l.accountId, amountMinor: l.amountMinor, taxCode: l.taxCode === '' ? null : l.taxCode, description: l.description ?? null }));
+      const caps = compose.status === 'answered' ? compose.answer.captions.map((c) => (c !== null && c.ok ? { tax: c.tax, vatAccount: c.vatAccount } : null)) : null;
+      steps = draftedSteps({ legs, bankId: bankLedger, lineMinor, captions: captionsPerLeg(legs, caps), isVatAccount: isVatLedger, codeFor: vatCodeFor });
     } else if (composed !== null) {
       // A rule, a preset, a Durchlaufkonto, an open item, a payment run: read off the engine; the first counter side
       // is the account list, so the person can choose again (as the legs above).
@@ -775,6 +793,8 @@ export function BankLedgerLine(p: BankLedgerLineProps) {
         const last = parts[parts.length - 1];
         // A VAT leg follows the leg it is the tax of: its share of that part.
         if (pair.derived && last !== undefined && last.key !== `bank-${viaId ?? ''}`) {
+          // D261 fix 2 (c): the part carries the code its VAT names (never "Ohne MWST" beside a VAT figure).
+          if (last.taxCode === null && pair.otherId !== null) last.taxCode = vatCodeFor(pair.otherId, pair.minor, last.grossMinor - (last.vatMinor ?? 0));
           last.vatMinor = (last.vatMinor ?? 0) + pair.minor;
           last.vatAccountId = pair.otherId;
           last.grossMinor += pair.minor;
@@ -784,6 +804,9 @@ export function BankLedgerLine(p: BankLedgerLineProps) {
         if (side !== null) fieldGiven = true;
         parts.push(part({ key: pair.key, debitId: pair.debitId, creditId: pair.creditId, grossMinor: pair.minor, vatMinor: null, taxCode: null, edit: side, index: side === null ? null : 0 }));
       }
+      // D261 fix 2 (c): an input-tax line the engine did not compose next to its leg folds into its expense part.
+      const own = (x: BookingPart) => (x.debitId === bankLedger || x.debitId === viaId ? x.creditId : x.debitId);
+      parts.splice(0, parts.length, ...foldVatParts(parts, own, isVatLedger, vatCodeFor));
       const head = viaId !== null ? parts.findIndex((x) => x.key === `bank-${viaId ?? ''}`) : -1;
       steps =
         head === -1
@@ -843,10 +866,12 @@ export function BankLedgerLine(p: BankLedgerLineProps) {
   // details hold the bank's text as sent, unless the row already says it so.
   const bankWords = full === null || full.trim() === '' ? null : bankTextPref === 'raw' ? full.replace(/\s+/g, ' ').trim() : readableBankText(full, party);
   const rowText = pilot && bankWords !== null && bankWords !== '' ? bankWords : shownText;
+  // D261 (judge r2): a bank text the readable words left as it was is the row's message again; the facts skip it.
+  const sameWords = (a: string, b: string) => a.replace(/\s+/g, ' ').trim() === b.replace(/\s+/g, ' ').trim();
   const factsNode = (
     <BzFacts
       // Say each fact once: the bank's text only when the booking text does not already hold it.
-      bankText={pilot ? (full !== null && !(bankTextPref === 'raw' && alreadySays(rowText, full)) ? full : null) : full !== null && !alreadySays(shownText, full) ? full : null}
+      bankText={pilot ? (full !== null && !(bankTextPref === 'raw' && alreadySays(rowText, full)) && !sameWords(rowText, full) ? full : null) : full !== null && !alreadySays(shownText, full) ? full : null}
       {...(pilot ? { rawText: true, iban: line.counterparty.iban ?? null } : {})}
       valuta={line.valueDate !== null ? formatDate(line.valueDate) : null}
       fx={foreign === null ? null : rate !== null ? t('lines.facts.fx', { amount: formatMoney(foreign.amountMinor, foreign.currency), rate }) : formatMoney(foreign.amountMinor, foreign.currency)}

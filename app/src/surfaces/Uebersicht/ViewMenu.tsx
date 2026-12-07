@@ -21,13 +21,19 @@ import { prefDef } from '../../../../src/core/customization/prefDefs/index.js';
 import '../../components/OverflowMenu.css';
 import './ViewMenu.css';
 
-/** The view choices under the switch, in the mockup's order. Everything else stays on the settings screen. */
+/**
+ * The view choices under the switch, in the mockup's order. Everything else stays on the settings screen. D261: how
+ * the Vorschläge show leads them ("Zahnrad, ganz oben" in the 03.12.2026 mockup).
+ */
 export const VIEW_PREF_KEYS = [
+  'overview.suggestions_layout',
   'overview.item_height',
   'overview.tile_date',
   'overview.figure_trend',
   'overview.suggestion_rows',
   'overview.open_in_card',
+  // D261: the opened bank line's layout, the same switch as on Pendenzen and Bank.
+  'lines.open_layout',
   'overview.bank_tile',
   'overview.card_tools',
 ] as const;

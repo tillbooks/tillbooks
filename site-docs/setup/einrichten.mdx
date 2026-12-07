@@ -1,0 +1,98 @@
+---
+title: "The Einrichten page"
+description: "One page that lists what your business needs, what already works and what is still missing."
+---
+
+**Einrichten** (Setup in the English Studio, at `/einrichten`) lists every setup step TILL knows. A new
+book's **Übersicht** shows one Einrichten row with the next open step, and a click opens the page. The page sorts the steps into areas and hides the
+ones your business does not need. Nothing in TILL
+waits for it: you can book, invoice and pay with every step still open. The page only tells you what
+is left.
+
+## The areas
+
+Steps sit in nine areas, in this order:
+
+| Area | English | What is in it |
+|---|---|---|
+| Datenübernahme | Data migration | Moving in from bexio or another system, step by step. Shown only when you move in. |
+| Firma | Company | Name, address, legal form and UID, logo, language |
+| Verkauf | Sales | Contacts, items, price lists, the QR-bill account, layout, [number ranges](/setup/number-ranges), payment terms, reminders, quotes, recurring invoices, eBill |
+| Bank und Zahlungen | Bank and payments | Bank account, statements, EBICS, booking rules, supplier bills and payments, the [Kasse](/features/kasse), receipts |
+| Betrieb | Operations | Stock, orders and delivery notes, purchase orders, projects and time, staff and payroll, an [online shop](/features/shopify), correspondence |
+| Buchhaltung | Accounting | Fiscal year, base currency, chart of accounts, cost centres, the [opening balance](/setup/opening-balance), foreign currencies, fixed assets, closing checklists, MWST |
+| Team und Agent | Team and agent | People and roles, your fiduciary, an agent and what it may do, the Hausbuch, other software |
+| Sicherheit und Daten | Security and data | Backup, files, updates |
+| Go-live | Go-live | A trial book, going productive, the parallel run and the sign-off. Shown only when you move in. |
+
+A tick on a step means it is done, or that a sensible default is in force. A step you do not want can
+be set aside with **Not needed**; it moves under "Not relevant", and you can bring it back.
+
+## Dein Betrieb
+
+The card on the right, **Dein Betrieb** (Your business), asks plain questions. Each answer shows the
+steps it needs and hides the rest:
+
+- **New or moving in?** New, an existing business, from bexio, or from another system. Moving in shows
+  Datenübernahme and Go-live. An existing business without a migration shows the opening balance.
+- **What do you sell?** Services, goods, both, or fees and contributions. Goods bring the items and,
+  if you keep stock, the stock steps. Services bring projects and time if you bill by the hour.
+- **How do you sell?** By invoice, at a till, in a shop, by subscription. Each shows its own step.
+- **Which currencies?** CHF, CHF and EUR, or more. Anything beyond CHF shows the foreign currency step.
+- **Supplier invoices?** And, if yes, with purchase orders and goods receipts?
+- **Staff?** Shows staff, expenses and the [Lohn hand-off](/features/lohn).
+- **Who keeps the books?** You, a team, a fiduciary, or you with a fiduciary.
+- **Do you work with an AI agent?** Shows the agent steps.
+- **Which software do you connect?** The bank, a till or payroll system, mail, eBill.
+- **Assets? Cost centres?** Each shows its step.
+
+An unanswered question hides nothing. TILL suggests answers from your type of business and the areas
+your book already uses, and shows why. It never guesses whether you owe MWST, where you come from, or
+who keeps the books. The MWST question sits as the last row of Buchhaltung, and only a person answers
+it.
+
+## Das geht
+
+The line at the top, **Das geht** (What works), shows the outcomes your answers make relevant: booking,
+invoicing with a QR-bill, reminders, a balance sheet that is right from day one, and so on. Each is
+ready, or missing with the count of steps it still needs.
+
+The goals view groups the same steps by outcome instead of by area: what is still missing, further
+steps, and what already works. It is your choice under the preference `setup.hub_layout` (`areas`, the
+default, or `goals`). Other preferences decide whether the page shows only needed steps or all of them
+(`setup.show`), and whether the overview and the menu keep a link to it once you are done
+(`setup.overview_row`, `setup.menu_entry`).
+
+## When an agent answers
+
+An agent can read the page with `setup_status` and walk through the open questions with the
+`einrichten` prompt. When it answers a question, the answer does not apply at once. All of its answers
+wait at the top of the page as one proposal: **Confirm** applies them, **Reject** drops them. A person
+can let the agent answer directly with `setup.agent_may_answer` set to `direct`; only a person can
+change that.
+
+An agent never answers the MWST question and cannot set the MWST steps aside.
+
+```json
+{ "name": "setup_status", "arguments": { "workspaceId": "ws_...", "show": "needed" } }
+```
+
+`setup_status` returns the areas, every relevant step with its state (`done`, `default`, `open`,
+`not_relevant`, `unavailable`, `locked`), the open questions, the agent's pending answers, the
+outcomes, and `next`: the open step that brings an outcome closest.
+
+## The MWST hint
+
+A book that is not registered for MWST gets a Pendenz when its turnover reaches the threshold for MWST
+duty. The thresholds are settings that only a person changes:
+
+| Setting | Default | What it does |
+|---|---|---|
+| `setup.vat_hint_turnover` | CHF 80'000 | The threshold. `0` switches the hint off. |
+| `setup.vat_hint_turnover_verein` | CHF 200'000 | The threshold for a non-profit club or association. |
+| `setup.vat_hint_nonprofit` | off | Declares the book a non-profit, so the club threshold applies. Undeclared, the lower one does. |
+| `setup.vat_hint_period` | `fiscal_year` | Measure the fiscal year to date and the last one, or `rolling_12_months`. |
+
+The hint compares net turnover. A book in another currency is converted with a recorded rate; without
+one, the hint asks for the rate. The Pendenz opens the MWST step in Buchhaltung. It is a hint, not a
+ruling: whether you owe MWST is for you and the ESTV to settle. See [MWST](/swiss/mwst).

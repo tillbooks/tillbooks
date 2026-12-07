@@ -119,7 +119,7 @@ function world() {
 test('the live registry is well formed: the appearance area carries the colour scheme and the density', () => {
   assertPrefDefs(PREF_DEFS);
   // Pinned, literally (critic N4 L3): appearance (E0), then attention (N4), then the rail's nav (N6), then bank (N2), then overview (N5), then the area pages (D211), then the payments (D213), then the transaction lines (D215), then the settings pages (D214 point 8). A later area file appends here.
-  assert.deepEqual(PREF_AREAS.map((a) => a.id), ['appearance', 'attention', 'nav', 'bank', 'overview', 'area', 'payments', 'lines', 'settings', 'search', 'money', 'feedback', 'forms', 'items', 'sales_orders', 'deals', 'forecast', 'recurring', 'retainers', 'payroll', 'assets', 'cash', 'purchasing', 'goods_receipts', 'requisitions', 'projects', 'time', 'billing', 'inventory', 'payables', 'spesen', 'setup']);
+  assert.deepEqual(PREF_AREAS.map((a) => a.id), ['appearance', 'attention', 'nav', 'bank', 'overview', 'area', 'payments', 'lines', 'settings', 'search', 'money', 'feedback', 'forms', 'items', 'sales_orders', 'deals', 'forecast', 'recurring', 'retainers', 'payroll', 'assets', 'cash', 'purchasing', 'goods_receipts', 'requisitions', 'projects', 'time', 'billing', 'inventory', 'payables', 'spesen', 'setup', 'tables']);
   const theme = prefDef('appearance.theme');
   assert.deepEqual(theme.schema, { type: 'enum', values: ['light', 'dark', 'system'] });
   assert.equal(theme.default, 'system');
@@ -265,6 +265,9 @@ test('D216: the line and lists of round 4 are person settings with the picked de
     'lines.spare_space': [['end', 'before_amount', 'text'], 'end', 'lines'],
     'lines.rare_place': [['actions_column', 'menu', 'bottom_left'], 'actions_column', 'lines'],
     'lines.phone_actions': [['under_amount', 'centred'], 'under_amount', 'lines'],
+    'lines.phone_meta': [['text', 'account'], 'text', 'lines'],
+    'lines.cut_first': [['account', 'text'], 'account', 'lines'],
+    'lines.account_room': [['spare', 'kept'], 'spare', 'lines'],
     'lines.phone_select': [['mode', 'always'], 'mode', 'lines'],
     'lines.stale_mark': [['glyph', 'word'], 'glyph', 'lines'],
     'lines.rule_note': [['ask', 'off'], 'ask', 'lines'],
@@ -332,6 +335,24 @@ test('UI pilot 21.11.2026: the Vorschläge view choices are person settings with
   assert.equal(prefDef('lines.multi_view').label['de-CH'], 'Buchung mit mehreren Teilen');
   assert.equal(prefDef('lines.vat_mark').label['de-CH'], 'MWST-Anteil');
   assert.equal(prefDef('lines.details_place').label['de-CH'], 'Angaben der Bankzeile');
+});
+
+test('D261: the opened bank line is a person setting, the owner\'s pick "Zwei Zeilen" its default, findable by its label', () => {
+  const d = prefDef('lines.open_layout');
+  assert.ok(d !== undefined, 'lines.open_layout is registered');
+  assert.deepEqual(d.schema, { type: 'enum', values: ['two_rows', 'one_row'] });
+  assert.equal(d.default, 'two_rows', 'the pick of 04.12.2026');
+  assert.equal(d.scope, 'person', "a person's choice, kept across mandates");
+  assert.equal(d.area.id, 'lines');
+  assert.equal(d.label['de-CH'], 'Geöffnete Bankzeile');
+  assert.equal(d.label.en, 'Opened bank line');
+  for (const v of ['two_rows', 'one_row']) assert.ok(d.valueLabels[v].en !== '' && d.valueLabels[v]['de-CH'] !== '', v);
+  // Its label is its own in the area (D212: an exact label finds exactly this setting).
+  const sameLabel = PREF_DEFS.filter((x) => x.label['de-CH'] === 'Geöffnete Bankzeile' || x.label.en === 'Opened bank line');
+  assert.deepEqual(sameLabel.map((x) => x.key), ['lines.open_layout']);
+  // It sits first among the open line's view choices (the pilot keys), before the multi-part view.
+  const lines = PREF_DEFS.filter((x) => x.area.id === 'lines').map((x) => x.key);
+  assert.equal(lines.indexOf('lines.open_layout') + 1, lines.indexOf('lines.multi_view'));
 });
 
 test('D224: the Bank line view and the receipt filter are person settings with the owner\'s pick as default', () => {
@@ -424,7 +445,7 @@ test('a preference with no stored value reads its default, and prefs_list says s
     assert.deepEqual(p.value, p.default);
     assert.equal(p.updatedAt, null);
   }
-  assert.deepEqual(listed.areas.map((a) => a.id), ['appearance', 'attention', 'nav', 'bank', 'overview', 'area', 'payments', 'lines', 'settings', 'search', 'money', 'feedback', 'forms', 'items', 'sales_orders', 'deals', 'forecast', 'recurring', 'retainers', 'payroll', 'assets', 'cash', 'purchasing', 'goods_receipts', 'requisitions', 'projects', 'time', 'billing', 'inventory', 'payables', 'spesen', 'setup']);
+  assert.deepEqual(listed.areas.map((a) => a.id), ['appearance', 'attention', 'nav', 'bank', 'overview', 'area', 'payments', 'lines', 'settings', 'search', 'money', 'feedback', 'forms', 'items', 'sales_orders', 'deals', 'forecast', 'recurring', 'retainers', 'payroll', 'assets', 'cash', 'purchasing', 'goods_receipts', 'requisitions', 'projects', 'time', 'billing', 'inventory', 'payables', 'spesen', 'setup', 'tables']);
   const got = w.call('prefs_get', { workspaceId: w.a, key: 'appearance.theme' });
   assert.equal(got.pref.value, 'system');
   assert.deepEqual(got.pref.valueLabels.dark, { en: 'Dark', 'de-CH': 'Dunkel' });
@@ -475,7 +496,7 @@ test('an unknown key is refused with the key it most likely meant; an unknown ar
   assert.equal(suggestPrefKey('theme'), 'appearance.theme', 'a bare name finds its key');
   assert.equal(suggestPrefKey('completely.unrelated.thing'), null, 'nothing close, no guess');
   const area = w.call('prefs_list', { workspaceId: w.a, area: 'apperance' });
-  assert.deepEqual([area.error, area.known], ['unknown_pref_area', ['appearance', 'attention', 'nav', 'bank', 'overview', 'area', 'payments', 'lines', 'settings', 'search', 'money', 'feedback', 'forms', 'items', 'sales_orders', 'deals', 'forecast', 'recurring', 'retainers', 'payroll', 'assets', 'cash', 'purchasing', 'goods_receipts', 'requisitions', 'projects', 'time', 'billing', 'inventory', 'payables', 'spesen', 'setup']]);
+  assert.deepEqual([area.error, area.known], ['unknown_pref_area', ['appearance', 'attention', 'nav', 'bank', 'overview', 'area', 'payments', 'lines', 'settings', 'search', 'money', 'feedback', 'forms', 'items', 'sales_orders', 'deals', 'forecast', 'recurring', 'retainers', 'payroll', 'assets', 'cash', 'purchasing', 'goods_receipts', 'requisitions', 'projects', 'time', 'billing', 'inventory', 'payables', 'spesen', 'setup', 'tables']]);
   assert.equal(w.call('prefs_reset', { workspaceId: w.a, area: 'nope' }).error, 'unknown_pref_area');
   assert.equal(w.call('prefs_get', { workspaceId: w.a, key: '' }).error, 'invalid_input');
 });

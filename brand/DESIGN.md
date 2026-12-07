@@ -760,6 +760,7 @@ The owner's picks for carrying Ruhig 3 to every page. They are patterns a surfac
   of what is on, Info), then the one primary action in words.
 - Row actions appear on hover or focus, always on the selected row and always on touch.
 - A status is a glyph and a word, never a word in a box.
+- Columns sort and filter in their heads, the same way in every list ("Sorting and filtering a list", D262).
 
 ### Dropdowns
 
@@ -1033,6 +1034,71 @@ rule names its setting and default (D172).
   sign (`--t-danger` minus, `--t-success` plus), a warning, and brass on the money commit and focus.
 - Three sizes: 14, 13 and 12 px. No underlined text links: a glyph, or the value itself as a quiet button.
 - No text cut where there is room; a narrow row goes to two lines, never mid-word.
+
+### Sorting and filtering a list (D262, the standard for every list)
+
+Every list of the Studio sorts and filters through its column heads, with the shared head
+(`app/src/components/HeaderFilter`) and the shared signs (`app/src/lib/headerQuery.ts`). No list builds its own.
+
+- **A click on a column's name sorts**: first click, second click the other way, third click back to the list's own
+  order (`tables.sort_cycle`, `asc_desc_off` default; `desc_asc_off`). The arrow beside the name is the only mark;
+  where the list's own order is one column's (Bank: the date, newest first) that column shows it as a quiet arrow.
+  Blanks sort last both ways; ties keep the list's own order.
+- **The funnel beside the name opens a menu BELOW the name** (inside the window, measured): Auf, Ab, Standard; one field for the signs; the column's
+  values with their counts under the other filters, where a click cycles only this, without this, all again. An
+  amount column shows the quick list instead (Eingang, Ausgang, unter 100, 100 bis 1'000, über 1'000, Fremdwährung).
+  Enter, Escape or a press outside closes it.
+- **An active filter stands in the head row**, beside the funnel, with its cross; the funnel turns from faint to text
+  ink. No accent anywhere in the head (D137). Nothing else marks it.
+- **The head is ONE row, no taller than a head without filters** (the owner, 04.12.2026: no dead space). Its controls
+  keep their 32px target by overhanging the line; nothing is reserved below the names.
+- **Nothing moves a column**: the arrow keeps its room while unsorted; the filter takes only the room its cell has and
+  shortens with an ellipsis (with no room left, the filled funnel alone marks it, its value on hover); while a filter
+  is set the columns keep the widths they had without it (a resize lets them follow the window). A column is never
+  narrower than its head, and the head takes as little width as it can (its targets overhang sideways too). Every
+  head has its funnel right of its name, the date's too. On a phone the account yields so the booking text stays in
+  view (`lines.phone_meta`).
+- **Columns are sized by their content** (D262 round 3): a name or text column is as wide as its longest entry, and
+  the account column takes what is left (at least 8rem). When the row is full, the account gives way first
+  (`lines.cut_first`, `account` default; `text`). No text is cut while the row has room.
+- **Nothing reserves room it does not use** (`lines.account_room`, `spare` default; `kept`): the actions column is as
+  wide as the most buttons a line shows or the heads' tools need (never only the filtered ones; the clear-all keeps
+  its place), the date's head ends with its dates over the
+  empty mark column, and a one-account rule shows its account under «Buchen auf» (the head says «auf»).
+- **One filter system**: while the heads filter, a list has no other filter control in its toolbar. The filters no
+  head covers sit behind one «Weitere Filter» icon beside the heads' reset and `?` (on a phone: in the columns sheet).
+  A filter a head covers is never offered there. A set one stands as a chip with its cross. The title counts «n von N» while the heads hide rows.
+- **Amounts sort by their sign** (`tables.amount_sort`, `signed` default: money out first; `size`).
+- **A head describes its rows**: where a list mixes kinds (Pendenzen: bank lines and to-dos), the heads are the
+  bank lines' heads, sort and filter that section only, and show only while it has lines. A head over a list that
+  had none before takes no new height (it sits in the band above the list).
+- **Beside the heads**: a term not understood, named and ignored (the other terms still apply); clear-all, then its
+  undo for a few seconds; the sign list behind the info icon; "n ausgewählt, ausgeblendet" when the filters hide
+  ticked rows. A batch acts on the shown ticks only.
+- **On a phone** the heads cost no line at rest: a sort icon beside the page's search opens a sheet from the bottom
+  with every column (its name sorts, its funnel opens the same menu, "n Zeilen zeigen"). While a filter is set, one
+  strip of the filtered columns stands over the list, their chips and the tools at its end.
+- **Filters and sort are remembered per list** (`tables.filter_memory`, `remember` default; `session`). The head can
+  be switched off (`tables.header_filter`, `menu` default; `off`: names only).
+- **A list that pages** hands the head's state to its list verb (`mode: 'server'`); a list whose action acts on the
+  whole set sorts only (`sortOnly`); a column that cannot sort or filter (a running balance, an input cell) says so
+  per column. Grouped rows and several tables share one head through `view.apply`.
+
+**The signs** (one parser, the same in every list):
+
+| Sign | Means |
+|---|---|
+| `x` | contains x (any of several values for a name and its message) |
+| `!x` | without x |
+| `a, b` | any of them; `"Kunz, Partner"` keeps its comma |
+| `*`, `?` | any characters, one character (anchored: `Holz*` starts with Holz) |
+| `=x`, `=`, `!=` | exactly x, blank, not blank |
+| `>`, `<`, `>=`, `<=` | compare (amounts by size unless a sign is typed: `tables.amount_sign`, `size` default; `signed`) |
+| `a..b`, `a-b` | from to, either order |
+| `+`, `-` | money in, money out |
+| `USD`, `!CHF` | the currency, a foreign currency |
+| `1'234.50` | an amount in Swiss format (a comma separates values) |
+| `31.12.2026`, `31.12.`, `12.2026`, `2026` | a day, a day this year, a month, a year |
 
 ### Lists and pages
 

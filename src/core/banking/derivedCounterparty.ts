@@ -41,6 +41,7 @@
 import type { WorkspaceContext } from '../context.js';
 import { getSetting } from '../settings/settings.js';
 import { normalizeIban } from '../setup/iban.js';
+import { decodeXmlEntities } from '../tabular/decode.js';
 import type { BankTxnDetailRow, BankTxnRow } from './bankLines.js';
 
 /** The kinds of derived counterparty (closed, §H-ENUM). */
@@ -104,7 +105,9 @@ export function cardKeyOf(merchant: string): string | null {
  */
 export function cardMerchantOf(rawText: string | null | undefined): string | null {
   if (rawText === null || rawText === undefined) return null;
-  const text = rawText.slice(0, MAX_TEXT).normalize('NFKC');
+  // XML entities decoded first: a camt text stored before camt texts were decoded (`H&amp;M`) names the same
+  // merchant, under the same key, as one stored after (`H&M`). A correctness fix, no setting (D172).
+  const text = decodeXmlEntities(rawText.slice(0, MAX_TEXT)).normalize('NFKC');
   const masked = MASKED_NUMBER.exec(text);
   if (masked === null) return null;
   if (!CARD_WORD.test(text.slice(0, masked.index))) return null;

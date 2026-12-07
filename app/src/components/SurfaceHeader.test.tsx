@@ -40,6 +40,22 @@ describe('SurfaceHeader', () => {
     expect(screen.getByRole('heading', { level: 1 })).toHaveAttribute('id', 'contacts-title');
   });
 
+  it('D262 round 3: while a filter hides rows the count reads "n von N"; equal counts show the number alone', () => {
+    const { unmount } = render(
+      <I18nProvider initialLocale="de-CH">
+        <SurfaceHeader title="Pendenzen" count={12} countOf={44} />
+      </I18nProvider>,
+    );
+    expect(document.querySelector('.surface-header-count')?.textContent).toBe('12 von 44');
+    unmount();
+    render(
+      <I18nProvider initialLocale="de-CH">
+        <SurfaceHeader title="Pendenzen" count={44} countOf={44} />
+      </I18nProvider>,
+    );
+    expect(document.querySelector('.surface-header-count')?.textContent).toBe('44');
+  });
+
   it('renders an optional subtitle', () => {
     renderHeader({ subtitle: 'Alle Kunden und Lieferanten' });
     expect(screen.getByText('Alle Kunden und Lieferanten')).toBeInTheDocument();

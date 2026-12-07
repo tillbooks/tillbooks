@@ -2,15 +2,39 @@
  * UI pilot (round 3): the open booking read as steps, the step "Alle", the list and the statement, names once, the VAT
  * share as a % mark, the host's fields per part. SYNTHETIC BY CONSTRUCTION: an invented processor and chart.
  */
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 
 import { I18nProvider } from '../../i18n';
+import { TillClientProvider } from '../../lib/client-context';
+import { TillClient } from '../../lib/client';
+import { WorkspaceProvider } from '../../app/workspace';
+import { PrefsProvider, PrefsStore } from '../../lib/prefs';
+import { BzLookScope } from './Buchungszeile';
 import { BZ_BOOKING_VIEW_DEFAULT, BzBooking, type BzBookingView } from './BzBooking';
-import { throughSteps, withPartEdits, type BookingPart, type BookingStep, type PartEdit, type TargetLeg } from './steps';
+import { draftedSteps, throughSteps, withPartEdits, type BookingPart, type BookingStep, type PartEdit, type TargetLeg } from './steps';
 
-const wrap = (node: ReactNode) => render(<I18nProvider>{node}</I18nProvider>);
+/**
+ * D261: the suites below were written against the one-row booking (the step label column, the sum in the tab); they
+ * state it as the person's `lines.open_layout = one_row`. The two-row default has its own suite at the end.
+ */
+let layout: 'two_rows' | 'one_row' = 'one_row';
+const wrap = (node: ReactNode) => {
+  const store = new PrefsStore(null, null, { useCache: false });
+  store.seed('lines.open_layout', layout);
+  return render(
+    <TillClientProvider client={new TillClient(async () => ({ status: 200, body: { ok: true } }))}>
+      <I18nProvider>
+        <WorkspaceProvider initialId="ws_test">
+          <PrefsProvider store={store}>
+            <BzLookScope>{node}</BzLookScope>
+          </PrefsProvider>
+        </WorkspaceProvider>
+      </I18nProvider>
+    </TillClientProvider>,
+  );
+};
 
 const CHART: Record<string, { number: string; name: string }> = {
   a1020: { number: '1020', name: 'Bankguthaben' },
@@ -231,5 +255,83 @@ describe('UI pilot unit 2: a payout\'s parts and step rows carry account and MWS
   it('read only (no fields offered): the payout reads exactly as before', () => {
     payout(withPartEdits(PAYOUT, 'a1091', new Map(), false));
     expect(screen.queryByRole('button', { name: /^Konto|^MWST|^Schritt/ })).toBeNull();
+  });
+});
+
+describe('D261: `lines.open_layout = two_rows` (the default): Soll, an, Haben in full, the steps "Buchung n" and "Alle"', () => {
+  beforeEach(() => {
+    layout = 'two_rows';
+  });
+  afterEach(() => {
+    layout = 'one_row';
+  });
+
+  it('the tabs read "Buchung 1 Auszahlung" (the sum on hover) and "Alle" with its count of parts (a VAT share is no part)', () => {
+    booking();
+    const tabs = screen.getAllByRole('tab');
+    expect(tabs.map((t) => t.textContent)).toEqual(['Buchung 1Auszahlung', 'Buchung 2Verkäufe', 'Buchung 3Gebühren', 'Buchung 4Weitergeleitet', 'Alle5']);
+    expect(tabs[0]).toHaveAttribute('title', 'Auszahlung 639.50');
+    expect(tabs[4]).toHaveAttribute('title', 'Alle 5 Teile');
+    expect(screen.getByRole('tab', { name: 'Alle Buchungen' })).toBeInTheDocument();
+  });
+
+  it('a step with several parts names them in a first column "Teil"; the grid is marked two_rows', () => {
+    booking();
+    const table = screen.getByRole('table', { name: 'Buchung 2' });
+    expect(table).toHaveAttribute('data-open-layout', 'two_rows');
+    expect(table).toHaveAttribute('data-lab', 'on');
+    expect(within(table).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Teil', 'Soll', 'Haben', 'MWST', 'Betrag']);
+    expect(table).toHaveTextContent('V-2291');
+  });
+
+  it('a step of one part has no label column: Soll, Haben, MWST, Betrag only', () => {
+    booking();
+    fireEvent.click(screen.getByRole('tab', { name: /Buchung 1/ }));
+    const table = screen.getByRole('table', { name: 'Buchung 1' });
+    expect(table).toHaveAttribute('data-lab', 'off');
+    expect(within(table).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Soll', 'Haben', 'MWST', 'Betrag']);
+  });
+
+  it('"Alle" heads each group "Buchung n" with its name; the arrow keeps its word', () => {
+    booking({ start: 'all' });
+    const all = screen.getByRole('table', { name: 'Alle Buchungen' });
+    expect(all.querySelectorAll('[data-group]')).toHaveLength(4);
+    expect([...all.querySelectorAll('.bzb-group__name')].map((g) => g.textContent)).toEqual(['Buchung 1 Auszahlung', 'Buchung 2 Verkäufe', 'Buchung 3 Gebühren', 'Buchung 4 Weitergeleitet']);
+    expect(within(all).getAllByRole('img', { name: 'an' }).length).toBeGreaterThan(0);
+  });
+
+  it('D261 fix 2: a Sammelauftrag reads "Buchung n <creditor>" per payment, its sum on hover; "Alle" names each once', () => {
+    const named = draftedSteps({
+      legs: [
+        { accountId: 'a6941', amountMinor: 10_810, taxCode: 'VSTI81', description: 'Rösterei Beispiel AG, RB-1' },
+        { accountId: 'a6941', amountMinor: 5_400, taxCode: null, description: 'Druckerei Muster, DM-2' },
+      ],
+      bankId: 'a1020',
+      lineMinor: -16_210,
+      captions: [{ tax: 810, vatAccount: 'a2200' }, null],
+      isVatAccount: () => false,
+    });
+    booking({}, named);
+    const tabs = screen.getAllByRole('tab');
+    expect(tabs.map((t) => t.textContent)).toEqual(['Buchung 1Rösterei Beispiel AG, RB-1', 'Buchung 2Druckerei Muster, DM-2', 'Alle2']);
+    expect(tabs[0]).toHaveAttribute('title', 'Rösterei Beispiel AG, RB-1 108.10');
+    fireEvent.click(screen.getByRole('tab', { name: 'Alle Buchungen' }));
+    const all = screen.getByRole('table', { name: 'Alle Buchungen' });
+    expect(all.querySelectorAll('.bzb-group__name')).toHaveLength(0);
+    expect(all.textContent?.split('Rösterei Beispiel AG, RB-1')).toHaveLength(2);
+    expect(all).toHaveTextContent('VSTI81');
+    expect(screen.getByRole('tablist')).not.toHaveAttribute('data-many');
+  });
+
+  it('D261: past 6 steps the tab row is marked many (only the shown step names itself), each name and sum on hover', () => {
+    const legs = Array.from({ length: 7 }, (_, i) => ({ accountId: 'a6941', amountMinor: 1_000 * (i + 1), taxCode: null, description: `Kreditor ${i + 1}, R-${i + 1}` }));
+    booking({}, draftedSteps({ legs, bankId: 'a1020', lineMinor: -28_000, captions: null, isVatAccount: () => false }));
+    expect(screen.getByRole('tablist')).toHaveAttribute('data-many');
+    const tabs = screen.getAllByRole('tab');
+    expect(tabs[6]).toHaveAttribute('title', 'Kreditor 7, R-7 70.00');
+    expect(tabs[6]).toHaveAccessibleName('Buchung 7 Kreditor 7, R-7');
+    expect(tabs[7]).toHaveTextContent('Alle7');
+    booking({}, draftedSteps({ legs: legs.slice(0, 6), bankId: 'a1020', lineMinor: -21_000, captions: null, isVatAccount: () => false }));
+    expect(screen.getAllByRole('tablist').at(-1)).not.toHaveAttribute('data-many');
   });
 });

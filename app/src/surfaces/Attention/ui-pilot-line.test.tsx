@@ -12,7 +12,7 @@
  * recording.
  */
 import { beforeEach, describe, expect, it } from 'vitest';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import type { ReactNode } from 'react';
 
@@ -136,6 +136,20 @@ describe('UI pilot: the closed row', () => {
     expect(row().querySelector('.bz-c--text')).toHaveTextContent('KARTE 4413 PAPETERIE SONNHALDE GMBH BERN 12.11.2026');
   });
 
+  it('D261 (judge r2): the facts repeat no bank text the row already says word for word; a raw text that says more stays', async () => {
+    const plain = { ...OUT_INBOX, remittance: { ...OUT_INBOX.remittance, text: 'Dauerauftrag Parkplatz 14' } };
+    renderHub(world({ list_bank_inbox: ok({ lines: [plain], summary: [], nextCursor: null }) }));
+    await openIt();
+    expect(row().querySelector('.bz-c--text')).toHaveTextContent('Dauerauftrag Parkplatz 14');
+    expect(line().querySelector('.bz-fact--raw')).toBeNull();
+  });
+
+  it('D261 (judge r2): a raw bank text the readable words changed stays in the facts', async () => {
+    renderHub(world());
+    await openIt();
+    expect(line().querySelector('.bz-fact--raw')).toHaveTextContent('KARTE 4413 PAPETERIE SONNHALDE GMBH BERN 12.11.2026');
+  });
+
   it('side-by-side 8: the star on a line without a rule (the setting at its default); `lines.rule_save` keeps the rule list', async () => {
     renderHub(world());
     await screen.findByText('Papeterie Sonnhalde GmbH');
@@ -148,9 +162,17 @@ describe('UI pilot: the closed row', () => {
 
   it('side-by-side 9: a single booking is step 1, named by the bank\'s word for the transaction', async () => {
     const withCode = { ...OUT_INBOX, facts: { bankCode: { domain: 'PMNT', family: 'CCRD', subFamily: 'POSD', proprietary: null, issuer: null, label: { en: 'Card payment', 'de-CH': 'Kartenzahlung' } } } };
-    renderHub(world({ list_bank_inbox: ok({ lines: [withCode], summary: [], nextCursor: null }) }));
+    renderHub(world({ list_bank_inbox: ok({ lines: [withCode], summary: [], nextCursor: null }) }), { 'lines.open_layout': 'one_row' });
     await openIt();
     expect(line().querySelector('[data-single-step]')).toHaveTextContent('1Kartenzahlung');
+  });
+
+  it('D261 (`lines.open_layout = two_rows`, the default): a single booking needs no step label, Soll leads the row', async () => {
+    const withCode = { ...OUT_INBOX, facts: { bankCode: { domain: 'PMNT', family: 'CCRD', subFamily: 'POSD', proprietary: null, issuer: null, label: { en: 'Card payment', 'de-CH': 'Kartenzahlung' } } } };
+    renderHub(world({ list_bank_inbox: ok({ lines: [withCode], summary: [], nextCursor: null }) }));
+    await openIt();
+    expect(line().querySelector('[data-single-step]')).toBeNull();
+    expect(line().querySelector('.bzb')).toHaveAttribute('data-lab', 'off');
   });
 
   it('side-by-side 5: a changed rule is a clock before the counterparty', async () => {
@@ -200,8 +222,22 @@ describe('UI pilot: one bank line open at a time', () => {
 });
 
 describe('UI pilot: the open line', () => {
-  it('the booking on fixed tracks: Buchung, Soll, an, Haben, MWST, Betrag; the account a field, the bank read', async () => {
+  it('D261 two rows (the default): the text and the rule on top, under them Soll, an, Haben, MWST, Betrag; the account a field', async () => {
     renderHub(world());
+    await openIt();
+    expect(line().querySelector('.bz-strip')).toHaveAttribute('data-open-layout', 'two_rows');
+    const fields = line().querySelector('.bz-ofields') as HTMLElement;
+    expect([...fields.querySelectorAll('.bz-ofields__h')].map((h) => h.textContent)).toEqual(['Buchungstext', 'Regel']);
+    const table = within(line()).getByRole('table', { name: 'Soll und Haben' });
+    expect(within(table).getAllByRole('columnheader').map((h) => h.textContent ?? '')).toEqual(['Soll', 'Haben', 'MWST', 'Betrag']);
+    expect(within(table).getByRole('combobox', { name: 'Konto' })).toBeInTheDocument();
+    expect(table).toHaveTextContent('1020Bankkonto');
+    expect(within(table).getByRole('img', { name: 'an' })).toBeInTheDocument();
+    expect(within(table).getByRole('button', { name: 'Aufteilen' })).toBeInTheDocument();
+  });
+
+  it('`lines.open_layout = one_row`: the booking on fixed tracks: Buchung, Soll, an, Haben, MWST, Betrag; the account a field, the bank read', async () => {
+    renderHub(world(), { 'lines.open_layout': 'one_row' });
     await openIt();
     const table = within(line()).getByRole('table', { name: 'Soll und Haben' });
     const heads = within(table).getAllByRole('columnheader').map((h) => h.textContent ?? '');
@@ -311,7 +347,8 @@ describe('UI pilot: a payout booked with all its parts reads as steps', () => {
       if (t.length < 5) throw new Error('no steps yet');
       return t;
     });
-    expect(tabs.map((t) => t.textContent?.replace(/[\d.’']+/g, '').trim())).toEqual(['Auszahlung', 'Verkäufe', 'Gebühren', 'Weitergeleitet', 'Alle Zeilen']);
+    // D261 two rows (the default): "Buchung n" before the name, "Alle" with its count; the sums on hover.
+    expect(tabs.map((t) => t.textContent?.replace(/[\d.’']+/g, '').replace(/\s+/g, ' ').trim())).toEqual(['Buchung Auszahlung', 'Buchung Verkäufe', 'Buchung Gebühren', 'Buchung Weitergeleitet', 'Alle']);
     expect(tabs[1]).toHaveAttribute('aria-selected', 'true');
     const table = within(line()).getByRole('table', { name: 'Buchung 2' });
     expect(table).toHaveTextContent('V-2291');
@@ -358,10 +395,10 @@ describe('UI pilot: a payout booked with all its parts reads as steps', () => {
     renderHub(payoutWorld());
     await screen.findByText('Zahlhaus Payments');
     await settle();
-    expect(row().querySelector('[data-books]')).toHaveTextContent('Auszahlung zahlhaus');
+    expect(row().querySelector('[data-books]')).toHaveTextContent('Auszahlung Zahlhaus Payments');
     expect(row().querySelector('[data-books] [data-source]')).toHaveAttribute('data-source', 'payout');
     await openIt('Zahlhaus Payments');
-    expect(within(line()).getByRole('combobox', { name: 'Regel' })).toHaveTextContent('Auszahlung zahlhaus');
+    expect(within(line()).getByRole('combobox', { name: 'Regel' })).toHaveTextContent('Auszahlung Zahlhaus Payments');
   });
 
   it('side-by-side 4: an agent draft shows the agent\'s spark and "Vorschlag des Agenten" in the rule field', async () => {
@@ -509,7 +546,12 @@ describe('UI pilot: "Ansicht anpassen", the gear on the Pendenzen header', () =>
     fireEvent.click(gear);
     expect(gear).toHaveAttribute('aria-expanded', 'true');
     const panel = screen.getByRole('group', { name: 'Ansicht der Bankbuchungen' });
-    expect(within(panel).getAllByRole('radiogroup')).toHaveLength(6);
+    expect(within(panel).getAllByRole('radiogroup')).toHaveLength(7);
+    // D261: the opened line's layout is the gear's first switch, "Zwei Zeilen" by default.
+    expect(within(panel).getAllByRole('radiogroup')[0]).toHaveAccessibleName('Geöffnete Bankzeile');
+    expect(within(within(panel).getByRole('radiogroup', { name: 'Geöffnete Bankzeile' })).getByRole('radio', { name: 'Zwei Zeilen' })).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(within(panel).getByRole('radio', { name: 'Eine Zeile' }));
+    expect(store.value('lines.open_layout')).toBe('one_row');
     expect(within(panel).getByRole('radiogroup', { name: 'Buchung mit mehreren Teilen' })).toBeInTheDocument();
     fireEvent.click(within(panel).getByRole('radio', { name: 'Als Abrechnung' }));
     expect(store.value('lines.multi_view')).toBe('statement');
@@ -519,11 +561,71 @@ describe('UI pilot: "Ansicht anpassen", the gear on the Pendenzen header', () =>
     fireEvent.click(within(panel).getByRole('button', { name: 'Zurück auf Standard' }));
     await waitFor(() => expect(store.value('lines.multi_view')).toBe('steps'));
     expect(store.value('lines.details_place')).toBe('left');
+    expect(store.value('lines.open_layout')).toBe('two_rows');
     // Escape closes it; the link leads to every setting.
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByRole('group', { name: 'Ansicht der Bankbuchungen' })).toBeNull();
     fireEvent.click(gear);
     fireEvent.click(screen.getByRole('link', { name: 'Alle Einstellungen' }));
     expect(await screen.findByTestId('landed')).toBeInTheDocument();
+  });
+});
+
+describe('D261: the opened line\'s layout is a look, never a booking', () => {
+  type Layout = 'two_rows' | 'one_row';
+  /** Every write the line sends, its idempotency key aside (a fresh key per click is the commit path's own). */
+  const writes = (calls: Call[]) =>
+    calls
+      .filter((c) => !/^(list_|attention_|settings_get|vat_codes|settlement_|preview_|prefs_)/.test(c.action))
+      .map((c) => {
+        const { idempotencyKey: _key, ...rest } = c.input;
+        return { action: c.action, input: rest };
+      });
+  const pick = async (combo: string, option: string | RegExp) => {
+    fireEvent.click(within(line()).getByRole('combobox', { name: combo }));
+    fireEvent.click(await screen.findByRole('option', { name: option }));
+    await settle();
+  };
+
+  const editedCard = async (layout: Layout) => {
+    const { calls } = renderHub(world({ book_bank_line: ok({ state: 'booked', bankTxnId: 'btx_a1' }) }), { 'lines.open_layout': layout });
+    await openIt();
+    expect(line().querySelector('.bz-strip')).toHaveAttribute('data-open-layout', layout);
+    fireEvent.change(within(line()).getByRole('textbox', { name: 'Buchungstext' }), { target: { value: 'Papeterie Sonnhalde GmbH, Druckerpatronen' } });
+    await pick('Konto', /^6500 /);
+    fireEvent.click(within(acts()).getByRole('button', { name: 'Buchen' }));
+    await waitFor(() => expect(calls.filter((c) => c.action === 'book_bank_line')).toHaveLength(1));
+    const sent = writes(calls);
+    cleanup();
+    return sent;
+  };
+
+  const editedPayout = async (layout: Layout) => {
+    const { calls } = renderHub(payoutWorld({ book_bank_line: ok({ state: 'booked', bankTxnId: 'btx_p1' }) }), { 'lines.open_layout': layout });
+    await openIt('Zahlhaus Payments');
+    fireEvent.click(await within(line()).findByRole('tab', { name: /Gebühren/ }));
+    await settle();
+    await pick('Konto von Teil 3', '6570 Informatik, Software und Lizenzen');
+    fireEvent.click(within(acts()).getByRole('button', { name: 'Buchen' }));
+    await waitFor(() => expect(calls.filter((c) => c.action === 'book_bank_line')).toHaveLength(1));
+    const sent = writes(calls);
+    cleanup();
+    return sent;
+  };
+
+  it('an edited card payment sends the same payload under two_rows and one_row', async () => {
+    const two = await editedCard('two_rows');
+    resetPrefsModuleForTests();
+    const one = await editedCard('one_row');
+    expect(two.some((w) => w.action === 'book_bank_line')).toBe(true);
+    expect(two).toEqual(one);
+  });
+
+  it('an edited payout part sends the same payload under two_rows and one_row', async () => {
+    const two = await editedPayout('two_rows');
+    resetPrefsModuleForTests();
+    const one = await editedPayout('one_row');
+    expect(two.find((w) => w.action === 'book_bank_line')?.input.target).toEqual({ ...PAYOUT_TARGET, settlement: { ...PAYOUT_TARGET.settlement, overrides: [{ leg: 2, accountId: 'acc_57' }] } });
+    expect(two).toEqual(one);
   });
 });

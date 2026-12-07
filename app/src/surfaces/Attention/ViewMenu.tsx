@@ -20,8 +20,11 @@ import { prefDef } from '../../../../src/core/customization/prefDefs/index.js';
 import '../../components/OverflowMenu.css';
 import './ViewMenu.css';
 
-/** The view choices the gear holds, in the mockup's order. `lines.bank_text` lives on the settings screen only. */
-export const VIEW_PREF_KEYS = ['lines.multi_view', 'lines.multi_start', 'lines.part_fields', 'lines.vat_mark', 'lines.account_names', 'lines.details_place'] as const;
+/**
+ * The view choices the gear holds, in the mockup's order. `lines.bank_text` lives on the settings screen only. D261: the
+ * opened line's layout first (the owner: a layout he keeps is one switch at the top of the page's own gear).
+ */
+export const VIEW_PREF_KEYS = ['lines.open_layout', 'lines.multi_view','lines.multi_start', 'lines.part_fields', 'lines.vat_mark', 'lines.account_names', 'lines.details_place'] as const;
 
 type Localised = { en: string; 'de-CH': string };
 

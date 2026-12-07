@@ -103,6 +103,10 @@ export interface OverflowMenuProps {
   triggerLabel?: ReactNode;
   /** The class of a word trigger (default: a small ghost button). */
   triggerClassName?: string;
+  /** D261: the trigger's tab stop inside a roving-tabindex widget (a menu tree row): -1 keeps it out of the Tab order. */
+  triggerTabIndex?: number;
+  /** D261: dense rows (32px, the D116 floor) under a fine pointer; a touch screen keeps the 44px target. */
+  dense?: boolean;
 }
 
 /** The check beside the chosen item of a radio group: the vocabulary's own (Fertig), drawn once. */
@@ -110,7 +114,7 @@ const CheckMark = VOCABULARY.done.glyph;
 /** The check's slot keeps its width when empty, so the words of a group line up. */
 const CHECK_SLOT: CSSProperties = { display: 'inline-flex', width: 16, flex: '0 0 auto' };
 
-export function OverflowMenu({ label, items, disabled = false, quiet = true, icon, tooltip, className, portal = false, triggerLabel, triggerClassName }: OverflowMenuProps) {
+export function OverflowMenu({ label, items, disabled = false, quiet = true, icon, tooltip, className, portal = false, triggerLabel, triggerClassName, triggerTabIndex, dense = false }: OverflowMenuProps) {
   const worded = triggerLabel !== undefined;
   const [open, setOpen] = useState(false);
   /** Index of the item currently holding focus. -1 while the menu is closed. */
@@ -263,6 +267,7 @@ export function OverflowMenu({ label, items, disabled = false, quiet = true, ico
       aria-controls={open ? menuId : undefined}
       disabled={disabled || items.length === 0}
       data-icon={icon}
+      tabIndex={triggerTabIndex}
       onClick={() => (open ? closeQuietly() : openAt(0))}
       onKeyDown={onTriggerKeyDown}
     >
@@ -278,7 +283,7 @@ export function OverflowMenu({ label, items, disabled = false, quiet = true, ico
 
   const menuList = (
         <div
-          className={['overflow-menu-list', portal ? 'overflow-menu-list--portal' : '', worded ? 'overflow-menu-list--start' : ''].filter(Boolean).join(' ')}
+          className={['overflow-menu-list', portal ? 'overflow-menu-list--portal' : '', worded ? 'overflow-menu-list--start' : '', dense ? 'overflow-menu-list--dense' : ''].filter(Boolean).join(' ')}
           id={menuId}
           ref={listRef}
           style={portal ? (place ?? { position: 'fixed', visibility: 'hidden' }) : undefined}

@@ -50,6 +50,11 @@ export interface BookingStep {
   key: string;
   kind: StepKind;
   parts: BookingPart[];
+  /**
+   * D261 fix 2: the step's own words where its kind says too little (a Sammelauftrag's creditor payment: "Rösterei
+   * Hochwacht AG, RH-24431"). The host shows it instead of the kind's name.
+   */
+  name?: string | null;
 }
 
 /** One leg of an `accounts` target, in the line's direction (a negative amount runs against it). */
@@ -194,6 +199,144 @@ export function throughSteps(input: ThroughInput): BookingStep[] {
   return out;
 }
 
+/** One leg of a drafted `accounts` target as the agent wrote it (gross, in the line's direction), with its words. */
+export interface DraftedLeg {
+  accountId: string;
+  amountMinor: number;
+  taxCode?: string | null;
+  /** The leg's own words (`book_bank_line`'s leg `description`: a creditor and its invoice), or null. */
+  description?: string | null;
+}
+
+/** The engine's caption of one taxed leg (`compose_entry`): the VAT inside its gross and the account it books on. */
+export interface LegCaption {
+  tax: number;
+  vatAccount: string | null;
+}
+
+/**
+ * The engine's captions read per drafted leg. `compose_entry` answers one caption per INPUT line (the bank line first
+ * when the request carries one, null for an untaxed line); with any other shape the taxed legs take the answer's
+ * captions in their order when the counts agree. Null where the answer says nothing for the leg.
+ */
+export function captionsPerLeg(legs: readonly Pick<DraftedLeg, 'taxCode'>[], captions: readonly (LegCaption | null)[] | null): (LegCaption | null)[] {
+  if (captions === null) return legs.map(() => null);
+  if (captions.length === legs.length + 1) return captions.slice(1);
+  if (captions.length === legs.length) return [...captions];
+  const taxed = legs.flatMap((l, i) => (typeof l.taxCode === 'string' && l.taxCode !== '' ? [i] : []));
+  const given = captions.filter((c): c is LegCaption => c !== null);
+  if (given.length !== taxed.length) return legs.map(() => null);
+  return legs.map((_, i) => (taxed.includes(i) ? (given[taxed.indexOf(i)] ?? null) : null));
+}
+
+/**
+ * D261 fix 2 (c): an input-tax share that sits as its own line on a VAT account (1170/1171, untaxed) is the tax of the
+ * expense part before it: it folds into that part (its gross grows by it, the VAT shows under the amount, the part
+ * carries the code `codeFor` names when it has none). `otherOf` names a part's own account (not the bank, not the
+ * clearing account). A VAT line with no part before it on the same side stays its own part.
+ */
+export function foldVatParts(
+  parts: readonly BookingPart[],
+  otherOf: (p: BookingPart) => string | null,
+  isVatAccount: (accountId: string) => boolean,
+  codeFor: (vatAccountId: string, vatMinor: number, netMinor: number) => string | null = () => null,
+): BookingPart[] {
+  const out: BookingPart[] = [];
+  for (const p of parts) {
+    const own = otherOf(p);
+    const prev = out[out.length - 1];
+    if (own !== null && isVatAccount(own) && (p.taxCode ?? null) === null && p.vatMinor === null && prev !== undefined) {
+      const prevOwn = otherOf(prev);
+      // The same side: both the VAT line's account and the part's own account on Soll (or both on Haben).
+      const sameSide = prevOwn !== null && (p.debitId === own) === (prev.debitId === prevOwn);
+      if (prevOwn !== null && sameSide && !isVatAccount(prevOwn)) {
+        const net = prev.grossMinor - (prev.vatMinor ?? 0);
+        out[out.length - 1] = {
+          ...prev,
+          grossMinor: prev.grossMinor + p.grossMinor,
+          vatMinor: (prev.vatMinor ?? 0) + p.grossMinor,
+          vatAccountId: own,
+          taxCode: prev.taxCode ?? codeFor(own, p.grossMinor, net),
+        };
+        continue;
+      }
+    }
+    out.push(p);
+  }
+  return out;
+}
+
+/**
+ * D261 fix 2 (c): the input-tax code a VAT line on its own names, read off its rate and its account: an input code
+ * whose rate is the line's share of the net (within rounding), the ESTV Ziffer 400 on 1170 (Material, Waren) and 405
+ * on 1171 (Investitionen, übriger Betriebsaufwand) first. Null when no code fits: the part then shows its VAT without
+ * a code it does not have.
+ */
+export function inputTaxCodeFor(
+  codes: readonly { code: string; kind: string; rateBp: number; formLine?: string | null }[],
+  vatAccountNumber: string | null,
+  vatMinor: number,
+  netMinor: number,
+): string | null {
+  if (netMinor <= 0 || vatMinor <= 0) return null;
+  const bp = Math.round((vatMinor * 10_000) / netMinor);
+  const fits = codes.filter((c) => c.kind.startsWith('input') && Math.abs(c.rateBp - bp) <= 5);
+  const ziffer = vatAccountNumber === '1170' ? '400' : vatAccountNumber === '1171' ? '405' : null;
+  return (fits.find((c) => ziffer !== null && c.formLine === ziffer) ?? fits[0])?.code ?? null;
+}
+
+export interface DraftedInput {
+  legs: readonly DraftedLeg[];
+  /** The Bankkonto's ledger account, or null when unknown. */
+  bankId: string | null;
+  /** The bank line, signed: money in is positive. */
+  lineMinor: number;
+  /** The engine's caption per leg (`captionsPerLeg`), or null. */
+  captions: readonly (LegCaption | null)[] | null;
+  isVatAccount: (accountId: string) => boolean;
+  codeFor?: (vatAccountId: string, vatMinor: number, netMinor: number) => string | null;
+}
+
+/**
+ * D261 fix 2: an agent's `accounts` draft of several legs, each against the bank, read off the draft itself (so each
+ * part keeps its own words and its own VAT, whatever order the engine's lines come in). A separate VAT line folds into
+ * its expense part (`foldVatParts`). When every part has its own words (a Sammelauftrag: one debit paying several
+ * creditor invoices) each part is its own step, named by them, so the line reads "Buchung 1 Rösterei Hochwacht AG,
+ * RH-24431" ... and "Alle"; otherwise one step with its parts.
+ */
+export function draftedSteps(input: DraftedInput): BookingStep[] {
+  const { legs, bankId, lineMinor } = input;
+  const incoming = lineMinor > 0;
+  const caps = input.captions ?? legs.map(() => null);
+  const clean = (v: string | null | undefined) => {
+    const s = typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : '';
+    return s === '' ? null : s;
+  };
+  const raw: BookingPart[] = legs.map((leg, i) => {
+    const legCredit = leg.amountMinor > 0 ? incoming : !incoming;
+    const cap = caps[i] ?? null;
+    const code = typeof leg.taxCode === 'string' && leg.taxCode !== '' && leg.taxCode !== 'none' ? leg.taxCode : null;
+    return {
+      key: `leg-${i}`,
+      debitId: legCredit ? bankId : leg.accountId,
+      creditId: legCredit ? leg.accountId : bankId,
+      grossMinor: Math.abs(leg.amountMinor),
+      vatMinor: cap !== null && cap.tax !== 0 ? Math.abs(cap.tax) : null,
+      vatAccountId: cap?.vatAccount ?? null,
+      taxCode: code,
+      note: clean(leg.description),
+      edit: null,
+      index: i,
+    };
+  });
+  const otherOf = (p: BookingPart) => (p.debitId === bankId ? p.creditId : p.debitId);
+  const parts = foldVatParts(raw, otherOf, input.isVatAccount, input.codeFor);
+  if (parts.length > 1 && parts.every((p) => p.note !== null)) {
+    return parts.map((p) => ({ key: `part-${p.key}`, kind: 'booking', name: p.note, parts: [p] }));
+  }
+  return [{ key: 'booking', kind: 'booking', parts }];
+}
+
 /** A step's gross, the sum of its parts. */
 export function stepGross(step: BookingStep): number {
   return step.parts.reduce((sum, p) => sum + p.grossMinor, 0);
@@ -275,6 +418,14 @@ export function withPartEdits(steps: readonly BookingStep[], viaId: string | nul
 /** Every leg of the steps (each part, and each VAT share as its own leg): the "n Zeilen" of the step "Alle". */
 export function legCount(steps: readonly BookingStep[]): number {
   return steps.reduce((n, s) => n + s.parts.reduce((m, p) => m + 1 + (p.vatMinor !== null ? 1 : 0), 0), 0);
+}
+
+/**
+ * D261 (pick A, `offen.js` `nParts`): every part of the steps, a VAT share being the code on its part and never a part
+ * of its own: the "Alle 12" of a Sammelauftrag of 12 payments, however many VAT lines it posts.
+ */
+export function partCount(steps: readonly BookingStep[]): number {
+  return steps.reduce((n, s) => n + s.parts.length, 0);
 }
 
 /**

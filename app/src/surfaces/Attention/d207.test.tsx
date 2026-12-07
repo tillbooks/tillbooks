@@ -47,7 +47,9 @@ function Where() {
   return <div data-testid="where">{loc.pathname + loc.search}</div>;
 }
 
-function renderHub(canned: Canned, caps?: Capabilities) {
+function renderHub(canned: Canned, caps?: Capabilities, seed: Record<string, string> = {}) {
+  const store = compactPrefs(COMPACT_LINE);
+  for (const [k, v] of Object.entries(seed)) store.seed(k, v);
   const calls: Call[] = [];
   const transport: Transport = async (action, input) => {
     calls.push({ action, input: (input ?? {}) as Record<string, unknown> });
@@ -66,7 +68,7 @@ function renderHub(canned: Canned, caps?: Capabilities) {
   render(
     <TillClientProvider client={new TillClient(transport)}>
       <I18nProvider>
-        <WorkspaceProvider initialId="ws_test"><PrefsProvider store={compactPrefs(COMPACT_LINE)}>{caps !== undefined ? <CapabilitiesContext.Provider value={caps}>{tree}</CapabilitiesContext.Provider> : tree}</PrefsProvider></WorkspaceProvider>
+        <WorkspaceProvider initialId="ws_test"><PrefsProvider store={store}>{caps !== undefined ? <CapabilitiesContext.Provider value={caps}>{tree}</CapabilitiesContext.Provider> : tree}</PrefsProvider></WorkspaceProvider>
       </I18nProvider>
     </TillClientProvider>,
   );
@@ -140,7 +142,8 @@ describe('D207: the filters narrow the whole page (the Bank filter defect)', () 
     renderHub({
       attention_list: ok(groupedOf([A1, vatVorschlag('v1'), linesRow(2)], { grouping: 'by_kind' })),
       notifications_list: ok({ items: [{ id: 'n1', event: 'vat_return_due', summaryI18nKey: '', summaryParams: {}, status: 'unread', day: '2026-11-15' }] }),
-    });
+    }, undefined, { 'tables.header_filter': 'off' });
+    // D262 round 3: the "+ Filter" funnel shows while the heads are off (one filter system).
     await screen.findByText('2 Bankzeilen zu buchen');
     expect(await screen.findByRole('heading', { name: 'Ereignisse' })).toBeInTheDocument();
     expect(document.querySelectorAll('.att-list > li')).toHaveLength(3);

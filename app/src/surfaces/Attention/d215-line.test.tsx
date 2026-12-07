@@ -134,8 +134,9 @@ describe('D215 Pendenzen: the row is the Buchungszeile', () => {
     expect(within(line()).getByRole('textbox', { name: 'Buchungstext' })).toBeInTheDocument();
     expect(within(line()).getByRole('combobox', { name: 'Regel' })).toBeInTheDocument();
     const legs = within(line()).getByRole('table', { name: 'Soll und Haben' });
-    // UI pilot (21.11.2026, round 3): Buchung, Soll, Haben, MWST, Betrag on fixed tracks (Soll an Haben).
-    expect(within(legs).getAllByRole('columnheader').map((h) => h.textContent).slice(1)).toEqual(['Soll', 'Haben', 'MWST', 'Betrag']);
+    // UI pilot (21.11.2026, round 3): Soll, Haben, MWST, Betrag (Soll an Haben); D261 two rows (the default) drops the
+    // "Buchung" label column of a single booking, `one_row` keeps it first.
+    expect(within(legs).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Soll', 'Haben', 'MWST', 'Betrag']);
     // No door to Bank: Pendenzen keeps every action itself (D215 point 6).
     expect(document.querySelector('a[href^="/bank"]')).toBeNull();
   });

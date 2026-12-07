@@ -235,7 +235,8 @@ const due = handleRest('attention_list', { ...W, queueId: 'checklist_items_due',
 for (const item of due.filter((i) => i.deepLink?.params?.run === runId)) {
   const key = byRunItem.get(item.entityId);
   if (key === undefined || key === 'vat_return_computed') continue;
-  call('checklist_item_skip', { ...W, runId, itemId: key, reason: 'Testszenario N4: nur ein Schritt', idempotencyKey: `seed:n4:skip:${key}` });
+  // An undeletable step (e.g. period_locked, due by the calendar) cannot be skipped: it then stays waiting.
+  tryCall('checklist_item_skip', { ...W, runId, itemId: key, reason: 'Testszenario N4: nur ein Schritt', idempotencyKey: `seed:n4:skip:${key}` });
 }
 
 // --- the bank: one new Bankkonto, statements 1 and 3, eight lines on 1 ----------------------------------

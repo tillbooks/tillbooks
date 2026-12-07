@@ -75,6 +75,18 @@
   background: var(--t-border);
 }
 
+/* D261: a dense list (the favourites' Mehr, the picked mockup) under a fine pointer: 32px rows, the D116 floor. A
+   touch screen keeps the 44px target above. */
+@media (pointer: fine) {
+  .overflow-menu-list--dense {
+    gap: 0;
+  }
+
+  .overflow-menu-list--dense .btn--menu {
+    min-height: 32px;
+  }
+}
+
 /* D177: a list rendered in the overlay layer (a portal), fixed to its trigger by the component. It is as
    wide as its longest item, so a reason is never cut. */
 .overflow-menu-list--portal {

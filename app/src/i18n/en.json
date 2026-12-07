@@ -153,7 +153,10 @@
       "saveFailed": "Your favourites could not be saved. They apply until you reload.",
       "more": "{name}: move, rename or remove",
       "renameItem": "Rename",
-      "removeItem": "Remove"
+      "removeItem": "Remove",
+      "pageMore": "More for {name}",
+      "pinItem": "Add to favorites",
+      "unpinItem": "Remove from favorites"
     },
     "resize": {
       "label": "Adjust navigation width"
@@ -171,7 +174,6 @@
       "title": "Customise the menu",
       "done": "Done",
       "reset": "Reset",
-      "hint": "Drag, or move with ⋯. A page without a tick is hidden; the search still finds it.",
       "top": "No group",
       "show": "Show {name} in the menu",
       "more": "Move {name}",
@@ -191,7 +193,44 @@
         "hidden": "{name} hidden",
         "shown": "{name} shown",
         "reset": "Menu reset to the default"
-      }
+      },
+      "edit": "Edit menu",
+      "pin": "Add to favourites",
+      "unpin": "Remove from favourites",
+      "addPage": "Add page",
+      "addFavourite": "Add favourite",
+      "addSearch": "Find a page",
+      "addNone": "Every page is in the menu already",
+      "addMeta": {
+        "hidden": "hidden",
+        "area": "turns on {area}",
+        "favourite": "joins the favourites",
+        "noRow": "no menu row today"
+      },
+      "areaOn": "Turn on the area “{area}”",
+      "locked": "Only someone who may manage settings",
+      "undo": "Undo",
+      "toast": {
+        "pinned": "{name} in the favourites",
+        "unpinned": "{name} out of the favourites",
+        "added": "{name} in the menu",
+        "addedWithArea": "{name} in the menu, area {area} turned on",
+        "areaOn": "Area {area} turned on, for everyone in the book",
+        "areaOff": "Area {area} turned off, for everyone in the book",
+        "areaFailed": "Area {area} could not be switched",
+        "offAsk": "{area}: {count} open. Click again to turn it off.",
+        "betriebsart": "Business type {name}: {count} areas",
+        "betriebsartFailed": "The business type could not be applied"
+      },
+      "panel": {
+        "areas": "The book's areas",
+        "menu": "Menu",
+        "betriebsart": "Business type",
+        "betriebsartCustom": "Own choice",
+        "waiting": "{count} open",
+        "forEveryone": "For everyone in the book"
+      },
+      "moreFavourite": "Move favourite {name}"
     },
     "locked": "Set up a ledger first",
     "settingsEntry": "Every setting of this workspace",
@@ -825,5 +864,58 @@
         "title": "Bezugsteuer {year}: more than CHF 10,000 of services from abroad"
       }
     }
+  },
+  "headerFilter": {
+    "columns": "Sort and filter",
+    "filter": "Filter {column}",
+    "clear": "Clear the {column} filter",
+    "clearAll": "Clear all {count} filters",
+    "undo": "Bring the filters back",
+    "undoContext": "Restores the filters just cleared",
+    "signs": "Signs",
+    "more": "More filters",
+    "sortGroup": "Sort",
+    "sortAsc": "Up",
+    "sortDesc": "Down",
+    "sortOff": "Default",
+    "nextAsc": "{column}: sort ascending",
+    "nextDesc": "{column}: sort descending",
+    "nextOff": "{column}: clear the sort",
+    "sortedAsc": "sorted ascending",
+    "sortedDesc": "sorted descending",
+    "bad": "Not understood, ignored",
+    "all": "All",
+    "blank": "Blank",
+    "only": "Only these",
+    "without": "Without these",
+    "again": "All again",
+    "show": "Show {count} rows",
+    "rows": "{shown} of {total}",
+    "quickIn": "Money in",
+    "quickOut": "Money out",
+    "quickUnder": "under 100",
+    "quickBetween": "100 to 1,000",
+    "quickOver": "over 1,000",
+    "quickForeign": "Foreign currency",
+    "amount": "Amount",
+    "legend": {
+      "without": "without x",
+      "compare": "greater, smaller",
+      "range": "from to",
+      "any": "any characters",
+      "oneOf": "one of them",
+      "blank": "blank, not blank",
+      "inOut": "in, out",
+      "currency": "currency",
+      "size": "amount by size",
+      "signed": "amount with its sign",
+      "cycle": "a value in the list: only, without, all again",
+      "amount": "amount",
+      "date": "day (12.2026: month)"
+    },
+    "close": "Close",
+    "empty": "No rows",
+    "clearFilters": "Clear the filters",
+    "hiddenSelected": "{count} selected, hidden"
   }
 }

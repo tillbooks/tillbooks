@@ -144,6 +144,12 @@ describe('D216 W1, Tier 1: every setting and preference is found by its own word
     expect(searchSettings(idx, 'wo die details')[0]?.entry.route).toBe('/my-settings?focus=bank.detail_position');
   });
 
+  it('D261: "Geöffnete Bankzeile" (and "Opened bank line") finds the open line\'s layout first', () => {
+    expect(searchSettings(index('de-CH'), 'Geöffnete Bankzeile')[0]?.entry.id).toBe('lines.open_layout');
+    expect(searchSettings(index('en'), 'Opened bank line')[0]?.entry.id).toBe('lines.open_layout');
+    expect(searchSettings(index('de-CH'), 'Geöffnete Bankzeile')[0]?.entry.route).toBe('/my-settings?focus=lines.open_layout');
+  });
+
   it('token-AND in any order, a part of a word, umlauts folded, one typo from five letters (search.typo_tolerance)', () => {
     const idx = index('de-CH');
     const first = (q: string, typos = true) => searchSettings(idx, q, { typos })[0]?.entry.id;

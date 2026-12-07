@@ -25,3 +25,33 @@ export function decodeTextBytes(bytes: Uint8Array, forced?: TabularEncoding): { 
     return { text: new TextDecoder('windows-1252').decode(bytes), encoding: 'windows-1252' };
   }
 }
+
+/**
+ * XML entities (the five named ones and numeric `&#NN;` / `&#xHH;`) to characters, in ONE pass, so
+ * `&amp;lt;` reads `&lt;` and never `<`. Moved here from `xlsx.ts` so every XML reader shares it (the
+ * XLSX workbook and the camt.053/054 parser). A character reference XML forbids (NUL, a C0 control, a surrogate, outside Unicode) reads as nothing;
+ * an entity XML does not define (`&nbsp;`) is left as written. Pure.
+ */
+export function decodeXmlEntities(s: string): string {
+  return s.replace(/&(#x[0-9a-fA-F]{1,6}|#\d{1,7}|lt|gt|quot|apos|amp);/g, (_, e: string) => {
+    if (e === 'lt') return '<';
+    if (e === 'gt') return '>';
+    if (e === 'quot') return '"';
+    if (e === 'apos') return "'";
+    if (e === 'amp') return '&';
+    const code = e.startsWith('#x') ? Number.parseInt(e.slice(2), 16) : Number.parseInt(e.slice(1), 10);
+    return isXmlChar(code) ? String.fromCodePoint(code) : '';
+  });
+}
+
+/** XML 1.0's `Char` production: tab, line feed, carriage return and the Unicode scalars outside C0 and the surrogates. */
+function isXmlChar(code: number): boolean {
+  return (
+    code === 0x9 ||
+    code === 0xa ||
+    code === 0xd ||
+    (code >= 0x20 && code <= 0xd7ff) ||
+    (code >= 0xe000 && code <= 0xfffd) ||
+    (code >= 0x10000 && code <= 0x10ffff)
+  );
+}

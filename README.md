@@ -16,7 +16,7 @@
 TILL is a free, open-source (MIT) ERP for Swiss small businesses: sales, purchasing, payments, stock,
 projects, books and MWST, QR-bills included. Your AI agent runs it over MCP, and the Studio (the app
 you work in) shows you what it did. `till mcp` lists 50 MCP tools by default, the ones a month of
-bookkeeping needs, and `call_tool` reaches all 1158 verbs. It works with Claude Desktop, Cursor and
+bookkeeping needs, and `call_tool` reaches almost all of the 1158 verbs. It works with Claude Desktop, Cursor and
 other MCP clients that can start a local stdio server. TILL runs on your own computer, or on a
 server you host yourself. Your books are a single SQLite file on that machine, and no server of ours
 holds a copy.
@@ -28,7 +28,7 @@ as drafts and contact details, runs without asking, and every call the agent mak
 The dial covers agents that connect to TILL. An agent that can drive your browser or run commands on
 your computer can act as you: give your agent TILL, not your browser or your shell.
 
-> **Public beta, version 1.0.0-beta.7.** Nomadik GmbH, the company behind TILL, keeps its own books
+> **Public beta, version 1.0.0-beta.8.** Nomadik GmbH, the company behind TILL, keeps its own books
 > in it. If you move your books to TILL, keep your old system running until the figures match, and
 > read [what the beta does not do yet](#what-the-beta-does-not-do-yet) first.
 

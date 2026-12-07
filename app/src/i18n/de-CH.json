@@ -153,7 +153,10 @@
       "saveFailed": "Deine Favoriten konnten nicht gespeichert werden. Sie gelten bis zum Neuladen.",
       "more": "{name}: verschieben, umbenennen oder entfernen",
       "renameItem": "Umbenennen",
-      "removeItem": "Entfernen"
+      "removeItem": "Entfernen",
+      "pageMore": "Mehr zu {name}",
+      "pinItem": "Zu Favoriten",
+      "unpinItem": "Aus Favoriten entfernen"
     },
     "resize": {
       "label": "Navigationsbreite anpassen"
@@ -171,7 +174,6 @@
       "title": "Menü anpassen",
       "done": "Fertig",
       "reset": "Zurücksetzen",
-      "hint": "Ziehen oder mit ⋯ verschieben. Ohne Häkchen ist die Seite ausgeblendet, die Suche findet sie weiter.",
       "top": "Ohne Gruppe",
       "show": "{name} im Menü zeigen",
       "more": "{name} verschieben",
@@ -191,7 +193,44 @@
         "hidden": "{name} ausgeblendet",
         "shown": "{name} eingeblendet",
         "reset": "Menü auf den Standard zurückgesetzt"
-      }
+      },
+      "edit": "Menü bearbeiten",
+      "pin": "Zu den Favoriten",
+      "unpin": "Aus den Favoriten",
+      "addPage": "Seite hinzufügen",
+      "addFavourite": "Favorit hinzufügen",
+      "addSearch": "Seite suchen",
+      "addNone": "Alle Seiten stehen schon im Menü",
+      "addMeta": {
+        "hidden": "ausgeblendet",
+        "area": "schaltet {area} ein",
+        "favourite": "kommt zu den Favoriten",
+        "noRow": "heute ohne Menüzeile"
+      },
+      "areaOn": "Bereich «{area}» einschalten",
+      "locked": "Nur wer Einstellungen verwalten darf",
+      "undo": "Rückgängig",
+      "toast": {
+        "pinned": "{name} bei den Favoriten",
+        "unpinned": "{name} aus den Favoriten",
+        "added": "{name} im Menü",
+        "addedWithArea": "{name} im Menü, Bereich {area} eingeschaltet",
+        "areaOn": "Bereich {area} eingeschaltet, für alle im Buch",
+        "areaOff": "Bereich {area} ausgeschaltet, für alle im Buch",
+        "areaFailed": "Bereich {area} liess sich nicht schalten",
+        "offAsk": "{area}: {count} offen. Nochmals klicken schaltet aus.",
+        "betriebsart": "Betriebsart {name}: {count} Bereiche",
+        "betriebsartFailed": "Die Betriebsart liess sich nicht anwenden"
+      },
+      "panel": {
+        "areas": "Bereiche des Buchs",
+        "menu": "Menü",
+        "betriebsart": "Betriebsart",
+        "betriebsartCustom": "Eigene Auswahl",
+        "waiting": "{count} offen",
+        "forEveryone": "Für alle im Buch"
+      },
+      "moreFavourite": "Favorit {name} verschieben"
     },
     "locked": "Zuerst ein Hauptbuch einrichten",
     "settingsEntry": "Alle Einstellungen dieses Arbeitsbereichs",
@@ -825,5 +864,58 @@
         "title": "Bezugsteuer {year}: mehr als CHF 10'000 Dienstleistungen aus dem Ausland"
       }
     }
+  },
+  "headerFilter": {
+    "columns": "Sortieren und filtern",
+    "filter": "Filter {column}",
+    "clear": "Filter {column} löschen",
+    "clearAll": "Alle {count} Filter löschen",
+    "undo": "Filter zurückholen",
+    "undoContext": "Bringt die eben gelöschten Filter zurück",
+    "signs": "Zeichen",
+    "more": "Weitere Filter",
+    "sortGroup": "Sortieren",
+    "sortAsc": "Auf",
+    "sortDesc": "Ab",
+    "sortOff": "Standard",
+    "nextAsc": "{column}: aufsteigend sortieren",
+    "nextDesc": "{column}: absteigend sortieren",
+    "nextOff": "{column}: Sortierung aufheben",
+    "sortedAsc": "aufsteigend sortiert",
+    "sortedDesc": "absteigend sortiert",
+    "bad": "Nicht verstanden, wird ignoriert",
+    "all": "Alle",
+    "blank": "Leer",
+    "only": "Nur diese",
+    "without": "Ohne diese",
+    "again": "Wieder alle",
+    "show": "{count} Zeilen zeigen",
+    "rows": "{shown} von {total}",
+    "quickIn": "Eingang",
+    "quickOut": "Ausgang",
+    "quickUnder": "unter 100",
+    "quickBetween": "100 bis 1'000",
+    "quickOver": "über 1'000",
+    "quickForeign": "Fremdwährung",
+    "amount": "Betrag",
+    "legend": {
+      "without": "ohne x",
+      "compare": "grösser, kleiner",
+      "range": "von bis",
+      "any": "beliebige Zeichen",
+      "oneOf": "eines davon",
+      "blank": "leer, nicht leer",
+      "inOut": "Eingang, Ausgang",
+      "currency": "Währung",
+      "size": "Betrag nach Grösse",
+      "signed": "Betrag mit Vorzeichen",
+      "cycle": "Wert in der Liste: nur, ohne, wieder alle",
+      "amount": "Betrag",
+      "date": "Tag (12.2026: Monat)"
+    },
+    "close": "Schliessen",
+    "empty": "Keine Zeilen",
+    "clearFilters": "Filter löschen",
+    "hiddenSelected": "{count} ausgewählt, ausgeblendet"
   }
 }

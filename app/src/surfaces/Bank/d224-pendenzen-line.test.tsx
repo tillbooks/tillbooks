@@ -229,12 +229,28 @@ describe('D224: the gear and the receipt filter', () => {
   });
 
   it('"Ohne Beleg" filters the open lines that need a receipt (open_and_booked, the default)', async () => {
-    renderBank([PAPER, OTHER]);
+    // D262 round 3: the Filter menu shows while the heads are off (one filter system).
+    renderBank([PAPER, OTHER], { 'bank.line_view': 'pendenzen', 'tables.header_filter': 'off' });
     await ready('bt_other');
     await userEvent.click(document.querySelector('.bank-filter .bank-menu__trigger') as HTMLElement);
     await userEvent.click(await waitFor(() => within(document.body).getByRole('menuitemcheckbox', { name: /Ohne Beleg/ })));
     await waitFor(() => expect(lineEl('bt_other')).toBeNull());
     expect(lineEl('bt_paper')).not.toBeNull();
+  });
+
+  it('D262 round 3 (b): with the heads on, "Ohne Beleg" sits behind "Weitere Filter"; set, it is a chip whose cross clears it', async () => {
+    renderBank([PAPER, OTHER]);
+    await ready('bt_other');
+    expect(document.querySelector('.bank-filter')).toBeNull();
+    await userEvent.click(document.querySelector('.hf-head .hf-more-btn button') as HTMLElement);
+    await userEvent.click(await waitFor(() => within(document.body).getByRole('checkbox', { name: /^Ohne Beleg/ })));
+    await waitFor(() => expect(lineEl('bt_other')).toBeNull());
+    expect(lineEl('bt_paper')).not.toBeNull();
+    const chip = document.querySelector('.facet-chip') as HTMLElement;
+    expect(chip.querySelector('.facet-chip-value')?.textContent).toBe('Ohne Beleg');
+    await userEvent.click(within(chip).getByRole('button'));
+    await waitFor(() => expect(lineEl('bt_other')).not.toBeNull());
+    expect(document.querySelector('.facet-chip')).toBeNull();
   });
 
   it('booked_only keeps the D142 filter: no "Ohne Beleg" on the open tab', async () => {

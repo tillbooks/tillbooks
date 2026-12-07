@@ -192,13 +192,26 @@ describe('Pendenzen: the filters (D201 point 4)', () => {
   });
 
   it('the area and the sender are facets under "+ Filter"; choosing one narrows the list', async () => {
-    renderHub({ attention_list: ok(groupedOf(rows)) });
+    // D262 round 3: the funnel shows while the heads are off (one filter system); with them on, see the next test.
+    renderHub({ attention_list: ok(groupedOf(rows)) }, { store: prefsStore({ 'tables.header_filter': 'off' }) });
     await screen.findByText('2 Bankzeilen zu buchen');
     await userEvent.click(document.querySelector('.facet-chip-add') as HTMLElement);
     const options = screen.getAllByRole('menuitem').map((m) => m.textContent);
     expect(options).toEqual(expect.arrayContaining(['Bank', 'Buchhaltung', 'Verkauf', 'Agent', 'TILL']));
     await userEvent.click(screen.getAllByRole('menuitem').find((m) => m.textContent === 'Agent') as HTMLElement);
     expect(shown()).toBe(2);
+  });
+
+  it('D262 round 3: while the heads filter the bank lines, the old "+ Filter" funnel is gone (one filter system)', async () => {
+    renderHub({ attention_list: ok(groupedOf(rows)) });
+    await screen.findByText('2 Bankzeilen zu buchen');
+    expect(document.querySelector('.att-filters .hf-head, .bz-head.hf-head')).not.toBeNull();
+    expect(document.querySelector('.facet-chip-add')).toBeNull();
+    // (b): the facets no head covers stay reachable behind the heads' "Weitere Filter" icon.
+    await userEvent.click(document.querySelector('.hf-head .hf-more-btn button') as HTMLElement);
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Agent' }));
+    expect(shown()).toBe(2);
+    expect(document.querySelector('.facet-chip .facet-chip-value')?.textContent).toMatch(/Agent/);
   });
 
   it('a filter that hides everything says so and offers "Filter zurücksetzen", which brings every row back', async () => {

@@ -73,7 +73,7 @@ describe('the default-collapsed shape (the rail never scrolls)', () => {
     const rows = treeitems();
     // D210: 2 always-visible daily leaves + 5 collapsed group headers = 7 rows, well under a scroll.
     expect(rows).toHaveLength(7);
-    expect(rows.map((el) => el.textContent?.trim())).toEqual(
+    expect(rows.map((el) => (el.querySelector('.rail-label') ?? el).textContent?.trim())).toEqual(
       expect.arrayContaining(['Übersicht', 'Pendenzen', 'Bank', 'Verkauf', 'Einkauf', 'Buchhaltung', 'Stammdaten']),
     );
     expect(screen.queryByRole('treeitem', { name: 'Projekte' })).toBeNull();
@@ -291,12 +291,19 @@ describe('F-05: leaves are real links, headers are sentence case, the badge is a
     expect(screen.getByTestId('loc')).toHaveTextContent('/attention');
   });
 
-  it('the pin star inside a leaf toggles the favourite without navigating', async () => {
+  it('D261 calm: a leaf pins through its one Mehr ("Zu Favoriten") without navigating, out of the Tab order', async () => {
     renderTree('/overview');
-    const star = screen.getByRole('button', { name: 'Pendenzen zu den Favoriten hinzufügen' });
-    await userEvent.click(star);
-    expect(screen.getByRole('button', { name: 'Pendenzen aus den Favoriten entfernen' })).toHaveAttribute('aria-pressed', 'true');
+    const more = screen.getByRole('button', { name: 'Mehr zu Pendenzen' });
+    // The roving tabindex keeps one tab stop in the tree: the Mehr of an unfocused leaf is out of the Tab order.
+    expect(more).toHaveAttribute('tabindex', '-1');
+    await userEvent.click(more);
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Zu Favoriten' }));
     expect(screen.getByTestId('loc')).toHaveTextContent('/overview');
+    await userEvent.click(screen.getByRole('button', { name: 'Mehr zu Pendenzen' }));
+    expect(screen.getByRole('menuitem', { name: 'Aus Favoriten entfernen' })).toBeInTheDocument();
+    expect(screen.getByTestId('loc')).toHaveTextContent('/overview');
+    // No star outside the Favoriten section (owner, 22.11.2026).
+    expect(document.querySelector('.rail-pin')).toBeNull();
   });
 
   it('renders NO badge on the Pendenzen leaf when the queue is empty (a count or nothing, never a dash)', async () => {

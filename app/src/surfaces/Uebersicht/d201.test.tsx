@@ -84,6 +84,8 @@ function renderSurface(c: Canned, prefs: Record<string, PrefValue> = {}, path = 
     return typeof entry === 'function' ? entry((input ?? {}) as Record<string, unknown>) : entry;
   };
   store = new PrefsStore(null, null, { useCache: false });
+  // D261: these cases pin D219's one flat list, kept as `overview.suggestions_layout = flat` (grouped is the default).
+  store.seed('overview.suggestions_layout', 'flat');
   for (const [key, value] of Object.entries(prefs)) store.seed(key, value);
   render(
     <TillClientProvider client={new TillClient(transport)}>

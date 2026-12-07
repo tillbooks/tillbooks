@@ -1519,9 +1519,39 @@ div.att-section-head > h2.att-section-title {
     order: 1;
   }
 
+  /* D262: the slot's items join the bar, so the sort icon sits beside the filter glyph and the segment keeps its line. */
   .att-filters .filter-bar-slot {
+    display: contents;
+  }
+
+  .att-filters .filter-bar-slot > .filter-chips {
     order: 2;
     flex-basis: 100%;
+  }
+
+  .att-filters .filter-bar-slot > .hf-phone-only {
+    order: 1;
+    align-self: center;
+  }
+
+  /* The sort icon wears the same 32px box as the filter glyph beside it; its touch target stays the phone's 44px. */
+  .att-filters .hf-phone-only .icon-button {
+    position: relative;
+    isolation: isolate;
+  }
+
+  .att-filters .hf-phone-only .icon-button::before {
+    content: '';
+    position: absolute;
+    inset: 50% auto auto 50%;
+    width: 32px;
+    height: 32px;
+    transform: translate(-50%, -50%);
+    box-sizing: border-box;
+    border: 1px solid var(--t-border-strong);
+    border-radius: var(--t-radius-md);
+    background: var(--t-bg-elev);
+    z-index: -1;
   }
 
   .att-filters .filter-chips {
@@ -1678,4 +1708,13 @@ div.att-section-head > h2.att-section-title {
   .att-sections.bz-grid {
     --bz-phone-acts: 104px;
   }
+}
+
+/* D262 (the owner, 04.12.2026: "tons of dead space for nothing"): Pendenzen had no column head before D262, so the new
+   head takes no new height. It sits in the band the page already leaves above the list, its line closer to the
+   section head that follows (which carries its own air), and the first row stays where it was. */
+.att-sections.bz-grid > .bz-head.hf-head {
+  margin-top: calc(-1 * var(--t-space-3));
+  margin-bottom: 0;
+  padding-bottom: var(--t-space-0-5);
 }

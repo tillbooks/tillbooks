@@ -44,6 +44,15 @@
  *    (p.102-103).
  *  - `TxDtls/RltdPties/Dbtr/Pty/Nm`: "Name of the debtor (for credit transfers)" (p.84).
  *
+ * XML ENTITIES ARE DECODED in every text this module returns as a fact (`tagText`): a name written
+ * `M&amp;uuml;ller &amp; Co` in the file is the bank saying "Müller & Co", and storing the escape is a
+ * wrong fact, not a display choice (so no setting, D172). The IDENTITY reads alone keep the file's own
+ * spelling (`rawTagText`): the D81 entry key, the statement identity (`Stmt/Id`, `ElctrncSeqNb`) and
+ * `hashCamtStatement`'s inputs (`identitySpelling` on an entry), so a statement imported before the
+ * decoding still re-imports as a byte-identical duplicate instead of a `statement_amended`. Codes and
+ * dates are read as spelled too (they carry no entity in a conforming file). So a `Stmt/Id` written with
+ * an entity is stored, and shown, as spelled: it is the statement's identity, not a text.
+ *
  * A SMALL REGEX EXTRACTOR, NOT A DOM PARSER, and that is the `bazgFeed.ts` precedent applied to a
  * deeper document: this repo has no XML dependency (`package.json` names none) and camt's structure is
  * known and flat enough (no element repeats its own tag name inside itself at the levels this module
@@ -55,6 +64,7 @@
  */
 
 import { ok, err } from '../result.js';
+import { decodeXmlEntities } from '../tabular/decode.js';
 import type { Result } from '../result.js';
 import { deriveFacts, emptyFacts } from './statementFacts.js';
 import type { BankCodeFact, ChargeRecordFact, ChargesFact, ExchangeFact, FactSource, LineFacts, MoneyFact } from './statementFacts.js';
@@ -65,6 +75,14 @@ export type StatementMessageType = CamtMessageType | 'mt940' | 'csv';
 export type CamtCreditDebit = 'CRDT' | 'DBIT';
 export type CamtReferenceKind = 'qrr' | 'scor' | 'none';
 export type CamtClassification = 'incoming_credit' | 'outgoing_debit' | 'unclassified';
+
+/** The texts `hashCamtStatement` reads, in the file's own spelling (see `ParsedCamtEntry.identitySpelling`). */
+export interface IdentitySpelling {
+  referenceKind: CamtReferenceKind;
+  referenceValue: string | null;
+  payerName: string | null;
+  batchPmtInfId: string | null;
+}
 
 export interface ParsedCamtEntry {
   /**
@@ -118,6 +136,14 @@ export interface ParsedCamtEntry {
    * sets it.
    */
   facts?: LineFacts;
+  /**
+   * The identity texts as the FILE spelled them, XML entities not decoded: present ONLY when one of them
+   * differs from its decoded field above (a payer `A &amp; B`), absent otherwise and on every MT940/CSV or
+   * hand-built entry. `hashCamtStatement` reads these instead of the decoded fields, because a statement
+   * imported before camt texts were decoded stored its content hash over this spelling, and its re-import
+   * must still answer `duplicate: true`. Never shown, never stored.
+   */
+  identitySpelling?: IdentitySpelling;
 }
 
 /**
@@ -240,12 +266,36 @@ function countTagOpenings(xml: string, tag: string): number {
   return m === null ? 0 : m.length;
 }
 
-/** The trimmed text of the first `<tag>...</tag>`, or null. Never descends into a nested element. */
-function tagText(xml: string | null, tag: string): string | null {
+/**
+ * The trimmed text of the first `<tag>...</tag>` EXACTLY as the file spells it (XML entities not decoded),
+ * or null. Only for the identity reads (the D81 entry key, the statement identity, the content hash's
+ * inputs): their stored form predates the decoding and must not move. Every fact reads `tagText`.
+ */
+function rawTagText(xml: string | null, tag: string): string | null {
   const body = firstTagBody(xml, tag);
   if (body === null) return null;
   const trimmed = body.trim();
   return trimmed.length === 0 ? null : trimmed;
+}
+
+/** XML-entity-decoded and trimmed text: `Müller &amp; Co AG` reads `Müller & Co AG`, or null when empty. */
+function decodedText(raw: string | null): string | null {
+  if (raw === null) return null;
+  const decoded = decodeXmlEntities(raw).trim();
+  return decoded.length === 0 ? null : decoded;
+}
+
+/** The decoded, trimmed text of the first `<tag>...</tag>`, or null. Never descends into a nested element. */
+function tagText(xml: string | null, tag: string): string | null {
+  return decodedText(rawTagText(xml, tag));
+}
+
+/** Every `<Ustrd>` of a transaction's `RmtInf`, decoded and trimmed, empty ones dropped. */
+function ustrdLines(txDtls: string | null): string[] {
+  if (txDtls === null) return [];
+  return allTagBodies(firstTagBody(txDtls, 'RmtInf'), 'Ustrd')
+    .map((u) => decodedText(u.trim()))
+    .filter((u): u is string => u !== null);
 }
 
 /**
@@ -277,24 +327,28 @@ function extractAmount(xml: string | null, tag: string): { minor: number; curren
  * naive `tagText(ntry, 'AcctSvcrRef')` would only be safe by accident of field ordering. Truncating
  * at the first `NtryDtls` makes the C-level read exact regardless of how a bank orders its export.
  */
-function entryLevelAcctSvcrRef(ntry: string): string | null {
+function entryLevelAcctSvcrRef(ntry: string, read: (xml: string | null, tag: string) => string | null = tagText): string | null {
   const boundary = ntry.indexOf('<NtryDtls');
   const scoped = boundary === -1 ? ntry : ntry.slice(0, boundary);
-  return tagText(scoped, 'AcctSvcrRef');
+  return read(scoped, 'AcctSvcrRef');
 }
 
 // --- The structured reference and the payer name, TxDtls/RmtInf and TxDtls/RltdPties --------------
 
-function parseStructuredReference(txDtls: string): { kind: CamtReferenceKind; value: string | null } {
+function parseStructuredReference(
+  txDtls: string,
+  read: (xml: string | null, tag: string) => string | null = tagText,
+): { kind: CamtReferenceKind; value: string | null } {
   const rmtInf = firstTagBody(txDtls, 'RmtInf');
   const strd = firstTagBody(rmtInf, 'Strd');
   const cdtrRefInf = firstTagBody(strd, 'CdtrRefInf');
   if (cdtrRefInf === null) return { kind: 'none', value: null };
   const tp = firstTagBody(cdtrRefInf, 'Tp');
   const cdOrPrtry = firstTagBody(tp, 'CdOrPrtry');
-  const code = tagText(cdOrPrtry, 'Cd');
-  const prtry = tagText(cdOrPrtry, 'Prtry');
-  const ref = tagText(cdtrRefInf, 'Ref');
+  // The type codes are codes, not texts: read as the file spells them, the way they always were.
+  const code = rawTagText(cdOrPrtry, 'Cd');
+  const prtry = rawTagText(cdOrPrtry, 'Prtry');
+  const ref = read(cdtrRefInf, 'Ref');
   if (ref === null) return { kind: 'none', value: null };
   // QRR travels under Prtry (p.102: "QR: With QR-IBAN: QRR is always sent", under CdOrPrtry/Prtry).
   if (prtry !== null && prtry.toUpperCase() === 'QRR') return { kind: 'qrr', value: ref };
@@ -304,11 +358,11 @@ function parseStructuredReference(txDtls: string): { kind: CamtReferenceKind; va
 }
 
 /** `TxDtls/RltdPties/Dbtr/Pty/Nm` (p.84): the payer's name, for a credit transfer. */
-function parsePayerName(txDtls: string): string | null {
+function parsePayerName(txDtls: string, read: (xml: string | null, tag: string) => string | null = tagText): string | null {
   const rltdPties = firstTagBody(txDtls, 'RltdPties');
   const dbtr = firstTagBody(rltdPties, 'Dbtr');
   const pty = firstTagBody(dbtr, 'Pty') ?? dbtr;
-  return tagText(pty, 'Nm');
+  return read(pty, 'Nm');
 }
 
 /**
@@ -328,7 +382,7 @@ function parseCounterparty(txDtls: string | null, creditDebit: string): { name: 
 
 /** A39: the unstructured remittance text of a transaction, else its additional info, else the entry's. */
 function parseRemittanceText(txDtls: string | null, ntry: string): string | null {
-  const ustrd = txDtls === null ? [] : allTagBodies(firstTagBody(txDtls, 'RmtInf'), 'Ustrd').map((u) => u.trim()).filter((u) => u.length > 0);
+  const ustrd = ustrdLines(txDtls);
   if (ustrd.length > 0) return ustrd.join(' ');
   const addtlTx = txDtls === null ? null : tagText(txDtls, 'AddtlTxInf');
   if (addtlTx !== null) return addtlTx;
@@ -343,10 +397,11 @@ function parseEndToEndId(txDtls: string | null): string | null {
 }
 
 /** `TxDtls/Refs/AcctSvcrRef` (p.76): the transaction's own idempotency token, distinct from the
- *  booking-level one above. */
+ *  booking-level one above. Read for the entry KEY only, so in the file's own spelling (`rawTagText`);
+ *  the decoded value is the line's `facts.refs.accountServicerRef`. */
 function txDtlsAcctSvcrRef(txDtls: string): string | null {
   const refs = firstTagBody(txDtls, 'Refs');
-  return tagText(refs, 'AcctSvcrRef');
+  return rawTagText(refs, 'AcctSvcrRef');
 }
 
 /** A39 L6: `TxDtls/Refs/PmtInfId`, the run's PmtInfId where a bank reports it per transaction, not in `Btch`. */
@@ -465,7 +520,7 @@ function factsOfRow(
   const cLevel = cLevelOf(ntry);
   const facts = emptyFacts(source);
   facts.bankCode = readBankCode(txDtls) ?? readBankCode(cLevel);
-  const ustrd = txDtls === null ? [] : allTagBodies(firstTagBody(txDtls, 'RmtInf'), 'Ustrd').map((u) => u.trim()).filter((u) => u.length > 0);
+  const ustrd = ustrdLines(txDtls);
   facts.bankText = ustrd.length > 0 ? ustrd.join(' ') : null;
   facts.additionalInfo = txDtls === null ? null : tagText(txDtls, 'AddtlTxInf');
   facts.entryInfo = tagText(cLevel, 'AddtlNtryInf');
@@ -543,8 +598,24 @@ function entryStatusCode(ntry: string): string | null {
   return tagText(sts, 'Cd') ?? tagText(ntry, 'Sts');
 }
 
+/**
+ * A row's `identitySpelling`: the file's own spelling of the texts `hashCamtStatement` reads, returned ONLY
+ * when one of them differs from its decoded value (an XML entity in it), so an entry without one is the same
+ * object it was before camt texts were decoded.
+ */
+function spellingOf(raw: IdentitySpelling, decoded: IdentitySpelling): { identitySpelling?: IdentitySpelling } {
+  const differs =
+    raw.referenceKind !== decoded.referenceKind ||
+    raw.referenceValue !== decoded.referenceValue ||
+    raw.payerName !== decoded.payerName ||
+    raw.batchPmtInfId !== decoded.batchPmtInfId;
+  return differs ? { identitySpelling: raw } : {};
+}
+
 function parseEntry(ntry: string, source: FactSource): EntryParseResult {
-  const entryRef = tagText(ntry, 'NtryRef');
+  // `NtryRef` keys the line (D81's second rung) in the file's spelling; the stored `entryRef` is decoded.
+  const entryRefRaw = rawTagText(ntry, 'NtryRef');
+  const entryRef = decodedText(entryRefRaw);
   const status = entryStatusCode(ntry);
   // A camt.053 entry is BOOK-only by the SPS profile (p.61); camt.054 may carry PDNG, and a pending
   // movement is not a booked fact. Anything else (a proprietary code, a typo, a future ISO addition)
@@ -561,11 +632,13 @@ function parseEntry(ntry: string, source: FactSource): EntryParseResult {
     return { kind: 'skip', skipped: { entryRef, reason: 'unreadable_amount' } };
   }
 
-  const acctSvcrRef = entryLevelAcctSvcrRef(ntry);
+  // Identity only (the entry key): the file's spelling. The decoded value is `facts.refs.accountServicerRef`.
+  const acctSvcrRef = entryLevelAcctSvcrRef(ntry, rawTagText);
   const bookgDt = firstTagBody(ntry, 'BookgDt');
   const valDt = firstTagBody(ntry, 'ValDt');
-  const bookingDate = tagText(bookgDt, 'Dt') ?? (tagText(bookgDt, 'DtTm')?.slice(0, 10) ?? null);
-  const valueDate = tagText(valDt, 'Dt') ?? (tagText(valDt, 'DtTm')?.slice(0, 10) ?? null);
+  // Dates feed the D81 content key and the hash: read as the file spells them (an ISO date carries no entity).
+  const bookingDate = rawTagText(bookgDt, 'Dt') ?? (rawTagText(bookgDt, 'DtTm')?.slice(0, 10) ?? null);
+  const valueDate = rawTagText(valDt, 'Dt') ?? (rawTagText(valDt, 'DtTm')?.slice(0, 10) ?? null);
 
   const bkTxCd = firstTagBody(ntry, 'BkTxCd');
   const domn = firstTagBody(bkTxCd, 'Domn');
@@ -576,7 +649,8 @@ function parseEntry(ntry: string, source: FactSource): EntryParseResult {
 
   const ntryDtls = firstTagBody(ntry, 'NtryDtls');
   const btch = firstTagBody(ntryDtls, 'Btch');
-  const batchPmtInfId = tagText(btch, 'PmtInfId');
+  const batchPmtInfIdRaw = rawTagText(btch, 'PmtInfId');
+  const batchPmtInfId = decodedText(batchPmtInfIdRaw);
   const reversalInd = tagText(ntry, 'RvslInd') === 'true';
   const identityDate = valueDate ?? bookingDate;
 
@@ -603,16 +677,18 @@ function parseEntry(ntry: string, source: FactSource): EntryParseResult {
   const singleLine = (txDtls: string | null): EntryParseResult => {
     const reference = txDtls === null ? { kind: 'none' as const, value: null } : parseStructuredReference(txDtls);
     const payerName = txDtls === null ? null : parsePayerName(txDtls);
+    const referenceRaw = txDtls === null ? { kind: 'none' as const, value: null } : parseStructuredReference(txDtls, rawTagText);
+    const payerNameRaw = txDtls === null ? null : parsePayerName(txDtls, rawTagText);
     const key = entryIdentityKey({
       acctSvcrRef,
-      entryRef,
+      entryRef: entryRefRaw,
       date: identityDate,
       amountMinor: amt.minor,
       currency: amt.currency,
       creditDebit: shared.creditDebit,
-      referenceKind: reference.kind,
-      referenceValue: reference.value,
-      payerName,
+      referenceKind: referenceRaw.kind,
+      referenceValue: referenceRaw.value,
+      payerName: payerNameRaw,
     });
     const counterparty = parseCounterparty(txDtls, shared.creditDebit);
     return {
@@ -632,6 +708,10 @@ function parseEntry(ntry: string, source: FactSource): EntryParseResult {
           ...shared,
           txPmtInfId: txDtlsPmtInfId(txDtls),
           facts: factsOfRow(ntry, txDtls, true, source, { amountMinor: amt.minor, currency: amt.currency, creditDebit: shared.creditDebit }),
+          ...spellingOf(
+            { referenceKind: referenceRaw.kind, referenceValue: referenceRaw.value, payerName: payerNameRaw, batchPmtInfId: batchPmtInfIdRaw },
+            { referenceKind: reference.kind, referenceValue: reference.value, payerName, batchPmtInfId },
+          ),
         },
       ],
     };
@@ -669,6 +749,8 @@ function parseEntry(ntry: string, source: FactSource): EntryParseResult {
     const txAmt = amounts[i] as { minor: number; currency: string };
     const reference = parseStructuredReference(txDtls);
     const payerName = parsePayerName(txDtls);
+    const referenceRaw = parseStructuredReference(txDtls, rawTagText);
+    const payerNameRaw = parsePayerName(txDtls, rawTagText);
     const ref = txDtlsAcctSvcrRef(txDtls);
     let acctSvcrRef = ref;
     if (ref !== null) {
@@ -678,14 +760,14 @@ function parseEntry(ntry: string, source: FactSource): EntryParseResult {
     }
     const key = entryIdentityKey({
       acctSvcrRef,
-      entryRef,
+      entryRef: entryRefRaw,
       date: identityDate,
       amountMinor: txAmt.minor,
       currency: txAmt.currency,
       creditDebit: shared.creditDebit,
-      referenceKind: reference.kind,
-      referenceValue: reference.value,
-      payerName,
+      referenceKind: referenceRaw.kind,
+      referenceValue: referenceRaw.value,
+      payerName: payerNameRaw,
       ordinal: i,
     });
     const counterparty = parseCounterparty(txDtls, shared.creditDebit);
@@ -703,6 +785,10 @@ function parseEntry(ntry: string, source: FactSource): EntryParseResult {
       ...shared,
       txPmtInfId: txDtlsPmtInfId(txDtls),
       facts: factsOfRow(ntry, txDtls, false, source, { amountMinor: txAmt.minor, currency: txAmt.currency, creditDebit: shared.creditDebit }),
+      ...spellingOf(
+        { referenceKind: referenceRaw.kind, referenceValue: referenceRaw.value, payerName: payerNameRaw, batchPmtInfId: batchPmtInfIdRaw },
+        { referenceKind: reference.kind, referenceValue: reference.value, payerName, batchPmtInfId },
+      ),
     });
   }
   return { kind: 'ok', entries: lines };
@@ -829,7 +915,9 @@ export function parseCamt(xml: unknown): ParseCamtResult {
     });
   }
 
-  const statementId = tagText(stmt, 'Id');
+  // The statement's identity (with the account and the page, D81): in the file's spelling, as stored by
+  // every import before camt texts were decoded, so a re-import still finds its earlier statement.
+  const statementId = rawTagText(stmt, 'Id');
   if (statementId === null) {
     return err('schema_invalid', { reason: 'Stmt/Id (or Ntfctn/Id) is mandatory and absent' });
   }
@@ -863,7 +951,7 @@ export function parseCamt(xml: unknown): ParseCamtResult {
     statement: {
       messageType,
       statementId,
-      electronicSeqNb: tagText(stmt, 'ElctrncSeqNb'),
+      electronicSeqNb: rawTagText(stmt, 'ElctrncSeqNb'),
       pageNumber: pagination.pageNumber,
       lastPage: pagination.lastPage,
       splitPage: pagination.split || intermediate,
@@ -902,10 +990,12 @@ export function hashCamtStatement(stmt: ParsedBankStatement): string {
           e.bookingDate,
           e.valueDate,
           e.reversalInd ? '1' : '0',
-          e.referenceKind,
-          e.referenceValue,
-          e.payerName,
-          e.batchPmtInfId,
+          e.identitySpelling?.referenceKind ?? e.referenceKind,
+          // The file's own spelling where it carried an XML entity (`identitySpelling`), so the hash of a
+          // statement imported before camt texts were decoded is unchanged.
+          e.identitySpelling !== undefined ? e.identitySpelling.referenceValue : e.referenceValue,
+          e.identitySpelling !== undefined ? e.identitySpelling.payerName : e.payerName,
+          e.identitySpelling !== undefined ? e.identitySpelling.batchPmtInfId : e.batchPmtInfId,
         ].join(':'),
       )
       .sort(),

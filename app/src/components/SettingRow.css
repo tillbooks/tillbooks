@@ -312,3 +312,17 @@
     display: none;
   }
 }
+
+/* D260: the mark column before a name (the person sign of `settings.scope_mark`), as wide on every row of a group so
+   the names share one edge; empty on a workspace row. */
+.setting-row-lead {
+  display: inline-flex;
+  flex: 0 0 16px;
+  align-items: center;
+  justify-content: center;
+  color: var(--t-text-dim);
+}
+
+.setting-row-lead:empty {
+  visibility: hidden;
+}

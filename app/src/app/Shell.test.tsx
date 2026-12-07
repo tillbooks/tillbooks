@@ -210,7 +210,9 @@ describe('Shell rail: the collapsible tree (D118 A1)', () => {
     expect(gear).not.toHaveAttribute('aria-current');
     await userEvent.click(gear);
     expect(await screen.findByRole('heading', { name: 'Alle Einstellungen', level: 1 })).toBeInTheDocument();
-    expect(within(footer).getByRole('button', { name: 'Einstellungen' })).toHaveAttribute('aria-current', 'page');
+    // D260: on a settings page the side column holds the settings list; its footer is the same footer, drawn anew.
+    const settingsFooter = document.querySelector('.rail-footer') as HTMLElement;
+    expect(within(settingsFooter).getByRole('button', { name: 'Einstellungen' })).toHaveAttribute('aria-current', 'page');
   });
 
   it('D204: the status is a dot whose accessible name carries the words, and a click opens its menu', async () => {

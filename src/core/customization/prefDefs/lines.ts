@@ -107,6 +107,49 @@ export const LINES_PREFS: readonly PrefDef[] = [
     },
   },
   {
+    // D262 round 3 (the review of 05.12.2026, "text is cut while the row has free room"): while the free space goes to
+    // the text, which column gives way first when a row is full. `account`: "Buchen auf" yields first (down to 8rem),
+    // the counterparty and the booking text keep their whole width as long as they can, no cap on either.
+    // `text`: the earlier order (the text yields first, the name capped at 15rem, the account at 22.5rem).
+    key: 'lines.cut_first',
+    schema: { type: 'enum', values: ['account', 'text'] },
+    default: 'account',
+    scope: 'person',
+    area: LINES,
+    label: { en: 'When a row is full, shorten first', 'de-CH': 'Wenn die Zeile voll ist, zuerst kürzen' },
+    description: {
+      en: 'Which column gives way first when a row has no room left: the account it books to (the name and the booking text stay whole), or the booking text.',
+      'de-CH': 'Welche Spalte zuerst nachgibt, wenn eine Zeile keinen Platz mehr hat: das Konto, auf das sie bucht (Name und Buchungstext bleiben ganz), oder der Buchungstext.',
+    },
+    valueLabels: {
+      account: { en: 'The account', 'de-CH': 'Das Konto' },
+      text: { en: 'The booking text', 'de-CH': 'Den Buchungstext' },
+    },
+  },
+  {
+    // D262 round 3, item 1 (the coordinator's width check, 05.12.2026: «Auf 6200 Fahrzeug- und Trans…» cut at 1512 while
+    // the row had room): where "Buchen auf" finds its room. `spare` (the default): the room no content uses goes to
+    // it. The actions column is as wide as the most buttons a line of the list shows (never the filtered rows alone, so
+    // a filter moves no column), the date's head ends with its dates and reaches over the empty mark column before
+    // them, and a rule that books one account shows that account ("6200 Fahrzeugaufwand"), as an agent's proposal
+    // does, because the head already says "auf". `kept`: every column keeps its reserve (actions room for every
+    // button, the date as wide as its head, the rule's full name "Auf 6200 Fahrzeugaufwand").
+    key: 'lines.account_room',
+    schema: { type: 'enum', values: ['spare', 'kept'] },
+    default: 'spare',
+    scope: 'person',
+    area: LINES,
+    label: { en: 'Room for "Book to"', 'de-CH': 'Platz für «Buchen auf»' },
+    description: {
+      en: 'Whether "Book to" gets the room nothing else uses: the actions only as wide as their buttons, the date head over the empty column before the dates, and a rule\'s account without the leading "To". Or every column keeps its reserve.',
+      'de-CH': 'Ob «Buchen auf» den Platz bekommt, den nichts sonst braucht: die Aktionen nur so breit wie ihre Knöpfe, der Kopf «Datum» über der leeren Spalte vor dem Datum, das Konto einer Regel ohne das «Auf» davor. Oder jede Spalte behält ihre Reserve.',
+    },
+    valueLabels: {
+      spare: { en: 'Give it the spare room', 'de-CH': 'Den freien Platz geben' },
+      kept: { en: 'Every column keeps its reserve', 'de-CH': 'Jede Spalte behält ihre Reserve' },
+    },
+  },
+  {
     // D216 point 2 (Z2, version B, amends D215 point 4): where the rare actions of an open line sit (Beleg,
     // Abgleichen, Ignorieren). `actions_column`: in the actions column under the row's three buttons. `menu`: all
     // in the row's ⋯ menu. `bottom_left`: under the facts.
@@ -141,6 +184,25 @@ export const LINES_PREFS: readonly PrefDef[] = [
     valueLabels: {
       under_amount: { en: 'Under the amount', 'de-CH': 'Unter dem Betrag' },
       centred: { en: 'Right, across both lines', 'de-CH': 'Rechts, über beide Zeilen' },
+    },
+  },
+  {
+    // D262 round 2 (the owner: "where's the booking text?"): on a phone a closed row's second line. `text`: the account
+    // yields, so the booking text keeps a share of the line; `account`: the account first, the text only when a word
+    // of it still fits beside it (the Z3 line).
+    key: 'lines.phone_meta',
+    schema: { type: 'enum', values: ['text', 'account'] },
+    default: 'text',
+    scope: 'person',
+    area: LINES,
+    label: { en: 'Second line on the phone', 'de-CH': 'Zweite Zeile auf dem Telefon' },
+    description: {
+      en: 'On a phone, a row\'s second line: the account and the booking text side by side, or the account in full and the text only when it still fits.',
+      'de-CH': 'Auf dem Telefon die zweite Zeile einer Zeile: Konto und Buchungstext nebeneinander, oder das Konto ganz und der Text nur, wenn er noch Platz hat.',
+    },
+    valueLabels: {
+      text: { en: 'Account and text', 'de-CH': 'Konto und Text' },
+      account: { en: 'Account first', 'de-CH': 'Konto zuerst' },
     },
   },
   {
@@ -218,6 +280,26 @@ export const LINES_PREFS: readonly PrefDef[] = [
   // --- The Vorschläge pilot on Pendenzen (owner, 21.11.2026, round 3; docs/planning/ui-pilot-build-brief.md) ---
   // Each pick of the run is the default; the other values stay (D172). The page's gear ("Ansicht anpassen") and Meine
   // Einstellungen both write these keys.
+  {
+    // D261 (owner's pick A "Zwei Zeilen", UI pass 03.12.2026, picked 04.12.2026): the opened bank line on Bank,
+    // Pendenzen and the Übersicht card. `two_rows`: the booking text across the width with the rule field beside it,
+    // under it Soll, an, Haben written out in full (they share the width by their content and wrap rather than cut),
+    // then MWST and Betrag. `one_row`: the layout before, the step's name beside Soll and Haben on fixed tracks.
+    key: 'lines.open_layout',
+    schema: { type: 'enum', values: ['two_rows', 'one_row'] },
+    default: 'two_rows',
+    scope: 'person',
+    area: LINES,
+    label: { en: 'Opened bank line', 'de-CH': 'Geöffnete Bankzeile' },
+    description: {
+      en: 'An opened bank line in two rows (the booking text and the rule on top, Soll and Haben in full below), or the step, Soll and Haben in one row on fixed columns.',
+      'de-CH': 'Eine geöffnete Bankzeile in zwei Zeilen (oben Buchungstext und Regel, darunter Soll und Haben ausgeschrieben), oder Schritt, Soll und Haben in einer Zeile mit festen Spalten.',
+    },
+    valueLabels: {
+      two_rows: { en: 'Two rows', 'de-CH': 'Zwei Zeilen' },
+      one_row: { en: 'One row', 'de-CH': 'Eine Zeile' },
+    },
+  },
   {
     // A booking with several parts (a payout's breakdown, a split): `steps` one step at a time with a last step
     // "Alle", `list` every step under the other, `statement` read like the processor's statement.

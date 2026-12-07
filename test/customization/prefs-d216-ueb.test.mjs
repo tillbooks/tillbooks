@@ -20,7 +20,8 @@ test('D216: the round 4 Übersicht, menu and settings choices are person setting
     'overview.figure_trend': [['shown', 'hidden'], 'shown', 'overview'],
     'overview.phone_period': [['segment', 'selects'], 'segment', 'overview'],
     'overview.card_tools': [['head_hover', 'always'], 'head_hover', 'overview'],
-    'settings.layout': [['two_columns', 'one_column', 'full_row'], 'two_columns', 'settings'],
+    // D260 point 2 made one column the default; two columns stays a value.
+    'settings.layout': [['two_columns', 'one_column', 'full_row'], 'one_column', 'settings'],
     'settings.rail': [['auto', 'words', 'icons'], 'auto', 'settings'],
     'search.typo_tolerance': [['one', 'off'], 'one', 'search'],
     // The orchestrator's correction: the notice is a chip in the page header by default; the bottom places stay.

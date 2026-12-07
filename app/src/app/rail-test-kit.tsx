@@ -19,7 +19,7 @@ import { TillClientProvider } from '../lib/client-context';
 import { TillClient, type RestResponse, type Transport } from '../lib/client';
 import { PrefsProvider, type PrefValue } from '../lib/prefs';
 import { PREF_DEFS } from '../../../src/core/customization/prefDefs/index.js';
-import { BOOK_AREAS, bookAreaKey } from '../../../src/core/settings/bookAreas.js';
+import { BETRIEBSART_DEFS, BOOK_AREAS, betriebsartSettings, bookAreaKey } from '../../../src/core/settings/bookAreas.js';
 import { resetSettingsCatalogForTests } from '../lib/settings-index';
 import { ThemeProvider, type Theme } from './theme';
 import { WorkspaceProvider } from './workspace';
@@ -37,6 +37,17 @@ export interface FakePrefsEngine {
    * A workspace with no stored setting keeps the quiet answer, so the rail reads the registry defaults.
    */
   putSetting: (workspaceId: string, key: string, value: boolean | string | number) => void;
+  /**
+   * D260: answer `whoami` with these capabilities (the area switches' padlock without `manage_settings`). Until called,
+   * `whoami` keeps the quiet answer, which the Studio reads as "allowed".
+   */
+  setCapabilities: (capabilities: readonly string[]) => void;
+  /** D260: answer `attention_summary` with these per-route counts (what waits on each page). */
+  putRoutes: (routes: readonly { route: string; count: number }[]) => void;
+  /** D260: answer `config_standards` / `config_diff` / `config_apply` for the Betriebsart packages (D257). */
+  enableBetriebsarten: () => void;
+  /** D260: answer `list_vendor_bills` with these bills (the open supplier bills Kreditoren counts). */
+  putVendorBills: (bills: readonly { id: string; status: string; openMinor: number }[]) => void;
   /** Refuse the next `prefs_set` with `code`. */
   refuseNext: (code: string) => void;
   /** Refuse every `prefs_set` with `code` until called with null. */
@@ -57,6 +68,15 @@ export function fakePrefsEngine(): FakePrefsEngine {
   const calls: FakePrefsEngine['calls'] = [];
   let refuseOnce: string | null = null;
   let refuseAlways: string | null = null;
+  let capabilities: readonly string[] | null = null;
+  let routes: readonly { route: string; count: number }[] | null = null;
+  let betriebsarten = false;
+  let vendorBills: readonly { id: string; status: string; openMinor: number }[] | null = null;
+  const putSetting = (workspaceId: string, key: string, value: boolean | string | number): void => {
+    const mine = settings.get(workspaceId) ?? new Map<string, boolean | string | number>();
+    mine.set(key, value);
+    settings.set(workspaceId, mine);
+  };
   const slot = (workspaceId: string, key: string): string => {
     const def = PREF_DEFS.find((d) => d.key === key);
     return def?.scope === 'workspace' ? `${workspaceId}|${key}` : key;
@@ -91,6 +111,32 @@ export function fakePrefsEngine(): FakePrefsEngine {
       const rows = [...settings.get(workspaceId)!].map(([key, value]) => ({ key, value }));
       return ok({ settings: rows, unanswered: [], areas: [] });
     }
+    // D260: the book's area switches are workspace settings the menu editor writes; other settings keep the quiet answer.
+    if (action === 'settings_set' && typeof input.key === 'string' && input.key.startsWith('areas.')) {
+      putSetting(workspaceId, input.key, input.value as boolean);
+      return ok({ key: input.key, value: input.value });
+    }
+    if (action === 'whoami' && capabilities !== null) {
+      return ok({ actor: 'person_a', provisioned: true, isMember: true, memberId: 'm_1', userId: 'u_1', role: 'custom', capabilities: [...capabilities] });
+    }
+    if (action === 'attention_summary' && routes !== null) {
+      const total = routes.reduce((s, r) => s + r.count, 0);
+      return ok({ visibleQueues: 1, total, top: [], routes: [...routes] });
+    }
+    if (action === 'list_vendor_bills' && vendorBills !== null) {
+      return ok({ bills: vendorBills.map((b) => ({ ...b, currency: 'CHF', vendorName: null, dueDate: null, overdue: false })) });
+    }
+    if (betriebsarten && action === 'config_standards') {
+      return ok({ standards: BETRIEBSART_DEFS.map((b) => ({ meta: { id: b.packageId } })) });
+    }
+    if (betriebsarten && action === 'config_diff') return ok({ previewSha256: 'sha_synthetic' });
+    if (betriebsarten && action === 'config_apply') {
+      const id = (input.package as { meta?: { id?: string } } | undefined)?.meta?.id;
+      const def = BETRIEBSART_DEFS.find((b) => b.packageId === id);
+      if (def === undefined) return { status: 422, body: { ok: false, error: 'unknown_package' } };
+      for (const [key, value] of Object.entries(betriebsartSettings(def))) putSetting(workspaceId, key, value);
+      return ok({ applied: true });
+    }
     if (action === 'prefs_set') {
       const code = refuseOnce ?? refuseAlways;
       if (code !== null) {
@@ -117,10 +163,18 @@ export function fakePrefsEngine(): FakePrefsEngine {
     put: (workspaceId, key, value) => {
       stored.set(slot(workspaceId, key), value);
     },
-    putSetting: (workspaceId, key, value) => {
-      const mine = settings.get(workspaceId) ?? new Map<string, boolean | string | number>();
-      mine.set(key, value);
-      settings.set(workspaceId, mine);
+    putSetting,
+    setCapabilities: (list) => {
+      capabilities = list;
+    },
+    putRoutes: (list) => {
+      routes = list;
+    },
+    enableBetriebsarten: () => {
+      betriebsarten = true;
+    },
+    putVendorBills: (bills) => {
+      vendorBills = bills;
     },
     refuseNext: (code) => {
       refuseOnce = code;

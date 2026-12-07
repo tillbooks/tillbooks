@@ -19,7 +19,7 @@
  * A Vorschlag that is no bank booking keeps the same closed row and opens to its read-only words.
  */
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 
 import { formatDate, formatMoney, useI18n } from '../../i18n';
 import { useClient } from '../../lib/client-context';
@@ -32,7 +32,7 @@ import { IconButton } from '../../components/IconButton';
 import { Select, type SelectGroup } from '../../components/Select';
 import { Status } from '../../components/Status';
 import { Tooltip } from '../../components/Tooltip';
-import { StatusWarnGlyph, VOCABULARY } from '../../components/icons';
+import { ArrowAnGlyph, PercentGlyph, StatusWarnGlyph, VOCABULARY } from '../../components/icons';
 import { taxCodeFieldName } from '../../components/TaxCodeCombobox';
 import {
   BzFacts,
@@ -50,6 +50,7 @@ import {
   bzListDate,
   useBzLook,
   useBzNarrow,
+  useBzRoom,
   type BzBooks,
   type BzSource,
   type BzLeg,
@@ -58,12 +59,12 @@ import {
 } from '../../components/Buchungszeile/Buchungszeile';
 import { legPairsOf, netOn } from '../../components/Buchungszeile/legs';
 import { BzBooking, useBookingView } from '../../components/Buchungszeile/BzBooking';
-import { readableBankText, stepEditSide, stepSide, stepTaxCode, throughSteps, withPartEdits, type BookingPart, type BookingStep, type PartEdit, type PayoutEventFact } from '../../components/Buchungszeile/steps';
-import { ruleDisplayName, ruleMatchWords, type RuleShape } from '../../components/Buchungszeile/ruleEffect';
+import { captionsPerLeg, draftedSteps, foldVatParts, inputTaxCodeFor, readableBankText, stepEditSide, stepSide, stepTaxCode, throughSteps, withPartEdits, type BookingPart, type BookingStep, type DraftedLeg, type PartEdit, type PayoutEventFact } from '../../components/Buchungszeile/steps';
+import { ruleColumnWords, ruleDisplayName, ruleMatchWords, type RuleShape } from '../../components/Buchungszeile/ruleEffect';
 import { RejectControl } from '../Agent/RejectControl';
 import { useBelegOpen } from '../Agent/VorschlagBelege';
 import type { BankInboxLine, ChartAccount } from '../Bank/model';
-import { parseMoneyInput } from '../Bank/model';
+import { VAT_ACCOUNT_NUMBERS, parseMoneyInput } from '../Bank/model';
 import { lineFactsOf } from '../Bank/statementFacts';
 import { useTargetCompose } from '../Bank/useBankCompose';
 import { previewLinesOf, vatAccountIdsOf } from '../Bank/bankCompose';
@@ -136,11 +137,13 @@ export function PendenzFullLine({
   onRowFocus,
   onRowKeyDown,
   pilot = false,
+  card = false,
 }: PendenzLineProps) {
   const { t, locale } = useI18n();
   const client = useClient();
   const workspaceId = useWorkspaceId();
   const keyboard = useKeyboardOptional();
+  const navigate = useNavigate();
   const look = useBzLook();
   // D216 Z3 B: on a phone line 2 holds only the check and Mehr; Ablehnen moves into Mehr.
   const narrow = useBzNarrow();
@@ -432,18 +435,21 @@ export function PendenzFullLine({
   // the draft's own booking, which is what Buchen books; the person can pick the current rule in the dropdown.
   const sourceRule = source?.kind === 'rule' && !stale ? source.rule : null;
   const shownSource: BzSource = stale && source?.kind === 'rule' ? (action.actor !== 'system' && action.actor !== '' ? 'agent' : null) : source?.kind === 'agent' ? 'agent' : null;
-  const sourceRuleName = sourceRule === null ? null : ruleDisplayName(t, ruleNamePref, shapeOf(sourceRule), accountOf, taxKind);
+  // D262 round 3, item 1 (`lines.account_room`): in the row's "Buchen auf" column a one-account rule shows its account.
+  const room = useBzRoom();
+  const sourceRuleColumn = sourceRule === null ? null : ruleColumnWords(t, ruleNamePref, shapeOf(sourceRule), accountOf, taxKind, room);
 
   // UI pilot, side-by-side round 1 (item 4): where a proposal without a rule comes from, in words and with its own
   // glyph: a payout's statement ("Auszahlung Zahlfix"), an open invoice ("Rechnung R-2026-041"), or the agent.
   const settlementRef = rec(draftTarget.settlement);
   const payoutDraft = Object.keys(settlementRef).length > 0;
-  const payoutName = t('lines.source.payoutName', { processor: str(settlementRef.processor) ?? facts.subject });
+  // The counterparty as the row names it ("Zahlfix"); the processor's key ("zahlfix") only when the row has no name.
+  const payoutName = t('lines.source.payoutName', { processor: facts.subject.trim() !== '' ? facts.subject : (str(settlementRef.processor) ?? '') });
   const itemDoc = draftTarget.kind === 'open_item' ? str(draftTarget.documentId) : null;
   const itemNumber = itemDoc === null ? null : (ctx?.invoices.find((i) => i.documentId === itemDoc)?.number ?? ctx?.bills.find((b) => b.vendorBillId === itemDoc)?.reference ?? null);
   const itemName = itemNumber !== null ? t('lines.source.itemName', { number: itemNumber }) : null;
   const booksRaw: BzBooks = ((): BzBooks => {
-    if (sourceRule !== null && sourceRuleName !== null) return { words: sourceRuleName, source: 'rule', sourceTip: t('lines.rule.ruleTip', { match: ruleMatchWords(t, sourceRule) }) };
+    if (sourceRule !== null && sourceRuleColumn !== null) return { ...sourceRuleColumn, source: 'rule', sourceTip: t('lines.rule.ruleTip', { match: ruleMatchWords(t, sourceRule) }) };
     if (pilot && payoutDraft && !stale) return { words: payoutName, source: 'payout', sourceTip: t('lines.source.payout') };
     if (pilot && itemDoc !== null && !stale) return { words: itemName ?? facts.kind, source: 'item', sourceTip: t('lines.source.item') };
     // A rule the draft names that is no longer live (it changed since): said so, in the same words as Bank (never the
@@ -481,6 +487,17 @@ export function PendenzFullLine({
   const asDrafted = untouched;
   const commitName = (open && dirty) || (stale && booking) ? (target?.kind === 'ignore' ? t('lines.act.ignoreRule') : target?.kind === 'existing_entry' ? t('lines.act.match') : t('attention.line.book')) : (approveLabel ?? t('attention.line.approve'));
   const commitInert = busy || (open && (blocked || payoutWhy !== null)) || staleBlocked;
+  // The rule star (critic F8: a chosen booking saves no rule; critic N2, D221: a payout line's star saves its source's
+  // payout rule, only for the drafted payout). On the Übersicht card it is an entry of Mehr (D261 fix 3).
+  const starOffer =
+    (pilot ? pilotStar && sourceRule === null : starMode) && offers.approve && !stale && (!payout || payoutDraft) && target === undefined && (onStar !== undefined || (open && openLine?.starOffered === true && mode === 'draft'));
+  const starName = starReplaces !== null ? t('attention.line.approveAndReplace', { name: starReplaces }) : open && openLine?.replaces != null ? t('attention.line.replacesRule', { name: openLine.replaces }) : t('attention.line.approveAndRule');
+  const starPress = () => {
+    if (busy) return;
+    // D221: a payout whose parts the person moved books those moves first, then saves its rule from them.
+    if (open && (openLine?.starOffered === true || (payoutDraft && payoutChanged))) commit(true);
+    else onStar?.();
+  };
   let acts: ReactNode;
   if (status?.tone === 'running') {
     acts = (
@@ -499,20 +516,15 @@ export function PendenzFullLine({
         {/* Critic F8: a chosen booking (a rule, a split, an item, a match) saves no rule, so no star offers to. */}
         {/* Critic N2: a payout line is approved as drafted (its parts' accounts aside) or ignored (D215 point 7); D221: */}
         {/* its star saves the source's payout rule (the drafted payout only, never a payout line drafted otherwise). */}
-        {(pilot ? pilotStar && sourceRule === null : starMode) && offers.approve && !stale && (!payout || payoutDraft) && target === undefined && (onStar !== undefined || (open && openLine?.starOffered === true && mode === 'draft')) && (
+        {!card && starOffer && (
           <IconButton
             icon="rule"
             small
             className="pl-star"
-            name={starReplaces !== null ? t('attention.line.approveAndReplace', { name: starReplaces }) : open && openLine?.replaces != null ? t('attention.line.replacesRule', { name: openLine.replaces }) : t('attention.line.approveAndRule')}
+            name={starName}
             context=""
             aria-disabled={busy ? true : undefined}
-            onClick={() => {
-              if (busy) return;
-              // D221: a payout whose parts the person moved books those moves first, then saves its rule from them.
-              if (open && (openLine?.starOffered === true || (payoutDraft && payoutChanged))) commit(true);
-              else onStar?.();
-            }}
+            onClick={starPress}
           />
         )}
         {offers.approve && (
@@ -546,6 +558,8 @@ export function PendenzFullLine({
 
   function rareActions(): BzRareAction[] {
     const out: BzRareAction[] = [];
+    // D261 fix 3: on the Übersicht card the star is the first entry of Mehr (the mockup's "Freigeben und als Regel").
+    if (card && starOffer && canDecide) out.push({ key: 'star', label: starName, onSelect: starPress, disabled: busy });
     if (narrow && offers.reject && asDrafted) out.push({ key: 'reject', label: rejectLabel ?? t('lines.act.reject'), onSelect: () => onReject(), disabled: busy });
     if (onAttach !== undefined) out.push({ key: 'attach', label: hint ? t('lines.act.attachMissing') : t('lines.act.attach'), warn: hint, onSelect: () => fileRef.current?.click(), disabled: busy });
     if (booking && inboxLine !== undefined && bankLedger !== null) {
@@ -597,6 +611,8 @@ export function PendenzFullLine({
           type="text"
           value={text}
           maxLength={200}
+          // D261 fix 2 (a): as wide as its words, so the open row's rule gives way before the text is cut.
+          size={Math.max(16, text.length + 2)}
           aria-label={t('attention.line.text')}
           disabled={!decide || mode === 'entry' || mode === 'item'}
           onChange={(e) => {
@@ -962,6 +978,9 @@ export function PendenzFullLine({
       const ids = new Set(composed.filter((l) => vatIds.has(l.accountId) && (side === 'debit' ? l.debit > 0 : l.credit > 0)).map((l) => l.accountId));
       return ids.size === 1 ? ([...ids][0] ?? null) : null;
     };
+    // D261 fix 2 (c): a VAT account (the engine's, or the chart's 1170/1171/2200/2201) and the code its line names.
+    const isVatLedger = (id: string) => vatIds.has(id) || VAT_ACCOUNT_NUMBERS.includes(chartAccount(chart, id)?.number ?? '');
+    const vatCodeFor = (vatAccountId: string, vatMinor: number, netMinor: number) => inputTaxCodeFor(taxCodes, chartAccount(chart, vatAccountId)?.number ?? null, vatMinor, netMinor);
     const editable = !payout && ((mode === 'draft' && leg !== null) || mode === 'legs');
     const settlementTarget = rec(draftTarget.settlement);
     let payoutParts = false;
@@ -989,6 +1008,16 @@ export function PendenzFullLine({
       );
       payoutParts = decide && mode === 'draft' && viaId !== null;
       steps = withPartEdits(throughSteps({ legs, bankId, viaId, lineMinor, events: payoutMatch?.events ?? null, vatAccountFor: vatSide, firstKind: 'payout', partNames: partNamesPref === 'kind' ? 'kind' : 'text' }), viaId, shown, payoutParts);
+    } else if (mode === 'draft' && leg === null && draftTarget.kind === 'accounts' && Array.isArray(draftTarget.legs) && draftTarget.legs.length > 1 && (str(draftTarget.viaAccountId) ?? '') === '') {
+      // D261 fix 2: an agent's booking of several legs against the bank, read off the draft: each part with its own
+      // words and its own VAT (its code, the VAT under its amount); a Sammelauftrag's creditor payments each a step.
+      const legs: DraftedLeg[] = (draftTarget.legs as unknown[]).flatMap((l) => {
+        const x = rec(l);
+        const accountId = str(x.accountId) ?? str(x.account);
+        return accountId === null || typeof x.amountMinor !== 'number' ? [] : [{ accountId: idOf(accountId) ?? accountId, amountMinor: x.amountMinor, taxCode: str(x.taxCode), description: str(x.description) }];
+      });
+      const caps = compose.status === 'answered' ? compose.answer.captions.map((c) => (c !== null && c.ok ? { tax: c.tax, vatAccount: c.vatAccount } : null)) : null;
+      steps = draftedSteps({ legs, bankId, lineMinor, captions: captionsPerLeg(legs, caps), isVatAccount: isVatLedger, codeFor: vatCodeFor });
     } else if (editable) {
       const taxed = pos.flatMap((p, i) => (p.taxCode !== null && p.taxCode !== '' ? [i] : []));
       const parts: BookingPart[] = pos.map((p, i) => {
@@ -1015,6 +1044,8 @@ export function PendenzFullLine({
         const last = parts[parts.length - 1];
         // A VAT leg follows the leg it is the tax of (the engine composes net, then its VAT): its share of that part.
         if (pair.derived && last !== undefined && last.key !== `bank-${viaId ?? ''}`) {
+          // D261 fix 2 (c): the part carries the code its VAT names (never "Ohne MWST" beside a VAT figure).
+          if (last.taxCode === null && pair.otherId !== null) last.taxCode = vatCodeFor(pair.otherId, pair.minor, last.grossMinor - (last.vatMinor ?? 0));
           last.vatMinor = (last.vatMinor ?? 0) + pair.minor;
           last.vatAccountId = pair.otherId;
           last.grossMinor += pair.minor;
@@ -1024,6 +1055,9 @@ export function PendenzFullLine({
         const itemSide = mode === 'item' && !pair.derived && pair.otherId !== null ? (pair.debitId === pair.otherId ? 'debit' : 'credit') : null;
         parts.push({ key: pair.key, debitId: pair.debitId, creditId: pair.creditId, grossMinor: pair.minor, vatMinor: null, vatAccountId: null, taxCode: null, note: null, edit: itemSide, index: itemSide === null ? null : 0 });
       }
+      // D261 fix 2 (c): a VAT line the engine did not caption (a plain 1170/1171 leg) folds into its expense part too.
+      const own = (p: BookingPart) => (p.debitId === bankId || p.debitId === viaId ? p.creditId : p.debitId);
+      parts.splice(0, parts.length, ...foldVatParts(parts, own, isVatLedger, vatCodeFor));
       const head = viaId !== null ? parts.findIndex((p) => p.key === `bank-${viaId ?? ''}`) : -1;
       steps =
         head === -1
@@ -1135,8 +1169,10 @@ export function PendenzFullLine({
           : (lf?.refs.accountServicerRef ?? inboxLine.entryRef ?? null);
     const belege = action.belege ?? [];
     const own = belege[0];
-    // UI pilot: the bank's text as the bank sent it, unless the row already says it so; the reference once.
-    const pilotText = bankText !== null && !(bankTextPref === 'raw' && alreadySays(rowText, bankText)) ? bankText : null;
+    // UI pilot: the bank's text as the bank sent it, unless the row already says it so; the reference once. D261
+    // (judge r2): a bank text the readable words left as it was is the row's message again, so it is not repeated.
+    const sameWords = (a: string, b: string) => a.replace(/\s+/g, ' ').trim() === b.replace(/\s+/g, ' ').trim();
+    const pilotText = bankText !== null && !(bankTextPref === 'raw' && alreadySays(rowText, bankText)) && !sameWords(rowText, bankText) ? bankText : null;
     return (
       <BzFacts
         {...(pilot ? { rawText: true, iban: inboxLine?.counterparty.iban ?? null } : {})}
@@ -1197,6 +1233,120 @@ export function PendenzFullLine({
       />
     ) : null;
 
+  // --- D261 fix 3: the Übersicht card's open row, ONE line (the mockup's `uebersicht-mock-open`) -------------------
+  // Buchungstext, then the booking as the row reads it (the account, an, the bank; money in the other way round), the
+  // MWST code and the amount with its MWST share. Several parts (a Sammelauftrag, a payout) are one button that opens
+  // the booking in Pendenzen, where its steps are. The rule and the bank's text are on the row already: never again.
+  const cardLine = (() => {
+    if (!card || openLine === null) return null;
+    if (!booking) {
+      const words = openLine.readback ?? null;
+      return (
+        <div className="bz-oneline" data-card-line="read">
+          {words !== null && words !== '' && <span className="bz-oneline__read">{words}</span>}
+          {openLine.lineHref !== null && <IconButton icon="open" small context={t('attention.line.openLine')} onClick={() => navigate(openLine.lineHref as string)} />}
+        </div>
+      );
+    }
+    const partCount = drafted !== null && drafted.length > 1 ? drafted.length : null;
+    const parts = partCount ?? (payoutDraft ? 1 : 0);
+    const bankA = bankLedger === null ? undefined : chartAccount(chart, bankLedger);
+    const bank = bankA === undefined ? null : (
+      <Tooltip content={`${bankA.number} ${bankA.name}`}>
+        <span className="bz-oneline__bank t-num" tabIndex={0}>
+          {bankA.number}
+        </span>
+      </Tooltip>
+    );
+    const an = (
+      <Tooltip content={t('lines.steps.an')}>
+        <span className="bz-oneline__an" role="img" aria-label={t('lines.steps.an')}>
+          <ArrowAnGlyph size={16} />
+        </span>
+      </Tooltip>
+    );
+    const one = parts === 0 && leg !== null && mode !== 'entry';
+    // A rule's booking of the whole line to one account reads the same way, read only: the rule decides it, and Öffnen
+    // (Pendenzen, where the Regel is) changes it. Display only: the card books exactly the drafted rule.
+    const ruleLeg =
+      parts === 0 && leg === null && mode === 'draft' && sourceRule !== null && sourceRule.outcome === 'legs' && sourceRule.legs.length === 1 && sourceRule.viaAccountId === null
+        ? (sourceRule.legs[0] ?? null)
+        : null;
+    const code = one ? (first?.taxCode ?? null) : (ruleLeg?.taxCode ?? null);
+    const rate = code === null ? 0 : (taxCodes.find((c) => c.code === code)?.rateBp ?? 0);
+    const vatMinor = rate > 0 ? Math.round((gross * rate) / (10000 + rate)) : 0;
+    return (
+      <div className="bz-oneline" data-card-line={parts > 0 ? 'parts' : one ? 'booking' : ruleLeg !== null ? 'rule' : 'text'}>
+        {textField !== undefined && <span className="bz-oneline__text">{textField}</span>}
+        {one && (
+          <span className="bz-oneline__books">
+            {incoming ? (
+              <>
+                {bank}
+                {an}
+                {accountField(0, true)}
+              </>
+            ) : (
+              <>
+                {accountField(0, true)}
+                {an}
+                {bank}
+              </>
+            )}
+          </span>
+        )}
+        {one && <span className="bz-oneline__vat">{vatField(0)}</span>}
+        {ruleLeg !== null && (() => {
+          const a = chartAccount(chart, ruleLeg.accountId);
+          const named = sourceRule?.legNames[0];
+          const acc = a !== undefined ? `${a.number} ${a.name}` : `${named?.accountNumber ?? ''} ${named?.accountName ?? ''}`.trim();
+          const vat = taxCodes.find((c) => c.code === ruleLeg.taxCode);
+          return (
+            <>
+              <span className="bz-oneline__books" data-card-line-rule="">
+                {incoming ? (
+                  <>
+                    {bank}
+                    {an}
+                    <span className="bz-oneline__acc">{acc}</span>
+                  </>
+                ) : (
+                  <>
+                    <span className="bz-oneline__acc">{acc}</span>
+                    {an}
+                    {bank}
+                  </>
+                )}
+              </span>
+              <span className="bz-oneline__vat bz-oneline__vat--read">{vat !== undefined ? taxCodeFieldName(t, vat) : t('taxCode.none')}</span>
+            </>
+          );
+        })()}
+        {parts > 0 && (
+          <IconButton
+            icon="split"
+            small
+            className="bz-oneline__parts"
+            name={partCount !== null ? t('attention.line.cardParts', { count: partCount }) : t('attention.line.cardPartsAll')}
+            context={t('attention.line.cardPartsTip')}
+            onClick={() => navigate('/attention', { state: { from: '/overview', openRow: action.actionId } })}
+          />
+        )}
+        <span className="bz-oneline__amount">
+          <span className="t-num">{formatMoney(lineMinor, currency, { signed: true })}</span>
+          {vatMinor > 0 && (
+            <Tooltip content={t('attention.line.vat')}>
+              <span className="bz-oneline__vatshare t-num" tabIndex={0}>
+                <PercentGlyph size={12} aria-hidden="true" />
+                {formatMoney(vatMinor, currency)}
+              </span>
+            </Tooltip>
+          )}
+        </span>
+      </div>
+    );
+  })();
+
   const hintNode =
     hint && (!open || rareMode === 'menu' || pilot) ? (
       <Tooltip content={t('attention.line.missingBeleg')}>
@@ -1224,9 +1374,9 @@ export function PendenzFullLine({
         plus={facts.direction === 'in'}
         {...(box !== undefined ? { box: box ?? <span aria-hidden="true" /> } : {})}
         acts={acts}
-        textField={textField}
-        ruleField={ruleField}
-        facts={
+        textField={card ? undefined : textField}
+        ruleField={card ? undefined : ruleField}
+        facts={card ? undefined : 
           <>
             {factsNode}
             {/* UI pilot: the rare actions as icons under the facts (the details), Agent fragen among them. */}
@@ -1237,10 +1387,10 @@ export function PendenzFullLine({
         legs={
           <>
             {detailSlot}
-            {pilot && booking ? bookingNode : legsNode}
+            {card ? cardLine : pilot && booking ? bookingNode : legsNode}
           </>
         }
-        stable={pilot}
+        stable={pilot && !card}
         detailsPlace={detailsPlace}
         below={
           noteField !== null || below !== null ? (

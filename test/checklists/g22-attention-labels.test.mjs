@@ -95,6 +95,8 @@ test('every row key the provider emits resolves in both locales, and the owner i
   const owners = new Set();
   for (const row of rows) {
     assert.equal('owner' in (row.subtitleParams ?? {}), false, 'the raw owner kind is no longer a parameter');
+    // D261: the run's kind rides along (never shown), so the Übersicht card groups a MWST-Periode step under MWST.
+    assert.equal(row.subtitleParams.checklistKind, 'month_close', 'the run kind is a parameter');
     for (const key of [row.titleKey, row.subtitleKey, ...row.decisionOptions.map((o) => o.labelKey)]) {
       for (const locale of LOCALES) {
         assert.equal(typeof lookup(CATALOGUES[locale], key), 'string', `${locale}: ${key} is missing`);

@@ -41,13 +41,16 @@ import { useLocation, useNavigate } from 'react-router-dom';
 
 import { useT } from '../i18n';
 import { IconButton } from '../components/IconButton';
+import { OverflowMenu } from '../components/OverflowMenu';
 import { TooltipPortalContext } from '../components/Tooltip';
 import {
   areaNavIdOf,
   areaPath,
   GROUP_ICON,
   groupKey,
+  isMenuParent,
   isNavParent,
+  surfaceByNavId,
   type NavGroup,
   type NavIconName,
   type NavItem,
@@ -57,7 +60,7 @@ import { NavIcon } from './nav-icons';
 import { useRail, useRailOptional } from './nav-prefs';
 import { AgentBadge, AttentionBadge, SlotBoundary, useGroupCount, useRouteCount } from './chrome';
 import { useKeyboardOptional } from './keyboard';
-import { MenuCustomiser } from './MenuCustomiser';
+import { MenuCustomiser, MenuUndoToast } from './MenuCustomiser';
 
 /** One row in the flattened list of VISIBLE nodes, the model the keyboard math walks. `key` is unique
  *  (a headed group is `group:<navId>`, because three groups share their navId with a page inside them);
@@ -170,6 +173,28 @@ export function MenuCustomiseEntry() {
 }
 
 /**
+ * D260 point 5 (M1): "Menü bearbeiten", the pencil in the menu head beside "Menü einstellen" (`nav.edit_entry =
+ * pencil`, the default; `view_menu` leaves only the view menu's entry). It opens the editor in place of the tree and
+ * stays in the head while it is open (pressed), so a second click closes it; no menu change can hide it.
+ */
+export function MenuEditHeadButton() {
+  const t = useT();
+  const rail = useRailOptional();
+  if (rail === null || rail.look.editEntry !== 'pencil') return null;
+  return (
+    <IconButton
+      icon="edit"
+      name={t('nav.customise.edit')}
+      context=""
+      small
+      className="rail-icon-btn rail-edit-entry"
+      aria-pressed={rail.customising}
+      onClick={() => rail.setCustomising(!rail.customising)}
+    />
+  );
+}
+
+/**
  * The Menü section: its header (with "Menü anpassen") while there are favourites above it, and, unless
  * folded, the tree, or the editor while "Menü anpassen" is open. Without favourites the menu stands
  * alone and needs no title: the header (and its row of height) is left out.
@@ -181,22 +206,22 @@ export function MenuSection({ onNavigate }: { onNavigate?: () => void }) {
   const folded = sections.menu && !customising;
   return (
     <div className="rail-section rail-section--menu">
-      {menuHeader && (
+      {/* D260: while the menu is edited the editor's own head names it, so the section header steps aside. */}
+      {menuHeader && !customising && (
         <RailSectionHeader
           label={t('nav.sections.menu')}
           folded={folded}
-          onToggle={() => {
-            if (customising) return;
-            toggleSection('menu');
-          }}
+          onToggle={() => toggleSection('menu')}
           controlsId={bodyId}
           location={location === 'menu'}
-          trailing={customising ? undefined : <CustomiseButton className="rail-section-action" />}
+          trailing={<CustomiseButton className="rail-section-action" />}
         />
       )}
       {!folded && (
         <div id={bodyId}>{customising ? <MenuCustomiser /> : <NavTree onNavigate={onNavigate} />}</div>
       )}
+      {/* D260: the menu editor's undo toast, outliving "Fertig" (a panel on "Menü und Bereiche" hosts it instead). */}
+      <MenuUndoToast host="rail" />
     </div>
   );
 }
@@ -450,27 +475,48 @@ export function NavTree({ onNavigate }: { onNavigate?: () => void }) {
           </SlotBoundary>
         )}
         {item.path !== '/attention' && item.path !== '/agent' && !(pinned && favouriteListOpen) && <RouteCount path={item.path} />}
-        <span
-          role="button"
-          className={pinned ? 'rail-pin rail-pin--on' : 'rail-pin'}
-          aria-pressed={pinned}
-          aria-label={t(pinned ? 'nav.favourites.unpin' : 'nav.favourites.pin', { name: label })}
-          tabIndex={item.navId === effectiveFocus ? 0 : -1}
-          onClick={(event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            toggleFavourite(item.navId);
-          }}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') {
+        {look.favouriteHover === 'calm' ? (
+          // D261 calm (the 03.12 pick "Ruhig"): one Mehr takes the count's place under the pointer, with "Zu Favoriten"
+          // or "Aus Favoriten entfernen". The wrapper keeps its clicks and keys (the menu's portal bubbles through the
+          // React tree) from reaching the row's link and the tree's arrow keys.
+          <span
+            className="rail-leaf-more"
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+            }}
+            onKeyDown={(event) => event.stopPropagation()}
+          >
+            <OverflowMenu
+              label={t('nav.favourites.pageMore', { name: label })}
+              portal
+              triggerTabIndex={item.navId === effectiveFocus ? 0 : -1}
+              items={[{ key: 'pin', label: t(pinned ? 'nav.favourites.unpinItem' : 'nav.favourites.pinItem'), glyph: <NavIcon name={pinned ? 'starFilled' : 'star'} size={16} />, onSelect: () => toggleFavourite(item.navId) }]}
+            />
+          </span>
+        ) : (
+          <span
+            role="button"
+            className={pinned ? 'rail-pin rail-pin--on' : 'rail-pin'}
+            aria-pressed={pinned}
+            aria-label={t(pinned ? 'nav.favourites.unpin' : 'nav.favourites.pin', { name: label })}
+            tabIndex={item.navId === effectiveFocus ? 0 : -1}
+            onClick={(event) => {
               event.preventDefault();
               event.stopPropagation();
               toggleFavourite(item.navId);
-            }
-          }}
-        >
-          <NavIcon name={pinned ? 'starFilled' : 'star'} size={16} className="rail-pin-glyph" />
-        </span>
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') {
+                event.preventDefault();
+                event.stopPropagation();
+                toggleFavourite(item.navId);
+              }
+            }}
+          >
+            <NavIcon name={pinned ? 'starFilled' : 'star'} size={16} className="rail-pin-glyph" />
+          </span>
+        )}
       </a>
     );
   };
@@ -517,8 +563,9 @@ export function NavTree({ onNavigate }: { onNavigate?: () => void }) {
           <span id={labelId} className={variant === 'group' ? 'rail-header-label rail-group-label' : 'rail-label'}>
             {t(node.labelKey)}
           </span>
-          {/* D222: a folded group shows what waits on its pages (`nav.folded_count`). */}
-          {!expanded && variant === 'group' && <GroupCount navId={node.navId} />}
+          {/* D222: a folded group shows what waits on its pages (`nav.folded_count`); D260: an open one what waits on
+              the pages the person hid in it. */}
+          {variant === 'group' && <GroupCount navId={node.navId} expanded={expanded} />}
           <NavIcon
             name="chevron"
             size={16}
@@ -597,15 +644,25 @@ export function RouteCount({ path }: { path: string }) {
   );
 }
 
-/** D222: what waits on a folded group's pages (the engine's per-page counts of its own paths, added). */
-function GroupCount({ navId }: { navId: string }) {
+/**
+ * D222: what waits on a folded group's pages (the engine's per-page counts of its own paths, added). D260: a page the
+ * person hid lends its count to its group, folded or open, so hiding a page never hides what waits on it. A page of
+ * a switched-off area does not (the book left it out, and switching the area off said what waited there).
+ */
+function GroupCount({ navId, expanded }: { navId: string; expanded: boolean }) {
   const t = useT();
-  const { rail } = useRail();
+  const { rail, menu, bookHidden } = useRail();
   const paths = useMemo(() => {
     const group = rail.find((g) => g.navId === navId);
-    if (group === undefined) return [] as string[];
-    return group.items.flatMap((n) => (isNavParent(n) ? n.children.map((c) => c.path) : [n.path]));
-  }, [rail, navId]);
+    const shown = group === undefined ? [] : group.items.flatMap((n) => (isNavParent(n) ? n.children.map((c) => c.path) : [n.path]));
+    const shownSet = new Set(shown);
+    const rows = (menu.layout.containers[navId] ?? []).filter((row) => !bookHidden.has(row));
+    const lent = rows
+      .flatMap((row) => (isMenuParent(row) ? (menu.layout.containers[row] ?? []).filter((id) => !bookHidden.has(id)) : [row]))
+      .flatMap((id) => surfaceByNavId(id)?.path ?? [])
+      .filter((path) => !shownSet.has(path));
+    return expanded ? lent : [...shown, ...lent];
+  }, [rail, navId, menu.layout, bookHidden, expanded]);
   const shown = useGroupCount(paths);
   if (shown === null) return null;
   return (

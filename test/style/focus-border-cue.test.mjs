@@ -61,6 +61,8 @@ const FOCUSABLE_CONTROLS = [
   // D178 (N6): the Favoriten and Menü section headers, and the menu editor's group/parent disclosure.
   'rail-section-toggle',
   'rail-edit-expand',
+  // D260: the menu editor's "Seite hinzufügen" row.
+  'rail-edit-add-btn',
   'rail-fav-btn',
   'rail-fav-input',
   'rail-pin',

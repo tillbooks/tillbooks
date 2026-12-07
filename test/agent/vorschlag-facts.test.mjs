@@ -15,7 +15,7 @@ import { withVorschlagFacts, lineFactsOf, bankDetailOf } from '../../dist/api/vo
 import { setCreditorBankProfile } from '../../dist/core/banking/index.js';
 import { createContact } from '../../dist/core/sales/index.js';
 import { must, world, secondWorkspace } from '../banking/bank-inbox-support.mjs';
-import { lines } from '../banking/a41-beleg-support.mjs';
+import { lines, receipt } from '../banking/a41-beleg-support.mjs';
 
 const accounts = (t, number, amount) => ({ kind: 'accounts', legs: [{ accountId: t.acc(number), amountMinor: amount }] });
 
@@ -85,6 +85,38 @@ test('a resolved or changed bank-line row is never batchable; a non-bank verb ne
   assert.deepEqual(out.map((r) => r.batchable), [false, false, false, false, true]);
 });
 
+test('D261: a batchable row carries the engine\'s posts; a row that is not batchable carries none', () => {
+  const t = world();
+  const rows = [
+    { actionId: 'p1', actionTool: 'book_bank_line', status: 'pending', payload: { target: { kind: 'accounts', legs: [] } } },
+    { actionId: 'p2', actionTool: 'book_bank_line', status: 'pending', payload: { target: { kind: 'rule' } } },
+    { actionId: 'p3', actionTool: 'ignore_bank_line', status: 'pending', payload: {} },
+    { actionId: 'p4', actionTool: 'confirm_match', status: 'pending', payload: { entryId: 'je_1' } },
+    // A payment run this workspace does not hold (or one already paid) books nothing: the engine's answer, never a guess.
+    { actionId: 'p5', actionTool: 'book_bank_line', status: 'pending', payload: { target: { kind: 'payment_batch', batchId: 'pb_absent' } } },
+    { actionId: 'p6', actionTool: 'post_entry', status: 'pending', payload: {} },
+    { actionId: 'p7', actionTool: 'book_bank_line', status: 'executed', payload: { target: { kind: 'accounts' } } },
+  ];
+  const out = withVorschlagFacts(t.ctx, { ok: true, actions: rows }).actions;
+  assert.deepEqual(out.map((r) => r.posts), [true, true, false, false, false, undefined, undefined]);
+});
+
+test('D261: a payment run books only while it is a draft or generated; another workspace\'s run books nothing here', () => {
+  const t = world();
+  const insert = t.store.db.prepare(
+    'INSERT INTO payment_batch (id, workspace_id, bank_account_id, execution_date, status, cre_dt_tm, idempotency_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+  );
+  for (const [id, status] of [['pb_draft', 'draft'], ['pb_generated', 'generated'], ['pb_paid', 'paid']]) {
+    insert.run(id, t.workspaceId, t.bankAccountId, '2026-07-31', status, '2026-07-30T08:00:00Z', `vf-${id}`, '2026-07-30T08:00:00Z');
+  }
+  const row = (actionId, batchId) => ({ actionId, actionTool: 'book_bank_line', status: 'pending', payload: { target: { kind: 'payment_batch', batchId } } });
+  const rows = [row('r1', 'pb_draft'), row('r2', 'pb_generated'), row('r3', 'pb_paid')];
+  assert.deepEqual(withVorschlagFacts(t.ctx, { ok: true, actions: rows }).actions.map((r) => r.posts), [true, true, false]);
+  // Workspace B names A's draft run: the lookup is tenant-bound, so it books nothing there.
+  const b = secondWorkspace(t);
+  assert.deepEqual(withVorschlagFacts(b.ctx, { ok: true, actions: [row('r4', 'pb_draft')] }).actions.map((r) => r.posts), [false]);
+});
+
 test('a supplier IBAN change carries the supplier, the IBAN in force now and the new one, tenant-bound', () => {
   const t = world();
   const vendor = must(createContact(t.ctx, { partyRole: 'vendor', name: 'Rahmenbau Beispiel AG', idempotencyKey: 'vf-v' }), 'vendor').contact.id;
@@ -138,4 +170,30 @@ test('security review: a seat without read_master_data learns neither the suppli
   // The same row read by a seat that holds it says all three.
   const full = withVorschlagFacts(t.ctx, { ok: true, actions: [{ actionId: 'aa_x', actionTool: 'set_creditor_bank_profile', status: 'pending', payload: { vendorId: vendor, iban: 'CH4431999123000889012' } }] });
   assert.equal(full.actions[0].bankDetail.oldIban, 'CH9300762011623852957');
+});
+
+test('D261: a receipt link to a bank line carries the line\'s facts and the file\'s name; tenant-bound, behind the bank read', () => {
+  const t = world();
+  const [line] = lines(t, [{ amount: 38640, date: '2026-06-14', name: 'Beschlagwerk Beispiel AG', cd: 'DBIT' }]);
+  const { fileId } = receipt(t, { amount: 38640 });
+  const row = { actionId: 'fl_1', actionTool: 'files_link', status: 'pending', payloadLabels: {}, payload: { fileId, entityKind: 'bank_txn', entityId: line } };
+  const own = withVorschlagFacts(t.ctx, { ok: true, actions: [row] }).actions[0];
+  assert.equal(own.lineFacts.counterparty, 'Beschlagwerk Beispiel AG');
+  assert.equal(own.lineFacts.amountMinor, -38640);
+  assert.match(own.payloadLabels.fileId, /^beleg-\d+\.png$/);
+  // The stored payload the approval replays is untouched.
+  assert.deepEqual(own.payload, row.payload);
+  // Another workspace naming A's line and file learns nothing of either (§H-TENANT).
+  const b = secondWorkspace(t);
+  const other = withVorschlagFacts(b.ctx, { ok: true, actions: [row] }).actions[0];
+  assert.equal(other.lineFacts, null);
+  assert.deepEqual(other.payloadLabels, {});
+  // A seat that may not read the bank gets neither the line nor the file's name.
+  const noBank = { ...t.ctx, capabilities: { assert: (c) => (c === 'read_sales' ? { ok: false, error: 'permission_denied', capability: c } : { ok: true }) } };
+  const hidden = withVorschlagFacts(noBank, { ok: true, actions: [row] }).actions[0];
+  assert.equal(hidden.lineFacts, null);
+  assert.deepEqual(hidden.payloadLabels, {});
+  // A link to anything but a bank line is left as it was.
+  const elsewhere = withVorschlagFacts(t.ctx, { ok: true, actions: [{ ...row, payload: { ...row.payload, entityKind: 'journal_entry' } }] }).actions[0];
+  assert.equal('lineFacts' in elsewhere, false);
 });

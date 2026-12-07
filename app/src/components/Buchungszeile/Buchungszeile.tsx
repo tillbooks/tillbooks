@@ -128,6 +128,16 @@ export interface BzLook {
   currency: 'every_row' | 'head_or_foreign';
   /** Z3: on a phone the actions under the amount, or to the right across both lines. */
   phoneActs: 'under_amount' | 'centred';
+  /** D262: a phone row's second line, `lines.phone_meta`. */
+  phoneMeta: 'text' | 'account';
+  /** D262 round 3: in a full row (free space in the text), the account yields first, or the text (`lines.cut_first`). */
+  cutFirst: 'account' | 'text';
+  /**
+   * D262 round 3, item 1 (`lines.account_room`): `spare` gives "Buchen auf" the room nothing uses (the actions column
+   * as wide as its widest row's buttons, the date's head over the empty mark column, a rule's one account without
+   * "Auf"); `kept` keeps every column's reserve.
+   */
+  room: 'spare' | 'kept';
   /** Z5: on a phone the pick boxes only in a select mode, or always. */
   phoneSelect: 'mode' | 'always';
   /** Z7: a changed rule as one glyph before the date, or the word after the account. */
@@ -138,9 +148,15 @@ export interface BzLook {
   listDate: 'short' | 'full';
   /** Z2: the open line's text field across the text and account columns, the rule on the legs' first line; or both on the row. */
   openFields: 'text_wide' | 'row_line';
+  /**
+   * D261 (`lines.open_layout`, the owner's pick A "Zwei Zeilen"): the opened line in two rows, the booking text and the
+   * rule field (each under its head) on top, Soll, an, Haben written out in full under them, then MWST and Betrag; or
+   * the layout before (`one_row`), the step's name beside Soll and Haben on fixed tracks.
+   */
+  openLayout: 'two_rows' | 'one_row';
 }
 
-export const BZ_LOOK_DEFAULT: BzLook = { columns: 'content', spare: 'end', currency: 'every_row', phoneActs: 'under_amount', phoneSelect: 'mode', stale: 'glyph', rare: 'actions_column', listDate: 'short', openFields: 'text_wide' };
+export const BZ_LOOK_DEFAULT: BzLook = { columns: 'content', spare: 'end', currency: 'every_row', phoneActs: 'under_amount', phoneMeta: 'text', cutFirst: 'account', room: 'spare', phoneSelect: 'mode', stale: 'glyph', rare: 'actions_column', listDate: 'short', openFields: 'text_wide', openLayout: 'two_rows' };
 
 const pick = <T extends string>(value: unknown, allowed: readonly T[], fallback: T): T => (allowed.includes(value as T) ? (value as T) : fallback);
 
@@ -150,6 +166,9 @@ export function useBzLook(): BzLook {
   const [spare] = usePref<string>('lines.spare_space');
   const [currency] = usePref<string>('money.currency_code');
   const [phoneActs] = usePref<string>('lines.phone_actions');
+  const [phoneMeta] = usePref<string>('lines.phone_meta');
+  const [cutFirst] = usePref<string>('lines.cut_first');
+  const [room] = usePref<string>('lines.account_room');
   const [phoneSelect] = usePref<string>('lines.phone_select');
   const [stale] = usePref<string>('lines.stale_mark');
   const [rarePlace] = usePref<string>('lines.rare_place');
@@ -157,16 +176,21 @@ export function useBzLook(): BzLook {
   const [rareActions] = usePref<string>('lines.rare_actions');
   const [listDate] = usePref<string>('appearance.list_date');
   const [openFields] = usePref<string>('lines.open_fields');
+  const [openLayout] = usePref<string>('lines.open_layout');
   return {
     columns: pick(columns, ['content', 'ratio'], 'content'),
     spare: pick(spare, ['end', 'before_amount', 'text'], 'end'),
     currency: pick(currency, ['every_row', 'head_or_foreign'], 'every_row'),
     phoneActs: pick(phoneActs, ['under_amount', 'centred'], 'under_amount'),
+    phoneMeta: pick(phoneMeta, ['text', 'account'], 'text'),
+    cutFirst: pick(cutFirst, ['account', 'text'], 'account'),
+    room: pick(room, ['spare', 'kept'], 'spare'),
     phoneSelect: pick(phoneSelect, ['mode', 'always'], 'mode'),
     stale: pick(stale, ['glyph', 'word'], 'glyph'),
     rare: rareActions === 'menu' ? 'menu' : pick(rarePlace, ['actions_column', 'menu', 'bottom_left'], 'actions_column'),
     listDate: pick(listDate, ['short', 'full'], 'short'),
     openFields: pick(openFields, ['text_wide', 'row_line'], 'text_wide'),
+    openLayout: pick(openLayout, ['two_rows', 'one_row'], 'two_rows'),
   };
 }
 
@@ -183,9 +207,54 @@ const BzContext = createContext<BzListContext>({ look: BZ_LOOK_DEFAULT, baseCurr
 /** The list's width under the phone breakpoint (the same 720px the stylesheet's container query uses). */
 export const BZ_NARROW_PX = 720;
 
+/** D261: the person's layout of an opened line (`lines.open_layout`), for the booking inside it (`BzBooking`). */
+export function useBzOpenLayout(): BzLook['openLayout'] {
+  return useContext(BzContext).look.openLayout;
+}
+
 /** Is this line's list a phone's? A host moves Ablehnen into the ⋯ menu there (Z3 B: only ✓ and ⋯ on line 2). */
 export function useBzNarrow(): boolean {
   return useContext(BzContext).narrow;
+}
+
+/** `lines.account_room` of the list a line sits in: `spare` shows a rule's one account without "Auf" (the head says it). */
+export function useBzRoom(): BzLook['room'] {
+  return useContext(BzContext).look.room;
+}
+
+/**
+ * D262 round 3, item 1 (`lines.account_room = spare`): the actions column as wide as the most buttons a row of the list
+ * shows, the head's tools included. Measured off the rows (each button keeps its 28px, so the sum does not depend on
+ * the column's width). Each line keeps its last measure while the list stays (`key` resets them): a line that loads
+ * with a button it then loses gives the room back, and a filter that hides the lines with the most buttons moves no
+ * column. 0 while nothing measures (a test runner): the host's reserve then holds.
+ */
+function useActsFit(grid: { current: HTMLElement | null }, on: boolean, key: unknown): number {
+  const [fit, setFit] = useState(0);
+  const seen = useRef(new Map<string | Element, number>());
+  useLayoutEffect(() => {
+    seen.current = new Map();
+    setFit(0);
+  }, [key]);
+  useLayoutEffect(() => {
+    const el = grid.current;
+    if (!on || el === null || typeof MutationObserver === 'undefined') return undefined;
+    const read = () => {
+      for (const cell of el.querySelectorAll<HTMLElement>('.bz-row > .bz-c--acts, .bz-head > .bz-c--acts')) {
+        const parts = [...cell.children].filter((c) => c.getBoundingClientRect().width > 0);
+        const used = Math.ceil(parts.reduce((n, c) => n + c.getBoundingClientRect().width, 0) + 4 * Math.max(0, parts.length - 1));
+        const line = cell.closest<HTMLElement>('.bz')?.dataset.line;
+        if (used > 0) seen.current.set(line ?? (cell.closest('.bz-head') !== null ? 'head' : cell), used);
+      }
+      const widest = Math.max(0, ...seen.current.values());
+      if (widest > 0) setFit(widest);
+    };
+    read();
+    const observer = new MutationObserver(read);
+    observer.observe(el, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [grid, on, key]);
+  return on ? fit : 0;
 }
 
 /** Measures a list box against the phone breakpoint (no ResizeObserver, as in a test runner: never narrow). */
@@ -228,8 +297,13 @@ export interface BzGridProps {
   box?: boolean;
   /** Z5: the list is in its select mode (the boxes show on a phone under `lines.phone_select = mode`). */
   selecting?: boolean;
-  /** The actions column's width in px: n buttons of 28px, 4px between (three: 92). */
+  /**
+   * The actions column's width in px: n buttons of 28px, 4px between (three: 92). Under `lines.account_room = spare`
+   * the reserve only until the rows are measured: then as wide as the most buttons a row shows.
+   */
   actsWidth?: number;
+  /** What resets the measured actions width (another account, another tab). */
+  actsKey?: unknown;
   /** The list's home currency (Z8 `head_or_foreign`). */
   baseCurrency?: string;
   label?: string;
@@ -252,15 +326,16 @@ export interface BzGridProps {
  * amounts and the actions line up. The outer box is the size container the phone and narrow-card rules query (a
  * container may never sit inside the subgrid chain: containment ends a subgrid).
  */
-export function BzGrid({ box = false, selecting = false, actsWidth = 92, baseCurrency = 'CHF', label, role = 'list', className, gridProps, spareDefault, children }: BzGridProps) {
+export function BzGrid({ box = false, selecting = false, actsWidth = 92, actsKey, baseCurrency = 'CHF', label, role = 'list', className, gridProps, spareDefault, children }: BzGridProps) {
   const own = useBzLook();
   const [, , spareMeta] = usePref<string>('lines.spare_space');
   const look: BzLook = spareDefault !== undefined && spareMeta.isDefault ? { ...own, spare: spareDefault } : own;
   const boxRef = useRef<HTMLDivElement | null>(null);
   const narrow = useNarrowBox(boxRef);
+  const fit = useActsFit(boxRef, look.room === 'spare', actsKey);
   return (
     <BzContext.Provider value={{ look, baseCurrency, narrow }}>
-      <div className="bz-list" ref={boxRef} style={{ ['--bz-acts' as string]: `${actsWidth}px` }}>
+      <div className="bz-list" ref={boxRef} style={{ ['--bz-acts' as string]: `${fit > 0 ? fit : actsWidth}px` }}>
         <div
           {...gridProps}
           className={['bz-grid', box ? 'bz-grid--box' : '', className ?? '', gridProps?.className ?? ''].filter(Boolean).join(' ')}
@@ -268,6 +343,10 @@ export function BzGrid({ box = false, selecting = false, actsWidth = 92, baseCur
           data-bz-spare={look.spare}
           data-bz-cur={look.currency}
           data-bz-phone-acts={look.phoneActs}
+          data-bz-star={actsWidth >= 124 ? 'on' : undefined}
+          data-bz-phone-meta={look.phoneMeta}
+          data-bz-cut={look.cutFirst}
+          data-bz-room={look.room}
           data-bz-select={box && (selecting || look.phoneSelect === 'always') ? 'on' : undefined}
           {...(role !== null ? { role } : {})}
           aria-label={label}
@@ -498,6 +577,7 @@ export function BzLine({
   detailsPlace = 'left',
 }: BzLineProps) {
   const { look, baseCurrency } = useContext(BzContext);
+  const t = useT();
   const withBox = box !== undefined;
   const shownText = textWithoutParty(text, party);
   const staleGlyph = stale !== null && stale !== '' && look.stale === 'glyph';
@@ -619,7 +699,12 @@ export function BzLine({
       </div>
       {state !== undefined && state !== null && <div className="bz-state">{state}</div>}
       {hasStrip && (
-        <div className={['bz-strip motion-reveal--under', stable ? `bz-strip--${detailsPlace}` : ''].filter(Boolean).join(' ')} role="group" aria-label={openLabel}>
+        <div
+          className={['bz-strip motion-reveal--under', stable ? `bz-strip--${detailsPlace}` : ''].filter(Boolean).join(' ')}
+          role="group"
+          aria-label={openLabel}
+          data-open-layout={stable ? look.openLayout : undefined}
+        >
           <div className="bz-zl">
             {facts}
             {icons}
@@ -627,8 +712,23 @@ export function BzLine({
           <div className="bz-zr">
             {openFields && (
               <div className="bz-ofields" data-bz-control="">
-                <span className="bz-ofields__text">{textField}</span>
-                <span className="bz-ofields__rule">{ruleField}</span>
+                {/* D261 (`two_rows`, the pick): each field under its head, as Soll and Haben below are. */}
+                <span className="bz-ofields__text">
+                  {look.openLayout === 'two_rows' && textField !== undefined && (
+                    <span className="bz-ofields__h" aria-hidden="true">
+                      {t('lines.text')}
+                    </span>
+                  )}
+                  {textField}
+                </span>
+                <span className="bz-ofields__rule">
+                  {look.openLayout === 'two_rows' && ruleField !== undefined && (
+                    <span className="bz-ofields__h" aria-hidden="true">
+                      {t('lines.rule.label')}
+                    </span>
+                  )}
+                  {ruleField}
+                </span>
               </div>
             )}
             {ruleBelow && (
@@ -966,8 +1066,11 @@ export function BzFacts({ bankText, valuta, fx, reference, beleg, extra, against
 // --- the rare actions -------------------------------------------------------------------------------------
 
 export interface BzRareAction {
-  /** `reject`: Ablehnen, in the ⋯ menu on a phone (Z3 B keeps only ✓ and ⋯ on line 2). */
-  key: 'attach' | 'link' | 'ignore' | 'split' | 'agent' | 'rule' | 'reject';
+  /**
+   * `reject`: Ablehnen, in the ⋯ menu on a phone (Z3 B keeps only ✓ and ⋯ on line 2). `star`: Freigeben und als Regel
+   * speichern, in Mehr on the Übersicht card (D261 fix 3); it has no icon here, so it lives in Mehr alone.
+   */
+  key: 'attach' | 'link' | 'ignore' | 'split' | 'agent' | 'rule' | 'reject' | 'star';
   /** The words on hover and in the menu. */
   label: string;
   /** The second line of the tooltip (the line it acts on). */

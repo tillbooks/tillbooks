@@ -7,7 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { prefDef } from '../../dist/core/customization/prefDefs/index.js';
+import { PREF_DEFS, prefDef } from '../../dist/core/customization/prefDefs/index.js';
 
 test('D222: the menu picks are person settings with the picked defaults and every shown version as a value', () => {
   const pinned = {
@@ -34,10 +34,54 @@ test('D222: the menu picks are person settings with the picked defaults and ever
   }
 });
 
+test('D260: editing the menu, two person settings with the picked defaults and today as a value', () => {
+  const pinned = {
+    'nav.edit_entry': [['pencil', 'view_menu'], 'pencil', { pencil: 'Stift im Kopf', view_menu: 'Im Ansichtsmenü' }],
+    'nav.editor_off_areas': [['dim', 'hidden'], 'dim', { dim: 'Gedimmt', hidden: 'Versteckt' }],
+  };
+  for (const [key, [values, fallback, words]] of Object.entries(pinned)) {
+    const d = prefDef(key);
+    assert.ok(d !== undefined, `${key} is registered`);
+    assert.deepEqual(d.schema, { type: 'enum', values }, `${key}: its values`);
+    assert.equal(d.default, fallback, `${key}: its default`);
+    assert.equal(d.scope, 'person', `${key}: a person's choice`);
+    assert.equal(d.area.id, 'nav');
+    for (const v of /** @type {string[]} */ (values)) {
+      assert.equal(d.valueLabels?.[v]?.['de-CH'], /** @type {Record<string, string>} */ (words)[v], `${key}=${v}: de-CH`);
+      assert.ok(d.valueLabels?.[v]?.en, `${key}=${v}: en`);
+    }
+  }
+  assert.equal(prefDef('nav.edit_entry')?.label['de-CH'], 'Menü bearbeiten');
+  assert.equal(prefDef('nav.editor_off_areas')?.label['de-CH'], 'Ausgeschaltete Bereiche beim Bearbeiten');
+});
+
+test('D260: the nav area keeps its order, the two editing settings before the phone bar', () => {
+  const keys = PREF_DEFS.filter((d) => d.area.id === 'nav').map((d) => d.key);
+  const at = (/** @type {string} */ k) => keys.indexOf(k);
+  assert.ok(at('nav.phone') < at('nav.edit_entry'), 'after the phone menu');
+  assert.equal(at('nav.editor_off_areas'), at('nav.edit_entry') + 1);
+  assert.equal(at('nav.phone_bar'), at('nav.editor_off_areas') + 1);
+  assert.equal(keys.at(-1), 'nav.phone_bar');
+});
+
 test('D222: the phone bar holds three pages, workspace state like the favourites', () => {
   const d = prefDef('nav.phone_bar');
   assert.ok(d !== undefined);
   assert.equal(d.scope, 'workspace');
   assert.deepEqual(d.default, ['overview', 'attention', 'bank-inbox']);
   assert.deepEqual(d.schema, { type: 'json', root: 'array', maxBytes: 512 });
+});
+
+test('D261: the favourites hover is a person setting, Ruhig by default and the D178 grip kept as a value', () => {
+  const d = prefDef('nav.favourite_hover');
+  assert.ok(d !== undefined, 'nav.favourite_hover is registered');
+  assert.deepEqual(d.schema, { type: 'enum', values: ['calm', 'grip'] });
+  assert.equal(d.default, 'calm');
+  assert.equal(d.scope, 'person');
+  assert.equal(d.area.id, 'nav');
+  assert.equal(d.label['de-CH'], 'Favoriten beim Zeigen');
+  assert.equal(d.valueLabels?.calm?.['de-CH'], 'Ruhig');
+  assert.equal(d.valueLabels?.grip?.['de-CH'], 'Griff');
+  const navLabels = PREF_DEFS.filter((p) => p.area.id === 'nav').map((p) => p.label['de-CH']);
+  assert.equal(navLabels.filter((l) => l === 'Favoriten beim Zeigen').length, 1, 'its label is unique in the menu area');
 });

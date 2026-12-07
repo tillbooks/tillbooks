@@ -34,7 +34,12 @@
       "title": "Matches for “{query}”",
       "none": "No setting matches “{query}”.",
       "wholeStudio": "Search the whole Studio",
-      "askAgent": "Ask the agent"
+      "askAgent": "Ask the agent",
+      "clear": "Clear search",
+      "nothing": "Nothing found",
+      "askTheAgent": "Ask the agent",
+      "heading": "Search",
+      "count": "{count} found"
     },
     "lock": {
       "noRight": "You lack the right for this in this workspace."
@@ -69,7 +74,20 @@
       "thresholdTip": "Up to this amount the Werkbank offers to write off a difference in one click. Default CHF 1.00.",
       "on": "On",
       "off": "Off"
-    }
+    },
+    "back": "Back",
+    "backTo": "Back to {page}",
+    "copyLink": "Copy link",
+    "linkCopied": "Link copied",
+    "fold": "Fold the list",
+    "unfold": "Unfold the list",
+    "changedOnly": "Only settings that differ from their default",
+    "groupReset": "Group to default",
+    "groupResetDone": "{group} is back to default",
+    "allMine": "All my settings to default",
+    "allMineDone": "Your settings are back to default",
+    "menuView": "Menu view",
+    "loadFailed": "The settings could not be loaded."
   },
   "help": {
     "Settings": {

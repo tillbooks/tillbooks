@@ -201,14 +201,17 @@ input.field.settings-search-field {
   height: 32px;
 }
 
-/* A switch: 34x20 at the right edge of the column. */
+/* A switch: 34x20. Round 3 (WCAG 1.4.11, a control's boundary needs 3:1): the OFF track's edge and the knob's ring are
+   --t-border-strong, the control boundary token (3.33:1 on --t-bg in light, 3.39:1 in dark, per tokens.css); the
+   decorative --t-border measured 1.2:1 and 1.07:1. ON stays the house neutral, --t-text (never the accent, never
+   green). Every switch inherits this: the settings rows, the menu builder's areas card and its editor. */
 .settings-switch {
   position: relative;
   flex: 0 0 auto;
   width: 34px;
   height: 20px;
   padding: 0;
-  border: 1px solid var(--t-border);
+  border: 1px solid var(--t-border-strong);
   border-radius: var(--t-radius-full);
   background: var(--t-bg-soft);
   cursor: pointer;
@@ -227,7 +230,7 @@ input.field.settings-search-field {
   height: 14px;
   border-radius: var(--t-radius-full);
   background: var(--t-bg);
-  box-shadow: 0 0 0 1px var(--t-border);
+  box-shadow: 0 0 0 1px var(--t-border-strong);
   transition: transform var(--t-motion-pill) var(--t-ease-out);
 }
 
@@ -615,5 +618,546 @@ input.field.settings-search-field {
 .settings-reason > input.field.settings-text {
   width: 240px;
   max-width: 100%;
+}
+
+/* --- D260 point 1 to 4 (owner's pick, 03.12.2026): the list in the menu's place, the rows by topic -----------------
+   The list fills the Shell's side column (its width, its footer); the menu's quiet look: 32px rows, one 16px glyph
+   size, one ink, the chosen entry the soft fill in ink (never the accent). Folded, the list is its icons. */
+.settings-nav {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  padding: var(--t-space-1) var(--t-space-1) 0;
+  overflow-y: auto;
+}
+
+.settings-nav--page {
+  padding: 0;
+  overflow: visible;
+}
+
+.settings-nav-head {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 36px;
+}
+
+.settings-nav--folded .settings-nav-head {
+  flex-direction: column;
+}
+
+.settings-nav-spacer {
+  flex: 1 1 auto;
+}
+
+.settings-nav-back,
+.settings-nav-icon,
+.settings-nav-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--t-space-0-5);
+  min-width: 0;
+  height: 32px;
+  padding: 0 var(--t-space-1);
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: transparent;
+  color: var(--t-text-dim);
+  font: inherit;
+  font-size: var(--t-font-md);
+  cursor: pointer;
+  transition: background var(--t-motion-hover) var(--t-ease-out);
+}
+
+.settings-nav-icon,
+.settings-nav-clear,
+.settings-nav-back--icon {
+  width: 32px;
+  padding: 0;
+}
+
+.settings-nav-clear {
+  width: 24px;
+  height: 24px;
+}
+
+.settings-nav-back:hover,
+.settings-nav-icon:hover,
+.settings-nav-clear:hover {
+  background: var(--t-bg-soft);
+  color: var(--t-text);
+}
+
+.settings-nav-back:focus-visible,
+.settings-nav-icon:focus-visible,
+.settings-nav-clear:focus-visible,
+.settings-chip:focus-visible,
+.settings-nav-item:focus-visible {
+  outline: none;
+  box-shadow: var(--t-focus-ring);
+}
+
+/* The back row's chevron points back (the shared right chevron, mirrored like the page header's). */
+.settings-nav-back-glyph {
+  flex: 0 0 auto;
+  transform: scaleX(-1);
+}
+
+.settings-nav-back-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-nav-title {
+  margin: 0;
+  padding: var(--t-space-1) var(--t-space-1) var(--t-space-0-5);
+  font-size: var(--t-font-xl);
+  line-height: var(--t-lh-xl);
+  font-weight: 600;
+  color: var(--t-text);
+}
+
+.settings-nav-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.settings-nav-search > .settings-search-glyph {
+  position: absolute;
+  left: var(--t-space-1);
+  display: inline-flex;
+  color: var(--t-text-faint);
+  pointer-events: none;
+}
+
+.settings-nav-search > input.field.settings-search-field {
+  width: 100%;
+  padding-left: calc(var(--t-space-1) + 22px);
+  padding-right: 32px;
+}
+
+/* The `/` hint or the ONE clear cross, inside the field's right edge (fix round: the browser's own cross is hidden, and
+   the cross no longer takes the field's width). */
+.settings-nav-trail {
+  position: absolute;
+  top: 50%;
+  right: var(--t-space-0-5);
+  display: inline-flex;
+  align-items: center;
+  transform: translateY(-50%);
+}
+
+.settings-nav-search > input.field.settings-search-field::-webkit-search-cancel-button {
+  display: none;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.settings-nav-kbd {
+  min-width: 18px;
+  padding: 0 4px;
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-sm);
+  color: var(--t-text-faint);
+  font: inherit;
+  font-size: var(--t-font-xs);
+  line-height: var(--t-lh-xs);
+  text-align: center;
+}
+
+.settings-nav-chips {
+  display: flex;
+  gap: var(--t-space-0-5);
+  padding: var(--t-space-0-5) 0 var(--t-space-1);
+}
+
+/* "Geändert": a quiet chip with the changed dot; pressed, the soft fill in ink. */
+.settings-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 var(--t-space-1);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-full);
+  background: transparent;
+  color: var(--t-text-dim);
+  font: inherit;
+  font-size: var(--t-font-sm);
+  cursor: pointer;
+  transition: background var(--t-motion-hover) var(--t-ease-out);
+}
+
+.settings-chip:hover {
+  color: var(--t-text);
+}
+
+.settings-chip[aria-pressed='true'] {
+  border-color: var(--t-border-strong);
+  background: var(--t-bg-soft);
+  color: var(--t-text);
+}
+
+.settings-chip-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--t-radius-full);
+  background: var(--t-text-faint);
+}
+
+.settings-nav-list {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.settings-nav-list > li > .tooltip-wrap {
+  display: block;
+}
+
+.settings-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 32px;
+  padding: 0 var(--t-space-1);
+  border-radius: var(--t-radius-sm);
+  color: var(--t-text-dim);
+  font-size: var(--t-font-md);
+  text-decoration: none;
+  transition: background var(--t-motion-hover) var(--t-ease-out);
+}
+
+.settings-nav-item > svg {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+}
+
+.settings-nav-item:hover {
+  background: var(--t-bg-soft);
+  color: var(--t-text);
+  text-decoration: none;
+}
+
+/* Round 3: while searching, a pointer resting where the narrowed list moved an entry lights nothing (no entry is
+   current during a search); the shade returns once the pointer moves, and keyboard focus keeps its ring. */
+.settings-nav[data-resting] .settings-nav-item:hover {
+  background: transparent;
+  color: var(--t-text-dim);
+}
+
+.settings-nav-item[aria-current='page'] {
+  background: var(--t-bg-soft);
+  color: var(--t-text);
+  font-weight: 500;
+}
+
+.settings-nav-item[aria-current='true'] {
+  color: var(--t-text);
+}
+
+/* The pages of an open entry (Seiten) hang on a guide line under its glyph, as an open group's pages do in the menu;
+   their words stay at the names' column (16px glyph + 10px gap). */
+.settings-nav-subs {
+  display: grid;
+  gap: 2px;
+  margin: 2px 0 0 calc(var(--t-space-1) + 7px);
+  padding: 0;
+  border-left: 1px solid var(--t-border);
+  list-style: none;
+}
+
+.settings-nav-item--sub {
+  height: 28px;
+  padding-left: calc(26px - 8px);
+}
+
+.settings-nav-caret {
+  display: inline-flex;
+  margin-left: auto;
+  color: var(--t-text-faint);
+}
+
+.settings-nav-subs > li > .tooltip-wrap {
+  display: block;
+}
+
+.settings-nav-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-nav-count {
+  margin-left: auto;
+  color: var(--t-text-faint);
+  font-size: var(--t-font-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-nav-none {
+  margin: var(--t-space-1);
+  color: var(--t-text-dim);
+  font-size: var(--t-font-md);
+}
+
+.settings-nav--folded {
+  align-items: center;
+  padding-inline: 0;
+}
+
+.settings-nav--folded .settings-nav-item {
+  justify-content: center;
+  width: 40px;
+  padding: 0;
+}
+
+.settings-nav--folded .settings-nav-list {
+  justify-items: center;
+}
+
+/* The searched words in a name: the soft fill and the ink, never the accent. */
+.settings-mark {
+  padding: 0 1px;
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg-soft);
+  color: var(--t-text);
+  font-weight: 600;
+}
+
+.settings-mine-word {
+  color: var(--t-text-dim);
+  font-weight: 400;
+}
+
+.settings-group-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
+}
+
+/* One column (`settings.layout = one_column`, the default): at most 1120px, the name left, the controls in ONE fixed
+   column on the right (the mockup's minmax(260px, 380px)), every control at its left edge, the segmented and
+   dropdown controls filling it so their right edges line up. The row's copy and reset glyphs stand just left of the
+   column, so they never move a control. The group headings stay under the page header while their rows scroll. */
+.settings-topics .setting-cols[data-layout='one_column'] {
+  max-width: 1120px;
+  grid-template-columns: minmax(0, 1fr) minmax(260px, 380px);
+}
+
+.settings-topics .setting-cols[data-layout='one_column'] .setting-row-control {
+  position: relative;
+  justify-content: flex-start;
+}
+
+.settings-topics .setting-cols[data-layout='one_column'] .setting-row-control > .setting-row-tools {
+  position: absolute;
+  top: 50%;
+  right: 100%;
+  margin-right: var(--t-space-0-5);
+  transform: translateY(-50%);
+}
+
+.settings-topics .setting-row-control .segmented {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.settings-topics .setting-row-control .segmented-option {
+  flex: 1 1 auto;
+  justify-content: center;
+}
+
+.settings-topics .setting-row-control .select {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.settings-topics .setting-group-head {
+  position: sticky;
+  top: var(--surface-header-height, 0px);
+  z-index: var(--t-z-raised);
+  background: var(--t-bg);
+}
+
+/* The list beside the rows when the side column holds no list (a page alone, or the menu editor). */
+@media (min-width: 768px) {
+  .settings-layout--topics {
+    grid-template-columns: 232px minmax(0, 1fr);
+  }
+
+  .settings-layout--topics > .settings-nav--page {
+    position: sticky;
+    top: 0;
+    align-self: start;
+  }
+}
+
+/* The phone's first level: the search and the topics, full width, touch-sized rows. */
+@media (max-width: 767px) {
+  .settings-topics .settings-nav--page .settings-nav-item {
+    height: 44px;
+  }
+
+  .settings-topics .settings-nav--page .settings-nav-item--sub {
+    height: 40px;
+  }
+
+  .settings-topics .setting-group-head {
+    position: static;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-nav-back,
+  .settings-nav-icon,
+  .settings-nav-clear,
+  .settings-chip,
+  .settings-nav-item {
+    transition: none;
+  }
+}
+
+/* D260 fix round: the menu's areas panel at the top of "Menü und Bereiche", over the menu's view preferences. */
+.settings-topics .settings-lead {
+  max-width: 1120px;
+  margin-bottom: var(--t-space-3);
+}
+
+.settings-topics .settings-lead:empty {
+  display: none;
+}
+
+/* Fix round: the folded strip's "‹" back and the real menu's "‹ Einstellungen" are links, never underlined. */
+a.settings-nav-back,
+a.settings-nav-back:hover {
+  text-decoration: none;
+}
+
+/* On "Menü und Bereiche" the real menu fills the side column, "‹ Einstellungen" at its head. */
+.settings-menu-head {
+  flex: 0 0 auto;
+  padding: var(--t-space-1) var(--t-space-1) 0;
+}
+
+/* Fix round: with the person sign on, a row drawn by its own component (the payment dials, the rate cards) keeps the
+   sign's column too, so its name stands at the same edge as every other row. */
+.settings-topics[data-lead] .setting-row > .setting-row-name:not(:has(> .setting-row-lead)) {
+  padding-left: calc(16px + var(--t-space-1));
+}
+
+/* Round 3: a group heading has clear space above it (24px, about twice the room between two rows). Each group sits in
+   its own column slot, so the shared `.setting-group + .setting-group` margin never matched here. */
+.settings-topics .setting-col-slot + .setting-col-slot > :first-child {
+  margin-top: var(--t-space-3);
+}
+
+/* Round 3: icon-only segments (Farbschema, Dichte, Kartenecken) fill the control column like the word segments; each
+   icon option stands in its tooltip's wrapper, which is the track's flex item. */
+.settings-topics .setting-row-control .segmented > .tooltip-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.settings-topics .setting-row-control .segmented > .tooltip-wrap > .segmented-option {
+  flex: 1 1 auto;
+  width: 100%;
+}
+
+/* Fix round: the changed dot is one colour everywhere, the neutral one. Round 3 (drift 5, "a changed dot without its
+   reset"): an unanswered ask-first question (A41) is NOT a change (its value is the default, so it has no reset, only
+   «Vorschlag übernehmen»), yet it wore the same filled dot. A filled dot now always means "differs from its default"
+   and always comes with the reset; an open question wears the same ink as a hollow ring. */
+.settings-topics .setting-row-dot--open {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--t-text-faint);
+}
+
+.settings-topics .setting-row[data-changed] .setting-row-dot--open {
+  background: var(--t-text-faint);
+  box-shadow: none;
+}
+
+/* Fix round: in dark the raised segment (--t-bg-elev) is darker than its track (--t-bg-soft), so the chosen one read as
+   an outline only. On the settings rows it is filled, lighter than the track, as the light theme shows it. */
+[data-theme='dark'] .settings-topics .setting-row-control .segmented-option[aria-checked='true'] {
+  background: color-mix(in srgb, var(--t-text) 12%, var(--t-bg-soft));
+  color: var(--t-text);
+}
+
+/* While searching: "N Treffer" quiet beside the title "Suche". */
+.settings-hit-count {
+  color: var(--t-text-faint);
+  font-size: var(--t-font-md);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Nothing found: two bordered buttons, each with its glyph. */
+.settings-none-act {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+}
+
+/* The phone (fix round): the gear stays in the title row; the search heads every level; the topics are rows with ›
+   and hairlines; a tap leaves no highlight behind; the controls start at the names' edge. */
+@media (max-width: 767px) {
+  /* Round 3: "‹ Einstellungen" alone on the top row (order 0), then the title with its ? at the left (order 1) and
+     the gear closing that row at the far right (order 2, the shared phone header's own place for the actions). */
+  .settings-topics .settings-main > .surface-header > .surface-header-actions {
+    order: 2;
+    flex: 0 1 auto;
+    margin-top: 0;
+    margin-left: auto;
+  }
+
+  .settings-phone-search {
+    display: grid;
+    margin-bottom: var(--t-space-1);
+  }
+
+  .settings-topics .settings-nav--page .settings-nav-list {
+    gap: 0;
+  }
+
+  .settings-topics .settings-nav--page .settings-nav-list > li + li {
+    border-top: 1px solid var(--t-border);
+  }
+
+  .settings-topics .settings-nav--page .settings-nav-subs {
+    border-top: 1px solid var(--t-border);
+  }
+
+  .settings-topics .settings-nav-item,
+  .settings-topics .settings-nav-back,
+  .settings-topics .settings-chip {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .settings-topics .settings-nav--page .settings-nav-item:hover {
+    background: transparent;
+  }
+
+  .settings-topics[data-lead] .setting-row > .setting-row-control {
+    padding-left: calc(16px + var(--t-space-1));
+  }
+}
+
+@media (max-width: 767px) and (hover: hover) {
+  .settings-topics .settings-nav--page .settings-nav-item:hover {
+    background: var(--t-bg-soft);
+  }
 }
 

@@ -36,12 +36,13 @@ export const SETTINGS_PREFS: readonly PrefDef[] = [
     // D216 E1 (version A, owner, 20.11.2026): a setting's name and its control close together (the controls start
     // 24px after the longest name of their column), the areas in two columns from 1200px and one below;
     // `one_column` keeps every area under the other; `full_row` keeps D214's control at the row's far end.
+    // D260 point 2 (owner, 03.12.2026): one column at a readable width is the default; two columns jumped and left gaps.
     key: 'settings.layout',
     schema: { type: 'enum', values: ['two_columns', 'one_column', 'full_row'] },
-    default: 'two_columns',
+    default: 'one_column',
     scope: 'person',
     area: SETTINGS,
-    label: { en: 'Settings layout', 'de-CH': 'Aufbau der Einstellungen' },
+    label: { en: 'Rows', 'de-CH': 'Zeilen' },
     description: {
       en: 'Name and control close together in two columns from 1200px, in one column, or the control at the far end of the row.',
       'de-CH': 'Name und Schalter nah beieinander in zwei Spalten ab 1200 px, in einer Spalte, oder der Schalter am Ende der Zeile.',
@@ -92,19 +93,22 @@ export const SETTINGS_PREFS: readonly PrefDef[] = [
     },
   },
   {
-    // D220 (owner's pick B, 22.11.2026): the Einstellungen dock beside the menu, the search and the areas in a second
-    // column, the menu folded to its icons below 1920px; `areas_left` keeps D202's page with its own list of areas.
+    // D260 point 1 (owner, 03.12.2026, Aufbau A): opening the Einstellungen swaps the side column's contents for the
+    // settings navigation, in the same column, so there are never two side columns (`replace`, the default). D220's
+    // `docked` (a second column beside the menu, the menu folded to its icons below 1920px) and D202's `areas_left`
+    // (the areas listed on the page) stay values.
     key: 'settings.screen_model',
-    schema: { type: 'enum', values: ['docked', 'areas_left'] },
-    default: 'docked',
+    schema: { type: 'enum', values: ['replace', 'docked', 'areas_left'] },
+    default: 'replace',
     scope: 'person',
     area: SETTINGS,
-    label: { en: 'Where the areas stand', 'de-CH': 'Wo die Bereiche stehen' },
+    label: { en: 'Layout of the settings', 'de-CH': 'Aufbau' },
     description: {
-      en: 'The areas and the search in a column beside the menu, or the areas listed on the settings page itself.',
-      'de-CH': 'Die Bereiche und die Suche in einer Spalte neben dem Menü, oder die Bereiche auf der Einstellungsseite selbst.',
+      en: 'The settings take the menu\'s place in the side column, sit in a column beside the menu, or list their areas on the page itself.',
+      'de-CH': 'Die Einstellungen nehmen den Platz des Menüs in der Seitenleiste ein, stehen in einer Spalte neben dem Menü, oder listen ihre Bereiche auf der Seite selbst.',
     },
     valueLabels: {
+      replace: { en: 'Replaces the menu', 'de-CH': 'Ersetzt das Menü' },
       docked: { en: 'Beside the menu', 'de-CH': 'Neben dem Menü' },
       areas_left: { en: 'On the page', 'de-CH': 'Auf der Seite' },
     },
@@ -135,15 +139,68 @@ export const SETTINGS_PREFS: readonly PrefDef[] = [
     default: 'icon',
     scope: 'person',
     area: SETTINGS,
-    label: { en: 'Mark for your own settings', 'de-CH': 'Zeichen für deine Einstellungen' },
+    label: { en: 'Mark for yours', 'de-CH': 'Zeichen für deine' },
     description: {
-      en: 'Where your own settings stand beside the workspace settings, a person sign, the word "Me" or nothing marks yours.',
-      'de-CH': 'Wo deine eigenen Einstellungen neben denen des Mandanten stehen, markiert sie ein Personenzeichen, das Wort «Ich» oder nichts.',
+      en: 'Where your own settings stand beside the workspace settings, a person sign, the words "only for you" or nothing marks yours.',
+      'de-CH': 'Wo deine eigenen Einstellungen neben denen des Mandanten stehen, markiert sie ein Personenzeichen, die Worte «nur für dich» oder nichts.',
     },
     valueLabels: {
       icon: { en: 'Sign', 'de-CH': 'Zeichen' },
       word: { en: 'Word', 'de-CH': 'Wort' },
       off: { en: 'None', 'de-CH': 'Keins' },
+    },
+  },
+  {
+    // D260 point 3 (owner, 03.12.2026): the Einstellungen by topic, named by what a person wants to change, the person's
+    // and the workspace's rows side by side, each person row marked (`topics`, the default); `mine_and_workspace`
+    // keeps D216's split (Meine Einstellungen, then the eleven workspace areas). A Studio presentation only: the
+    // workspace areas, their keys and the agent's permission per area do not change.
+    key: 'settings.grouping',
+    schema: { type: 'enum', values: ['topics', 'mine_and_workspace'] },
+    default: 'topics',
+    scope: 'person',
+    area: SETTINGS,
+    label: { en: 'Grouping', 'de-CH': 'Gliederung' },
+    description: {
+      en: 'The settings by topic, yours and the workspace\'s side by side, or your own settings apart from the workspace\'s areas.',
+      'de-CH': 'Die Einstellungen nach Thema, deine und die des Mandanten nebeneinander, oder deine eigenen getrennt von den Bereichen des Mandanten.',
+    },
+    valueLabels: {
+      topics: { en: 'By topic', 'de-CH': 'Nach Thema' },
+      mine_and_workspace: { en: 'Mine and workspace', 'de-CH': 'Meine und Mandant' },
+    },
+  },
+  {
+    // D260 point 4 (owner, 03.12.2026): typing in the settings search narrows the list of topics to those with a hit,
+    // each with its count, and the rows to the hits (`filter`, the default); `results` keeps D216's results in the
+    // right pane beside an unchanged list.
+    key: 'settings.search_mode',
+    schema: { type: 'enum', values: ['filter', 'results'] },
+    default: 'filter',
+    scope: 'person',
+    area: SETTINGS,
+    label: { en: 'Search', 'de-CH': 'Suche' },
+    description: {
+      en: 'The search narrows the list of topics and the rows to the hits, or shows only the hits on the right.',
+      'de-CH': 'Die Suche filtert die Liste der Themen und die Zeilen auf die Treffer, oder zeigt nur die Treffer rechts.',
+    },
+    valueLabels: {
+      filter: { en: 'Filters list and rows', 'de-CH': 'Filtert Liste und Zeilen' },
+      results: { en: 'Hits on the right only', 'de-CH': 'Nur Treffer rechts' },
+    },
+  },
+  {
+    // D260 point 1: the « in the settings column's head folds it to its icons, their words on hover; the state stays
+    // per person until unfolded.
+    key: 'settings.nav_folded',
+    schema: { type: 'boolean' },
+    default: false,
+    scope: 'person',
+    area: SETTINGS,
+    label: { en: 'Settings list folded', 'de-CH': 'Liste der Einstellungen zugeklappt' },
+    description: {
+      en: 'The list of topics beside the settings shows only its icons, their words on hover.',
+      'de-CH': 'Die Liste der Themen neben den Einstellungen zeigt nur ihre Symbole, die Wörter beim Darüberfahren.',
     },
   },
 ];

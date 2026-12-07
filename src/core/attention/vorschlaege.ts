@@ -291,7 +291,7 @@ function targetOf(ctx: WorkspaceContext, tool: string, payload: Readonly<Record<
  * does, a settlement of an open item does, and a payment run does only while it is not yet paid. The Studio
  * lights the money accent, and claims the booking, only over a selection that holds such a row.
  */
-function postsEntry(ctx: WorkspaceContext, tool: string, payload: Readonly<Record<string, unknown>>): boolean {
+export function postsEntry(ctx: WorkspaceContext, tool: string, payload: Readonly<Record<string, unknown>>): boolean {
   if (tool === 'ignore_bank_line') return false;
   if (tool === 'confirm_match') return typeof payload.entryId !== 'string';
   if (tool !== 'book_bank_line') return false;

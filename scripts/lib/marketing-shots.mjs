@@ -126,6 +126,20 @@ export const DEVICE_SCALE_FACTOR = 2;
 /** The two frames every surface is captured in. */
 export const FRAMES = ['desk', 'phone'];
 
+/**
+ * The Studio's UI language is the person preference `appearance.language` (D257, `app/src/app/locale.tsx`
+ * `LANGUAGE_PREF`; values `de-CH` default, `en`). This is the one call the Studio's own preference store
+ * makes to change it (`app/src/lib/prefs.ts`): `prefs_set { workspaceId, key, value }`, sent through the
+ * REST bridge with the tab's Studio key. A person preference, so it follows the person across workspaces
+ * and survives a reload, which is how the page picks it up.
+ */
+export const LANGUAGE_PREF = 'appearance.language';
+export function languagePrefCall(workspaceId, locale) {
+  if (!LOCALES.includes(locale)) throw new Error(`unknown locale: ${locale}`);
+  if (!workspaceId || typeof workspaceId !== 'string') throw new Error('languagePrefCall needs a workspaceId');
+  return { action: 'prefs_set', input: { workspaceId, key: LANGUAGE_PREF, value: locale } };
+}
+
 /** The locale token in a file name: the website's page locales are `en` and `de`. */
 export const FILE_LOCALE = { en: 'en', 'de-CH': 'de' };
 

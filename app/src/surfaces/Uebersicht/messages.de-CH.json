@@ -483,7 +483,55 @@
       "none": "Nichts offen",
       "error": "Die Vorschläge konnten nicht geladen werden.",
       "denied": "Dir fehlt das Recht, die Vorschläge zu lesen.",
-      "vatPeriod": "MWST {period}"
+      "vatPeriod": "MWST {period}",
+      "group": {
+        "out": "Ausgaben",
+        "in": "Einnahmen",
+        "po": "Auszahlungen",
+        "doc": "Belege zuordnen",
+        "dun": "Mahnungen",
+        "vat": "MWST-Abrechnungen",
+        "other": "Übrige"
+      },
+      "groupCount": "{count} Vorschläge",
+      "selectGroup": "Alle {count} in {group} auswählen",
+      "more": "Weitere {count}",
+      "selection": "Auswahl",
+      "unit": {
+        "out": {
+          "one": "Bankzeile",
+          "other": "Bankzeilen"
+        },
+        "in": {
+          "one": "Bankzeile",
+          "other": "Bankzeilen"
+        },
+        "po": {
+          "one": "Auszahlung",
+          "other": "Auszahlungen"
+        },
+        "doc": {
+          "one": "Beleg",
+          "other": "Belege"
+        },
+        "dun": {
+          "one": "Mahnung",
+          "other": "Mahnungen"
+        },
+        "vat": {
+          "one": "MWST-Abrechnung",
+          "other": "MWST-Abrechnungen"
+        },
+        "other": {
+          "one": "Vorschlag",
+          "other": "Vorschläge"
+        }
+      },
+      "approveTip": {
+        "all": "Gewählte Bankzeilen freigeben",
+        "without": "Ohne {list}: die erledigst du einzeln",
+        "withoutDunning": "Ohne {list}: die sendest du einzeln"
+      }
     },
     "sheet": {
       "title": "Karten",

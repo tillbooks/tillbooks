@@ -56,21 +56,61 @@
 
 /* UI pilot (owner, 21.11.2026, round 3; `lines.spare_space = text`, Pendenzen's own default): the free space goes to the
    bank's text, so the list uses the whole width and the amounts and actions keep the right edge. The text yields
-   first when the row is full. */
+   first when the row is full. The counterparty's track is at least 9rem: an open line's facts sit under the date and
+   the name, and a list of short names (a search for one payout) must still hold a reference on one line (judge r3).
+   Always, not only while a line is open, so opening moves nothing. */
 .bz-grid[data-bz-spare='text'] {
   grid-template-columns:
-    [status] 16px [date] max-content [party] auto [text] minmax(0, 1fr) [books] fit-content(22.5rem)
+    [status] 16px [date] max-content [party] minmax(6.5rem, auto) [text] minmax(0, 1fr) [books] fit-content(22.5rem)
     [cur] max-content [amount] max-content [acts] var(--bz-acts) [spare end];
 }
 
 .bz-grid--box[data-bz-spare='text'] {
   grid-template-columns:
-    [box] 16px [status] 16px [date] max-content [party] auto [text] minmax(0, 1fr) [books] fit-content(22.5rem)
+    [box] 16px [status] 16px [date] max-content [party] minmax(6.5rem, auto) [text] minmax(0, 1fr) [books] fit-content(22.5rem)
     [cur] max-content [amount] max-content [acts] var(--bz-acts) [spare end];
 }
 
 .bz-grid[data-bz-spare='text'] .bz-text {
   max-width: none;
+}
+
+/* D262 round 3 (`lines.cut_first = account`, the default; the review of 05.12.2026: "text is cut while the row has free
+   room"): every column is as wide as its content, and in a full row "Buchen auf" gives way first. The name and the
+   text are auto tracks without a cap, so they take their content before anything else; the account is the flexible
+   track (at least 8rem), which the grid fills last: it takes what the name and the text leave, the row's free space
+   with it, and cuts first. Only when the account is down to 8rem do the name and the text share the cut.
+   Desktop only: these selectors out-rank the phone's two-line grid, which they once replaced (no name, no actions on
+   a phone). */
+@container bz-list (min-width: 720px) {
+  .bz-grid[data-bz-spare='text'][data-bz-cut='account'] {
+    grid-template-columns:
+      [status] 16px [date] max-content [party] auto [text] auto [books] minmax(8rem, 1fr)
+      [cur] max-content [amount] max-content [acts] var(--bz-acts) [spare end];
+  }
+
+  .bz-grid--box[data-bz-spare='text'][data-bz-cut='account'] {
+    grid-template-columns:
+      [box] 16px [status] 16px [date] max-content [party] auto [text] auto [books] minmax(8rem, 1fr)
+      [cur] max-content [amount] max-content [acts] var(--bz-acts) [spare end];
+  }
+}
+
+/* D262 round 3, item 1 (`lines.account_room = spare`, the default): the date's head ("Datum", its arrow and funnel) is
+   wider than the dates under it. It ends with the dates and reaches left over the mark column, which is empty in the
+   head row, so the date column is no wider than the dates (or the head less that column) and the rest goes to
+   "Buchen auf". The funnel stays right of the label, the head and the dates end on one edge, as the amount and its
+   head do. Not on a phone: there the head line is a sheet. */
+@container bz-list (min-width: 720px) {
+  .bz-grid[data-bz-room='spare'] .bz-head > .hf-cell.bz-c--date {
+    grid-column: status / party;
+    justify-self: end;
+  }
+
+  /* The dates stand right under their head's end (a date of another year is wider than "17.11."). */
+  .bz-grid[data-bz-room='spare'] .bz-row > .bz-c--date {
+    text-align: right;
+  }
 }
 
 /* Side-by-side round 1 (item 7): on Pendenzen the row's text is the bank's message, in the support ink and the small
@@ -307,6 +347,12 @@
   gap: 6px;
   font-weight: 500;
   max-width: 15rem;
+}
+
+@container bz-list (min-width: 720px) {
+  .bz-grid[data-bz-spare='text'][data-bz-cut='account'] .bz-c--party {
+    max-width: none;
+  }
 }
 
 .bz-party {
@@ -740,6 +786,68 @@
   min-width: 0;
 }
 
+/* D261 (`lines.open_layout = two_rows`, the pick): the booking text across the width, the rule field as wide as its
+   rule's name (at least 15rem), each under its head. */
+.bz-strip[data-open-layout='two_rows'] .bz-ofields {
+  grid-template-columns: minmax(12rem, 1fr) minmax(15rem, max-content);
+  gap: 12px;
+  align-items: end;
+}
+
+/* D261 fix 2 (e): a booking text longer than its field ends in an ellipsis until the field is focused. */
+.bz-ofields input.bz-field {
+  text-overflow: ellipsis;
+}
+
+/* D261 fix 2 (a): the text keeps its whole value (its input is as wide as its words) and the rule gives way first,
+   down to 12rem and an ellipsis; only then does the text shrink. A phone stacks both (below). */
+@container bz-list (min-width: 720px) {
+  .bz-strip[data-open-layout='two_rows'] .bz-ofields {
+    display: flex;
+  }
+
+  .bz-strip[data-open-layout='two_rows'] .bz-ofields__text {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .bz-strip[data-open-layout='two_rows'] .bz-ofields__rule {
+    flex: 0 1000 auto;
+    min-width: 12rem;
+  }
+}
+
+/* Pick A: with no rare actions beside it, the open booking reaches under the row's actions to the line's right edge
+   (Soll and Haben gain that width); the actions column ends in `spare`, or the grid's end when the spare leads. A
+   phone stacks the strip as before. */
+@container bz-list (min-width: 720px) {
+  .bz-strip--left[data-open-layout='two_rows']:not(:has(> .bz-zrare)) > .bz-zr {
+    grid-column: text / spare;
+  }
+
+  .bz-grid[data-bz-spare='before_amount'] .bz-strip--left[data-open-layout='two_rows']:not(:has(> .bz-zrare)) > .bz-zr {
+    grid-column: text / end;
+  }
+
+  .bz-strip--left[data-open-layout='two_rows']:not(:has(> .bz-zrare)) .bzb {
+    margin-right: 0;
+  }
+}
+
+.bz-strip[data-open-layout='two_rows'] .bz-ofields > span {
+  display: grid;
+  gap: 4px;
+  align-content: start;
+}
+
+.bz-ofields__h {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
 .bz-strip--right .bz-zr {
   grid-column: date / books;
 }
@@ -1096,6 +1204,11 @@
     min-width: 5em;
   }
 
+  /* D262 (`lines.phone_meta = text`, the default): the account yields, so a closed row keeps its booking text in view. */
+  .bz-grid[data-bz-phone-meta='text'] .bz:not(.bz--open) .bz-meta:has(.bz-c--text:not(:empty)) .bz-c--books {
+    max-width: 60%;
+  }
+
   .bz-meta .bz-c--books {
     order: 1;
     flex: 0 1 auto;
@@ -1122,6 +1235,21 @@
     justify-self: stretch;
     justify-content: flex-end;
     contain: inline-size;
+  }
+
+  /* D262 round 3, item 1 (`lines.account_room = spare`): line 2 keeps room for the buttons its own row shows (32px
+     targets, 4px apart, 8px before them), not for the most any row of the list can show: a line without the star
+     gives its text that room. */
+  .bz-grid[data-bz-room='spare']:not([data-bz-phone-acts='centred']) .bz-row:has(> .bz-c--acts > :nth-child(1):last-child) > .bz-meta {
+    padding-right: 40px;
+  }
+
+  .bz-grid[data-bz-room='spare']:not([data-bz-phone-acts='centred']) .bz-row:has(> .bz-c--acts > :nth-child(2):last-child) > .bz-meta {
+    padding-right: 76px;
+  }
+
+  .bz-grid[data-bz-room='spare']:not([data-bz-phone-acts='centred']) .bz-row:has(> .bz-c--acts > :nth-child(3):last-child) > .bz-meta {
+    padding-right: 112px;
   }
 
   .bz-grid[data-bz-phone-acts='centred'] .bz-c--acts {
@@ -1239,8 +1367,15 @@
     order: 0;
   }
 
-  .bz-ofields {
+  .bz-ofields,
+  .bz-strip[data-open-layout='two_rows'] .bz-ofields {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* D261 fix 2 (e): opened in two rows, the line's Regel field and its booking say what the closed row's "bucht auf"
+     says; a phone shows it once, in the open line. */
+  .bz--open:has(> .bz-strip[data-open-layout='two_rows'] .bz-ofields__rule > *) .bz-meta .bz-c--books {
+    display: none;
   }
 
   .bz-fact--phone {

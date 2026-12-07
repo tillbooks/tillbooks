@@ -17,8 +17,16 @@ import { I18nProvider, resetFormatPrefs, setFormatPrefs } from '../../i18n';
 import { CapabilitiesContext, ALLOW_ALL } from '../../lib/capabilities';
 import { resetSettingsCatalogForTests, type SettingEntryView, type SettingsAreaEntry } from '../../lib/settings-index';
 import { realSettingsListBody } from '../../lib/settings-test-kit';
+import { PrefsProvider, PrefsStore } from '../../lib/prefs';
 import { Settings } from './Settings';
 import { shapeOf } from './SettingControl';
+
+/** These suites cover D202's page (`settings.screen_model = areas_left`); D260's page by topic has its own suite. */
+function areasLeft(): PrefsStore {
+  const store = new PrefsStore(null, null, { useCache: false });
+  store.seed('settings.screen_model', 'areas_left');
+  return store;
+}
 
 const T = (en: string, de: string) => ({ en, 'de-CH': de });
 const NO_KW = { en: [], 'de-CH': [] };
@@ -125,7 +133,9 @@ function renderAt(path: string, transport: Transport, can: (capability: string) 
         <CapabilitiesContext.Provider value={{ ...ALLOW_ALL, can }}>
           <I18nProvider>
             <WorkspaceProvider initialId="ws_test">
-              <Settings />
+              <PrefsProvider store={areasLeft()}>
+                <Settings />
+              </PrefsProvider>
             </WorkspaceProvider>
           </I18nProvider>
         </CapabilitiesContext.Provider>

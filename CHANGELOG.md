@@ -7,21 +7,84 @@ compatibility promise yet, so back up before every upgrade.
 
 ## [Unreleased]
 
+## [1.0.0-beta.8] - 2026-12-07
+
+Bank and Pendenzen sort and filter through their column heads, the Übersicht groups its Vorschläge by
+kind, and an opened bank line shows its booking in two rows. Einstellungen now take the menu's place and
+are sorted by topic, and the menu is edited where it stands. Names and texts with an & in new camt
+statements read as the bank wrote them. The new layouts are settings, and the earlier ones stay values
+of them. No database upgrade: the schema stays at the generation 1.0.0-beta.7 wrote.
+
+### Added
+
+- Sort and filter in the column heads, first over the open bank lines on Bank and the bank lines on
+  Pendenzen (D262). On Bank, the Gebucht tab, the «Tabelle» list beside the detail (`bank.docked_list`)
+  and «Felder in der Zeile» (`lines.layout = fields`) keep the Filter menu. A click on a column name
+  sorts it one way, a second click the other way, a third returns to the list's own order. The funnel
+  beside the name opens a menu with the sort, a field for signs (`!x` without, `>100`, `a..b`,
+  `12.2026`, `+` money in, `-` money out; an icon beside the heads lists them all) and the column's
+  values with their counts. Filters no head covers (on Bank: Brauchen dich, Sicher, Ohne Beleg) sit
+  behind one "Weitere Filter" icon, and the page title says "n von N" while a filter hides rows. On a
+  phone a sort icon beside the search opens every column as a sheet. Settings: `tables.header_filter`
+  (`menu`, or `off` for names only and the old Filter menu), `tables.amount_sign` (compare amounts by
+  size or with the sign), `tables.amount_sort` (sort by sign, money out first, or by size),
+  `tables.sort_cycle` and `tables.filter_memory`.
+- The Vorschläge card on the Übersicht groups by kind: Ausgaben, Einnahmen, Auszahlungen, Belege
+  zuordnen, Mahnungen, MWST-Abrechnungen and Übrige, each with its count, its sum per currency and a
+  tick for the whole group (D261). Once anything is ticked the card's head shows the selection, the
+  money "Freigeben (n)" would book, and "Freigeben (n)" and "Ablehnen (n)", run as on Pendenzen under
+  `attention.approval_batch_mode`. Setting `overview.suggestions_layout` (`grouped`, or `flat` for one
+  list). Beside the Vorschläge, the card lists a Mahnlauf ready to issue and a due MWST-Periode step in
+  their groups. `list_drafted_actions` now tells for each batchable row whether approving it posts a
+  booking (`posts`).
+
+### Changed
+
+- An opened bank line shows its booking in two rows on Bank, Pendenzen and the Übersicht card (D261):
+  the booking text and the rule on top, below them Soll and Haben written out in full, then MWST and
+  Betrag. Setting `lines.open_layout` (`two_rows`, or `one_row` for the line before). An agent's
+  proposal for a Sammelauftrag opens with each creditor payment as its own step, its VAT inside the
+  expense part.
+- When a bank line's row is full, the account ("Buchen auf") gives way first, so the name and the
+  booking text stay whole (`lines.cut_first`: `account`, or `text` for the earlier order). "Buchen auf"
+  also takes the room no other column uses (`lines.account_room`). On a phone a row's second line keeps
+  the booking text beside the account (`lines.phone_meta`: `text`, or `account`).
+- Favourites in the menu stay calm under the pointer: only the row tints, one Mehr holds Nach oben, Nach
+  unten, Umbenennen and Aus Favoriten entfernen, and a short hold lifts a row to drag it
+  (`nav.favourite_hover`: `calm`, or `grip` for the earlier hover). They sit flush with the menu.
+- Einstellungen take the menu's place in the same column, sorted by topic, with the rows in one column
+  (D260). The search narrows the list and counts the hits per topic, and "Geändert" shows what differs
+  from its default. Settings `settings.screen_model` (`replace`), `settings.grouping` (`topics`),
+  `settings.layout` (`one_column`) and `settings.search_mode` (`filter`); the earlier layouts stay
+  values.
+- The menu is edited in place: a pencil in its head (`nav.edit_entry`), pages of switched-off areas
+  dimmed with their switch (`nav.editor_off_areas`), "Seite hinzufügen" per group, and undo on every
+  change. The topic "Menü und Bereiche" lists the book's areas beside the page list (D260).
+- A Beleg suggestion on the Übersicht names its bank line and its file.
+
+### Fixed
+
+- A name or text written with an XML escape such as `&amp;` in a camt.053 or camt.054 statement was
+  stored and shown with the escape. Newly imported statements store `H&M` as the bank wrote it, and a
+  statement imported before is still recognised as a duplicate. Lines stored before keep their text, and
+  old and new lines alike match a rule saved now. A Buchungsregel saved on such a name before this
+  version needs saving once more from one of its lines; remove the old rule afterwards.
+
 ## [1.0.0-beta.7] - 2026-12-03
 
 The Einrichten page, a shorter tool list for agents, a Kasse, and ten areas filled in. `till mcp` now
-lists 50 everyday tools instead of every verb, and `call_tool` still reaches all of them. The Kasse
+lists 50 everyday tools instead of every verb, and `call_tool` reaches almost all of the rest. The Kasse
 keeps the cash book and books counter sales. Ten areas, from contacts and sales to purchasing,
 projects and assets, gained what a comparison with the public documentation of other tools showed was
-missing. A new book opens on the Einrichten page, and moving in from another system now keeps your
+missing. The Übersicht of a new book leads to the new Einrichten page, and moving in from another system now keeps your
 invoice numbers, your opening balance, your stock, your assets and your employees. **Database
 upgrade:** books from 1.0.0-beta.6 are upgraded when this version first opens them, and 1.0.0-beta.6
 refuses to open them afterwards. Back up before you update.
 
 ### Added
 
-- The Einrichten page (Setup in English). A new book opens on one page that lists what your business
-  needs, area by area: Datenübernahme, Firma, Verkauf, Bank und Zahlungen, Betrieb, Buchhaltung, Team
+- The Einrichten page (Setup in English). One page lists what your business needs, and the Übersicht
+  shows one Einrichten row with the next open step (`setup.overview_row`). Area by area: Datenübernahme, Firma, Verkauf, Bank und Zahlungen, Betrieb, Buchhaltung, Team
   und Agent, Sicherheit und Daten, Go-live. "Dein Betrieb" asks a few plain questions (what you sell,
   which currencies, whether you have staff or assets) and hides what you do not need. "Das geht"
   shows in one line what already works and what is still missing. An agent's answers wait as one
@@ -42,7 +105,8 @@ refuses to open them afterwards. Back up before you update.
 
 - The Kasse. One Kassenbuch per Kasse, a cash count against the expected balance, a Z report and the
   day's differences, and a year dossier. A counter sale (cash, card or TWINT) is booked as one entry
-  with its revenue split by VAT rate, and a receipt can be printed again or sent by email. Agents use
+  with its revenue split by VAT rate, and a receipt can be printed again as a marked copy (email needs
+  a mail relay, which TILL does not have yet). Agents use
   `cash_book`, `pos_sale_post` and the other `cash_*` and `pos_*` verbs (D243).
 - Lohn as a hand-off: TILL stores your payroll provider's wage file and books its settlement, accruals
   and advances from the provider's statement. TILL computes no contributions itself (D242).

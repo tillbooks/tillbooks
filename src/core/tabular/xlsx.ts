@@ -20,6 +20,7 @@
  */
 
 import { unzip, type ZipMember } from '../migration/adapters/zip.js';
+import { decodeXmlEntities } from './decode.js';
 
 /**
  * The inflated-size ceiling of one workbook read as a table: four times the largest file a statement import
@@ -97,19 +98,6 @@ function partText(members: readonly ZipMember[], name: string): string | undefin
   const bytes = memberBytes(members, name);
   if (bytes === undefined) return undefined;
   return new TextDecoder('utf-8').decode(bytes).replace(/<(\/?)[A-Za-z_][\w.-]{0,40}:/g, '<$1');
-}
-
-/** XML entities (named and numeric) to characters. */
-export function decodeXmlEntities(s: string): string {
-  return s.replace(/&(#x[0-9a-fA-F]{1,6}|#\d{1,7}|lt|gt|quot|apos|amp);/g, (_, e: string) => {
-    if (e === 'lt') return '<';
-    if (e === 'gt') return '>';
-    if (e === 'quot') return '"';
-    if (e === 'apos') return "'";
-    if (e === 'amp') return '&';
-    const code = e.startsWith('#x') ? Number.parseInt(e.slice(2), 16) : Number.parseInt(e.slice(1), 10);
-    return Number.isSafeInteger(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
-  });
 }
 
 /** OOXML's own escape for a character XML cannot carry (`_x000D_` is a carriage return). */

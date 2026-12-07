@@ -300,6 +300,13 @@ const SHAPES: Readonly<Record<NavIconName, ReactNode>> = {
       <path d="M12 11v10" />
     </>
   ),
+  /** D260: one person, the mark of a setting that is only yours (never Personal's two people, which mean staff). */
+  self: (
+    <>
+      <circle cx="12" cy="8" r="3.6" />
+      <path d="M5 20a7 7 0 0 1 14 0" />
+    </>
+  ),
   /** E02 Personal: two people, the canonical HR/team glyph. */
   personal: (
     <>

@@ -19,8 +19,23 @@
             "pages": ["introduction", "quickstart"]
           },
           {
+            "group": "Set up and move in",
+            "pages": ["setup/einrichten", "setup/opening-balance", "setup/number-ranges", "setup/moving-in"]
+          },
+          {
+            "group": "Running the business",
+            "pages": [
+              "features/kasse",
+              "features/lohn",
+              "features/supplier-iban",
+              "features/shopify",
+              "features/config-package",
+              "features/ten-areas"
+            ]
+          },
+          {
             "group": "Agent interface",
-            "pages": ["mcp/overview", "mcp/run-inside-agent", "mcp/permissions", "mcp/tools-json"]
+            "pages": ["mcp/overview", "mcp/tool-profiles", "mcp/run-inside-agent", "mcp/permissions", "mcp/tools-json"]
           },
           {
             "group": "Agent cookbook",
@@ -43,7 +58,7 @@
           },
           {
             "group": "Self-hosting",
-            "pages": ["self-hosting/under-an-hour", "self-hosting/served-access", "self-hosting/threat-model", "self-hosting/cost-sheet"]
+            "pages": ["self-hosting/under-an-hour", "self-hosting/upgrade-to-beta-7", "self-hosting/served-access", "self-hosting/threat-model", "self-hosting/cost-sheet"]
           }
         ]
       }

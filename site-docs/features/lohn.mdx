@@ -1,0 +1,72 @@
+---
+title: "Lohn: the payroll hand-off"
+description: "Your payroll provider computes the wages. TILL hands over the staff data, keeps the wage file and books the result."
+---
+
+TILL does not run payroll. It computes no wage, no AHV, ALV, BVG or UVG contribution and no
+withholding tax, and it sends nothing to an authority. Your payroll provider or payroll software does
+that. TILL does the accounting around it: it hands the provider your staff data, keeps the file the
+provider sends back, and books the wages, the insurers' bills, accruals and advances (D242).
+
+It lives under **HR > Payroll** (`/personal`). Each wage month shows four steps: the hand-off, the wage
+file, the entry and the net wages.
+
+## 1. The hand-off
+
+`payroll_handoff_export` writes your employee master data, plus what changed since the last export
+(new people, leavers, absences), as a local file for your provider: JSON by default, or CSV. Nothing is
+transmitted; you send the file yourself.
+
+AHV numbers go into the file only for a person holding the right to sensitive HR data. By default the
+export refuses while someone has no AHV number (`payroll.export_missing_ahv`, `refuse`). A book that
+existed before 1.0.0-beta.7 keeps `allow`, where the field goes out empty.
+
+## 2. The wage file
+
+`wage_file_upload` stores the provider's wage file (CSV) with the month, in a record only HR may read
+(`payroll.wage_file_gate` can narrow that to the sensitive-data right). It books nothing.
+
+## 3. The wage entry
+
+`wage_journal_post` books the provider's wage journal as **one** entry. It reads lines or a CSV file
+with the account, debit and credit in Rappen, and optionally cost centre, text, date and project. A
+saved column mapping translates your provider's headers. The entry must balance, and the call
+previews until you confirm it. A second wage journal for the same month is refused by default
+(`payroll.month_guard`); the run can be a regular month, a bonus, the 13th salary or a correction.
+`wage_journal_reverse` undoes it with a counter-entry.
+
+## Insurers and withholding tax
+
+`payroll_settlement_post` books a statement from the other side: an AHV compensation fund, the family
+allowance fund, the accident or daily-sickness insurer, the pension fund, or the withholding tax
+office. It clears the liabilities on 2270 (social insurance) and 2279 (withholding tax). Every amount
+comes from the statement; TILL only adds up the legs and refuses if they do not match the statement's
+total (`statement_mismatch`). Year-end bills, withholding tax corrections and refunds (EO, short-time
+work) are their own kinds.
+
+## Accruals and advances
+
+Both are off until a person switches them on.
+
+- **Accruals** (`payroll.accrue_13th`, `payroll.accrue_holidays`). `payroll_accrual_post` accrues the
+  13th salary or unused holidays for the month, from a basis you or the provider declare, and reverses
+  it the next day. For the 13th salary TILL takes a twelfth of the year's declared bases so far, less
+  what was already paid.
+- **Advances** (`payroll.advances`). `payroll_advance_post` books a salary advance and writes a
+  pain.001 payment file.
+
+Both are verbs for now, without a screen.
+
+## Paying the net wages
+
+With `payroll.pay_net` on, `payroll_net_pay` turns the provider's net pay list into a pain.001 file
+that you upload and release in your eBanking, like every payment TILL prepares. It is off by default.
+
+## What TILL does not do
+
+- No wage, contribution or withholding tax calculation.
+- No Swissdec ELM transmission, and no declaration to a fund or a tax office.
+- No import of the wage history: past months stay with your provider. See
+  [Moving in](/setup/moving-in#what-does-not-come-over).
+
+Everything that books or pays follows the approval dial, under `post` and `pay`.
