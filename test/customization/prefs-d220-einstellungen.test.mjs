@@ -10,7 +10,8 @@ import assert from 'node:assert/strict';
 import { PREF_DEFS, prefDef } from '../../dist/core/customization/prefDefs/index.js';
 
 const PINNED = {
-  'settings.screen_model': [['docked', 'areas_left'], 'docked'],
+  // D260 point 1 added `replace` and made it the default; D220's `docked` stays a value.
+  'settings.screen_model': [['replace', 'docked', 'areas_left'], 'replace'],
   'settings.menu_entry': [['row', 'gear'], 'row'],
   'settings.scope_mark': [['icon', 'word', 'off'], 'icon'],
 };

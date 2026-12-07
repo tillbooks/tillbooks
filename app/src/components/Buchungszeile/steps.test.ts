@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 
-import { NamesOnce, legCount, memberNote, readableBankText, startStep, stepGross, stepSide, stepTaxCode, stepVat, throughSteps, type TargetLeg } from './steps';
+import { NamesOnce, captionsPerLeg, draftedSteps, foldVatParts, inputTaxCodeFor, legCount, memberNote, partCount, readableBankText, startStep, stepGross, stepSide, stepTaxCode, stepVat, throughSteps, type BookingPart, type TargetLeg } from './steps';
 
 /** A payout of 842.15: three sales with stated VAT, two fees with stated Vorsteuer, one transfer, and the clearing rest. */
 const LEGS: TargetLeg[] = [
@@ -100,6 +100,10 @@ describe('throughSteps: a payout as the steps a person books', () => {
     expect(legCount(steps)).toBe(1 + 3 * 2 + 2 * 2 + 1);
   });
 
+  it('D261: counts every part for "Alle n" in two rows (a VAT share is its part\'s code, never a part)', () => {
+    expect(partCount(steps)).toBe(1 + 3 + 2 + 1);
+  });
+
   it('without the composition every member is one step after the payout', () => {
     const plain = throughSteps({ legs: LEGS, bankId: 'a1020', viaId: 'a1091', lineMinor: 84_215, events: null });
     expect(plain.map((s) => s.kind)).toEqual(['payout', 'other']);
@@ -179,5 +183,94 @@ describe('memberNote (`lines.part_names`)', () => {
   it('`kind` keeps the invoice only', () => {
     expect(memberNote({ invoiceNumber: 'V-2291', description: 'Kurs Aquarell' }, 'kind')).toBe('V-2291');
     expect(memberNote({ invoiceNumber: null, description: 'Kurs Aquarell' }, 'kind')).toBeNull();
+  });
+});
+
+describe('draftedSteps (D261 fix 2): an agent draft of several legs, read off the draft', () => {
+  const CODES = [
+    { code: 'VM81', kind: 'input_material', rateBp: 810, formLine: '400' },
+    { code: 'VI81', kind: 'input_invest', rateBp: 810, formLine: '405' },
+    { code: 'VM26', kind: 'input_material', rateBp: 260, formLine: '400' },
+    { code: 'U81', kind: 'output', rateBp: 810, formLine: '302' },
+  ];
+  const isVat = (id: string) => id === 'a1170' || id === 'a1171';
+  const codeFor = (vatId: string, vat: number, net: number) => inputTaxCodeFor(CODES, vatId === 'a1170' ? '1170' : vatId === 'a1171' ? '1171' : null, vat, net);
+
+  it('a Sammelauftrag: each creditor payment its own step, named by its own words, with its own VAT', () => {
+    const legs = [
+      { accountId: 'a4200', amountMinor: 10_810, taxCode: 'VM81', description: 'Kaffeerösterei Beispiel AG, KB-101' },
+      { accountId: 'a4200', amountMinor: 5_130, taxCode: 'VM26', description: 'Milchhof Muster, MM-77' },
+      { accountId: 'a6500', amountMinor: 2_000, taxCode: null, description: '  Bürobedarf  Test GmbH,\n BT-9 ' },
+    ];
+    const captions = captionsPerLeg(legs, [null, { tax: 810, vatAccount: 'a1170' }, { tax: 130, vatAccount: 'a1170' }, null]);
+    const steps = draftedSteps({ legs, bankId: 'a1020', lineMinor: -17_940, captions, isVatAccount: isVat, codeFor });
+    expect(steps.map((s) => s.name)).toEqual(['Kaffeerösterei Beispiel AG, KB-101', 'Milchhof Muster, MM-77', 'Bürobedarf Test GmbH, BT-9']);
+    expect(steps.every((s) => s.parts.length === 1)).toBe(true);
+    const [a, b, c] = steps.map((s) => s.parts[0] as BookingPart);
+    expect([a?.debitId, a?.creditId, a?.grossMinor, a?.vatMinor, a?.taxCode, a?.vatAccountId]).toEqual(['a4200', 'a1020', 10_810, 810, 'VM81', 'a1170']);
+    expect([b?.vatMinor, b?.taxCode]).toEqual([130, 'VM26']);
+    expect([c?.vatMinor, c?.taxCode]).toEqual([null, null]);
+    expect(steps.reduce((sum, s) => sum + stepGross(s), 0)).toBe(17_940);
+  });
+
+  it('a separate 1170 leg folds into its expense part with the code its rate names, never "Ohne MWST" beside it', () => {
+    const legs = [
+      { accountId: 'a4200', amountMinor: 10_000 },
+      { accountId: 'a1170', amountMinor: 810 },
+      { accountId: 'a6500', amountMinor: 2_000 },
+    ];
+    const steps = draftedSteps({ legs, bankId: 'a1020', lineMinor: -12_810, captions: null, isVatAccount: isVat, codeFor });
+    expect(steps).toHaveLength(1);
+    const parts = steps[0]?.parts ?? [];
+    expect(parts.map((p) => [p.debitId, p.grossMinor, p.vatMinor, p.taxCode, p.vatAccountId])).toEqual([
+      ['a4200', 10_810, 810, 'VM81', 'a1170'],
+      ['a6500', 2_000, null, null, null],
+    ]);
+  });
+
+  it('without words on every part it stays one step (no invented names)', () => {
+    const legs = [
+      { accountId: 'a4200', amountMinor: 1_000, description: 'Lieferant A, R-1' },
+      { accountId: 'a6500', amountMinor: 500 },
+    ];
+    const steps = draftedSteps({ legs, bankId: 'a1020', lineMinor: -1_500, captions: null, isVatAccount: isVat });
+    expect(steps).toHaveLength(1);
+    expect(steps[0]?.name ?? null).toBeNull();
+    expect(steps[0]?.parts.map((p) => p.note)).toEqual(['Lieferant A, R-1', null]);
+  });
+});
+
+describe('captionsPerLeg, foldVatParts, inputTaxCodeFor (D261 fix 2)', () => {
+  it('captionsPerLeg drops the bank line, keeps an equal list, matches taxed legs, else nothing', () => {
+    const x = { tax: 1, vatAccount: 'v' };
+    const legs = [{ taxCode: 'A' }, { taxCode: null }, { taxCode: 'B' }];
+    expect(captionsPerLeg(legs, [null, x, null, x])).toEqual([x, null, x]);
+    expect(captionsPerLeg(legs, [x, null, x])).toEqual([x, null, x]);
+    expect(captionsPerLeg(legs, [x, x])).toEqual([x, null, x]);
+    expect(captionsPerLeg(legs, [x])).toEqual([null, null, null]);
+    expect(captionsPerLeg(legs, null)).toEqual([null, null, null]);
+  });
+
+  it('foldVatParts never folds a VAT line on the other side, nor into a VAT part, nor a coded one', () => {
+    const p = (key: string, debitId: string, creditId: string, grossMinor: number, taxCode: string | null = null): BookingPart => ({ key, debitId, creditId, grossMinor, vatMinor: null, vatAccountId: null, taxCode, note: null, edit: null, index: null });
+    const own = (x: BookingPart) => (x.debitId === 'bank' ? x.creditId : x.debitId);
+    const isV = (id: string) => id === 'a1170';
+    expect(foldVatParts([p('1', 'a4200', 'bank', 100), p('2', 'bank', 'a1170', 8)], own, isV)).toHaveLength(2);
+    expect(foldVatParts([p('1', 'a1170', 'bank', 100), p('2', 'a1170', 'bank', 8)], own, isV)).toHaveLength(2);
+    expect(foldVatParts([p('1', 'a4200', 'bank', 100), p('2', 'a1170', 'bank', 8, 'X')], own, isV)).toHaveLength(2);
+    expect(foldVatParts([p('1', 'a4200', 'bank', 100), p('2', 'a1170', 'bank', 8)], own, isV)).toHaveLength(1);
+  });
+
+  it('inputTaxCodeFor reads the rate off the figures and prefers the Ziffer of the account', () => {
+    const codes = [
+      { code: 'VI81', kind: 'input_invest', rateBp: 810, formLine: '405' },
+      { code: 'VM81', kind: 'input_material', rateBp: 810, formLine: '400' },
+      { code: 'U81', kind: 'output', rateBp: 810 },
+    ];
+    expect(inputTaxCodeFor(codes, '1170', 810, 10_000)).toBe('VM81');
+    expect(inputTaxCodeFor(codes, '1171', 810, 10_000)).toBe('VI81');
+    expect(inputTaxCodeFor(codes, '2200', 810, 10_000)).toBe('VI81');
+    expect(inputTaxCodeFor(codes, '1170', 380, 10_000)).toBeNull();
+    expect(inputTaxCodeFor(codes, '1170', 0, 10_000)).toBeNull();
   });
 });

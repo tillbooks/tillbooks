@@ -1107,9 +1107,10 @@ body {
   pointer-events: auto;
 }
 
-/* The grip TAKES the icon's place: the slot's own glyph steps out while the grip is shown. */
-.rail-fav-row:hover .rail-fav-link > .rail-icon,
-.rail-fav-row:focus-within .rail-fav-link > .rail-icon,
+/* The grip TAKES the icon's place: the slot's own glyph steps out while the grip is shown (`grip` look only; D261
+   `calm` keeps the icon still). */
+.rail-fav-list[data-fav-hover='grip'] .rail-fav-row:hover .rail-fav-link > .rail-icon,
+.rail-fav-list[data-fav-hover='grip'] .rail-fav-row:focus-within .rail-fav-link > .rail-icon,
 .rail-nav[data-customising] .rail-fav-link > .rail-icon {
   opacity: 0;
 }
@@ -1157,8 +1158,8 @@ body {
   pointer-events: auto;
 }
 
-.rail-fav-row:hover .rail-fav-link,
-.rail-fav-row:focus-within .rail-fav-link {
+.rail-fav-list[data-fav-hover='grip'] .rail-fav-row:hover .rail-fav-link,
+.rail-fav-list[data-fav-hover='grip'] .rail-fav-row:focus-within .rail-fav-link {
   padding-right: calc(2 * 24px + var(--t-space-1) + var(--t-space-0-5));
 }
 
@@ -1276,26 +1277,28 @@ body {
   gap: 2px;
 }
 
-.rail-edit-bar {
+.rail-edit-head {
   position: sticky;
   top: 0;
   z-index: var(--t-z-raised);
   display: flex;
-  justify-content: space-between;
-  gap: var(--t-space-1);
-  padding: var(--t-space-0-5) 0;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  min-height: 36px;
+  padding: var(--t-space-0-5) 0 var(--t-space-0-5) var(--t-space-2);
   background: var(--t-bg-elev);
 }
 
-/* L2: Zurücksetzen is a text action whose word starts at the icon column, like every row's first mark;
-   full ink when there is something to reset, the disabled ink only while there is not. */
-/* Two classes, so it outranks `.btn--sm`'s padding, which the stylesheet states later. */
-.rail-edit-bar .rail-edit-reset {
-  padding-inline: 0;
-  margin-left: calc(var(--t-space-2) - 1px);
+/* D260: the editor's name in the place of the wordmark, Zurücksetzen a quiet icon, Fertig outlined. */
+.rail-edit-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-body);
+  font-weight: 600;
 }
 
-.rail-edit-hint,
 .rail-edit-empty {
   margin: 0;
   padding: 0 var(--t-space-2) var(--t-space-0-5);
@@ -1383,6 +1386,9 @@ body {
   height: 16px;
   margin: 0;
   cursor: pointer;
+  /* D260 (accent budget, DESIGN.md): thirty ticks in the neutral ink; the accent stays for focus and the one
+     primary action. */
+  accent-color: var(--t-text);
 }
 
 .rail-edit-label {
@@ -1474,10 +1480,10 @@ body {
     width: 44px;
     height: 44px;
   }
-  .rail-edit-bar .btn {
+  .rail-edit-head .btn {
     position: relative;
   }
-  .rail-edit-bar .btn::after {
+  .rail-edit-head .btn::after {
     content: '';
     position: absolute;
     top: 50%;
@@ -1526,6 +1532,174 @@ body {
 .rail-edit-move > :first-child {
   flex: 1 1 auto;
   min-width: 0;
+}
+
+/* --- D260 point 5: editing the menu, both doors (the pencil's editor and "Menü und Bereiche") ------------------
+   A section caption in the label type, "Seite hinzufügen" as a quiet row at each group's end with its search below
+   it, the rows of a switched-off area dimmed with the area's switch at the row's end, and the undo toast. */
+.rail-edit-lists {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rail-edit-heading {
+  margin: var(--t-space-1) 0 0;
+  padding: 0 var(--t-space-2);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  font-weight: 500;
+  color: var(--t-text-dim);
+}
+
+.rail-edit-add-btn {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  width: 100%;
+  min-height: 28px;
+  margin: 0;
+  padding: 0 var(--t-space-0-5) 0 calc(var(--t-space-2) - 1px);
+  border: 1px solid transparent;
+  border-radius: var(--t-radius-md);
+  background: transparent;
+  color: var(--t-text-dim);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--t-motion-hover) var(--t-ease-out);
+}
+
+@media (hover: hover) {
+  .rail-edit-add-btn:hover {
+    background: var(--rail-hover, var(--t-bg-soft));
+    color: var(--t-text);
+  }
+}
+
+/* The search card of "Seite hinzufügen": the shared picker's popover (`.picker-pop`, portalled below its row, 380px,
+   over the page), with a search glyph inside the field and the field in the shared input style. */
+.rail-edit-add-pop {
+  padding: var(--t-space-1);
+}
+
+/* The magnifier inside the field, as the shared search fields (FilterBar) carry it. It stacks above the combobox,
+   which is positioned and comes later, or the field's own ground covers it. */
+.rail-edit-add-glyph {
+  position: absolute;
+  z-index: 1;
+  top: calc(var(--t-space-1) + (var(--t-control-h) - 16px) / 2);
+  left: calc(var(--t-space-1) + var(--t-space-2));
+  color: var(--t-text-dim);
+  pointer-events: none;
+}
+
+.rail-edit-add-pop .rail-edit-add-input.field {
+  width: 100%;
+  padding-left: calc(var(--t-space-2) + 16px + var(--t-space-1));
+}
+
+.rail-edit-add-pop .combobox__list {
+  margin-top: var(--t-space-0-5);
+}
+
+/* One line per result: the page's name, then where it goes, muted and right-aligned; the note gives way first. */
+.rail-edit-add-pop .combobox__text {
+  flex-direction: row;
+  align-items: baseline;
+  gap: var(--t-space-1);
+}
+
+.rail-edit-add-pop .combobox__text .combobox__label {
+  flex: 0 0 auto;
+  max-width: 70%;
+  white-space: nowrap;
+}
+
+.rail-edit-add-pop .combobox__meta {
+  flex: 1 1 0;
+  min-width: 0;
+  white-space: nowrap;
+  text-align: right;
+}
+
+/* The area a run of dimmed rows belongs to, muted at the end of its first row, before the switch. */
+.rail-edit-area-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  color: var(--t-text-faint);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* While the menu is edited, the editor takes the whole rail: its own head stands in for the wordmark and the
+   search, its Favoriten block for the favourites lane, and the rail widens to 300px (back on Fertig) so names read
+   whole. The resizer steps aside meanwhile. */
+.rail:has(> .rail-nav[data-customising]) > .rail-head,
+.rail-nav[data-customising] > .rail-favourites {
+  display: none;
+}
+
+@media (min-width: 768px) {
+  .rail:not(.rail--icon):has(> .rail-nav[data-customising]) {
+    min-width: 300px;
+  }
+  .rail:has(> .rail-nav[data-customising]) ~ .rail-resizer {
+    display: none;
+  }
+}
+
+/* A row of a switched-off area: dimmed, the switch at its end in place of Mehr. */
+.rail-edit-item[data-off-area] > .rail-edit-row .rail-edit-label,
+.rail-edit-item[data-off-area] > .rail-edit-row .rail-header-label {
+  color: var(--t-text-faint);
+}
+
+.rail-area-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  flex: 0 0 auto;
+}
+
+.rail-area-lock {
+  display: inline-flex;
+  align-items: center;
+  color: var(--t-text-dim);
+  border-radius: var(--t-radius-sm);
+}
+
+.rail-undo-toast {
+  position: fixed;
+  right: var(--t-space-3);
+  bottom: var(--t-space-3);
+  z-index: var(--t-z-popover);
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-2);
+  max-width: min(480px, calc(100vw - 2 * var(--t-space-3)));
+  padding: var(--t-space-1) var(--t-space-2);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg);
+  color: var(--t-text);
+  font-size: var(--t-font-sm);
+  box-shadow: var(--t-shadow-card);
+}
+
+@media (pointer: coarse), (max-width: 767px) {
+  .rail-edit-add-btn {
+    min-height: 44px;
+    padding-left: 44px;
+  }
+  .rail-undo-toast {
+    left: var(--t-space-2);
+    right: var(--t-space-2);
+    max-width: none;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -3696,11 +3870,13 @@ textarea.field:disabled {
   background: var(--t-warn);
 }
 
-/* The phone drawer is 280px: the five footer icons at their 44px targets and the company name fit on their lines. */
+/* The phone drawer is at least 280px (the five footer icons at their 44px targets and the company name fit on their
+   lines) and up to 320px, so a favourite's whole word fits beside its Mehr, which touch always shows (judge r3: a
+   280px drawer cut "Lieferantenrechnungen"). */
 @media (max-width: 767px) {
   .rail {
-    width: 280px;
-    flex-basis: 280px;
+    width: clamp(280px, 86vw, 320px);
+    flex-basis: clamp(280px, 86vw, 320px);
   }
 }
 
@@ -3981,14 +4157,8 @@ input[type='search']::-webkit-search-cancel-button {
     height: auto;
   }
 }
-/* Under its title the Favoriten list takes the same cue as an open group's pages (the picked mockup). */
-.rail-favourites[data-group-cue='indent'] .rail-fav-list {
-  padding-left: var(--rail-text-indent);
-}
-.rail-favourites[data-group-cue='line'] .rail-fav-list {
-  margin-left: calc(var(--t-space-2) - 1px + var(--rail-icon-size) / 2);
-  border-left: 1px solid var(--t-border);
-}
+/* D261 (03.12.2026 diagnosis G1): the Favoriten list sits FLUSH with the menu rows under every `nav.group_cue`. The
+   cue marks the pages of an opened group; on the favourites it read as a sub-level (D178 point 15). */
 
 /* D222 after the non-author side-by-side: the worded rail's icon cell is 28px tall (the 38px cell of the plain strip
    made every worded item 62px and pushed Stammdaten and Einstellungen out of a 982px window); its favourites, which
@@ -4090,4 +4260,116 @@ input[type='search']::-webkit-search-cancel-button {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* --- D261 `nav.favourite_hover = calm` (the 03.12.2026 pick "Ruhig") ---------------------------------------------
+   Under the pointer only the row tints. The icon stays, no grip appears, the label keeps its whole width: the trailing
+   marks (count, badge, star) sit in a slot at least one control wide, and ONE Mehr takes exactly that slot on hover
+   and keyboard focus. A short hold lifts the row for the drag (no grip). Touch keeps Mehr after the count. */
+.rail-fav-list[data-fav-hover='calm'] .rail-fav-link {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.rail-fav-slot {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--t-space-1);
+  min-width: 24px;
+  margin-left: auto;
+}
+/* An empty slot gives its width back at rest (nothing cut while the row has room, capture of 04.12: a long alias lost
+   its end to an empty slot). Under the pointer it keeps only what Mehr needs beyond the link's own padding (judge
+   04.12: "Lieferantenrechnungen" lost its end on hover): Mehr sits 4px from the row's edge, so the label may run to
+   Mehr's 24px target, and a label that fits at rest does not move. */
+.rail-fav-slot:empty {
+  min-width: 0;
+}
+.rail-fav-row:hover .rail-fav-slot:empty,
+.rail-fav-row:focus-within .rail-fav-slot:empty {
+  /* 24px target + its 2px inset, less the link's padding (16px - 1px) and the link's 8px gap, less the 5px the
+     glyph's dots leave at the target's left: the label may run to 4px before the dots (judge r3, measured 04.12:
+     "Lieferantenrechnungen" needs 154px, the old 5px slot left it 152px). */
+  min-width: 2px;
+}
+.rail-fav-slot > .rail-count {
+  margin-left: 0;
+}
+/* Count or star, never both (the mockup): the count is what waits, the star only marks a quiet page. */
+.rail-fav-slot > .rail-count ~ .rail-fav-star {
+  display: none;
+}
+.rail-fav-list[data-fav-hover='calm'] .rail-fav-controls {
+  right: 2px;
+  transition: none;
+}
+.rail-fav-list[data-fav-hover='calm'] .rail-fav-row:hover .rail-fav-slot,
+.rail-fav-list[data-fav-hover='calm'] .rail-fav-row:focus-within .rail-fav-slot,
+.rail-fav-list[data-fav-hover='calm'] .rail-fav-row:has([aria-expanded='true']) .rail-fav-slot {
+  visibility: hidden;
+}
+.rail-fav-list[data-fav-hover='calm'] .rail-fav-row:has([aria-expanded='true']) .rail-fav-controls {
+  opacity: 1;
+  pointer-events: auto;
+}
+/* The lifted row rides above its neighbours as a card (the mockup's drag state). */
+.rail-fav-list[data-fav-hover='calm'] .rail-fav-row--dragging {
+  opacity: 1;
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-overlay);
+}
+@media (hover: none) {
+  .rail-fav-list[data-fav-hover='calm'] .rail-fav-row .rail-fav-slot {
+    visibility: visible;
+  }
+}
+/* A menu row's Mehr ("Zu Favoriten"): over the count's place on hover and focus, like the D178 star it replaces. */
+.rail-leaf-more {
+  position: absolute;
+  top: 50%;
+  right: calc(var(--t-space-1) - 2px);
+  display: inline-flex;
+  transform: translateY(-50%);
+  border-radius: var(--t-radius-sm);
+  background: var(--t-bg-elev);
+  opacity: 0;
+}
+.rail-leaf-more .overflow-menu-trigger {
+  width: 24px;
+  height: 24px;
+  min-height: 24px;
+}
+.rail-leaf-more .overflow-menu-trigger::after {
+  width: 28px;
+  height: 28px;
+}
+.rail-leaf:hover > .rail-leaf-more,
+.rail-leaf:focus-within > .rail-leaf-more,
+.rail-leaf-more:has([aria-expanded='true']) {
+  opacity: 1;
+}
+.rail-leaf:hover:has(> .rail-leaf-more) > .rail-count,
+.rail-leaf:focus-within:has(> .rail-leaf-more) > .rail-count {
+  visibility: hidden;
+}
+@media (hover: none) {
+  /* Without a pointer the Mehr is always there, so it sits after the count instead of over it (judge r4: on the phone
+     Pendenzen lost its 183 under its Mehr while Journal kept its 1). */
+  .rail-leaf-more {
+    position: static;
+    flex: 0 0 auto;
+    margin-left: auto;
+    transform: none;
+    opacity: 1;
+  }
+
+  .rail-leaf:has(> .rail-count, > .rail-badge) > .rail-leaf-more {
+    margin-left: 0;
+  }
+
+  .rail-leaf:has(> .rail-leaf-more) > .rail-count {
+    visibility: visible;
+  }
 }

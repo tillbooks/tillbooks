@@ -24,10 +24,13 @@
  * outside the temp dir is refused (`scripts/lib/marketing-shots.mjs`). A `TILL_DB_PATH` already set in
  * the caller's shell is never inherited.
  *
- * LOCALE. The Studio has no UI-language setting yet: `I18nProvider` starts in `de-CH` and nothing in
- * the shell changes it. The English catalog is complete, so for the `en` frames this script sets the
- * provider's locale in the page itself, after load (`setStudioLocale`). The pixels are the Studio's own
- * English rendering; only the switch is the script's.
+ * LOCALE. Since D257 the Studio's UI language is the person preference `appearance.language` (`de-CH`
+ * default, `en`), not a client-side state. For each locale this script sets that preference through the
+ * Studio's own REST bridge from the signed-in page (`prefs_set`, the call the Studio's language setting
+ * makes), reloads, and waits until `<html lang>` equals the wanted locale before it captures
+ * (`setStudioLocale`). The pixels are the Studio's own rendering in that language. The locale stays a
+ * script option (`--locale=en,de-CH`). Because the preference is stored, a `de-CH` pass sets it back
+ * explicitly: a run never relies on the throwaway book's default.
  *
  * Needs `npm run build` (the engine) and a built Studio (`app/dist`, or `TILL_STUDIO_DIR`). `--build`
  * builds both first; without it a missing build is an error, never a silent stale run.
@@ -52,6 +55,7 @@ import {
   AGENT_DRAFTS,
   MIGRATION_SCOPE,
   assertDbInsideTemp,
+  languagePrefCall,
   shotFileName,
   buildManifest,
 } from './lib/marketing-shots.mjs';
@@ -266,10 +270,20 @@ try {
       if (/\/studio\//.test(r.url())) log(`  ${r.request().method()} ${new URL(r.url()).pathname} -> ${r.status()}`);
     });
     if (process.env.SHOTS_DEBUG) page.on('console', (m) => log(`  console.${m.type()}: ${m.text()}`));
+    if (process.env.SHOTS_DEBUG) {
+      page.on('response', async (r) => {
+        if (r.status() >= 400) log(`  ${r.status()} ${r.request().method()} ${new URL(r.url()).pathname} ${(await r.text().catch(() => '')).slice(0, 160)}`);
+        if (/\/studio\//.test(r.url())) log(`  body ${new URL(r.url()).pathname}: ${(await r.text().catch(() => '')).slice(0, 200)}`);
+      });
+    }
     await page.emulateMedia({ colorScheme: onlyThemes[0] });
     const link = readStudioLink(supportDir, lock);
     if (!link) throw new Error('no Studio key in the temp support dir; cannot open the Studio');
+    const redeemed = page.waitForResponse((r) => /\/studio\/redeem$/.test(r.url()), { timeout: 30_000 }).catch(() => null);
     await page.goto(link);
+    // The Studio's MCP transport can ask before the redeem answers and mark the tab refused for the rest of
+    // that page load; once the redeem has stored the session token, a reload starts clean with it.
+    if (await redeemed) await page.reload();
     try {
       await settle(page);
       break;
@@ -285,13 +299,14 @@ try {
     await page.emulateMedia({ colorScheme: theme });
 
     for (const locale of onlyLocales) {
+      await setStudioLocale(page, seeblick.id, locale);
       for (const surface of surfaces) {
         let route = surface.route;
         if (surface.id === 'qr-invoice') route = invoiceRoute ??= await findQrInvoiceRoute(page, wsBase, issuedInvoices);
         if (surface.id === 'migration') await planDemoMigration(page, seeblick.id);
         await page.goto(`${wsBase}${route}`);
         await settle(page);
-        if (locale !== 'de-CH') await setStudioLocale(page, locale);
+        await waitForStudioLocale(page, locale);
         // The desk frame, then the same screen at phone width (the Studio's own narrow layout): a
         // resize keeps the page, so the locale and the data stay as they are.
         for (const frame of onlyFrames) {
@@ -482,31 +497,39 @@ async function settle(page) {
 }
 
 /**
- * Set the Studio's UI locale in the running page. `I18nProvider` holds it in its first `useState`
- * (`app/src/i18n/index.tsx`); this finds the shallowest component whose first hook holds a Studio
- * locale and dispatches the new one, which is exactly what a language setting would call.
+ * Set the Studio's UI language the way a person does: the preference `appearance.language`, written
+ * through the Studio's REST bridge with this tab's own credential (`languagePrefCall` is the call), then a
+ * reload so the whole Studio starts in that language. Returns once `<html lang>` says so.
  */
-async function setStudioLocale(page, locale) {
-  const ok = await page.evaluate((next) => {
-    const root = document.getElementById('root');
-    const key = root && Object.keys(root).find((k) => k.startsWith('__reactContainer$'));
-    if (!key) return false;
-    const queue = [root[key]];
-    while (queue.length) {
-      const f = queue.shift();
-      if (!f) continue;
-      const hook = typeof f.type === 'function' ? f.memoizedState : null;
-      if (hook && (hook.memoizedState === 'de-CH' || hook.memoizedState === 'en') && hook.queue?.dispatch) {
-        hook.queue.dispatch(next);
-        document.documentElement.lang = next;
-        return true;
-      }
-      for (let c = f.child; c; c = c.sibling) queue.push(c);
-    }
-    return false;
-  }, locale);
-  if (!ok) throw new Error(`could not set the Studio locale to ${locale}`);
+async function setStudioLocale(page, workspaceId, locale) {
+  const { action, input } = languagePrefCall(workspaceId, locale);
+  const out = await page.evaluate(
+    async ({ action, input }) => {
+      const key = sessionStorage.getItem('till-studio-key') ?? sessionStorage.getItem('till-studio-session');
+      const r = await fetch(`/api/${action}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...(key ? { 'x-till-studio-key': key } : {}) },
+        body: JSON.stringify(input),
+      });
+      return r.json();
+    },
+    { action, input },
+  );
+  if (out?.ok === false) throw new Error(`could not set the Studio language to ${locale}: ${JSON.stringify(out)}`);
+  await page.reload();
   await settle(page);
+  await waitForStudioLocale(page, locale);
+}
+
+/** A frame in the wrong language is worse than no frame: wait for `<html lang>`, then refuse. */
+async function waitForStudioLocale(page, locale) {
+  const ok = await page
+    .waitForFunction((want) => document.documentElement.lang === want, locale, { timeout: 30_000 })
+    .then(() => true, () => false);
+  if (!ok) {
+    const got = await page.evaluate(() => document.documentElement.lang);
+    throw new Error(`the Studio is in "${got}", not "${locale}" (is the preference appearance.language stored?)`);
+  }
 }
 
 /** Hide what is not product: focus rings from the last click, toasts, the caret, scrollbars. */

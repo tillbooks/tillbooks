@@ -119,6 +119,8 @@ import { activePreset, ruleTargetOf, type PickResult, type TurnoverPreset } from
 import { InlineRow } from './InlineRow';
 import { BankLedgerDecided, BankLedgerLine } from './BankLedgerLine';
 import { BzList, useBzLook } from '../../components/Buchungszeile/Buchungszeile';
+import { FacetChip } from '../../components/FilterBar';
+import { HeaderFilterButton, HeaderFilterEmpty, HeaderFilterHead, useHeaderFilter, type HeaderColumn } from '../../components/HeaderFilter';
 import { RefusalNote } from './RefusalNote';
 import { InlineStrip } from './InlineStrip';
 import { TrustLine, TrustSummary } from './TrustLine';
@@ -875,6 +877,33 @@ export function Bank() {
     });
   }, [lines, tab, facet, direction, needsYou, isSure, onlyFresh, freshStatement, receiptOnOpen]);
   useCommitAck(freshStatement, visible);
+  // D262: the open list sorts and filters through its heads (the shared head, the owner's pick B), over the rows the
+  // tab and the facets leave. The filters apply to the lines loaded so far.
+  const headColumns = useMemo<HeaderColumn<BankInboxLine>[]>(() => {
+    const booksOf = (line: BankInboxLine) => {
+      const target = drafts[line.bankTxnId]?.target ?? null;
+      const id = target !== null && target.kind === 'accounts' ? (target.legs[0]?.accountId ?? '') : '';
+      const account = id === '' ? undefined : lookups.chartById.get(id);
+      return account === undefined ? null : { number: account.number, name: account.name };
+    };
+    return [
+      { key: 'date', label: t('lines.col.date'), kind: 'date', value: (l) => lineDate(l), className: 'bz-c bz-c--date' },
+      { key: 'party', label: t('lines.col.party'), kind: 'text', value: (l) => [partyOf(t, l), l.counterparty.iban ?? ''], className: 'bz-c bz-c--party' },
+      { key: 'text', label: t('lines.col.text'), kind: 'text', value: (l) => [texts[l.bankTxnId] ?? defaultBookingText(l), l.remittance.text ?? ''], className: 'bz-c bz-c--text' },
+      { key: 'books', label: t('lines.col.books'), kind: 'account', value: booksOf, className: 'bz-c bz-c--books', blankLabel: t('lines.chooseAccount') },
+      {
+        key: 'amount',
+        label: look.currency === 'head_or_foreign' ? `${t('lines.col.amount')} CHF` : t('lines.col.amount'),
+        kind: 'amount',
+        value: (l) => ({ minor: l.amountMinor, currency: l.currency }),
+        className: 'bz-c bz-c--amount',
+        align: 'end',
+      },
+    ];
+  }, [t, drafts, texts, lookups.chartById, look.currency]);
+  // The lines arrive newest first (loadLines), so the date is the list's own order.
+  const head = useHeaderFilter(visible, headColumns, { id: `bank.${tab}`, defaultSort: { key: 'date', dir: 'desc' } });
+  const headRows = head.rows;
   // D167 polish 10: a Gebucht row says what it booked on its one line; the entries of the booked rows in
   // view are read once each.
   const bookedEntries = useEntries(
@@ -897,7 +926,7 @@ export function Bank() {
   useEffect(() => {
     setPicked(new Set());
   }, [tab, accountFilter, query]);
-  const pickedLines = useMemo(() => (tab === 'open' ? visible.filter((l) => picked.has(l.bankTxnId)) : []), [tab, visible, picked]);
+  const pickedLines = useMemo(() => (tab === 'open' ? headRows.filter((l) => picked.has(l.bankTxnId)) : []), [tab, headRows, picked]);
   const togglePick = (id: string) =>
     setPicked((prev) => {
       const next = new Set(prev);
@@ -1919,6 +1948,8 @@ export function Bank() {
     <SurfaceHeader
       title={t('bankInbox.title')}
       titleId="bank-title"
+      // D262 round 3: while the heads hide lines, the title says "n von N" (the mockup's pick B); at rest no count (D216 B1).
+      {...(headRows.length < visible.length ? { count: headRows.length, countOf: visible.length } : {})}
       help={<SurfaceHelp surface="Bank" />}
       // D216 B1/B2: the warning is a chip beside the title (glyphs and counts, its words on hover and in the card).
       titleAside={trustChip}
@@ -2369,7 +2400,33 @@ export function Bank() {
   // Judge round 4, round 2 (W5): with the detail docked ("Unten", "Rechts") the open tab keeps the same round 4 list
   // (one content-sized grid, the free space at the end, the currency code and the list dates), its lines opening in
   // the area, never in place; the older table stays only for a line opened in place in the fields layout.
+  // The facets with their counts, each offered only when it would change something (not 0, not every
+  // line): a filter that changes nothing is noise. One that is ON stays, so it can be switched off.
+  // D167: "Brauchen dich", "Sicher", "Ohne Beleg" and the two directions live in ONE quiet Filter menu
+  // (the URL keeps `?facet=` and `?dir=`), so the toolbar is the tabs, the menu and the search.
+  const total = lines.length;
+  const facetItems: { value: Facet; key: string; count: number }[] =
+    tab === 'open'
+      ? [
+          { value: 'needs', key: 'bankInbox.filter.needs', count: lines.filter(needsYou).length },
+          { value: 'sure', key: 'bankInbox.filter.sure', count: lines.filter(isSure).length },
+          // D224 point 3: open lines that need a receipt, under the same words as the Gebucht tab's filter.
+          ...(receiptOnOpen ? [{ value: 'noreceipt' as const, key: 'bankInbox.filter.noReceipt', count: lines.filter((l) => l.needsReceipt === true).length }] : []),
+        ]
+      : tab === 'booked'
+        ? [{ value: 'noreceipt', key: 'bankInbox.filter.noReceipt', count: lines.filter((l) => l.needsReceipt).length }]
+        : [];
+  // D178 N3: the directions left the Filter menu for their own segmented control with the engine's counts.
+  const filterItems = facetItems
+    .filter((c) => c.value === facet || (c.count > 0 && c.count < total))
+    .map((c) => ({ key: c.value, label: t(c.key, { count: c.count }), checked: facet === c.value, onSelect: () => setFacet(facet === c.value ? 'all' : c.value) }));
+  const activeFilters = facet !== 'all' ? 1 : 0;
   const listInArea = !inline && tab === 'open' && dockedListPref !== 'table';
+  // D262 round 3 (the coordinator's (b)): where the heads stand over the list and filter it, these facets no head covers
+  // sit behind the heads' "Weitere Filter" icon and a set one shows as a chip with its cross. The table layout, the
+  // Gebucht tab and `tables.header_filter = off` (no heads) keep the Filter menu.
+  const headsFilter = head.view.enabled && tab === 'open' && (ledger || listInArea);
+  const moreFilters = headsFilter ? filterItems : [];
   const ledgerRows =
     visible.length === 0 || !(ledger || listInArea) || tab !== 'open' ? null : (
       <BzList
@@ -2379,27 +2436,36 @@ export function Bank() {
         // default), so four actions share the column; and, as on Pendenzen, the free width goes to the bank's text, so
         // an open booking never cuts a field beside empty space.
         actsWidth={ruleSavePref === 'star' || (pendenzenLine && ruleSaveMeta.isDefault) ? 124 : 92}
+        // D262 round 3, item 1 (`lines.account_room = spare`): measured off the rows, again for another account.
+        actsKey={accountFilter}
         {...(pendenzenLine ? { spareDefault: 'text' as const } : {})}
         selecting={selectMode || picked.size > 0}
         label={t(`bankInbox.caption.${tab}`)}
         className={pendenzenLine ? 'bank-ledger bank-ledger--pendenzen' : 'bank-ledger'}
-        head={{
-          box: (
+        head={null}
+      >
+        <HeaderFilterHead
+          view={head.view}
+          more={moreFilters}
+          sticky={pageScroll}
+          // D262: a tick on a row the filters hide stays, the batch acts on the shown ticks, the head says how many hide.
+          hiddenSelected={visible.filter((l) => picked.has(l.bankTxnId)).length - pickedLines.length}
+          box={
             <label className="check-cell">
               <input
                 type="checkbox"
                 aria-label={t('bankInbox.pick.all')}
-                checked={visible.length > 0 && pickedLines.length === visible.length}
+                checked={headRows.length > 0 && pickedLines.length === headRows.length}
                 ref={(el) => {
-                  if (el !== null) el.indeterminate = pickedLines.length > 0 && pickedLines.length < visible.length;
+                  if (el !== null) el.indeterminate = pickedLines.length > 0 && pickedLines.length < headRows.length;
                 }}
-                onChange={() => setPicked(pickedLines.length === visible.length ? new Set() : new Set(visible.map((l) => l.bankTxnId)))}
+                onChange={() => setPicked(pickedLines.length === headRows.length ? new Set() : new Set(headRows.map((l) => l.bankTxnId)))}
               />
             </label>
-          ),
-        }}
-      >
-        {visible.map((line) => {
+          }
+        />
+        {headRows.length === 0 && <HeaderFilterEmpty view={head.view} />}
+        {headRows.map((line) => {
           const isSel = line.bankTxnId === selectedId;
           const accountName = accounts.length > 1 && accountFilter === '' ? accounts.find((a) => a.id === line.bankAccountId)?.name : undefined;
           if (line.state !== 'open') {
@@ -2942,27 +3008,6 @@ export function Bank() {
 
   const accountOptions = [{ value: '', label: t('bankInbox.accounts.all') }, ...accounts.map((a) => ({ value: a.id, label: a.name }))];
 
-  // The facets with their counts, each offered only when it would change something (not 0, not every
-  // line): a filter that changes nothing is noise. One that is ON stays, so it can be switched off.
-  // D167: "Brauchen dich", "Sicher", "Ohne Beleg" and the two directions live in ONE quiet Filter menu
-  // (the URL keeps `?facet=` and `?dir=`), so the toolbar is the tabs, the menu and the search.
-  const total = lines.length;
-  const facetItems: { value: Facet; key: string; count: number }[] =
-    tab === 'open'
-      ? [
-          { value: 'needs', key: 'bankInbox.filter.needs', count: lines.filter(needsYou).length },
-          { value: 'sure', key: 'bankInbox.filter.sure', count: lines.filter(isSure).length },
-          // D224 point 3: open lines that need a receipt, under the same words as the Gebucht tab's filter.
-          ...(receiptOnOpen ? [{ value: 'noreceipt' as const, key: 'bankInbox.filter.noReceipt', count: lines.filter((l) => l.needsReceipt === true).length }] : []),
-        ]
-      : tab === 'booked'
-        ? [{ value: 'noreceipt', key: 'bankInbox.filter.noReceipt', count: lines.filter((l) => l.needsReceipt).length }]
-        : [];
-  // D178 N3: the directions left the Filter menu for their own segmented control with the engine's counts.
-  const filterItems = facetItems
-    .filter((c) => c.value === facet || (c.count > 0 && c.count < total))
-    .map((c) => ({ key: c.value, label: t(c.key, { count: c.count }), checked: facet === c.value, onSelect: () => setFacet(facet === c.value ? 'all' : c.value) }));
-  const activeFilters = facet !== 'all' ? 1 : 0;
   const setPeriod = (from: string | null, to: string | null) => {
     setParams(
       (prev) => {
@@ -3059,6 +3104,8 @@ export function Bank() {
           )}
         </div>
         <IconButton icon="filter" small className="bank-phone-filter" name={t('bankInbox.phoneFilterName')} context={t('bankInbox.phoneFilter')} aria-expanded={phoneFilters} onClick={() => setPhoneFilters((x) => !x)} />
+        {/* D262: on a phone the heads cost no line; this icon opens every column's sort and filter. */}
+        <HeaderFilterButton view={head.view} more={moreFilters} />
         <div className="bank-toolbar__tools">
           {/* D167 polish 2: the one calm status line. Always in the DOM (an empty live region), on the
               toolbar's own line, so a small act's confirmation never pushes the table down. */}
@@ -3091,7 +3138,12 @@ export function Bank() {
               </>
             )}
           </p>
-          {filterItems.length > 0 && (
+          {/* D262 round 3 (one filter system): while the heads filter, the facets sit behind the heads' "Weitere Filter" icon
+              and a set one stands here as a chip with its cross; `tables.header_filter = off` brings the menu back. */}
+          {headsFilter && facet !== 'all' && (
+            <FacetChip label={(filterItems.find((i) => i.checked)?.label ?? t('bankInbox.filter.label')).replace(/\s*\(\d+\)$/, '')} onRemove={() => setFacet('all')} />
+          )}
+          {filterItems.length > 0 && !headsFilter && (
             <MenuButton
               quiet
               className="bank-filter"

@@ -31,6 +31,12 @@
  *
  * MOTION. dnd-kit's settle animation honours reduced motion; the pointer drag itself tracks the finger
  * and is never suppressed.
+ *
+ * CALM (D261, the 03.12.2026 pick "Ruhig", `nav.favourite_hover = calm`, the default). Under the pointer only the
+ * row tints: no grip, the icon stays, the label keeps its whole width. The trailing marks (count, badge, star) sit
+ * in a slot at least one control wide, and ONE Mehr takes that slot on hover and focus (Nach oben, Nach unten,
+ * Umbenennen, Aus Favoriten entfernen). A short hold on the row lifts it for the drag; a click opens the page.
+ * `grip` keeps the D178 hover above. The grip still shows while "Menü anpassen" is open.
  */
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -43,8 +49,11 @@ import { OverflowMenu } from '../components/OverflowMenu';
 import { NavIcon } from './nav-icons';
 import { RailSectionHeader, RouteCount } from './NavTree';
 import { Tooltip, TooltipPortalContext } from '../components/Tooltip';
-import { useRail, type FavouriteStyle, type ResolvedFavourite } from './nav-prefs';
+import { useRail, type FavouriteHover, type FavouriteStyle, type ResolvedFavourite } from './nav-prefs';
 import { AgentBadge, AttentionBadge, SlotBoundary } from './chrome';
+
+/** D261 calm: how long a press rests on a favourite before it lifts for the drag (the picked mockup's hold). */
+export const HOLD_MS = 350;
 
 /** True when the OS asks to minimise motion. Guarded for environments without matchMedia (jsdom). */
 function prefersReducedMotion(): boolean {
@@ -59,7 +68,10 @@ function FavouriteRow({
   count,
   active,
   style,
+  hover,
+  showGrip,
   reducedMotion,
+  dragged,
   onNavigate,
   onMove,
   onUnpin,
@@ -70,7 +82,13 @@ function FavouriteRow({
   count: number;
   active: boolean;
   style: FavouriteStyle;
+  /** D261: `calm` (the row is the drag handle after a hold, Mehr in the count's slot) or the D178 `grip`. */
+  hover: FavouriteHover;
+  /** Whether the pointer grip is drawn (`grip`, or any look while "Menü anpassen" is open). */
+  showGrip: boolean;
   reducedMotion: boolean;
+  /** True right after a drag ended, so the click the drop fires does not open the page. */
+  dragged: () => boolean;
   onNavigate: (path: string) => void;
   onMove: (navId: string, direction: 'up' | 'down') => void;
   onUnpin: (navId: string) => void;
@@ -130,6 +148,24 @@ function FavouriteRow({
     transition: reducedMotion ? undefined : transition,
   };
   const slotIcon = style === 'star_only' ? 'starFilled' : fav.surface.icon;
+  const calm = hover === 'calm';
+  // The trailing marks: what waits for the page (D222, shown here once), and the star of `icon_star`.
+  const trailing = (
+    <>
+      {fav.surface.path === '/agent' && (
+        <SlotBoundary slot="agent-badge">
+          <AgentBadge />
+        </SlotBoundary>
+      )}
+      {fav.surface.path === '/attention' && (
+        <SlotBoundary slot="attention-badge">
+          <AttentionBadge />
+        </SlotBoundary>
+      )}
+      {fav.surface.path !== '/attention' && fav.surface.path !== '/agent' && <RouteCount path={fav.surface.path} />}
+      {style === 'icon_star' && <NavIcon name="starFilled" size={16} className="rail-fav-star" />}
+    </>
+  );
 
   // Alt+ArrowUp / Alt+ArrowDown on the focused row moves it, the shortcut beside the Mehr menu.
   const onRowKeyDown = (event: KeyboardEvent<HTMLLIElement>): void => {
@@ -165,7 +201,15 @@ function FavouriteRow({
           aria-current={active ? 'page' : undefined}
           // The canonical name always survives as the tooltip, even when an alias is shown.
           title={fav.alias !== undefined ? canonical : undefined}
+          // D261 calm: the whole row is the pointer handle; the sensor waits for a short hold, so a click stays a click.
+          ref={calm && !showGrip ? setActivatorNodeRef : undefined}
+          {...(calm && !showGrip ? listeners : {})}
+          draggable={calm ? false : undefined}
           onClick={(event) => {
+            if (dragged()) {
+              event.preventDefault();
+              return;
+            }
             if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
             event.preventDefault();
             onNavigate(fav.surface.path);
@@ -175,25 +219,15 @@ function FavouriteRow({
             <NavIcon name={slotIcon} className={style === 'star_only' ? 'rail-icon rail-fav-slot-star' : 'rail-icon'} />
           )}
           <span className="rail-label">{shown}</span>
-          {fav.surface.path === '/agent' && (
-            <SlotBoundary slot="agent-badge">
-              <AgentBadge />
-            </SlotBoundary>
-          )}
-          {fav.surface.path === '/attention' && (
-            <SlotBoundary slot="attention-badge">
-              <AttentionBadge />
-            </SlotBoundary>
-          )}
-          {/* D222: what waits for the page, shown here once (its menu row leaves it out while this list is open). */}
-          {fav.surface.path !== '/attention' && fav.surface.path !== '/agent' && <RouteCount path={fav.surface.path} />}
-          {style === 'icon_star' && <NavIcon name="starFilled" size={16} className="rail-fav-star" />}
+          {/* D261 calm: the marks hold a slot at least one control wide, the place Mehr takes on hover, so the label
+              never shrinks under the pointer. */}
+          {calm ? <span className="rail-fav-slot">{trailing}</span> : trailing}
         </a>
       )}
 
       {/* The pointer-only drag grip over the icon slot: out of the tab order and hidden from assistive
           tech, because the keyboard reorder is the move buttons (WCAG 2.5.7). */}
-      {!editing && (
+      {!editing && showGrip && (
         <span ref={setActivatorNodeRef} className="rail-fav-grip" aria-hidden="true" {...listeners}>
           <NavIcon name="grip" />
         </span>
@@ -209,22 +243,27 @@ function FavouriteRow({
             label={t('nav.favourites.more', { name: shown })}
             quiet
             portal
+            dense={calm}
             className="rail-fav-more"
             items={[
-              { key: 'up', label: t('nav.customise.moveUp'), disabled: index === 0, onSelect: () => onMove(fav.navId, 'up') },
-              { key: 'down', label: t('nav.customise.moveDown'), disabled: index === count - 1, onSelect: () => onMove(fav.navId, 'down') },
-              { key: 'rename', label: t('nav.favourites.renameItem'), onSelect: startRename },
-              { key: 'remove', label: t('nav.favourites.removeItem'), onSelect: () => onUnpin(fav.navId) },
+              // D261 calm: each item carries its glyph beside the words (the picked mockup); `grip` keeps D178's words only.
+              { key: 'up', label: t('nav.customise.moveUp'), disabled: index === 0, onSelect: () => onMove(fav.navId, 'up'), ...(calm ? { glyph: <NavIcon name="arrowUp" size={16} /> } : {}) },
+              { key: 'down', label: t('nav.customise.moveDown'), disabled: index === count - 1, onSelect: () => onMove(fav.navId, 'down'), ...(calm ? { glyph: <NavIcon name="arrowDown" size={16} /> } : {}) },
+              { key: 'rename', label: t('nav.favourites.renameItem'), onSelect: startRename, ...(calm ? { glyph: <NavIcon name="rename" size={16} /> } : {}) },
+              { key: 'remove', label: t(calm ? 'nav.favourites.unpinItem' : 'nav.favourites.removeItem'), onSelect: () => onUnpin(fav.navId), ...(calm ? { glyph: <NavIcon name="star" size={16} /> } : {}) },
             ]}
           />
-          <button
-            type="button"
-            className="rail-fav-btn rail-fav-btn--unpin"
-            aria-label={t('nav.favourites.unpin', { name: canonical })}
-            onClick={() => onUnpin(fav.navId)}
-          >
-            <NavIcon name="starFilled" size={16} />
-          </button>
+          {/* D261 calm: one control only; "Aus Favoriten entfernen" is in Mehr. */}
+          {!calm && (
+            <button
+              type="button"
+              className="rail-fav-btn rail-fav-btn--unpin"
+              aria-label={t('nav.favourites.unpin', { name: canonical })}
+              onClick={() => onUnpin(fav.navId)}
+            >
+              <NavIcon name="starFilled" size={16} />
+            </button>
+          )}
         </span>
       )}
     </li>
@@ -238,12 +277,19 @@ function FavouriteRow({
 export function FavouritesRail({ onNavigate }: { onNavigate?: () => void }) {
   const t = useT();
   const navigate = useNavigate();
-  const { resolvedFavourites, favourites, sections, toggleSection, look, active, location } = useRail();
+  const { resolvedFavourites, favourites, sections, toggleSection, look, active, location, customising } = useRail();
   const { move, unpin, reorder, setAlias, error } = favourites;
   const reducedMotion = prefersReducedMotion();
   const listId = useId();
 
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }));
+  const calm = look.favouriteHover === 'calm';
+  // D261 calm: the row lifts after a short hold (a click and a scroll stay what they are); the grip drags at once.
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: calm && !customising ? { delay: HOLD_MS, tolerance: 5 } : { distance: 4 } }),
+  );
+  // The click a drop fires on the row's link must not open the page.
+  const draggedAt = useRef(0);
+  const dragged = useCallback(() => Date.now() - draggedAt.current < 400, []);
 
   const go = useCallback(
     (path: string): void => {
@@ -255,6 +301,7 @@ export function FavouritesRail({ onNavigate }: { onNavigate?: () => void }) {
 
   const onDragEnd = useCallback(
     (event: DragEndEvent): void => {
+      draggedAt.current = Date.now();
       const { active: dragged, over } = event;
       if (over === null || dragged.id === over.id) return;
       const from = favourites.favourites.findIndex((f) => f.navId === dragged.id);
@@ -290,9 +337,19 @@ export function FavouritesRail({ onNavigate }: { onNavigate?: () => void }) {
         <FavouriteIcons favourites={resolvedFavourites} activeNavId={active.favouriteNavId} onNavigate={go} listId={listId} />
       )}
       {!sections.favourites && look.favouritesView !== 'icons' && (
-        <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
+        <DndContext
+          sensors={sensors}
+          collisionDetection={closestCenter}
+          onDragStart={() => {
+            draggedAt.current = Date.now();
+          }}
+          onDragEnd={onDragEnd}
+          onDragCancel={() => {
+            draggedAt.current = Date.now();
+          }}
+        >
           <SortableContext items={resolvedFavourites.map((f) => f.navId)} strategy={verticalListSortingStrategy}>
-            <ul className="rail-fav-list" id={listId} data-fav-style={look.favouriteStyle}>
+            <ul className="rail-fav-list" id={listId} data-fav-style={look.favouriteStyle} data-fav-hover={look.favouriteHover}>
               {resolvedFavourites.map((fav, index) => (
                 <FavouriteRow
                   key={fav.navId}
@@ -301,6 +358,9 @@ export function FavouritesRail({ onNavigate }: { onNavigate?: () => void }) {
                   count={resolvedFavourites.length}
                   active={fav.navId === active.favouriteNavId}
                   style={look.favouriteStyle}
+                  hover={look.favouriteHover}
+                  showGrip={!calm || customising}
+                  dragged={dragged}
                   reducedMotion={reducedMotion}
                   onNavigate={go}
                   onMove={move}

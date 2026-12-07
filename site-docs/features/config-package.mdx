@@ -1,0 +1,66 @@
+---
+title: "Your setup as one file"
+description: "Export a workspace's settings, form layouts and custom fields as one package, and apply it to another book."
+---
+
+A fiduciary sets up the tenth client the way they set up the first nine. A business opens a second
+company and wants it to behave like the first. The configuration package carries the setup across in
+one file (D227, D230).
+
+## What is in the package
+
+`config_export` writes one JSON file (`format: "till.config"`) with four layers:
+
+- **settings**: every setting the workspace stored, including one stored at its default value, so the
+  package pins it;
+- **forms**: the [form layouts](#form-layouts);
+- **fields**: the custom fields;
+- **plugins**: which plugins are installed, for information only.
+
+The same setup always gives the same file, byte for byte, so two packages can be compared by their
+checksum.
+
+## What is never in it
+
+- **No records.** No contact, invoice, entry or amount.
+- **No secrets.** No password, key, token or bank credential.
+- **Nothing that belongs to one computer or one book.** Settings such as the folders TILL may read
+  from, the Belegnummer counters and the [start numbers](/setup/number-ranges) stay where they are. The
+  preview lists them as not applied.
+
+## Export and apply
+
+Open **Settings > Data > Configuration** (`/configuration`):
+
+1. **Export** saves the package as `till-config-YYYY-MM-DD.json`.
+2. In the other book, **Import** reads it and shows the **preview**: every setting, layout and field
+   that would change, from what to what.
+3. **Apply** applies it.
+
+Applying is all or nothing, in one step: if one item is refused, nothing changes. It is an overlay:
+what the package does not name stays as it is. Applying the same package twice changes nothing the
+second time. If the book changed between the preview and the apply, the apply is refused and you
+preview again.
+
+Only a person applies a package, and it needs the right to manage settings plus each item's own right.
+An agent can export and preview (`config_diff`). To apply, it sends the single calls the preview lists
+(`settings_set`, `forms_set`, `define_field`), each under the same rules as by hand.
+
+**Templates** offers three synthetic starting packages: a freelancer, a GmbH with stock, and a
+fiduciary's client. **Check an update** reads a newer TILL's manifest before you upgrade and lists what
+it would mean for your setup: a setting you changed that it retires, a default that moves, a stored
+value it no longer accepts, a form layout that names a field it retires.
+
+## Form layouts
+
+A form layout decides which groups of a form show, which fields are required, and what is prefilled.
+Each form has its own layout, a setting of the workspace, edited under **Settings > Company > Forms**
+(`/forms`) or with `forms_set`. Five forms have one: item, time entry, project, asset and supplier bill.
+
+- A group can be hidden, or a group that is off by default switched on.
+- A field can be made required.
+- A field with a closed list of values can get a default.
+
+A group with a field that is always required cannot be hidden. A layout decides what the form asks,
+never what is allowed: a call that sets a hidden field still works. `forms_history` shows every change,
+and `forms_reset` goes back to TILL's layout.

@@ -4,7 +4,7 @@
  * delimited reader, and an XLSX workbook read into a grid and written out as RFC 4180 text.
  */
 
-export { decodeTextBytes, TABULAR_ENCODINGS } from './decode.js';
+export { decodeTextBytes, decodeXmlEntities, TABULAR_ENCODINGS } from './decode.js';
 export type { DetectedTextEncoding, TabularEncoding } from './decode.js';
 export { detectTableLayout, delimiterChar, TABULAR_DELIMITERS } from './layout.js';
 export type { TabularDelimiter } from './layout.js';
@@ -20,7 +20,6 @@ export {
   shortestDecimal,
   formatKindOf,
   sniffContainer,
-  decodeXmlEntities,
   XLSX_MAX_INFLATED_BYTES,
   XLSX_MAX_COLUMNS,
   XLSX_CELL_MAX_CHARS,

@@ -21,7 +21,7 @@ const WithPrefs = ({ store, children }: { store: ReturnType<typeof prefsStore>; 
   </TillClientProvider>
 );
 import { prefsStore } from '../../surfaces/Bank/test-prefs';
-import { accountCount, ruleDisplayName, ruleEffectName, ruleMatchWords, type RuleShape } from './ruleEffect';
+import { accountCount, ruleColumnWords, ruleDisplayName, ruleEffectName, ruleMatchWords, type RuleShape } from './ruleEffect';
 
 const wrap = (node: ReactNode) => render(<I18nProvider>{node}</I18nProvider>);
 
@@ -70,6 +70,18 @@ describe('D215 point 3: a rule is named by what it books', () => {
     expect(ruleDisplayName(t, 'label', rule, account, taxKind)).toBe('Hausbank');
     expect(ruleDisplayName(t, 'label', { ...rule, label: 'Kontoführung' }, account, taxKind)).toBe('Kontoführung');
     expect(ruleDisplayName(t, 'effect', { ...rule, label: 'Kontoführung' }, account, taxKind)).toBe('lines.rule.effectOne{"account":"6940 Bankspesen"}');
+  });
+
+  it('D262 round 3 (`lines.account_room`): in the "Buchen auf" column a one-account rule shows its account under `spare`, its name under `kept`', () => {
+    const one: RuleShape = { outcome: 'legs', legs: [{ accountId: 'a6940', taxCode: 'EX' }], viaAccountId: null, label: 'Hausbank Spesen', counterpartyLabel: 'Hausbank' };
+    expect(ruleColumnWords(t, 'effect', one, account, taxKind, 'spare')).toEqual({ code: '6940', words: 'Bankspesen' });
+    expect(ruleColumnWords(t, 'effect', one, account, taxKind, 'kept')).toEqual({ code: null, words: 'lines.rule.effectOne{"account":"6940 Bankspesen"}' });
+    // The person's own label (`bank.rule_name = label`) stays the rule's words.
+    expect(ruleColumnWords(t, 'label', one, account, taxKind, 'spare')).toEqual({ code: null, words: 'Hausbank Spesen' });
+    // Several accounts, a Durchlaufkonto or an ignore rule keep their name.
+    const via: RuleShape = { outcome: 'legs', legs: [{ accountId: 'a3400', taxCode: null }], viaAccountId: 'a1095', label: null };
+    expect(ruleColumnWords(t, 'effect', via, account, taxKind, 'spare').code).toBeNull();
+    expect(ruleColumnWords(t, 'effect', { outcome: 'ignore', legs: [], viaAccountId: null, label: null }, account, taxKind, 'spare')).toEqual({ code: null, words: 'lines.rule.effectIgnore' });
   });
 
   it('what a rule matches is its second line', () => {
@@ -377,6 +389,30 @@ describe('D216 round 4: one grid per list and the person\'s look', () => {
     unmount();
     lines(prefsStore({ 'lines.phone_actions': 'centred' }));
     expect((document.querySelector('.bz-grid') as HTMLElement).dataset.bzPhoneActs).toBe('centred');
+  });
+
+  it('D262: `lines.phone_meta` reaches the grid (account and text by default)', () => {
+    const { unmount } = lines();
+    expect((document.querySelector('.bz-grid') as HTMLElement).dataset.bzPhoneMeta).toBe('text');
+    unmount();
+    lines(prefsStore({ 'lines.phone_meta': 'account' }));
+    expect((document.querySelector('.bz-grid') as HTMLElement).dataset.bzPhoneMeta).toBe('account');
+  });
+
+  it('D262 round 3: `lines.cut_first` reaches the grid (the account yields first by default)', () => {
+    const { unmount } = lines();
+    expect((document.querySelector('.bz-grid') as HTMLElement).dataset.bzCut).toBe('account');
+    unmount();
+    lines(prefsStore({ 'lines.cut_first': 'text' }));
+    expect((document.querySelector('.bz-grid') as HTMLElement).dataset.bzCut).toBe('text');
+  });
+
+  it('D262 round 3: `lines.account_room` reaches the grid (the spare room goes to "Buchen auf" by default)', () => {
+    const { unmount } = lines();
+    expect((document.querySelector('.bz-grid') as HTMLElement).dataset.bzRoom).toBe('spare');
+    unmount();
+    lines(prefsStore({ 'lines.account_room': 'kept' }));
+    expect((document.querySelector('.bz-grid') as HTMLElement).dataset.bzRoom).toBe('kept');
   });
 
   it('Z9: a list date is TT.MM., the year only when it is not this year; `full` always the whole date', () => {

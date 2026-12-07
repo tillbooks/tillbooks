@@ -305,3 +305,455 @@
     white-space: nowrap;
   }
 }
+
+/* --- D261 (owner, 04.12.2026, UI pass 03.12 pick A "Gruppiert"): the card as one list divided by kind ----------
+   `overview.suggestions_layout = grouped` (the default). ONE grid (`BzGrid` with its box column); each group is a
+   subgrid: its head (the tick, the fold with glyph, name and count, the sum per currency on the amount's edge), its
+   rows, then "Weitere n". */
+
+.uebersicht-sugg__group {
+  row-gap: 0;
+}
+
+.uebersicht-sugg__ghead {
+  align-items: center;
+  min-height: 36px;
+  /* The mockup's 40px from "Weitere n" to the next head (judge r2): 2px under a full step. */
+  margin-top: calc(var(--t-space-1) - var(--t-space-0-5) / 2);
+  font-size: var(--t-font-body);
+  line-height: var(--t-lh-body);
+  font-weight: 600;
+}
+
+.uebersicht-sugg__group:first-child > .uebersicht-sugg__ghead {
+  margin-top: 0;
+}
+
+.uebersicht-sugg__ghead > .bz-c--box {
+  grid-row: 1;
+}
+
+.uebersicht-sugg__ghead > .uebersicht-sugg__gtitle {
+  grid-column: status / books;
+  grid-row: 1;
+  margin: 0;
+  min-width: 0;
+  font: inherit;
+}
+
+.uebersicht-sugg__gfold {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  max-width: 100%;
+  min-height: 28px;
+  padding: 0 var(--t-space-0-5);
+  margin-left: calc(-1 * var(--t-space-0-5));
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: transparent;
+  color: var(--t-text);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.uebersicht-sugg__gfold:hover {
+  background: var(--t-bg-soft);
+}
+
+.uebersicht-sugg__gfold:focus-visible {
+  outline: none;
+  box-shadow: var(--t-focus-ring);
+}
+
+.uebersicht-sugg__chev,
+.uebersicht-sugg__gglyph {
+  flex: 0 0 auto;
+  color: var(--t-text-dim);
+}
+
+.uebersicht-sugg__chev {
+  transition: transform var(--t-motion-hover) var(--t-ease-out);
+}
+
+.uebersicht-sugg__chev--open {
+  transform: rotate(90deg);
+}
+
+.uebersicht-sugg__gname {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.uebersicht-sugg__gcount {
+  font-weight: 400;
+  color: var(--t-text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The group's sum per currency, its right edge on the amounts' edge. */
+.uebersicht-sugg__ghead > .uebersicht-sugg__gsum {
+  grid-column: books / acts;
+  grid-row: 1;
+  justify-self: end;
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0 var(--t-space-2);
+  min-width: 0;
+  font-weight: 500;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.uebersicht-sugg__more {
+  min-height: 28px;
+  align-items: center;
+}
+
+.uebersicht-sugg__more > .uebersicht-sugg__more-btn {
+  grid-column: status / end;
+  justify-self: start;
+  gap: var(--t-space-0-5);
+  color: var(--t-text);
+}
+
+/* The head as the selection (the mockup's sticky bar): the count, the money per currency, Freigeben (n),
+   Ablehnen (n) and the clear, on the card's own ground, never over the rows. */
+.uebersicht-sugg__head--sel {
+  position: sticky;
+  /* Under the page's sticky header, never over its title (the DataTable head's offset). */
+  top: var(--surface-header-height, 0px);
+  z-index: var(--t-z-sticky);
+  background: var(--t-bg-elev);
+  border-bottom: 1px solid var(--t-border);
+  padding-block: var(--t-space-1);
+}
+
+.uebersicht-sugg--bare .uebersicht-sugg__head--sel {
+  background: var(--t-bg);
+}
+
+.uebersicht-sugg__sel {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.uebersicht-sugg__sel > .vsel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1) var(--t-space-2);
+  min-width: 0;
+}
+
+/* D261, the truncation order of THIS list (owner, 03.12.2026: the account is the most important field; it reverses
+   the 21.11 order here only, Pendenzen keeps its own): the account is never cut, the bank's message yields first.
+   The account's track takes its whole width; the message's takes what is left. The counterparty's track is at most
+   15rem (the mockup's column) on a narrow card and grows with the card up to 24rem (judge r4: at 1920 a 240px cap cut
+   "Wohnbaugenossenschaft Sonnen…" beside 300px of free row): one very long name still ends in an ellipsis (whole on
+   hover) instead of narrowing every row's message. */
+.uebersicht-sugg__grid--grouped.bz-grid--box:not([data-bz-cols='ratio']) {
+  grid-template-columns:
+    [box] 16px [status] 16px [date] max-content [party] fit-content(clamp(15rem, 22%, 24rem)) [text] minmax(auto, 1fr) [books] max-content
+    [cur] max-content [amount] max-content [acts] var(--bz-acts) [spare end];
+}
+
+.uebersicht-sugg__grid--grouped .bz-text {
+  max-width: none;
+}
+
+.uebersicht-sugg__grid--grouped .bz-c--books {
+  overflow: visible;
+}
+
+.uebersicht-sugg__grid--grouped .bz-books__words {
+  overflow: visible;
+  text-overflow: clip;
+}
+
+/* The compact line (`attention.open_line = compact`) keeps the same order in this list. */
+.uebersicht-sugg--grouped .uebersicht-sugg__list[data-open-line='compact'] .pl-sub .pl-dim {
+  flex: 0 1 auto;
+}
+
+.uebersicht-sugg--grouped .uebersicht-sugg__list[data-open-line='compact'] .pl-account {
+  flex: 0 0 auto;
+  overflow: visible;
+}
+
+/* The phone (the mockup's phone A): the head on two lines, the name and count, then the sum under them; the ticks
+   stay on every row and the row keeps its actions while something is ticked. */
+/* D261 (the picked mockup, 32px rows): the card is a summary, so its closed rows sit at the mockup's height on a wide
+   card; Pendenzen and Bank keep the list's own. The phone keeps its two-line rows. */
+@container bz-list (min-width: 720px) {
+  .uebersicht-sugg .bz-grid .bz-row {
+    min-height: 32px;
+    padding-block: 0;
+  }
+
+  /* D261 (the picked mockup, judge 04.12): on a closed row the text and the account share one cell across their two
+     tracks. The account keeps its whole width at the cell's right end (never cut, as picked); the text takes what THIS
+     row leaves, so a short account gives its text the room. The text track's auto minimum makes the shared cell at
+     least as wide as the longest account. Opened rows keep their two fields on their own tracks. */
+  .uebersicht-sugg__grid--grouped.bz-grid--box:not([data-bz-cols='ratio']) .bz:not(.bz--open) .bz-meta {
+    display: flex;
+    align-items: center;
+    gap: var(--bz-gap);
+    grid-row: 1;
+    grid-column: text / cur;
+    min-width: 0;
+  }
+
+  /* The text keeps a floor: a long counterparty plus a long account must not leave it two letters ("E.."). */
+  .uebersicht-sugg__grid--grouped.bz-grid--box:not([data-bz-cols='ratio']) .bz:not(.bz--open) .bz-meta > .bz-c--text {
+    flex: 1 1 0;
+    width: 0;
+    min-width: min(9rem, 30%);
+  }
+
+  /* Whole while the row has room: it shrinks only once its text is down to its floor (the text's basis is 0), so an
+     unbreakable line (a Mahnung's recipients) or a long account on a full row ends in an ellipsis, its words on hover,
+     instead of running over the amount or squeezing the text away. */
+  .uebersicht-sugg__grid--grouped.bz-grid--box:not([data-bz-cols='ratio']) .bz:not(.bz--open) .bz-meta > .bz-c--books {
+    flex: 0 1 auto;
+    min-width: 0;
+    margin-left: auto;
+    overflow: clip;
+    overflow-clip-margin: 4px;
+  }
+
+  .uebersicht-sugg__grid--grouped.bz-grid--box:not([data-bz-cols='ratio']) .bz:not(.bz--open) .bz-meta > .bz-c--books .bz-books__words {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* A row with no text (a Mahnung's line) keeps no floor for it: its account takes the room (judge r4). */
+  .uebersicht-sugg__grid--grouped.bz-grid--box:not([data-bz-cols='ratio']) .bz:not(.bz--open) .bz-meta > .bz-c--text:empty {
+    flex: 0 0 0;
+    min-width: 0;
+  }
+
+  /* A Pendenz books nothing, so its title takes the text's tracks too and its line sits where the account would
+     (judge r4: "2026-Q3: Im ESTV ePortal einger…" was cut beside an empty account column). */
+  .uebersicht-sugg__grid--grouped.bz-grid--box:not([data-bz-cols='ratio']) .uebersicht-sugg__row[data-pendenz] .bz-c--party {
+    grid-column: party / books;
+  }
+
+  .uebersicht-sugg__grid--grouped.bz-grid--box:not([data-bz-cols='ratio']) .uebersicht-sugg__row[data-pendenz] .bz:not(.bz--open) .bz-meta {
+    grid-column: books / cur;
+  }
+
+  .uebersicht-sugg__grid--grouped.bz-grid--box:not([data-bz-cols='ratio']) .uebersicht-sugg__row[data-pendenz] .bz:not(.bz--open) .bz-meta > .bz-c--text {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+  }
+}
+
+@container bz-list (max-width: 719px) {
+  /* `.uebersicht-sugg` first: the shared `.bz-grid--box[data-bz-spare='text']` template weighs the same and loads
+     later, so without it the phone kept the wide template and an empty 92px actions track cut every name. */
+  .uebersicht-sugg .uebersicht-sugg__grid--grouped.bz-grid--box,
+  .uebersicht-sugg .uebersicht-sugg__grid--grouped.bz-grid--box[data-bz-select='on'] {
+    grid-template-columns: [box] 24px [status party text books] minmax(0, 1fr) [date] max-content [cur] max-content [amount] max-content [acts spare end];
+  }
+
+  .uebersicht-sugg .uebersicht-sugg__grid--grouped.bz-grid--box .bz-c--box {
+    display: inline-flex;
+  }
+
+  .uebersicht-sugg .uebersicht-sugg__grid--grouped[data-bz-select='on'] .bz-c--acts {
+    display: flex;
+  }
+
+  /* D261 fix 5: the group's sum stays on its head line, at the right end beside the name and count. The head is its
+     own grid here (tick, title, sum), never the rows' subgrid: a sum in two currencies would widen the rows' date and
+     amount tracks and squeeze every name (judge r3). Two currencies wrap at the right edge. */
+  .uebersicht-sugg .uebersicht-sugg__grid--grouped .uebersicht-sugg__ghead {
+    grid-column: box / end;
+    grid-template-columns: 24px minmax(0, 1fr) min-content;
+    column-gap: var(--bz-gap);
+  }
+
+  /* The sum's column is as wide as its widest currency (each one unbroken), so the name keeps its room. */
+  .uebersicht-sugg .uebersicht-sugg__grid--grouped .uebersicht-sugg__ghead .uebersicht-sugg__gsum-one {
+    white-space: nowrap;
+  }
+
+  .uebersicht-sugg__ghead {
+    grid-template-rows: auto;
+    padding-block: var(--t-space-1) var(--t-space-0-5);
+    border-top: 1px solid var(--t-border);
+  }
+
+  .uebersicht-sugg__group:first-child > .uebersicht-sugg__ghead {
+    border-top: 0;
+  }
+
+  .uebersicht-sugg__ghead > .bz-c--box {
+    grid-row: 1;
+  }
+
+  .uebersicht-sugg .uebersicht-sugg__grid--grouped .uebersicht-sugg__ghead > .bz-c--box {
+    grid-column: 1;
+  }
+
+  .uebersicht-sugg .uebersicht-sugg__grid--grouped .uebersicht-sugg__ghead > .uebersicht-sugg__gtitle {
+    grid-column: 2;
+    min-width: 0;
+  }
+
+  .uebersicht-sugg .uebersicht-sugg__grid--grouped .uebersicht-sugg__ghead > .uebersicht-sugg__gsum {
+    grid-column: 3;
+    grid-row: 1;
+    justify-self: end;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    column-gap: var(--t-space-1);
+    font-size: var(--t-font-md);
+    line-height: var(--t-lh-md);
+  }
+
+  /* D261 fix 4: line 2 holds the check and Mehr (two 32px targets, 4px apart); the star is an entry of Mehr. */
+  .uebersicht-sugg .uebersicht-sugg__grid.bz-grid,
+  .uebersicht-sugg .uebersicht-sugg__further.bz-grid {
+    --bz-phone-acts: 68px;
+  }
+
+  /* On the phone the books cell may yield again: the row is two lines and the name leads. */
+  .uebersicht-sugg__grid--grouped .bz-c--books,
+  .uebersicht-sugg__grid--grouped .bz-books__words {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+/* D261 with the compact line (`attention.open_line = compact`): the rows keep their tick in the lead column. */
+.uebersicht-sugg--grouped .uebersicht-sugg__list[data-open-line='compact'] .pl-box {
+  display: inline-flex;
+}
+
+.uebersicht-sugg--grouped .uebersicht-sugg__list[data-open-line='compact'] .pl-line {
+  grid-template-columns: 20px minmax(0, 1fr) var(--sugg-acts-w);
+}
+
+.uebersicht-sugg--grouped .uebersicht-sugg__list[data-open-line='compact']:has(.pl-hint) .pl-line {
+  grid-template-columns: 20px minmax(0, 1fr) 28px var(--sugg-acts-w);
+}
+
+.uebersicht-sugg--grouped .uebersicht-sugg__list[data-open-line='compact'][data-row-actions='over_date'] .pl-line {
+  grid-template-columns: 20px minmax(0, 1fr);
+}
+
+.uebersicht-sugg--grouped .uebersicht-sugg__list[data-open-line='compact'][data-row-actions='over_date']:has(.pl-hint) .pl-line {
+  grid-template-columns: 20px minmax(0, 1fr) 28px;
+}
+
+/* D261 fix 4 (the picked mockup's columns: tick, date, counterparty, message and account, amount, three actions): on
+   the card the counterparty is as wide as its longest name, never capped at Pendenzen's 15rem, and no column is held
+   for a star the card keeps in Mehr. */
+.uebersicht-sugg__grid--grouped .bz-c--party {
+  max-width: none;
+}
+
+/* D261 fix 3: the open row is ONE line under it (the mockup's `uebersicht-mock-open`): Buchungstext, the account, an,
+   the bank, MWST, the amount with its MWST share at the right end. It wraps only when the card is narrower than the
+   line; a field never cuts its value while the line has room. */
+.uebersicht-sugg .bz-strip:has(> .bz-zr > .bz-oneline) {
+  display: block;
+  padding: var(--t-space-1) var(--t-space-1) var(--t-space-1);
+}
+
+.uebersicht-sugg .bz-strip:has(> .bz-zr > .bz-oneline) > .bz-zl:empty {
+  display: none;
+}
+
+.uebersicht-sugg .bz-oneline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--t-space-1) 10px;
+  min-width: 0;
+}
+
+.uebersicht-sugg .bz-oneline > * {
+  min-width: 0;
+}
+
+/* On a wide card the line stays one line: the text gives way down to its 340px before anything wraps; the booking,
+   MWST and amount keep their width (never squeezed into each other). */
+@container bz-list (min-width: 720px) {
+  .uebersicht-sugg .bz-oneline {
+    flex-wrap: nowrap;
+  }
+
+  .uebersicht-sugg .bz-oneline > :not(.bz-oneline__text) {
+    flex-shrink: 0;
+  }
+}
+
+/* The text is as wide as its words (the input's size), at least 340px, and gives way only when the line is full. */
+.uebersicht-sugg .bz-oneline__text {
+  display: flex;
+  flex: 0 1 auto;
+  min-width: min(340px, 100%);
+}
+
+.uebersicht-sugg .bz-oneline__text .bz-field {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* A rule's booking, read only (the rule decides it; Öffnen changes it). */
+.uebersicht-sugg .bz-oneline__acc,
+.uebersicht-sugg .bz-oneline__vat--read {
+  font-size: var(--t-font-sm);
+  white-space: nowrap;
+}
+
+.uebersicht-sugg .bz-oneline__vat--read {
+  color: var(--t-text-dim);
+}
+
+.uebersicht-sugg .bz-oneline__books {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.uebersicht-sugg .bz-oneline__an {
+  display: inline-flex;
+  color: var(--t-text-dim);
+}
+
+.uebersicht-sugg .bz-oneline__bank {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  white-space: nowrap;
+}
+
+.uebersicht-sugg .bz-oneline__read {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+}
+
+.uebersicht-sugg .bz-oneline__amount {
+  display: grid;
+  justify-items: end;
+  margin-left: auto;
+  font-size: var(--t-font-sm);
+  white-space: nowrap;
+}
+
+.uebersicht-sugg .bz-oneline__vatshare {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  color: var(--t-text-dim);
+  font-size: var(--t-font-xs);
+}

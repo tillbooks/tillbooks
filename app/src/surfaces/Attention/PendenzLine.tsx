@@ -197,9 +197,15 @@ export interface PendenzLineProps {
   /**
    * UI pilot (owner, 21.11.2026, round 3; Pendenzen only): the full line as the picked design. The row never changes
    * when it opens, the bank's text in words on the row, the booking read as steps (`BzBooking`), the facts with
-   * their icons on the left. The Übersicht card leaves it off and keeps its look.
+   * their icons on the left. The Übersicht card turns it on too since D261 (the picked two-row line everywhere).
    */
   pilot?: boolean;
+  /**
+   * D261 fix 3 (the Übersicht mockup's open row): the card's line. It opens as ONE line under the row (Buchungstext,
+   * the account, an, the bank, MWST, the amount; several parts as one button into Pendenzen) instead of Bank's and
+   * Pendenzen's two-row panel, and the rule star sits in Mehr, where the mockup has it.
+   */
+  card?: boolean;
 }
 
 /**

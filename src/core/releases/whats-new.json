@@ -2,6 +2,62 @@
   "$comment": "What's new (spec O00, D199): shown once in the Studio after an update and on tillbooks.ch/changelog. One entry per released version, newest first; the first entry may be the one \"unreleased\" entry (no date) for develop builds, renamed to the version when it is released. Each entry holds 2 to 4 items: kind (new, improved or fixed), icon (a name from RELEASE_ICONS in notes.ts), a title of at most 40 characters with no final period, a body of ONE sentence of at most 110 characters ending in a period, both in en and de-CH (du, real umlauts, ss never the sharp s), no em dashes, through the humanizer. Optional go: a Studio route such as /journal. node ops/release.mjs bump refuses a version without an entry, and test/releases/whats-new.test.mjs fails when the running version has none.",
   "releases": [
     {
+      "version": "1.0.0-beta.8",
+      "date": "2026-12-07",
+      "items": [
+        {
+          "kind": "new",
+          "icon": "layout",
+          "title": {
+            "en": "Sort and filter in the column heads",
+            "de-CH": "Sortieren und Filtern im Spaltenkopf"
+          },
+          "body": {
+            "en": "On Bank and Pendenzen a click on a column name sorts, and its funnel filters with signs such as >100.",
+            "de-CH": "Auf Bank und Pendenzen sortiert ein Klick auf den Spaltennamen, sein Trichter filtert mit Zeichen wie >100."
+          },
+          "go": "/bank"
+        },
+        {
+          "kind": "improved",
+          "icon": "layout",
+          "title": {
+            "en": "Vorschläge grouped by kind",
+            "de-CH": "Vorschläge nach Art gruppiert"
+          },
+          "body": {
+            "en": "The Übersicht groups its Vorschläge by kind, and an opened bank line writes Soll and Haben out in full.",
+            "de-CH": "Die Übersicht gruppiert ihre Vorschläge nach Art, und eine geöffnete Bankzeile schreibt Soll und Haben aus."
+          },
+          "go": "/overview"
+        },
+        {
+          "kind": "fixed",
+          "icon": "bank",
+          "title": {
+            "en": "New bank statements show the & right",
+            "de-CH": "Neue Bankauszüge zeigen das & richtig"
+          },
+          "body": {
+            "en": "Newly imported camt statements show names and texts as the bank wrote them: H&M, not H&amp;M.",
+            "de-CH": "Neu eingelesene camt-Auszüge zeigen Namen und Texte so, wie die Bank sie schreibt: H&M statt H&amp;M."
+          }
+        },
+        {
+          "kind": "fixed",
+          "icon": "bank",
+          "title": {
+            "en": "Re-save rules with an &",
+            "de-CH": "Regeln mit & neu speichern"
+          },
+          "body": {
+            "en": "Save an older Buchungsregel on a name with & again from one of its lines, then remove the old one.",
+            "de-CH": "Speichere eine ältere Buchungsregel auf einen Namen mit & neu aus einer Zeile und entferne die alte."
+          }
+        }
+      ]
+    },
+    {
       "version": "1.0.0-beta.7",
       "date": "2026-12-03",
       "items": [
@@ -13,8 +69,8 @@
             "de-CH": "Eine kurze Werkzeugliste für Agenten"
           },
           "body": {
-            "en": "Your agent starts with the everyday tools and reaches every other verb through call_tool.",
-            "de-CH": "Dein Agent beginnt mit den Werkzeugen für den Alltag und erreicht jedes andere Verb über call_tool."
+            "en": "Your agent starts with the everyday tools and reaches almost every other verb through call_tool.",
+            "de-CH": "Dein Agent beginnt mit den Werkzeugen für den Alltag und erreicht fast jedes andere Verb über call_tool."
           }
         },
         {

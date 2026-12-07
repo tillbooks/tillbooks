@@ -34,13 +34,15 @@
     "json": {
       "default": "Standard",
       "custom": "Angepasst",
-      "hint": "Ändern kannst du sie dort, wo sie gilt."
+      "hint": "Ändern kannst du sie dort, wo sie gilt.",
+      "edit": "Bearbeiten"
     },
     "refusal": {
       "unknown_pref": "Diese Einstellung kennt TILL nicht mehr. Lade die Seite neu. Es wurde nichts geändert.",
       "invalid_pref_value": "Dieser Wert passt nicht zu dieser Einstellung. Es wurde nichts geändert.",
       "capability_forbidden": "Deine Einstellungen kannst nur du selbst ändern. Es wurde nichts geändert."
-    }
+    },
+    "copyLink": "Link kopieren"
   },
   "help": {
     "MySettings": {

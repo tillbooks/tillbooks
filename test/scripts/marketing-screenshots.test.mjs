@@ -8,6 +8,8 @@ import { join } from 'node:path';
 
 import {
   assertDbInsideTemp,
+  languagePrefCall,
+  LANGUAGE_PREF,
   shotFileName,
   buildManifest,
   SURFACES,
@@ -76,4 +78,23 @@ test('every surface carries alt text in every locale, and the manifest picks the
   assert.equal(Object.keys(m.images).length, SURFACES.length * LOCALES.length * THEMES.length);
   assert.equal(m.images['journal-de-light.webp'].alt, SURFACES.find((s) => s.id === 'journal').alt['de-CH']);
   assert.equal(m.images['journal-en-dark.webp'].width, 2880);
+});
+
+test('the Studio language is set through the person preference, one call per locale', () => {
+  assert.equal(LANGUAGE_PREF, 'appearance.language');
+  for (const locale of LOCALES) {
+    assert.deepEqual(languagePrefCall('ws-1', locale), {
+      action: 'prefs_set',
+      input: { workspaceId: 'ws-1', key: 'appearance.language', value: locale },
+    });
+  }
+  assert.throws(() => languagePrefCall('ws-1', 'fr'), /unknown locale/);
+  assert.throws(() => languagePrefCall('', 'en'), /workspaceId/);
+});
+
+test('the script reads the preference, never the old in-page locale trick', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../../scripts/marketing-screenshots.mjs', import.meta.url), 'utf8');
+  assert.match(src, /languagePrefCall/);
+  assert.doesNotMatch(src, /__reactContainer/);
 });

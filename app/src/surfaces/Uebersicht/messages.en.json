@@ -483,7 +483,55 @@
       "none": "Nothing open",
       "error": "The suggestions could not be loaded.",
       "denied": "You lack the right to read the suggestions.",
-      "vatPeriod": "VAT {period}"
+      "vatPeriod": "VAT {period}",
+      "group": {
+        "out": "Money out",
+        "in": "Money in",
+        "po": "Payouts",
+        "doc": "Receipts to attach",
+        "dun": "Reminders",
+        "vat": "VAT returns",
+        "other": "Other"
+      },
+      "groupCount": "{count} suggestions",
+      "selectGroup": "Select all {count} in {group}",
+      "more": "{count} more",
+      "selection": "Selection",
+      "unit": {
+        "out": {
+          "one": "bank line",
+          "other": "bank lines"
+        },
+        "in": {
+          "one": "bank line",
+          "other": "bank lines"
+        },
+        "po": {
+          "one": "payout",
+          "other": "payouts"
+        },
+        "doc": {
+          "one": "receipt",
+          "other": "receipts"
+        },
+        "dun": {
+          "one": "reminder",
+          "other": "reminders"
+        },
+        "vat": {
+          "one": "VAT return",
+          "other": "VAT returns"
+        },
+        "other": {
+          "one": "suggestion",
+          "other": "suggestions"
+        }
+      },
+      "approveTip": {
+        "all": "Approve the chosen bank lines",
+        "without": "Without {list}: you handle those one by one",
+        "withoutDunning": "Without {list}: you send those one by one"
+      }
     },
     "sheet": {
       "title": "Cards",

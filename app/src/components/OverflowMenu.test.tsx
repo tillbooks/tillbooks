@@ -240,4 +240,13 @@ describe('OverflowMenu', () => {
     await userEvent.click(other);
     expect(pick).toHaveBeenCalledTimes(1);
   });
+  it('D261: a dense menu marks its list (32px rows under a fine pointer); the default keeps the 44px list', async () => {
+    const { unmount } = render(<OverflowMenu label="Mehr für Übersicht" items={items()} dense />);
+    await userEvent.click(screen.getByRole('button', { name: 'Mehr für Übersicht' }));
+    expect(screen.getByRole('menu')).toHaveClass('overflow-menu-list--dense');
+    unmount();
+    renderMenu();
+    await userEvent.click(screen.getByRole('button', { name: 'Aktionen für Konto 1020' }));
+    expect(screen.getByRole('menu')).not.toHaveClass('overflow-menu-list--dense');
+  });
 });

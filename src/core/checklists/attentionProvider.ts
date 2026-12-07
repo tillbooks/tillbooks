@@ -90,7 +90,9 @@ export const checklistItemsDueProvider: QueueProvider = {
           titleKey: 'attention.item.checklistItem.title',
           titleParams: { period: run.periodLabel, title: item.title },
           subtitleKey: CHECKLIST_SUBTITLE_KEY_BY_OWNER[item.ownerKind] ?? CHECKLIST_SUBTITLE_FALLBACK_KEY,
-          subtitleParams: { template: run.templateLabel },
+          // D261: the run's kind (`vat_period`, ...) beside its label, so the Übersicht card puts a MWST-Periode step in
+          // its MWST group whatever the template is called. A subtitle reads only {template}; the kind is never shown.
+          subtitleParams: { template: run.templateLabel, checklistKind: run.kind },
           since: run.createdAt,
           dueAt: item.dueAt ?? run.periodEnd,
           urgency: overdue ? 'overdue' : 'due',

@@ -53,6 +53,7 @@ import { useI18n, formatDate, formatMoney } from '../../i18n';
 import { consequenceSentence } from '../../lib/approval-tiers';
 import { IconButton } from '../../components/IconButton';
 import { BzGrid } from '../../components/Buchungszeile/Buchungszeile';
+import { HeaderFilterButton, HeaderFilterEmpty, HeaderFilterHead, useHeaderFilter, type HeaderColumn, type MoreFilter } from '../../components/HeaderFilter';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { RecordCredit } from './RecordCredit';
@@ -584,10 +585,65 @@ export function Attention() {
     (skip === 'actor' || filters.actor === null || actorOf(item) === filters.actor) &&
     (query === '' || searchTextOf(item).includes(query));
   const visible = allItems.filter((i) => matches(i, null));
+  // D262: the list sorts and filters through its heads (the shared head, the owner's pick B); a sort applies inside
+  // each section, so the sections keep their order.
+  const accountOfItem = (item: Item) => {
+    const action = drafted.get(item.entityId);
+    const id = action === undefined ? null : (draftLegs(action)?.[0]?.accountId ?? null);
+    const words = id === null ? undefined : accountNames.get(id);
+    if (words === undefined) return null;
+    const m = /^(\d{3,6})\s*(.*)$/.exec(words);
+    return m === null ? { number: '', name: words } : { number: m[1] as string, name: m[2] as string };
+  };
+  const isoOf = (item: Item): string => {
+    const date = item.subtitleParams?.date;
+    return typeof date === 'string' && /^\d{4}-\d{2}-\d{2}/.test(date) ? date : (item.dueAt ?? item.since);
+  };
+  const headColumns: HeaderColumn<Item>[] = [
+    { key: 'date', label: t('lines.col.date'), kind: 'date', value: isoOf, className: 'bz-c bz-c--date' },
+    {
+      key: 'party',
+      label: t('lines.col.party'),
+      kind: 'text',
+      value: (i) => [isVorschlag(i) ? vorschlagTitle(i) : itemTitle(t, i), itemSubtitle(t, i) ?? '', String(i.subtitleParams?.counterparty ?? '')],
+      className: 'bz-c bz-c--party',
+    },
+    // The owner (D262 round 1): "where's the booking text?" The bank line's text gets its head as on Bank.
+    {
+      key: 'text',
+      label: t('lines.col.text'),
+      kind: 'text',
+      value: (i) => {
+        const action = drafted.get(i.entityId);
+        const own = action === undefined ? '' : typeof action.payload.text === 'string' ? action.payload.text : '';
+        return [own, action?.lineFacts?.text ?? ''];
+      },
+      className: 'bz-c bz-c--text',
+    },
+    { key: 'books', label: t('lines.col.books'), kind: 'account', value: accountOfItem, className: 'bz-c bz-c--books', blankLabel: t('lines.chooseAccount') },
+    {
+      key: 'amount',
+      label: t('lines.col.amount'),
+      kind: 'amount',
+      value: (i) => (i.amountMinor === undefined || i.currency === undefined ? null : { minor: i.amountMinor, currency: i.currency }),
+      className: 'bz-c bz-c--amount',
+      align: 'end',
+    },
+  ];
+  // The heads are the bank lines' heads (their columns are the lines' columns): they sort and filter the bank section,
+  // the to-dos keep their own order, and the head shows only while bank lines are listed (no head over to-dos alone).
+  const bankVisible = visible.filter((i) => sectionOf(i, toolOf(i)) === 'bank');
+  const head = useHeaderFilter(bankVisible, headColumns, { id: 'attention' });
+  const headShown = bankVisible.length > 0 || head.view.activeCount > 0 || head.view.state.sort !== null;
   // D204 Arrive and leave: rows a filter or a decision adds or removes glide; the neighbours follow.
   // D207: the three sections, each its own list, so Arrive and leave plays inside each.
-  const bySection = (key: SectionKey) => visible.filter((i) => sectionOf(i, toolOf(i)) === key);
+  const bySection = (key: SectionKey) => {
+    const rows = visible.filter((i) => sectionOf(i, toolOf(i)) === key);
+    return key === 'bank' ? head.view.apply(rows) : rows;
+  };
   const bankRows = bySection('bank');
+  // D262 round 3: what the heads hide, in the page count's own unit (a row may stand for several, as "4 Bankzeilen").
+  const headHidden = bankVisible.reduce((n, i) => n + i.count, 0) - bankRows.reduce((n, i) => n + i.count, 0);
   const otherRows = bySection('other');
   const todoRows = bySection('todo');
   const bankListRef = useRef<HTMLUListElement>(null);
@@ -630,6 +686,19 @@ export function Attention() {
   ]
     .filter((f) => f.options.length > 0 || f.value !== null)
     .map((f) => ({ ...f, options: f.options.length === 1 ? f.options.map((o) => ({ ...o, label: `${f.label}: ${o.label}` })) : f.options }));
+  // D262 round 3 (the coordinator's (b)): while the heads filter, these facets (no head covers them) sit behind the heads'
+  // "Weitere Filter" icon; a set one keeps its chip with the cross in the bar. `tables.header_filter = off` brings the funnel back.
+  const moreFilters: MoreFilter[] = head.view.enabled
+    ? facets.flatMap((f) =>
+        f.options.map((o) => ({
+          key: `${f.key}:${o.value}`,
+          ...(f.options.length > 1 ? { group: f.label } : {}),
+          label: o.label,
+          checked: f.value === o.value,
+          onSelect: () => f.onChange(f.value === o.value ? null : o.value),
+        })),
+      )
+    : [];
 
   // THE SELECTION acts on visible rows only: a tick the filters hide, or a row that left, drops out.
   const visibleSelectable = visible.filter(selectable);
@@ -720,8 +789,8 @@ export function Attention() {
     rowRefs.current[next]?.focus();
   };
 
-  const header = (actions?: ReactNode, count?: number) => (
-    <SurfaceHeader title={t('attention.title')} titleId="att-title" count={count} help={<SurfaceHelp surface="Attention" />} actions={actions} />
+  const header = (actions?: ReactNode, count?: number, countOf?: number) => (
+    <SurfaceHeader title={t('attention.title')} titleId="att-title" count={count} countOf={countOf} help={<SurfaceHelp surface="Attention" />} actions={actions} />
   );
 
   if (workspaceId === null) return <NoWorkspaceState />;
@@ -1401,10 +1470,12 @@ export function Attention() {
     const focus = focusProps(index);
     const totals = batchTotalsOf(members);
     const count = members.reduce((n, m) => n + m.count, 0);
-    const listId = `att-group-${key.replace(/\W+/g, '-')}`;
+    const runKey = `${key}:${members[0] === undefined ? '' : keyOf(members[0])}`;
+    const listId = `att-group-${runKey.replace(/\W+/g, '-')}`;
     const title = t('attention.group.payments', { count });
     return (
-      <li key={key} data-arrive-key={key} className="att-item att-item--group bz-sub" data-row-count={count}>
+      // A sort by a column can split one bank's run in two (D262): the element is keyed by its first member as well.
+      <li key={runKey} data-arrive-key={key} className="att-item att-item--group bz-sub" data-row-count={count}>
         <div className="att-row" data-queue="qr_match">
           <div className="att-row-line">
             <span className="att-lead" aria-hidden="true">
@@ -1524,7 +1595,8 @@ export function Attention() {
 
   const stand = data.computedAt !== '' ? t('attention.stand', { time: standTime(data.computedAt) }) : null;
   const remaining = data.sections.reduce((n, s) => (s.nextCursor === undefined ? n : n + s.count - s.items.reduce((m, i) => m + i.count, 0)), 0);
-  const approveTotals = batchTotalsOf(toApprove);
+  // The dialog names the same money as the dock: only what Freigeben books (critic D261 round 3).
+  const approveTotals = batchTotalsOf(toApprove.filter((r) => r.posts));
 
   const page = (
     <section className="att" aria-labelledby="att-title">
@@ -1538,7 +1610,9 @@ export function Attention() {
           {/* The "Stand" time is the refresh control's tooltip: no line of its own. */}
           <IconButton icon="refresh" context={stand ?? t('attention.refresh')} name={t('attention.refresh')} className="att-refresh" small data-stand={stand ?? undefined} onClick={() => void load()} />
         </>,
-        data.total ?? allItems.reduce((n, i) => n + i.count, 0),
+        // D262 round 3: while the heads hide bank lines, the count reads "n von N" (the mockup's pick B).
+        (data.total ?? allItems.reduce((n, i) => n + i.count, 0)) - headHidden,
+        headHidden > 0 ? (data.total ?? allItems.reduce((n, i) => n + i.count, 0)) : undefined,
       )}
 
       {/* A failed provider is named exactly once, with its own retry, and carries no count (story 1.3). */}
@@ -1594,13 +1668,16 @@ export function Attention() {
               onSearchChange={setSearch}
               searchLabel={t('attention.filter.search')}
               searchPlaceholder={t('attention.filter.searchPlaceholder')}
-              facets={facets}
+              // D262 round 3 (one filter system): while the heads filter, the facets live in the heads' "Weitere Filter" menu; a
+              // set one keeps its chip and its cross here. `tables.header_filter = off` (or no head shown) brings the funnel back.
+              facets={head.view.enabled && headShown ? facets.filter((f) => f.value !== null) : facets}
               active={filtered}
               onClear={clearFilters}
               clearLabel={t('attention.filter.clear')}
             >
-              {sectionsShown.length > 0 ? (
-                <FilterChips<SectionKey | 'all'>
+              {sectionsShown.length > 0 || headShown ? (
+                <>
+                {sectionsShown.length > 0 && <FilterChips<SectionKey | 'all'>
                   label={t('attention.filter.kindLabel')}
                   chips={[
                     { value: 'all' as const, label: t('attention.filter.sections.all'), count: allCount },
@@ -1613,7 +1690,10 @@ export function Attention() {
                     const sections = added === undefined || added === 'all' ? [] : [added];
                     setFilters({ ...filters, sections: next.length === 0 ? [] : sections });
                   }}
-                />
+                />}
+                {/* D262: on a phone the heads cost no line; this icon opens every column's sort and filter. */}
+                {headShown && <HeaderFilterButton view={head.view} more={moreFilters} />}
+                </>
               ) : undefined}
             </FilterBar>
           </div>
@@ -1624,6 +1704,8 @@ export function Attention() {
             // D216 P1/P2: ONE grid for the page (`BzGrid`): every section, bank line and to-do on the same tracks, one
             // left edge and one right edge; on a phone the same two lines as Bank.
             <BzGrid box role={null} className="att-sections" spareDefault="text" actsWidth={ruleSavePref === 'star' || ruleSaveMeta.isDefault ? 124 : 92} selecting={ticked.size > 0} gridProps={{ onKeyDown: onListKeyDown }}>
+              {headShown && <HeaderFilterHead view={head.view} box={<span />} more={moreFilters} />}
+              {head.view.activeCount > 0 && head.view.shown === 0 && pendingRules.length === 0 && <HeaderFilterEmpty view={head.view} />}
               {(['bank', 'other', 'todo'] as const).map((key) => {
                 const rows = key === 'bank' ? bankRows : key === 'other' ? otherRows : todoRows;
                 const extra = key === 'bank' ? pendingRules : [];

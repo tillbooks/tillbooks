@@ -348,3 +348,13 @@ button.pl-main:focus-visible {
 .pl.pl--full.pl--current {
   background: transparent;
 }
+
+/* D261 (judge): where the grid keeps a slot for the rule star, a row without its star keeps Ablehnen in the first
+   slot and Freigeben in the last, so the icons stand in columns down the list instead of jumping. A phone keeps no
+   empty slot: there the account beside the icons has the width (judge r2). */
+@container bz-list (min-width: 720px) {
+  .bz-grid[data-bz-star='on'] .bz-c--acts:not(:has(.pl-star)):has(.reject-control):has(.pl-approve) > :has(.pl-approve),
+  .bz-grid[data-bz-star='on'] .bz-c--acts:not(:has(.pl-star)):has(.reject-control):has(.pl-approve) > .pl-approve {
+    margin-inline-start: calc(28px + 4px);
+  }
+}

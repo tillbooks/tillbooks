@@ -22,6 +22,7 @@ import { Segmented } from '../../components/Segmented';
 import { MultiSelect, Select } from '../../components/Select';
 import { SET_NONE, textOf, type Locale, type SettingEntryView, type SettingSchema, type SettingValue, type SettingsAreaEntry } from '../../lib/settings-index';
 import { useT } from '../../i18n';
+import './Settings.css';
 
 /**
  * The longest option label a segment of the 240px column carries WITHOUT cutting it, at 13px, by the
@@ -84,6 +85,40 @@ export interface SettingControlProps {
   onChange: (next: SettingValue) => void;
 }
 
+/**
+ * D260 fix round: THE switch of the Einstellungen (class `settings-switch`, knob `settings-switch-knob`), one look for
+ * every on/off: the workspace settings, the person's own preferences and the menu builder's areas card.
+ */
+export function SettingSwitch({
+  on,
+  labelledBy,
+  label,
+  disabled = false,
+  onToggle,
+}: {
+  on: boolean;
+  /** The id of the visible name (a settings row's label), or `label` when there is none. */
+  labelledBy?: string;
+  label?: string;
+  disabled?: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      className="settings-switch"
+      aria-checked={on}
+      {...(labelledBy !== undefined ? { 'aria-labelledby': labelledBy } : {})}
+      {...(label !== undefined ? { 'aria-label': label } : {})}
+      disabled={disabled}
+      onClick={onToggle}
+    >
+      <span className="settings-switch-knob" aria-hidden="true" />
+    </button>
+  );
+}
+
 export function SettingControl({ setting, value, areas, labelId, disabled, locale, onChange }: SettingControlProps) {
   const t = useT();
   const shape = shapeOf(setting, locale);
@@ -93,19 +128,7 @@ export function SettingControl({ setting, value, areas, labelId, disabled, local
   if (shape === 'switch') {
     const on = schema.type === 'boolean' ? value === true : value === 'on';
     const next: SettingValue = schema.type === 'boolean' ? !on : on ? 'off' : 'on';
-    return (
-      <button
-        type="button"
-        role="switch"
-        className="settings-switch"
-        aria-checked={on}
-        aria-labelledby={labelId}
-        disabled={disabled}
-        onClick={() => onChange(next)}
-      >
-        <span className="settings-switch-knob" aria-hidden="true" />
-      </button>
-    );
+    return <SettingSwitch on={on} labelledBy={labelId} disabled={disabled} onToggle={() => onChange(next)} />;
   }
 
   if (shape === 'segmented' || shape === 'select') {

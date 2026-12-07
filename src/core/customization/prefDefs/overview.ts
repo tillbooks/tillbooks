@@ -603,6 +603,26 @@ export const OVERVIEW_PREFS: readonly PrefDef[] = [
       always: { en: 'Always', 'de-CH': 'Immer' },
     },
   },
+  // D261 (owner, 04.12.2026, UI pass 03.12 pick A "Gruppiert"): the Vorschläge card as one list divided by kind
+  // (Ausgaben, Einnahmen, Auszahlungen, Belege zuordnen, Mahnungen, MWST-Abrechnungen), each group with its count, its
+  // sum and a tick for the whole group, the card head the selection once anything is ticked. `flat` keeps the one
+  // list of D219 as it was. The engine answers the same list either way: a look, never a booking.
+  {
+    key: 'overview.suggestions_layout',
+    schema: { type: 'enum', values: ['grouped', 'flat'] },
+    default: 'grouped',
+    scope: 'person',
+    area: OVERVIEW,
+    label: { en: 'Show suggestions as', 'de-CH': 'Vorschläge zeigen als' },
+    description: {
+      en: 'The suggestions on the overview grouped by kind, with a count, a sum and a tick per group, or as one list.',
+      'de-CH': 'Die Vorschläge der Übersicht nach Art gruppiert, mit Anzahl, Summe und Häkchen je Gruppe, oder als eine Liste.',
+    },
+    valueLabels: {
+      grouped: { en: 'Grouped', 'de-CH': 'Gruppiert' },
+      flat: { en: 'One list', 'de-CH': 'Eine Liste' },
+    },
+  },
   // D219 (owner, 22.11.2026): the Übersicht picked as A; how many Vorschläge the card shows and where one opens.
   {
     key: 'overview.suggestion_rows',
@@ -612,8 +632,8 @@ export const OVERVIEW_PREFS: readonly PrefDef[] = [
     area: OVERVIEW,
     label: { en: 'Rows in the suggestions', 'de-CH': 'Zeilen in den Vorschlägen' },
     description: {
-      en: 'As many suggestions as the card has room for, or always 5 or 10.',
-      'de-CH': 'So viele Vorschläge, wie die Karte Platz hat, oder immer 5 oder 10.',
+      en: 'As many suggestions as the card has room for (grouped: 8 per group, 10 on a wide screen), or always 5 or 10 (grouped: per group).',
+      'de-CH': 'So viele Vorschläge, wie die Karte Platz hat (gruppiert: 8 je Gruppe, auf einem breiten Schirm 10), oder immer 5 oder 10 (gruppiert: je Gruppe).',
     },
     valueLabels: {
       fill: { en: 'By room', 'de-CH': 'Nach Platz' },

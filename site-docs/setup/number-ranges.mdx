@@ -1,0 +1,63 @@
+---
+title: "Number ranges"
+description: "Carry on from the invoice number your old system reached, and what happens on 1 January."
+---
+
+When you move from another system mid-year, your customers already have invoice R-2026-0346. The next
+one should be 0347, not 0001. Since 1.0.0-beta.7 each document type can continue from a start number.
+
+## The series
+
+TILL numbers four document types, each with its own series per calendar year:
+
+| Type | Prefix | Example | Setting |
+|---|---|---|---|
+| Invoice (Rechnung) | `R` | `R-2026-0347` | `documents.number_start.invoice` |
+| Quote (Offerte) | `O` | `O-2026-0012` | `documents.number_start.quote` |
+| Order (Auftrag) | `A` | `A-2026-0005` | `documents.number_start.order` |
+| Credit note (Gutschrift) | `G` | `G-2026-0003` | `documents.number_start.credit_note` |
+
+The counter has four digits and grows wider past 9999. A number is taken only when the document is
+issued, so a refused or cancelled issue leaves no gap. Sales orders and delivery notes keep their own
+counters, which these settings do not touch.
+
+## Set a start number
+
+Open **Settings > Sales > Number ranges**. Each type shows its next number; enter the start number
+there. The Einrichten page links to it from Verkauf.
+
+The start number is a floor: the next document takes the start number or the next free counter,
+whichever is higher. Set the invoice start to 347 and the next invoice is `R-2026-0347`, then 0348.
+
+The rules:
+
+- **Forward only.** The start must be above the highest number already used this year, by TILL or by a
+  document that came over in the data migration. A lower one is refused `number_start_below_issued`,
+  with the lowest start allowed.
+- **A reason when it matters.** After a data migration, or when the new start skips numbers after ones
+  already issued this year, TILL asks for a reason. Every change is in the settings history: who,
+  when, from what, to what, and why.
+- **A person sets it.** An agent cannot change a start number. It can read the ranges with
+  `list_number_ranges`, which also shows the highest migrated number and suggests a start.
+
+## Never the same number twice
+
+Within one type, two documents never share a number. TILL steps past a number a migrated document
+already carries, and the database refuses a duplicate even if something else tried to write one. A
+number, once given, is never changed or deleted. An invoice and a credit note may carry the same
+number from your old system, because they are different series.
+
+## The year boundary
+
+The counter restarts every calendar year: the first invoice of 2027 is `R-2027-0001`. A start number
+holds only for the year you set it in. On 1 January it lapses and the series starts at 0001 again.
+
+If you want the new year to carry on from a number, set the start again in that year. Setting the
+same value as last year counts as a new change, because last year's has lapsed.
+
+The year is the date of issue in the book's time zone (`time.zone`, Europe/Zurich by default).
+
+<Note>
+  Moving in on 1 January? Then you usually need no start number at all: your old system's last
+  invoice was in the old year, and TILL starts the new one at 0001.
+</Note>

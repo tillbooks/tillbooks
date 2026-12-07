@@ -36,6 +36,7 @@ const NO_ROWS: ReadonlySet<string> = new Set();
 /** The rail icon set. One name per surface; the mapping lives in nav-icons.tsx. */
 export type NavIconName =
   | 'search'
+  | 'self'
   | 'setup'
   | 'migration'
   | 'members'
@@ -1206,4 +1207,130 @@ export function resolveSectionLocation(active: RailActive, unfolded: RailActive)
   if (unfolded.favouriteNavId !== null) return 'favourites';
   if (unfolded.treeNavId !== null) return 'menu';
   return null;
+}
+
+// --- 7. Editing the menu (D260 point 5) ----------------------------------------------------------------
+
+/** The area each row belongs to: an area's rows (`AREA_ROWS`) and the leaves of an area's parent. */
+const AREA_OF_ROW: ReadonlyMap<string, BookArea> = (() => {
+  const map = new Map<string, BookArea>();
+  for (const area of BOOK_AREAS) {
+    for (const row of AREA_ROWS[area]) {
+      map.set(row, area);
+      for (const child of PARENTS.get(row)?.children ?? []) map.set(child.navId, area);
+    }
+  }
+  return map;
+})();
+
+/** D260: the book area a menu row belongs to (a page under an area's parent counts as the area's), or null for core. */
+export function areaOfRow(navId: string): BookArea | null {
+  return AREA_OF_ROW.get(navId) ?? null;
+}
+
+/** D260: the PAGES of an area (an area parent's leaves in its place), canonical order. */
+export function areaPages(area: BookArea): string[] {
+  return AREA_ROWS[area].flatMap((row) => {
+    const parent = PARENTS.get(row);
+    return parent === undefined ? [row] : parent.children.map((c) => c.navId);
+  });
+}
+
+/** D260: the leaves a headed group holds under `layout`: its own pages and the pages of its parents. */
+export function groupLeaves(layout: MenuLayout, group: string): string[] {
+  return (layout.containers[group] ?? []).flatMap((row) => (PARENTS.has(row) ? (layout.containers[row] ?? []) : [row]));
+}
+
+/**
+ * D260: the routed pages with no menu row that "Seite hinzufügen" may still offer: they become favourites. The
+ * first-run door is not a page of an open book, so it is never offered.
+ */
+export const ADDABLE_OFF_RAIL: readonly string[] = [...OFF_RAIL].filter((id) => id !== 'first-run' && SURFACE_BY_ID.has(id));
+
+/** How a page joins the menu from "Seite hinzufügen": shown again, its area switched on, moved, or made a favourite. */
+export type MenuAddKind = 'hidden' | 'area' | 'move' | 'favourite';
+
+export interface MenuAddCandidate {
+  navId: string;
+  kind: MenuAddKind;
+  /** The area switched on with it (`kind = area`). */
+  area?: BookArea;
+  /** The headed group it lives in today, or null (the top block or no menu row). */
+  group: string | null;
+}
+
+/** The headed group a leaf lives in under `layout` (through its parent), or null. */
+function groupOfLeaf(layout: MenuLayout, navId: string): string | null {
+  const container = containerOf(layout, navId);
+  if (container === null || container === 'groups' || container === TOP_CONTAINER) return null;
+  if (HEADED_GROUPS.has(container)) return container;
+  return containerOf(layout, container);
+}
+
+/** Whether the person's layer shows a leaf (its own row, its parent and its group), the book's areas aside. */
+function personShows(layout: MenuLayout, navId: string): boolean {
+  const hidden = new Set(layout.hidden);
+  if (hidden.has(navId)) return false;
+  const container = containerOf(layout, navId);
+  if (container !== null && PARENTS.has(container) && hidden.has(container)) return false;
+  const group = groupOfLeaf(layout, navId);
+  return group === null || !hidden.has(groupKey(group));
+}
+
+/**
+ * D260 "Seite hinzufügen": every page the search may offer for `target` (a headed group's navId, or `favourites`).
+ * For a group: a hidden page (shown again there), a page of a switched-off area (the area goes on), a page with no
+ * menu row or one the compact menu leaves out (a favourite), and a page shown in another group (moved here). For
+ * Favoriten: every page not pinned yet. Pages already shown in the group, and rows the book hides for a reason
+ * other than an area (the Einrichten row), are left out. Ordered: hidden, area, favourite, move.
+ */
+export function menuAddCandidates(
+  layout: MenuLayout,
+  {
+    target,
+    areasOn,
+    favourites,
+    scope = 'all',
+    bookHidden = NO_ROWS,
+  }: { target: string; areasOn: ReadonlySet<BookArea>; favourites: readonly string[]; scope?: MenuScope; bookHidden?: ReadonlySet<string> },
+): MenuAddCandidate[] {
+  const leaves = [...(layout.containers[TOP_CONTAINER] ?? []), ...layout.groups.flatMap((g) => groupLeaves(layout, g))];
+  const pinned = new Set(favourites);
+  if (target === 'favourites') {
+    return [...leaves, ...ADDABLE_OFF_RAIL]
+      .filter((id) => !pinned.has(id) && !(areaOfRow(id) === null && bookHidden.has(id)))
+      .map((navId) => ({ navId, kind: 'favourite' as const, group: groupOfLeaf(layout, navId) }));
+  }
+  const out: Record<MenuAddKind, MenuAddCandidate[]> = { hidden: [], area: [], favourite: [], move: [] };
+  for (const navId of leaves) {
+    const group = groupOfLeaf(layout, navId);
+    const area = areaOfRow(navId);
+    if (area !== null && !areasOn.has(area)) {
+      out.area.push({ navId, kind: 'area', area, group });
+      continue;
+    }
+    if (area === null && bookHidden.has(navId)) continue;
+    if (scope === 'compact' && COMPACT_HIDDEN.has(navId)) {
+      if (!pinned.has(navId)) out.favourite.push({ navId, kind: 'favourite', group });
+      continue;
+    }
+    if (!personShows(layout, navId)) out.hidden.push({ navId, kind: 'hidden', group });
+    else if (group !== target) out.move.push({ navId, kind: 'move', group });
+  }
+  for (const navId of ADDABLE_OFF_RAIL) if (!pinned.has(navId)) out.favourite.push({ navId, kind: 'favourite', group: null });
+  return [...out.hidden, ...out.area, ...out.favourite, ...out.move];
+}
+
+/**
+ * D260: put a page into headed group `group` and make sure the person's layer shows it there: the page shown again,
+ * moved into the group when it lives elsewhere (a page under a parent of the group stays under it, the parent
+ * shown), and the group itself shown. The book's areas are not the layout's business (the caller switches one on).
+ */
+export function addPageToGroup(layout: MenuLayout, navId: string, group: string): MenuLayout {
+  let next = setMenuRowHidden(layout, navId, false);
+  const container = containerOf(next, navId);
+  const underGroup = container === group || (container !== null && PARENTS.has(container) && containerOf(next, container) === group);
+  if (!underGroup) next = moveMenuRowTo(next, navId, group);
+  else if (container !== group && container !== null) next = setMenuRowHidden(next, container, false);
+  return setMenuRowHidden(next, groupKey(group), false);
 }

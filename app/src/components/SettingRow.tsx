@@ -57,9 +57,14 @@ export interface SettingRowProps {
   status?: ReactNode;
   /** A stable hook for tests and deep links (`data-key`). */
   dataKey?: string;
+  /**
+   * D260: a narrow mark column before the name (the person sign of `settings.scope_mark`). Pass an empty node on the
+   * rows without a mark so every name of a group starts at one edge.
+   */
+  lead?: ReactNode;
 }
 
-export function SettingRow({ label, description, note, children, reset, changed, open = false, tools, mark, labelId, status, dataKey }: SettingRowProps) {
+export function SettingRow({ label, description, note, children, reset, changed, open = false, tools, mark, labelId, status, dataKey, lead }: SettingRowProps) {
   const t = useT();
   const autoId = useId();
   const nameId = labelId ?? `setting-${autoId}`;
@@ -84,6 +89,7 @@ export function SettingRow({ label, description, note, children, reset, changed,
         data-open={open || undefined}
       >
         <div className="setting-row-name">
+          {lead !== undefined && <span className="setting-row-lead">{lead}</span>}
           {description === undefined ? (
             name
           ) : (

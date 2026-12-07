@@ -45,7 +45,7 @@ residency note below. This is the honest signal that the trade-offs on this page
 TILL has 1158 verbs. Listing all of them costs an agent about 1.2 MB of tool definitions before it
 has done anything, so by default `till mcp` lists 50 everyday tools: the ones a month of bookkeeping
 needs.
-Two of them reach the rest. `get_api_catalog { query }` finds a verb and its input, and
+Two of them reach almost all the rest. `get_api_catalog { query }` finds a verb and its input, and
 `call_tool { name, args }` runs it under the same permissions and the same approval dial.
 
 If your client handles a long tool list well, ask for all of them with `TILL_MCP_PROFILE=full` (or

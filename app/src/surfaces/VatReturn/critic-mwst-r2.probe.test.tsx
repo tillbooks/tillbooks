@@ -148,7 +148,13 @@ describe('R2: F3 window after a WORKSPACE switch', () => {
     expect(line()).not.toMatch(/Schritt 4/);
     expect(screen.queryByRole('button', { name: 'Als eingereicht markieren' })).toBeNull();
     await screen.findByRole('rowheader', { name: '303' });
-    await new Promise((r) => setTimeout(r, 100));
+    // The pending window is held open on purpose (ws_2's checklist read is parked on `releaseWs2`), but
+    // the wait itself runs inside act: under gate load the Tooltips in the steps line re-place themselves
+    // (setPlace / setNudge in a layout effect) while the ws_2 reads land, and a bare setTimeout here let
+    // those updates escape the test (flaked in the 03.12.2026 full gate).
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 100));
+    });
     expect(line()).toMatch(/Schritt 3/);
     expect(screen.queryByRole('button', { name: 'Als eingereicht markieren' })).toBeNull();
     await act(async () => {
@@ -156,6 +162,10 @@ describe('R2: F3 window after a WORKSPACE switch', () => {
       await new Promise((r) => setTimeout(r, 50));
     });
     expect(line()).toMatch(/Schritt 3/);
+    // Settle anything the release queued, so it cannot escape the test.
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
   });
 
   it('the same period keeps its exportiert-am through completeExport (no blank)', async () => {

@@ -34,7 +34,12 @@
       "title": "Treffer für «{query}»",
       "none": "Keine Einstellung passt zu «{query}».",
       "wholeStudio": "Im ganzen Studio suchen",
-      "askAgent": "Frag den Agenten"
+      "askAgent": "Frag den Agenten",
+      "clear": "Suche leeren",
+      "nothing": "Nichts gefunden",
+      "askTheAgent": "Den Agenten fragen",
+      "heading": "Suche",
+      "count": "{count} Treffer"
     },
     "lock": {
       "noRight": "Dafür fehlt dir das Recht in diesem Arbeitsbereich."
@@ -69,7 +74,20 @@
       "thresholdTip": "Bis zu diesem Betrag bietet die Werkbank an, eine Differenz mit einem Klick auszubuchen. Standard CHF 1.00.",
       "on": "Ein",
       "off": "Aus"
-    }
+    },
+    "back": "Zurück",
+    "backTo": "Zurück zu {page}",
+    "copyLink": "Link kopieren",
+    "linkCopied": "Link kopiert",
+    "fold": "Liste zuklappen",
+    "unfold": "Liste aufklappen",
+    "changedOnly": "Nur Einstellungen, die vom Standard abweichen",
+    "groupReset": "Gruppe auf Standard",
+    "groupResetDone": "{group} steht wieder auf Standard",
+    "allMine": "Alle meine Einstellungen auf Standard",
+    "allMineDone": "Deine Einstellungen stehen wieder auf Standard",
+    "menuView": "Ansicht des Menüs",
+    "loadFailed": "Die Einstellungen liessen sich nicht laden."
   },
   "help": {
     "Settings": {

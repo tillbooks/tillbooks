@@ -1,0 +1,565 @@
+/* D262: the shared column head (HeaderFilter.tsx), option B «Menü am Kopf». The heads stay quiet: the name sorts, the
+   funnel beside it opens the menu below; an active filter stands in the same row with its cross. One ink for the heads,
+   the accent nowhere (D137: it is for posting clicks).
+
+   ONE ROW, no taller than a list's head without the filter (the owner, 04.12.2026: "tons of dead space for nothing").
+   Every control in the head keeps its 32px target but overhangs the line by 8px above and below (negative block
+   margins), so the row is as high as its text, or as the tick box where a list has one, exactly as before D262.
+   Nothing changes a column's width either: the arrow keeps its room while unsorted, and the filter takes only the room
+   its cell already has (`contain: inline-size`). The head costs a column as little width as it can: the sort button's
+   and the funnel's 32px targets overhang sideways too, so a narrow date column grows by the arrow and the funnel's
+   glyph only and the bank's text keeps its room (the owner, 04.12.2026: "where's the booking text?"). Tokens only. */
+
+.hf-head {
+  align-items: center;
+}
+
+.hf-cell {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.hf-cell--end {
+  justify-content: flex-end;
+}
+
+/* A column is never narrower than its head: name, arrow and funnel (the filter beside them does not count), and the
+   head never clips them, whatever the cell's own column clips in a row. */
+.hf-head .hf-cell {
+  min-width: min-content;
+  overflow: visible;
+}
+
+/* The money head of a Buchungszeile list spans the currency and the figure (`cur / acts`, as the head on develop
+   did); the actions column keeps the tools. */
+.bz-head .hf-cell.bz-c--amount {
+  grid-column: cur / acts;
+  justify-self: end;
+}
+
+.hf-head .btn--icon,
+.hf-sort {
+  margin-block: -8px;
+}
+
+.hf-sort {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  min-height: 32px;
+  padding: 0 var(--t-space-0-5);
+  margin-inline: calc(-1 * var(--t-space-0-5));
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.hf-sort:hover {
+  color: var(--t-text);
+  background: var(--t-bg-soft);
+}
+
+.hf-sort__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hf-label {
+  flex: none;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.hf-hidden {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  white-space: nowrap;
+  margin-right: var(--t-space-0-5);
+}
+
+.hf-sort--on {
+  color: var(--t-text);
+}
+
+.hf-sort__arrow {
+  display: inline-flex;
+  flex: none;
+  width: 16px;
+}
+
+.hf-sort__arrow--quiet {
+  color: var(--t-text-faint);
+}
+
+.hf-funnel {
+  display: inline-flex;
+  flex: none;
+}
+
+/* The funnel's 32px target overhangs its 16px glyph sideways: it lays out as 20px, the rest reaches into the column
+   gap. */
+.hf-head .hf-funnel .icon-button {
+  margin-inline: -6px;
+}
+
+.hf-funnel .icon-button {
+  color: var(--t-text-faint);
+}
+
+.hf-cell:hover .hf-funnel .icon-button,
+.hf-funnel .icon-button:focus-visible,
+.hf-funnel .icon-button[aria-expanded='true'] {
+  color: var(--t-text-dim);
+}
+
+.hf-funnel .icon-button.hf-funnel--on,
+.icon-button.hf-funnel--on {
+  color: var(--t-text);
+}
+
+/* The active filter beside the funnel: the cell's remaining room, never more (its own width does not count). On a
+   right-aligned head it stands before the name. */
+.hf-active {
+  display: inline-flex;
+  flex: 1 1 0;
+  align-items: center;
+  gap: 0;
+  min-width: 0;
+  container: hf-active / inline-size;
+  overflow: hidden;
+  color: var(--t-text);
+  font-size: var(--t-font-xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.hf-cell--end .hf-active {
+  order: -1;
+  justify-content: flex-end;
+}
+
+.hf-active__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Too little room for the value and its cross: the filled funnel alone says the column is filtered, its words on hover
+   carry the value, its menu clears it. */
+@container hf-active (max-width: 56px) {
+  .hf-active__text,
+  .hf-active .icon-button {
+    display: none;
+  }
+}
+
+.hf-active--bad .hf-active__text {
+  color: var(--t-danger);
+}
+
+/* --- beside the heads -------------------------------------------------------------------------------- */
+
+.hf-tools {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  min-width: 0;
+}
+
+.bz-head .hf-tools.bz-c--acts {
+  align-self: center;
+}
+
+/* The clear-all's place while no filter is set (one icon button's width). */
+.hf-slot {
+  flex: none;
+  width: 28px;
+}
+
+.hf-bad {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  min-width: 0;
+  max-width: 220px;
+  color: var(--t-danger);
+  font-size: var(--t-font-sm);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.hf-bad__terms {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* --- the menu ---------------------------------------------------------------------------------------- */
+
+.overflow-menu-list--portal.hf-menu {
+  width: 300px;
+  max-width: calc(100vw - var(--t-space-2));
+  /* Every value of a typical column in view at 1512 x 982 (the judge missed «Leer» below a 480px fold). */
+  max-height: min(640px, calc(100vh - 160px));
+  overflow: auto;
+  gap: 0;
+  color: var(--t-text);
+  font-size: var(--t-font-md);
+  font-weight: 400;
+}
+
+.overflow-menu-list--portal.hf-menu--wide {
+  width: 360px;
+}
+
+/* A sign list fits its rows: one line each (after the menu's width, which it overrides). */
+.overflow-menu-list--portal.hf-menu--fit {
+  width: max-content;
+}
+
+.hf-menu__top {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-1);
+  padding: var(--t-space-0-5);
+}
+
+.hf-seg {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-soft);
+}
+
+.hf-seg button {
+  flex: 1 1 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 32px;
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: transparent;
+  color: var(--t-text-dim);
+  font: inherit;
+  font-size: var(--t-font-body);
+  cursor: pointer;
+}
+
+.hf-seg button:hover {
+  color: var(--t-text);
+}
+
+.hf-seg button[aria-pressed='true'] {
+  background: var(--t-bg-elev);
+  box-shadow: inset 0 0 0 1px var(--t-border);
+  color: var(--t-text);
+  font-weight: 600;
+}
+
+.hf-field {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 36px;
+  padding: 0 2px 0 var(--t-space-1);
+  border: 1px solid var(--t-border-strong);
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg);
+}
+
+.hf-field:focus-within {
+  border-color: var(--t-focus-border);
+  box-shadow: var(--t-focus-ring);
+}
+
+/* The field carries the focus cue for its input: the input's own (tokens.css, every control) would draw a box in
+   the box. */
+.hf-field input:focus-visible {
+  box-shadow: none;
+}
+
+.hf-field input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--t-text);
+  font: inherit;
+  font-size: var(--t-font-body);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  padding: 0;
+}
+
+.hf-field--bad {
+  border-color: var(--t-danger);
+}
+
+.hf-sep {
+  height: 1px;
+  margin: var(--t-space-0-5) 0;
+  background: var(--t-border);
+}
+
+.hf-values {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.hf-values .tooltip-wrap {
+  display: block;
+}
+
+.hf-value {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  width: 100%;
+  min-height: 32px;
+  padding: 0 var(--t-space-1);
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: transparent;
+  color: var(--t-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.hf-value:hover,
+.hf-value:focus-visible {
+  background: var(--t-bg-soft);
+}
+
+.hf-value[aria-pressed='true'] {
+  font-weight: 600;
+}
+
+.hf-value--zero {
+  color: var(--t-text-faint);
+}
+
+.hf-value--out .hf-value__text {
+  text-decoration: line-through;
+  color: var(--t-text-dim);
+}
+
+.hf-value__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hf-value__count {
+  flex: none;
+  color: var(--t-text-dim);
+}
+
+.hf-check {
+  flex: none;
+  position: relative;
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--t-border-strong);
+  border-radius: var(--t-radius-sm);
+}
+
+.hf-check--in {
+  border-color: var(--t-text);
+  background: var(--t-text);
+}
+
+.hf-check--in::after {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 1px;
+  width: 5px;
+  height: 9px;
+  border: solid var(--t-bg);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+.hf-check--out::after {
+  content: '';
+  position: absolute;
+  left: 3px;
+  right: 3px;
+  top: 6px;
+  height: 2px;
+  background: var(--t-text-dim);
+}
+
+.hf-sign {
+  font-family: var(--t-font-mono);
+  font-size: var(--t-font-xs);
+  color: var(--t-text-dim);
+}
+
+.hf-legend {
+  display: grid;
+  grid-template-columns: max-content max-content;
+  column-gap: var(--t-space-3);
+  row-gap: var(--t-space-1);
+  padding: var(--t-space-1);
+  white-space: nowrap;
+}
+
+.hf-legend__row {
+  display: contents;
+}
+
+.hf-legend .hf-sign {
+  color: var(--t-text);
+  font-size: var(--t-font-body);
+  font-weight: 600;
+  white-space: pre;
+}
+
+/* --- the phone --------------------------------------------------------------------------------------- */
+
+.hf-strip__in {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  min-width: 0;
+  padding-bottom: var(--t-space-0-5);
+  border-bottom: 1px solid var(--t-border);
+}
+
+.hf-strip__chips {
+  flex: 1 1 auto;
+  display: flex;
+  gap: var(--t-space-1);
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-right: var(--t-space-4);
+  -webkit-mask-image: linear-gradient(to right, currentColor calc(100% - 32px), transparent);
+  mask-image: linear-gradient(to right, currentColor calc(100% - 32px), transparent);
+}
+
+.hf-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 240px;
+  min-height: 36px;
+  padding-left: var(--t-space-1);
+  border-radius: var(--t-radius-full);
+  background: var(--t-bg-elev);
+  box-shadow: inset 0 0 0 1px var(--t-border);
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+}
+
+.hf-chip--on {
+  background: var(--t-bg-soft);
+  box-shadow: inset 0 0 0 1px var(--t-border-strong);
+  color: var(--t-text);
+}
+
+.hf-chip__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.hf-sheet {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* On a phone the menu is a sheet from the bottom, the full width, not a card in the middle. */
+.modal-scrim:has(.hf-sheet) {
+  align-items: flex-end;
+  padding: 0;
+}
+
+.modal:has(.hf-sheet) {
+  width: 100%;
+  max-height: 85vh;
+  border-width: 1px 0 0;
+  border-radius: var(--t-radius-lg) var(--t-radius-lg) 0 0;
+}
+
+.modal:has(.hf-sheet) .modal-head {
+  background: transparent;
+  border-bottom: 0;
+}
+
+/* The sheet's head has no line under it, so the body adds no second gap below the title. */
+.modal:has(.hf-sheet) .modal-body {
+  padding-top: 0;
+}
+
+.modal:has(.hf-sheet) .modal-foot .btn {
+  flex: 1 1 auto;
+}
+
+.hf-empty > * {
+  grid-column: 1 / -1;
+}
+
+.hf-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--t-space-1);
+  padding: var(--t-space-6) 0;
+  color: var(--t-text-dim);
+}
+
+/* The phone's sort icon beside the page's search: only on a phone window, where the heads cost no line until a filter
+   is set. */
+.hf-phone-only {
+  display: inline-flex;
+}
+
+@media (min-width: 720px) {
+  .hf-phone-only {
+    display: none;
+  }
+}
+
+/* The sheet that lists every column: one chip per line, the full width. */
+.hf-sheet__cols {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-1);
+}
+
+.hf-sheet__cols .hf-chip {
+  max-width: none;
+  justify-content: space-between;
+}
+
+/* D262 round 3: the filters no head covers, one heading per facet with several values. */
+.hf-more__group {
+  display: block;
+  padding: var(--t-space-1) var(--t-space-1) var(--t-space-0-5);
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+}

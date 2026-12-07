@@ -128,15 +128,15 @@ describe('opening and closing', () => {
     expect(within(region).getByRole('button', { name: 'Zurücksetzen' })).toBeDisabled();
   });
 
-  it('says what a tick means, names no "Immer sichtbar" block, and draws no page icon (judge M5, H3)', async () => {
+  it('explains nothing in a sentence (D260), names no "Immer sichtbar" block, and draws no page icon (judge M5, H3)', async () => {
     await renderRail();
     const region = await openEditor();
-    expect(
-      within(region).getByText('Ziehen oder mit ⋯ verschieben. Ohne Häkchen ist die Seite ausgeblendet, die Suche findet sie weiter.'),
-    ).toBeInTheDocument();
+    // D260 (owner rule): no helper sentence; each control names itself on hover and focus.
+    expect(within(region).queryByText(/Ohne Häkchen/)).toBeNull();
     expect(within(region).queryByText('Immer sichtbar')).toBeNull();
     // The checkbox takes the icon column: no page or group glyph in an editor row, only grip and chevron.
-    for (const row of region.querySelectorAll('.rail-edit-row')) {
+    // D260: a row of a switched-off area carries its area's switch instead (MenuCustomiser.d260.test.tsx).
+    for (const row of region.querySelectorAll('.rail-edit-item:not([data-off-area]) > .rail-edit-row')) {
       expect(row.querySelector('.rail-icon')).toBeNull();
       expect(row.querySelector('.rail-edit-checkwrap input[type="checkbox"]')).not.toBeNull();
     }
@@ -176,8 +176,8 @@ describe('reorder, by the Mehr menu and by Alt+Arrow (WCAG 2.5.7)', () => {
 describe('move to another group', () => {
   it('moves Journal out of its group, to "Ohne Gruppe" (the top block)', async () => {
     const { engine } = await renderRail();
-    const region = await openEditor();
-    await userEvent.click(within(region).getByRole('button', { name: 'Buchhaltung' }));
+    await openEditor();
+    // D260: every group starts open, so Journal is listed at once.
     await chooseFromMore('Journal', 'Verschieben nach …');
     const picker = within(editor()).getByRole('combobox', { name: 'Journal verschieben nach' });
     expect(picker).toHaveFocus();
@@ -247,12 +247,12 @@ describe('hide and reset', () => {
 
 describe('accessibility (jest-axe, both themes)', () => {
   for (const theme of ['light', 'dark'] as const) {
-    it(`has no axe violations with the editor open and a group expanded (${theme})`, async () => {
+    it(`has no axe violations with the editor open and its groups expanded (${theme})`, async () => {
       const engine = headedEngine();
       engine.put(WS, 'nav.favourites', [{ navId: 'journal' }]);
       const { container } = await renderRail('/journal', { engine, theme });
       const region = await openEditor();
-      await userEvent.click(within(region).getByRole('button', { name: 'Bank' }));
+      // D260: every group starts open.
       await waitFor(() => expect(within(region).getByRole('checkbox', { name: 'Bankzeilen im Menü zeigen' })).toBeInTheDocument());
       expect(await axe(container)).toHaveNoViolations();
     });

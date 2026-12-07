@@ -364,6 +364,25 @@ export const NAV_PREFS: readonly PrefDef[] = [
       icons: { en: 'Icons', 'de-CH': 'Symbole' },
     },
   },
+  // D261 (owner, 04.12.2026, UI pass 03.12 menu pick A "Ruhig"): what a favourite does under the pointer. `calm`
+  // tints the row only, one Mehr takes the count's slot and a short hold drags; `grip` is the D178 hover (the grip
+  // over the icon, Mehr and the unpin star over the row's end), kept as a value (D172).
+  {
+    key: 'nav.favourite_hover',
+    schema: { type: 'enum', values: ['calm', 'grip'] },
+    default: 'calm',
+    scope: 'person',
+    area: NAV,
+    label: { en: 'Favourites under the pointer', 'de-CH': 'Favoriten beim Zeigen' },
+    description: {
+      en: 'Calm: only the row tints, Mehr takes the count\'s place, hold a row to move it. Grip: the grip replaces the icon and the controls cover the row\'s end.',
+      'de-CH': 'Ruhig: nur die Zeile färbt sich, Mehr steht an der Stelle der Zahl, zum Verschieben hältst du die Zeile. Griff: der Griff ersetzt das Symbol, die Knöpfe stehen über dem Zeilenende.',
+    },
+    valueLabels: {
+      calm: { en: 'Calm', 'de-CH': 'Ruhig' },
+      grip: { en: 'Grip', 'de-CH': 'Griff' },
+    },
+  },
   {
     key: 'nav.counts',
     schema: { type: 'enum', values: ['all', 'pending_only', 'none'] },
@@ -427,6 +446,40 @@ export const NAV_PREFS: readonly PrefDef[] = [
     valueLabels: {
       bar: { en: 'Bar at the bottom', 'de-CH': 'Leiste unten' },
       drawer: { en: 'Drawer', 'de-CH': 'Schublade' },
+    },
+  },
+  // D260 point 5 (owner, 03.12.2026, "go with all your suggestions"): editing the menu. Each pick is the default,
+  // today's behaviour stays a value (D172).
+  {
+    key: 'nav.edit_entry',
+    schema: { type: 'enum', values: ['pencil', 'view_menu'] },
+    default: 'pencil',
+    scope: 'person',
+    area: NAV,
+    label: { en: 'Edit the menu', 'de-CH': 'Menü bearbeiten' },
+    description: {
+      en: 'Where the menu editor opens: a pencil in the menu head, or only the entry in its view menu.',
+      'de-CH': 'Wo du das Menü bearbeitest: ein Stift im Kopf des Menüs, oder nur der Eintrag in seinem Ansichtsmenü.',
+    },
+    valueLabels: {
+      pencil: { en: 'Pencil in the head', 'de-CH': 'Stift im Kopf' },
+      view_menu: { en: 'In the view menu', 'de-CH': 'Im Ansichtsmenü' },
+    },
+  },
+  {
+    key: 'nav.editor_off_areas',
+    schema: { type: 'enum', values: ['dim', 'hidden'] },
+    default: 'dim',
+    scope: 'person',
+    area: NAV,
+    label: { en: 'Switched-off areas while editing', 'de-CH': 'Ausgeschaltete Bereiche beim Bearbeiten' },
+    description: {
+      en: 'The pages of an area the book switched off stand dimmed in the menu editor with a switch, or stay out of it.',
+      'de-CH': 'Die Seiten eines Bereichs, den das Buch ausgeschaltet hat, stehen im Menü-Editor gedimmt mit einem Schalter, oder fehlen.',
+    },
+    valueLabels: {
+      dim: { en: 'Dimmed', 'de-CH': 'Gedimmt' },
+      hidden: { en: 'Hidden', 'de-CH': 'Versteckt' },
     },
   },
   {

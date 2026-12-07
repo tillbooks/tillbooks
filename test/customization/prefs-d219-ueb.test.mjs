@@ -28,3 +28,17 @@ test('D219: the Übersicht choices are person settings with the picked defaults'
   }
   assert.equal(prefDef('overview.layout')?.valueLabels?.sections?.['de-CH'], 'Nach Fragen', 'the switch reads as the owner said it');
 });
+
+test('D261: the Vorschläge card grouped by kind (the 04.12.2026 pick A), the one flat list kept as a value', () => {
+  const d = prefDef('overview.suggestions_layout');
+  assert.ok(d !== undefined, 'overview.suggestions_layout is registered');
+  assert.deepEqual(d.schema, { type: 'enum', values: ['grouped', 'flat'] });
+  assert.equal(d.default, 'grouped', 'the owner picked Gruppiert');
+  assert.equal(d.scope, 'person');
+  assert.equal(d.area.id, 'overview');
+  assert.equal(d.label['de-CH'], 'Vorschläge zeigen als');
+  assert.equal(d.valueLabels?.grouped?.['de-CH'], 'Gruppiert');
+  for (const v of ['grouped', 'flat']) {
+    assert.ok((d.valueLabels?.[v]?.en ?? '') !== '' && (d.valueLabels?.[v]?.['de-CH'] ?? '') !== '', `${v}: both locales`);
+  }
+});

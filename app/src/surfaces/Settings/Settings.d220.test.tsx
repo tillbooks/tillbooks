@@ -141,10 +141,12 @@ describe('D220: the Einstellungen docked beside the menu (pick B)', () => {
   it('the gear holds the page\'s view choices, «Zurück auf Standard» and the way to all of them', async () => {
     const user = userEvent.setup();
     renderAt('/settings/bank', transport('docked'));
+    // D260: `replace` is the registry default, so the page shows D220's dock once the person's choice has loaded.
+    await waitFor(() => expect(document.querySelector('.settings-rail--docked')).not.toBeNull());
     await user.click(await screen.findByRole('button', { name: 'Ansicht anpassen' }));
     const panel = document.querySelector('.page-view__panel') as HTMLElement;
     expect(panel).not.toBeNull();
-    expect(panel.querySelector('[data-pref="settings.screen_model"]')).toHaveTextContent('Wo die Bereiche stehen');
+    expect(panel.querySelector('[data-pref="settings.screen_model"]')).toHaveTextContent('Aufbau');
     expect(within(panel).getByRole('radio', { name: 'Neben dem Menü' })).toBeChecked();
     expect(within(panel).getByRole('button', { name: 'Zurück auf Standard' })).toBeInTheDocument();
     expect(within(panel).getByRole('link', { name: 'Alle Einstellungen' })).toHaveAttribute('href', '/my-settings?area=settings');

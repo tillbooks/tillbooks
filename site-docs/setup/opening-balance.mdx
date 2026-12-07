@@ -1,0 +1,76 @@
+---
+title: "The opening balance"
+description: "Enter the balances you start from, or read them from a file, check the preview, then post one entry."
+---
+
+A business that already exists does not start at zero. The opening balance is the balance sheet you
+carry in: what is in the bank, what customers owe you, what you owe, your equity. TILL books it as one
+balanced, immutable entry on the first day of the fiscal year.
+
+It is its own step at **Opening balance** (`/opening-balance`). The Einrichten page links to it from
+Buchhaltung when you answered that your business already exists. If you move in from bexio or another
+system, the same step runs inside the data migration instead. See
+[Moving in](/setup/moving-in).
+
+## Three steps
+
+1. **Enter it or read it from a file.** Type one line per account, debit or credit, or drop a CSV or
+   Excel file (`.csv`, `.txt`, `.xlsx`, up to 5 MB and 5'000 rows). TILL reads the header and proposes
+   which column is the account, the balance, debit and credit. Konto, Saldo, Soll and Haben are
+   recognised. An old `.xls` file is refused: save it as `.xlsx` first.
+2. **Check the preview.** It shows every line with the account name, the debit and credit totals and
+   the difference. Nothing is written yet.
+3. **Post.** **Buchen** posts the entry. It needs the right to post.
+
+The preview runs the same checks as the post, in the same order. A clean preview is not a promise,
+though: the period lock and your right to post are checked only when you post.
+
+## When it does not balance
+
+TILL never closes a gap on its own. If debit and credit differ, the post is refused with the
+difference in Rappen, and nothing is written. Either fix the lines, or name a difference account and
+TILL adds one balancing line on it. 9100 Eröffnungsbilanz is the usual choice; the setting
+`ledger.opening_difference_account` (default `9100`) is what the page suggests first. The KMU chart
+TILL seeds does not carry 9100, so create the account before you name it.
+
+## What it refuses
+
+| Refusal | Why |
+|---|---|
+| `unbalanced` | Debit and credit differ, and no difference account is named. |
+| `opening_balance_already_set` | This fiscal year already has an opening entry. Reverse it first, then post again. |
+| `account_already_has_balance` | An account in the set already carries a balance on that date, often a bank account whose opening balance came with a statement. |
+| `carried_forward` | The year before is closed, so this year opens on the balance carried forward. |
+| `unknown_account`, `duplicate_account`, `invalid_line` | An account that does not exist, an account twice, or a line with both sides, a negative amount or a fraction of a Rappen. |
+| `period_locked` | The period of the opening date is locked. |
+
+Posting is idempotent: sending the same call again returns the first result and books nothing twice.
+
+## Correct it
+
+A posted opening entry is never edited. If it is wrong and its period is still open, reverse it from
+the same page and post the corrected one. Both entries stay in the journal. An opening balance that
+came in through the data migration is corrected there.
+
+## For agents
+
+```json
+{ "name": "preview_opening_balances", "arguments": {
+  "workspaceId": "ws_...",
+  "asOf": "2027-01-01",
+  "lines": [
+    { "account": "1020", "debitMinor": 1250000 },
+    { "account": "2800", "creditMinor": 1250000 }
+  ]
+} }
+```
+
+`set_opening_balances` takes the same input plus an `idempotencyKey`, and the preview's
+`expectPreviewSha256`, so the post is the one the person saw. If the lines change between preview and
+post, it is refused `preview_stale`. `asOf` defaults to the start of the current fiscal year. Amounts
+are in Rappen.
+
+`set_opening_balances` books, so it is on the approval dial under `post`. By default an agent's call
+becomes a Vorschlag that a person approves in the Studio. `get_opening_balances` tells whether the year
+has an opening entry, whether it came from a migration, and whether it can still be reversed.
+`read_opening_import_file` reads a CSV or Excel file without writing anything.

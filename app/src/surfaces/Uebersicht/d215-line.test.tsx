@@ -61,7 +61,7 @@ function renderCard(canned: Canned, seed: Record<string, string> = {}) {
     <TillClientProvider client={new TillClient(transport)}>
       <I18nProvider>
         <WorkspaceProvider initialId="ws_test">
-          <PrefsProvider store={prefsStore(seed)}>
+          <PrefsProvider store={prefsStore({ 'overview.suggestions_layout': 'flat', ...seed })}>
             <MemoryRouter initialEntries={['/overview']}>
               <SuggestionsCard load={{ state: 'ready', items }} reload={() => {}} workspaceId="ws_test" />
             </MemoryRouter>
@@ -195,7 +195,7 @@ describe('D215 critic gap 2 (Übersicht guard): a changed draft its text rule pr
       <TillClientProvider client={new TillClient(transport)}>
         <I18nProvider>
           <WorkspaceProvider initialId="ws_test">
-            <PrefsProvider store={prefsStore({})}>
+            <PrefsProvider store={prefsStore({ 'overview.suggestions_layout': 'flat' })}>
               <MemoryRouter initialEntries={['/overview']}>
                 <SuggestionsCard load={{ state: 'ready', items }} reload={() => {}} workspaceId="ws_test" />
               </MemoryRouter>

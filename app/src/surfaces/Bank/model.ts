@@ -393,6 +393,8 @@ export interface DraftLeg {
    * proposed: the engine books exactly this VAT, never one figured from the gross.
    */
   taxAmountMinor?: number;
+  /** D261: the leg's own words (a Sammelauftrag's creditor and invoice), read for the open line only, never booked. */
+  description?: string;
 }
 
 /**
@@ -626,12 +628,14 @@ export function draftTargetOf(
         const fxCurrency = str(fx?.currency);
         const fxMinor = num(fx?.amountMinor);
         const taxAmountMinor = num(l.taxAmountMinor);
+        const description = str(l.description);
         legs.push({
           accountId,
           amountMinor,
           taxCode: str(l.taxCode) ?? '',
           ...(fxCurrency !== null && fxMinor !== null ? { fx: { currency: fxCurrency, amountMinor: fxMinor } } : {}),
           ...(taxAmountMinor !== null ? { taxAmountMinor } : {}),
+          ...(description !== null && description.trim() !== '' ? { description } : {}),
         });
       }
       if (legs.length === 0) return null;

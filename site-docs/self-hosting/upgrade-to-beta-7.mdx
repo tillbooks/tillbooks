@@ -1,0 +1,72 @@
+---
+title: "Upgrading to 1.0.0-beta.7"
+description: "The database upgrade from 1.0.0-beta.6, why there is no way back, and how to keep one."
+---
+
+1.0.0-beta.7 changes the database. The first time it opens a book written by 1.0.0-beta.6, it upgrades
+the file, and from then on 1.0.0-beta.6 refuses to open it. Back up before you update.
+
+## What changes in the file
+
+A book carries a schema generation. 1.0.0-beta.6 wrote generation 19; 1.0.0-beta.7 writes generation
+32. The thirteen steps between them add the tables and columns for the features of this release, and
+a few of them store a setting for every workspace that already exists, so that your book keeps
+behaving as it did:
+
+| Setting | A new book | Your existing book keeps |
+|---|---|---|
+| `vendors.iban_change_confirm` | `confirm`: a changed supplier IBAN waits for a person | `direct`: the change pays at once. See [supplier IBAN](/features/supplier-iban). |
+| `payroll.export_missing_ahv` | `refuse`: the payroll hand-off stops at a person without an AHV number | `allow`: the field goes out empty. See [Lohn](/features/lohn). |
+| The menu | the areas your business needs | every area, if you had chosen to show all of them |
+
+The hours you already billed keep the revenue account they booked to, and purchasing keeps its
+existing goods receipt and matching behaviour. Change any of these in the settings when you are ready.
+
+The upgrade runs in one transaction. If it is interrupted, the file stays at generation 19 with every
+row as it was, and the next start tries again.
+
+## No way back
+
+A TILL never writes a book that a newer TILL wrote. Once 1.0.0-beta.7 has opened your book,
+1.0.0-beta.6 refuses it with:
+
+```
+This book was written by a newer TILL (generation 32). This TILL knows generation 19. Update TILL before opening it.
+The book was not changed: /Users/you/.till/till.db
+```
+
+A `.tillbackup` carries its generation too, and restores only into a TILL of the same generation. A
+backup taken with 1.0.0-beta.6 restores in 1.0.0-beta.6, and one taken with 1.0.0-beta.7 restores in
+1.0.0-beta.7.
+
+## Update
+
+1. **Back up.** In the Studio, **Data & Backup**, then **Back up now**. Copy the `.tillbackup` file off
+   the computer.
+2. **Keep a copy of the file.** Stop TILL (`Ctrl+C`, or quit the TILL app), then copy `~/.till/till.db`
+   (or the file `TILL_DB_PATH` points to) somewhere safe.
+3. **Install.**
+
+   ```bash
+   npm install -g tillbooks@beta
+   ```
+
+4. **Start.** `till up` opens the book and upgrades it. `till --version` shows `1.0.0-beta.7`.
+
+## If you need to go back
+
+Stop TILL and move the upgraded file aside: 1.0.0-beta.6 will not open it. Then install 1.0.0-beta.6
+again:
+
+```bash
+npm install -g tillbooks@1.0.0-beta.6
+```
+
+Put the copy from step 2 back where the upgraded file was, or start `till up` on an empty book and
+restore the 1.0.0-beta.6 backup from step 1. Anything you entered after the upgrade is in neither copy.
+
+## Your agent after the update
+
+`till mcp` now lists 50 everyday tools instead of every verb. Your agent reaches the others through
+`get_api_catalog` and `call_tool`, under the same permissions. If your client handled the full list
+and you want it back, set `TILL_MCP_PROFILE=full`. See [the tool list](/mcp/tool-profiles).

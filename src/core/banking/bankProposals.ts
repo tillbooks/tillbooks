@@ -57,6 +57,7 @@ import { readLineFee } from './statementFacts.js';
 import { duplicatePendingIds } from './statementDedupe.js';
 import type { BankLineLeg } from './bankLines.js';
 import { derivedCounterpartyOf } from './derivedCounterparty.js';
+import { decodeXmlEntities } from '../tabular/decode.js';
 import { payoutsMatching } from '../settlement/payoutLink.js';
 import { payoutBookingModeOf, planPayout } from '../settlement/payoutBreakdown.js';
 import type { PayoutPlan } from '../settlement/payoutBreakdown.js';
@@ -420,10 +421,30 @@ export const JOURNAL_HISTORY_LIMIT = 2000;
 
 const LEGAL_FORM_STOPWORDS = new Set(['ag', 'gmbh', 'sa', 'sarl', 'sagl', 'ltd', 'inc', 'the', 'und', 'co', 'kg']);
 
-/** Lowercase, fold diacritics, collapse whitespace: the ONE text form history compares in. */
+/**
+ * XML entities decoded until nothing changes (at most three passes): a file that escaped twice (`&amp;amp;`)
+ * stored `&amp;` before camt texts were decoded and `&` after, and both must compare alike. Comparison only:
+ * never a stored or shown text.
+ */
+function decodedForComparison(s: string): string {
+  let out = s;
+  for (let i = 0; i < 3; i++) {
+    const next = decodeXmlEntities(out);
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+
+/**
+ * Decode XML entities, lowercase, fold diacritics, collapse whitespace: the ONE text form history compares
+ * in. The decoding makes a camt line stored before camt texts were decoded (`Müller &amp; Co AG`) fold like
+ * one stored after (`Müller & Co AG`) and like the same name from MT940 or CSV, so the counterparty key
+ * (`normalisedName`), history and rule match texts read them as one. A correctness fix, no setting (D172).
+ */
 export function foldText(s: string | null | undefined): string {
   if (s === null || s === undefined) return '';
-  return s
+  return decodedForComparison(s)
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()

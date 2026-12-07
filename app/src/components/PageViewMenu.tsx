@@ -60,9 +60,13 @@ export function PageViewMenu({
   name,
   extra,
   lead,
+  reset = true,
 }: {
   keys: readonly string[];
-  allHref: string;
+  /** Where «Alle Einstellungen» leads; omitted (on the settings page itself), the foot has no such link. */
+  allHref?: string;
+  /** «Zurück auf Standard» for these choices; off where `extra` already resets more (the settings page's one reset). */
+  reset?: boolean;
   align?: 'right' | 'left';
   icon?: 'settings' | 'customize';
   name?: string;
@@ -167,14 +171,18 @@ export function PageViewMenu({
             {lead}
             <div className="page-view__foot">
               {extra?.(() => close(false))}
-              <button type="button" className="btn btn--ghost btn--sm" onClick={resetAll}>
-                <ResetGlyph size={16} />
-                {t('pageView.reset')}
-              </button>
-              <Link className="btn btn--ghost btn--sm page-view__all" to={allHref} onClick={() => close(false)}>
-                <SettingsGlyph size={16} />
-                {t('pageView.all')}
-              </Link>
+              {reset && (
+                <button type="button" className="btn btn--ghost btn--sm" onClick={resetAll}>
+                  <ResetGlyph size={16} />
+                  {t('pageView.reset')}
+                </button>
+              )}
+              {allHref !== undefined && (
+                <Link className="btn btn--ghost btn--sm page-view__all" to={allHref} onClick={() => close(false)}>
+                  <SettingsGlyph size={16} />
+                  {t('pageView.all')}
+                </Link>
+              )}
             </div>
           </div>,
           document.body,

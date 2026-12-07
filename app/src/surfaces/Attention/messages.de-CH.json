@@ -260,6 +260,7 @@
       "label": "Vorschläge gemeinsam freigeben",
       "selectAll": "Alle Vorschläge auswählen",
       "selectRow": "{title} auswählen",
+      "approveSum": "Was Freigeben ({count}) bucht",
       "approveSelected": "Freigeben ({count})",
       "approveAll": "Alle freigeben ({count})",
       "waiting": "Wartet",
@@ -445,7 +446,10 @@
       "unnamedRule": "ohne Namen",
       "waysGroup": "Weitere Wege",
       "toTurnover": "Als Umsatz buchen",
-      "inBank": "In Bank öffnen"
+      "inBank": "In Bank öffnen",
+      "cardParts": "{count} Teile",
+      "cardPartsAll": "Alle Teile",
+      "cardPartsTip": "In Pendenzen öffnen, mit jedem Teil"
     },
     "payoutPlan": {
       "changed": "Die Auszahlung hat sich geändert. Die Pendenz zeigt jetzt ihre neue Aufteilung: prüfe sie und buche noch einmal.",
@@ -535,7 +539,8 @@
       "none": "Konto wählen, dann stehen hier Soll und Haben",
       "preset": "Die Abrechnung bucht Umsatz, Gebühren und MWST",
       "bank": "Bank",
-      "head": "Buchung"
+      "head": "Buchung",
+      "part": "Teil"
     },
     "facts": {
       "valuta": "Valuta",

@@ -25,6 +25,7 @@ import { useId } from 'react';
 import { useI18n, formatMoney } from '../../i18n';
 import type { Err } from '../../lib/client';
 import { Modal } from '../../components/Modal';
+import { Tooltip } from '../../components/Tooltip';
 import { ConsequenceLine } from '../../components/ConsequenceLine';
 import { VorschlagSelectionBar } from '../Agent/VorschlagRow';
 import { RejectControl } from '../Agent/RejectControl';
@@ -105,39 +106,42 @@ export interface SelectionDockProps {
   onApprove: () => void;
   onReject: () => void;
   onClear: () => void;
+  /** D261: the host's own class (the Übersicht card draws the bar in its head); Pendenzen's sticky dock by default. */
+  className?: string;
+  /** D261: Freigeben's tooltip, what goes along and what does not; none by default. A reader hears `info`, so it says it too. */
+  approveTip?: string;
 }
 
-export function SelectionDock({ count, approveCount, rejectCount, totals, books, quiet = false, running, info, onApprove, onReject, onClear }: SelectionDockProps) {
+export function SelectionDock({ count, approveCount, rejectCount, totals, books, quiet = false, running, info, onApprove, onReject, onClear, className = 'att-dock', approveTip }: SelectionDockProps) {
   const { t } = useI18n();
   const infoId = useId();
   const live = books && !quiet;
   if (count === 0) return null;
+  const approveButton = (
+    <button
+      type="button"
+      className={live ? 'btn btn--accent btn--sm att-dock-approve' : 'btn btn--secondary btn--sm att-dock-approve'}
+      data-money-commit={live ? 'approve_drafted_action book_bank_line' : undefined}
+      data-batch-approve=""
+      aria-describedby={infoId}
+      disabled={running}
+      onClick={onApprove}
+    >
+      {t('attention.batch.approveSelected', { count: approveCount })}
+    </button>
+  );
   return (
-    <div className="att-dock" role="region" aria-label={t('attention.batch.label')} aria-busy={running ? 'true' : undefined}>
+    <div className={className} role="region" aria-label={t('attention.batch.label')} aria-busy={running ? 'true' : undefined}>
       <span id={infoId} hidden>
         {info}
       </span>
       <VorschlagSelectionBar
         count={count}
         totals={totals}
+        // Judge D261: the money is what Freigeben books, so when not every ticked row goes along it says so on hover.
+        {...(approveCount > 0 && approveCount < count ? { sumTip: t('attention.batch.approveSum', { count: approveCount }) } : {})}
         running={running}
-        commit={
-          approveCount === 0 ? (
-            <></>
-          ) : (
-            <button
-              type="button"
-              className={live ? 'btn btn--accent btn--sm att-dock-approve' : 'btn btn--secondary btn--sm att-dock-approve'}
-              data-money-commit={live ? 'approve_drafted_action book_bank_line' : undefined}
-              data-batch-approve=""
-              aria-describedby={infoId}
-              disabled={running}
-              onClick={onApprove}
-            >
-              {t('attention.batch.approveSelected', { count: approveCount })}
-            </button>
-          )
-        }
+        commit={approveCount === 0 ? <></> : approveTip === undefined ? approveButton : <Tooltip content={approveTip} descriptionId={infoId}>{approveButton}</Tooltip>}
         reject={
           rejectCount === 0 ? undefined : (
             <RejectControl triggerLabel={t('attention.batch.rejectSelected', { count: rejectCount })} context={t('agent.vq.rejectContext')} busy={running} onReject={onReject} />

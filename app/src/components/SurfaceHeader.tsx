@@ -70,6 +70,8 @@ export interface SurfaceHeaderProps {
   actions?: ReactNode;
   /** D187: how many rows a list holds, quiet beside the title ("Belege 128"). */
   count?: number;
+  /** D262 round 3: while a filter hides rows, the count reads "n von N" (`count` von `countOf`). */
+  countOf?: number;
   /** D187 (the owner's pick "Hinweise A"): the page's notices, folded into one "N Hinweise" chip. */
   hints?: readonly Hint[];
   /**
@@ -113,6 +115,12 @@ function SettingsButton({ href, context }: { href: string; context?: string }) {
   return <IconButton icon="settings" context={context ?? t('surfaceHeader.settingsContext')} onClick={() => navigate(href)} />;
 }
 
+/** D262: «n von N» while a list's heads hide rows; its own component, so the words load only when it shows. */
+function CountOf({ shown, total }: { shown: number; total: number }) {
+  const t = useT();
+  return <>{t('headerFilter.rows', { shown, total })}</>;
+}
+
 export function SurfaceHeader({
   title,
   titleId,
@@ -121,6 +129,7 @@ export function SurfaceHeader({
   titleAside,
   actions,
   count,
+  countOf,
   hints,
   toolbar,
   back,
@@ -260,7 +269,9 @@ export function SurfaceHeader({
           <h1 id={titleId} className="surface-header-title">
             {title}
           </h1>
-          {count !== undefined && <span className="surface-header-count t-num">{count}</span>}
+          {count !== undefined && (
+            <span className="surface-header-count t-num">{countOf !== undefined && countOf !== count ? <CountOf shown={count} total={countOf} /> : count}</span>
+          )}
           {help !== undefined && <span className="surface-header-help">{help}</span>}
           {titleAside !== undefined && titleAside !== null && <span className="surface-header-aside">{titleAside}</span>}
           {hints !== undefined && hints.length > 0 && <HintsChip hints={hints} />}

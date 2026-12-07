@@ -34,13 +34,15 @@
     "json": {
       "default": "Default",
       "custom": "Customised",
-      "hint": "You change it where it applies."
+      "hint": "You change it where it applies.",
+      "edit": "Edit"
     },
     "refusal": {
       "unknown_pref": "TILL no longer knows this setting. Reload the page. Nothing was changed.",
       "invalid_pref_value": "This value does not fit this setting. Nothing was changed.",
       "capability_forbidden": "Only you can change your own settings. Nothing was changed."
-    }
+    },
+    "copyLink": "Copy link"
   },
   "help": {
     "MySettings": {

@@ -14,6 +14,7 @@ import type { KeyboardEvent, ReactNode, Ref } from 'react';
 
 import { useT } from '../../i18n';
 import { IconButton } from '../../components/IconButton';
+import { Tooltip } from '../../components/Tooltip';
 import { Status } from '../../components/Status';
 import { VOCABULARY } from '../../components/icons';
 import type { BatchTotals } from '../Attention/Batch';
@@ -185,6 +186,8 @@ export interface VorschlagSelectionBarProps {
   showCount?: boolean;
   /** The default commit is the screen's one primary (the list), not the quiet secondary. */
   primary?: boolean;
+  /** D261: words on hover for the money when it is not what every ticked row adds up to (only Freigeben's rows). */
+  sumTip?: string;
 }
 
 /**
@@ -192,7 +195,7 @@ export interface VorschlagSelectionBarProps {
  * and clear. Nothing in it is ever pre-ticked; the caller mounts it while rows are ticked (the list) or
  * holds it at 0 and disabled (Pendenzen's head line).
  */
-export function VorschlagSelectionBar({ count, totals, approveLabel, onApprove, commit, reject, onClear, running = false, showCount = true, primary = false }: VorschlagSelectionBarProps) {
+export function VorschlagSelectionBar({ count, totals, approveLabel, onApprove, commit, reject, onClear, running = false, showCount = true, primary = false, sumTip }: VorschlagSelectionBarProps) {
   const t = useT();
   const sums = totals.perCurrency.map((c) => ({ currency: c.currency, net: c.inMinor - c.outMinor }));
   return (
@@ -203,11 +206,14 @@ export function VorschlagSelectionBar({ count, totals, approveLabel, onApprove, 
         </span>
       )}
       {count > 0 &&
-        sums.map((s) => (
-          <span key={s.currency} className="vsel-sum" data-sum-currency={s.currency}>
-            <SignedAmount minor={s.net} currency={s.currency} />
-          </span>
-        ))}
+        sums.map((s) => {
+          const sum = (
+            <span key={s.currency} className="vsel-sum" data-sum-currency={s.currency}>
+              <SignedAmount minor={s.net} currency={s.currency} />
+            </span>
+          );
+          return sumTip === undefined ? sum : <Tooltip key={s.currency} content={sumTip}>{sum}</Tooltip>;
+        })}
       {commit ?? (
         <button type="button" className={primary ? 'btn btn--primary btn--sm vsel-approve' : 'btn btn--secondary btn--sm vsel-approve'} disabled={running || count === 0} onClick={onApprove}>
           {approveLabel}

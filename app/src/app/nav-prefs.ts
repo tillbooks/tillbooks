@@ -30,6 +30,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from 'react';
 import { useLocation } from 'react-router-dom';
@@ -76,11 +77,14 @@ export const NAV_PREF = {
   groupRemember: 'nav.group_remember',
   groupCue: 'nav.group_cue',
   favouritesView: 'nav.favourites_view',
+  favouriteHover: 'nav.favourite_hover',
   counts: 'nav.counts',
   foldedCount: 'nav.folded_count',
   iconWords: 'nav.icon_words',
   phone: 'nav.phone',
   phoneBar: 'nav.phone_bar',
+  editEntry: 'nav.edit_entry',
+  editorOffAreas: 'nav.editor_off_areas',
 } as const;
 
 /** The D118 browser key prefixes, read once per workspace by the legacy import and then cleared. */
@@ -98,6 +102,9 @@ export type GroupOpen = 'many' | 'one';
 export type GroupCue = 'indent' | 'line' | 'tint' | 'flush';
 /** D222: the Favoriten section: a list that folds to icons, a list that folds to its title, or icons. */
 export type FavouritesView = 'fold' | 'list' | 'icons';
+/** D261: what a favourite does under the pointer: `calm` (the 03.12 pick) or the D178 `grip`. */
+export type FavouriteHover = 'calm' | 'grip';
+export const FAVOURITE_HOVERS: readonly FavouriteHover[] = ['calm', 'grip'];
 /** D222: which rows carry the count of what waits for them. */
 export type NavCounts = 'all' | 'pending_only' | 'none';
 export const GROUP_CUES: readonly GroupCue[] = ['indent', 'line', 'tint', 'flush'];
@@ -260,10 +267,64 @@ export function useLegacyNavImport(): void {
   }, [workspaceId]);
 }
 
-/** Test seam: forget which workspaces were imported and the palette's mirror. */
+/** Test seam: forget which workspaces were imported, the palette's mirror and the menu editor's toast. */
 export function resetNavPrefsForTests(): void {
   importedWorkspaces.clear();
   liveFavourites.clear();
+  menuToastState = { toast: null, panels: 0 };
+}
+
+// --- The menu editor's undo toast (D260 point 5) ---------------------------------------------------
+
+/**
+ * D260: every change in the menu editor (hide, show, favourite, move, an area on or off, Zurücksetzen) says what it
+ * did with Rückgängig. Both doors write here (the pencil's editor in the rail, the topic "Menü und Bereiche"), so
+ * the toast outlives the editor that raised it ("Fertig" does not swallow the undo). ONE toast shows: the panel's
+ * when a panel is mounted, else the rail's.
+ */
+export interface MenuToast {
+  /** Bumped per toast, so a new one restarts its timer. */
+  id: number;
+  text: string;
+  /** Rückgängig, or null for a toast that only tells (the second click that switches an area off). */
+  undo: (() => void) | null;
+}
+
+let menuToastState: { toast: MenuToast | null; panels: number } = { toast: null, panels: 0 };
+let menuToastSeq = 0;
+const menuToastListeners = new Set<() => void>();
+
+function publishMenuToast(next: { toast: MenuToast | null; panels: number }): void {
+  menuToastState = next;
+  for (const l of menuToastListeners) l();
+}
+
+/** Show a toast; a later one replaces it. */
+export function showMenuToast(text: string, undo: (() => void) | null): void {
+  menuToastSeq += 1;
+  publishMenuToast({ ...menuToastState, toast: { id: menuToastSeq, text, undo } });
+}
+
+/** Close the toast, or only toast `id` when given (its timer must not close a newer one). */
+export function clearMenuToast(id?: number): void {
+  if (menuToastState.toast === null || (id !== undefined && menuToastState.toast.id !== id)) return;
+  publishMenuToast({ ...menuToastState, toast: null });
+}
+
+/** A panel mounts as the toast's host; answers its unmount. */
+export function claimMenuToastPanel(): () => void {
+  publishMenuToast({ ...menuToastState, panels: menuToastState.panels + 1 });
+  return () => publishMenuToast({ ...menuToastState, panels: Math.max(0, menuToastState.panels - 1) });
+}
+
+function subscribeMenuToast(listener: () => void): () => void {
+  menuToastListeners.add(listener);
+  return () => menuToastListeners.delete(listener);
+}
+
+/** The toast and whether a panel hosts it. */
+export function useMenuToast(): { toast: MenuToast | null; panels: number } {
+  return useSyncExternalStore(subscribeMenuToast, () => menuToastState, () => menuToastState);
 }
 
 // --- The session-keeping preference hook -----------------------------------------------------------
@@ -322,6 +383,8 @@ export function useNavLook(): {
   menuHeader: boolean;
   groupCue: GroupCue;
   favouritesView: FavouritesView;
+  /** D261: `calm` (row tint, Mehr in the count's slot, hold to drag) or the D178 `grip`. */
+  favouriteHover: FavouriteHover;
   counts: NavCounts;
   foldedCount: 'sum' | 'none';
   iconWords: boolean;
@@ -330,6 +393,10 @@ export function useNavLook(): {
   groupOpen: GroupOpen;
   /** Whether opened groups are saved (`stored`) or kept for this visit only (`session`, the default). */
   groupRemember: 'session' | 'stored';
+  /** D260: the pencil in the menu head (`pencil`, the default) or only the view menu's entry (`view_menu`). */
+  editEntry: 'pencil' | 'view_menu';
+  /** D260: the pages of a switched-off area stand dimmed in the editor (`dim`, the default) or stay out (`hidden`). */
+  editorOffAreas: 'dim' | 'hidden';
 } {
   const headers = useLook(NAV_PREF.sectionHeaders, ['favourites', 'hidden', 'shown'] as const, 'favourites');
   return {
@@ -343,6 +410,7 @@ export function useNavLook(): {
     menuHeader: headers === 'shown',
     groupCue: useLook(NAV_PREF.groupCue, GROUP_CUES, 'indent'),
     favouritesView: useLook(NAV_PREF.favouritesView, FAVOURITES_VIEWS, 'fold'),
+    favouriteHover: useLook(NAV_PREF.favouriteHover, FAVOURITE_HOVERS, 'calm'),
     counts: useLook(NAV_PREF.counts, NAV_COUNTS, 'all'),
     foldedCount: useLook(NAV_PREF.foldedCount, ['sum', 'none'] as const, 'sum'),
     iconWords: useLook(NAV_PREF.iconWords, ['on', 'off'] as const, 'on') === 'on',
@@ -351,6 +419,8 @@ export function useNavLook(): {
     // D211: groups stay open until the person closes them; `one` is D135's accordion.
     groupOpen: useLook(NAV_PREF.groupOpen, GROUP_OPEN, 'many'),
     groupRemember: useLook(NAV_PREF.groupRemember, GROUP_REMEMBER, 'session'),
+    editEntry: useLook(NAV_PREF.editEntry, ['pencil', 'view_menu'] as const, 'pencil'),
+    editorOffAreas: useLook(NAV_PREF.editorOffAreas, ['dim', 'hidden'] as const, 'dim'),
   };
 }
 
@@ -400,6 +470,8 @@ export function useNavFavourites(): {
   move: (navId: string, direction: 'up' | 'down') => void;
   reorder: (fromIndex: number, toIndex: number) => void;
   setAlias: (navId: string, alias: string | null) => void;
+  /** D260: put back a whole earlier list (the menu editor's Rückgängig). */
+  replace: (next: NavFavourite[]) => void;
   error: Err | null;
 } {
   const workspaceId = useWorkspaceId();
@@ -460,7 +532,9 @@ export function useNavFavourites(): {
     [set],
   );
 
-  return { favourites, isFavourite, pin, unpin, toggleFavourite, move, reorder, setAlias, error };
+  const replace = useCallback((next: NavFavourite[]) => set(next), [set]);
+
+  return { favourites, isFavourite, pin, unpin, toggleFavourite, move, reorder, setAlias, replace, error };
 }
 
 // --- Expand state (A1) and the two sections (D178) ---------------------------------------------------

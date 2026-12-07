@@ -50,7 +50,9 @@ const settle = async (): Promise<void> => {
 /** D210: the section headings default to hidden; these suites test the (still supported) headed path,
  *  so the fixture shows them unless a test says otherwise. `engineWithDefaults` leaves the defaults. */
 function engineWith(prefs: Record<string, unknown> = {}): FakePrefsEngine {
-  return engineWithDefaults({ 'nav.section_headers': 'shown', ...prefs });
+  // D261: these suites pin the D178 hover (grip, unpin star, tree star), kept as `nav.favourite_hover = grip`; the
+  // default `calm` has its own suite (FavouritesRail.d261.test.tsx).
+  return engineWithDefaults({ 'nav.section_headers': 'shown', 'nav.favourite_hover': 'grip', ...prefs });
 }
 
 function engineWithDefaults(prefs: Record<string, unknown> = {}): FakePrefsEngine {

@@ -8,7 +8,8 @@ open source under MIT and costs nothing. It runs on your own computer or on a se
 books live in a single SQLite file you can copy, back up and read without asking anyone's permission.
 
 It covers accounting and MWST, invoices with the QR-bill, supplier bills and payment files, bank
-statements, contacts, products and stock, projects and time tracking, documents and fixed assets.
+statements, contacts, products and stock, projects and time tracking, documents, fixed assets, and
+the Kasse with its cash book and counter sales.
 One install can hold several companies.
 
 Every function is exposed as an MCP tool, so your AI agent works through the same actions as the
@@ -23,7 +24,7 @@ your browser or your shell.
 
 ## Status
 
-TILL is in public beta, version 1.0.0-beta.7. Nomadik GmbH, the company behind TILL, keeps its own
+TILL is in public beta, version 1.0.0-beta.8. Nomadik GmbH, the company behind TILL, keeps its own
 books in it. If you move your books to TILL, keep your old system running until the figures match:
 the parallel run in the migration area compares them to the Rappen. The
 [quickstart](/quickstart) gets you to a running Studio.
@@ -42,7 +43,7 @@ Switzerland, specifically:
 ## What the beta does not do yet
 
 - No payroll. TILL exports your employee data for your payroll provider and posts the wage journal
-  you bring back. Pay slips, AHV and Swissdec stay with the provider.
+  you bring back. Pay slips, AHV and Swissdec stay with the provider. See [Lohn](/features/lohn).
 - No MWST filing. TILL prepares the MWST-Abrechnung and writes the eCH-0217 file. You upload it and
   file in the ESTV ePortal yourself. See [MWST](/swiss/mwst).
 - No MWST on received consideration (vereinnahmte Entgelte). TILL computes the Abrechnung on agreed

@@ -1,0 +1,61 @@
+---
+title: "Shopify"
+description: "Push your items from TILL to a Shopify store, with a preview first. A person connects and pushes."
+---
+
+The shop module pushes your catalogue from TILL to a Shopify store (D229). TILL stays the source: you
+keep items, prices and texts in TILL, and the store gets them.
+
+<Warning>
+  The shop module has no screen in the Studio yet. In 1.0.0-beta.7 it is reached through its verbs
+  only, and the two steps that only a person may take (connecting the store and pushing to it) cannot be
+  run by an agent. Until the Shop screen ships, connecting a store needs a developer at the Studio's
+  local API. Everything else on this page an agent can already do for you.
+</Warning>
+
+## What it does
+
+- **Direction: TILL to Shopify.** Products go out: title, handle, description, status, SEO fields,
+  category, variants with price and SKU, and images. Each changed item is sent as one complete product,
+  then added to its sales channels and its VAT collection.
+- **Prices** come from `shop.price.source` (the item's base price by default), with the VAT of the day
+  you push.
+- **Collections** that TILL defines by rule are kept in step.
+
+## What it does not do
+
+- Stock is not sent in this version, even with `shop.stock.sync` set to push.
+- No orders or customers come back from the store.
+- Shopify is the only shop.
+
+## The steps
+
+1. **Switch it on.** `shop.enabled` is off by default; every shop verb except `shop_status` answers
+   `module_disabled` until it is on.
+2. **Connect.** You create an app in your own Shopify admin. `shop_connect_shopify` then mints a
+   one-time link; you open it and paste the app's client id and secret there. The credentials never
+   pass through a call or a chat with an agent. The link works once and expires after
+   `secrets.paste_page_minutes`. TILL then reads the store's name, currency and whether its prices
+   include VAT. A store in another currency than the book is refused.
+3. **Prepare.** Fill each item's shop data (`shop_item_set`), find its Shopify category
+   (`shop_taxonomy_search`) and define collections. Which items go out is `shop.push.scope` (tagged
+   items by default).
+4. **Preview.** `shop_push_preview` lists each item as new, changed, unchanged, to archive, changed in
+   the shop, or not pushable, with net and gross price.
+5. **Push.** `shop_push` sends what the preview showed. It needs `shop.push.allowed` on (off by
+   default, and only a person turns it on), the preview's checksum and a reason. A product someone
+   changed in Shopify since the last push is skipped unless you name it in `overwrite`.
+
+`shop_disconnect` deletes the credentials from your computer at once and stops every call to the
+store. Nothing in your books moves.
+
+## Who may do what
+
+| Step | Agent | Person |
+|---|---|---|
+| Status, item shop data, categories, collections, preview | yes | yes |
+| Connect the store | no | yes |
+| Push to the store | no | yes |
+
+An agent's call to connect or push is refused `human_only`. A stored automation rule can never connect,
+push or disconnect.

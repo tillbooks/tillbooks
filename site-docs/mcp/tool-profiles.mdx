@@ -1,0 +1,84 @@
+---
+title: "The tool list and call_tool"
+description: "Why your agent sees 50 tools, and how it reaches almost all of the 1158 verbs."
+---
+
+TILL has 1158 verbs. An MCP client that lists all of them loads about 1.2 MB of tool definitions
+before the agent has done anything, and many clients slow down or cut the list short. So since
+1.0.0-beta.7, `till mcp` lists 50 everyday tools (about 60 KB), and two of them reach almost all the rest.
+
+## The two doors
+
+- `get_api_catalog { query }` finds a verb by what it does and returns its name and input. It ranks the
+  results the way the Studio's search does, so a typo or a partial word still finds the verb.
+- `call_tool { name, args }` runs the verb it found.
+
+A verb run through `call_tool` meets exactly what a listed verb meets: the seat's permissions, the
+approval dial and the trace. The profile changes what the client sees in its list, never what the agent
+may do.
+
+```json
+{ "name": "get_api_catalog", "arguments": { "query": "Kontoauszug importieren" } }
+```
+
+```json
+{ "name": "call_tool", "arguments": { "name": "import_bank_statement", "args": { "workspaceId": "ws_..." } } }
+```
+
+### Search in the words of the trade
+
+`get_api_catalog` also finds tools by their German, French and Italian names: QR-Rechnung,
+Kontoauszug, relevé bancaire. This is on by default. Pass `synonyms: "off"` to match only the English
+words. Two other per-call choices sit beside it: `match` (`ranked`, the default, or `all_words`) and
+`typos` (`one`, the default, or `off`). A query also returns the settings and preferences whose labels
+match, so an agent can find `documents.number_start.invoice` by asking for "invoice number".
+
+## The 50 tools
+
+The list follows the order an agent meets them in:
+
+| Area | Tools |
+|---|---|
+| Orient | `whoami`, `explain_permission`, `workspace_brief`, `list_workspaces`, `hausbuch_notes`, `hausbuch_note_set`, `search_global`, `get_company_profile`, `setup_status` |
+| The two doors | `get_api_catalog`, `call_tool` |
+| Ledger | `list_accounts`, `vat_codes`, `list_journal`, `get_entry`, `compose_entry`, `post_entry`, `post_entries`, `reverse_entry`, `list_period_locks`, `trial_balance`, `balance_sheet`, `income_statement` |
+| Bank inbox | `list_bank_inbox`, `book_bank_line`, `book_bank_lines`, `ignore_bank_line`, `reopen_bank_line`, `list_bank_standards`, `set_bank_standard` |
+| Sales and purchases | `list_contacts`, `create_contact`, `list_items`, `list_documents`, `get_document`, `create_document`, `issue_invoice`, `list_open_items`, `record_expense`, `create_vendor_bill`, `list_vendor_bills`, `record_payment` |
+| Belege and Vorschläge | `files_upload`, `list_drafted_actions`, `approve_drafted_action`, `approve_drafted_actions`, `reject_drafted_action`, `reject_drafted_actions` |
+| Own door | `set_settlement_source`, `bank_sync` |
+
+`schemas/tools.json` marks each of them with `essentials: true`. See [tools.json](/mcp/tools-json).
+
+## What call_tool does not run
+
+A few verbs cannot travel through `call_tool`. It refuses them with `call_tool_not_dispatchable` and
+says why in `reason`:
+
+| Reason | What it means |
+|---|---|
+| `human_only` | Only a person may run the verb. The decision verbs for Vorschläge are listed instead, so an agent the owner granted can still reach them. |
+| `secret_argument` | The verb takes a password, key or token. Secrets never pass through `call_tool`. |
+| `async` | The verb runs off the main thread, such as `bank_sync`. It keeps its own listed door. |
+| `token_workspace`, `instance_wide` | The verb works on a token or on the whole instance rather than on one workspace. |
+| `recursive` | `call_tool` cannot call itself. |
+
+## List every tool
+
+If your client handles a long list well, ask for all of them:
+
+```bash
+till mcp --profile full
+```
+
+or set `TILL_MCP_PROFILE=full` in the client's server entry. An unknown profile name stops `till mcp`
+with an error rather than falling back to a list you did not ask for.
+
+The HTTP endpoint of `till up` (`http://127.0.0.1:8788/mcp`) ignores `TILL_MCP_PROFILE`. It lists the
+same 50 tools unless a person sets `agent.http_tools` to `full`; an agent can only propose that
+change. See [permissions](/mcp/permissions#settings).
+
+## Ask before you call
+
+`explain_permission { name }` tells an agent whether it may run a verb right now (`execute`, `draft`
+or `refuse`) and which settings or grants would change the answer. It is one of the 50, and
+[permissions](/mcp/permissions) describes its answer field by field.

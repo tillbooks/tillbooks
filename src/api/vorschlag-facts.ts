@@ -9,6 +9,10 @@
  *    positive, debit negative) with its currency. Null when the line is gone, or names another workspace's
  *    line. Only for a caller who may read the bank (`read_sales`, as `list_bank_inbox`): a seat that reads
  *    the books but not the bank gets null, never the bank's words.
+ *  - the same `lineFacts` on a receipt link to a bank line (`files_link` with `entityKind: 'bank_txn'`), read off its
+ *    `entityId`, and the file's name as `payloadLabels.fileId` (a filed file, else one still pending), so the row
+ *    says which receipt goes onto whose line instead of only "Datei verknüpfen" (D261: the Übersicht card's Belege
+ *    group). Same read gate as the line facts.
  *  - `bankDetail` on a supplier IBAN change (`set_creditor_bank_profile`): the supplier's name, the IBAN it is
  *    paid at NOW (null when none is set) and the payload's new one, so the change is read before it runs.
  *  - `setting` on a settings change (`settings_set`): the setting's name in both languages, the proposed
@@ -20,7 +24,7 @@
  */
 import type { WorkspaceContext } from '../core/context.js';
 import type { Result } from '../core/result.js';
-import { isBatchable } from '../core/attention/vorschlaege.js';
+import { isBatchable, postsEntry } from '../core/attention/vorschlaege.js';
 import { settingDef } from '../core/settings/registry.js';
 import { getSetting } from '../core/settings/settings.js';
 import { presentationOf } from '../core/settings/presentation.js';
@@ -130,6 +134,15 @@ export function lineFactsOf(ctx: WorkspaceContext, bankTxnId: unknown): Vorschla
   };
 }
 
+/** A stored file's name, tenant-bound: a filed file, else one still pending; null when this workspace has none. */
+export function fileNameOf(ctx: WorkspaceContext, fileId: unknown): string | null {
+  if (typeof fileId !== 'string' || fileId === '') return null;
+  const filed = ctx.store.db.prepare('SELECT filename FROM stored_file WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, fileId) as { filename: string | null } | undefined;
+  if (filed !== undefined) return text(filed.filename);
+  const pending = ctx.store.db.prepare('SELECT filename FROM stored_file_pending WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, fileId) as { filename: string | null } | undefined;
+  return pending === undefined ? null : text(pending.filename);
+}
+
 /** The supplier's name and the IBAN it is paid at now, tenant-bound, beside the payload's new IBAN. */
 export function bankDetailOf(ctx: WorkspaceContext, payload: Record<string, unknown>): VorschlagBankDetail {
   const vendorId = typeof payload.vendorId === 'string' ? payload.vendorId : null;
@@ -200,7 +213,15 @@ export function withVorschlagFacts(ctx: WorkspaceContext, listed: Result): Resul
         // listed as its bank-line decision (`calledAs`) is batchable only when the wrapper is.
         batchable: row.status === 'pending' && row.changedSinceProposal !== true && isBatchable(storedVerbOf(row, verb)),
       };
+      // D261 (critic): a batchable row says whether approving it MINTS a journal entry, the engine's own answer (as
+      // attention_list carries it), so no face re-derives it: a payment run already paid posts nothing.
+      if (out.batchable === true) out.posts = postsEntry(ctx, verb, payload);
       if (LINE_FACT_SET.has(verb)) out.lineFacts = mayReadBank ? lineFactsOf(ctx, payload.bankTxnId) : null;
+      else if (verb === 'files_link' && payload.entityKind === 'bank_txn') {
+        out.lineFacts = mayReadBank ? lineFactsOf(ctx, payload.entityId) : null;
+        const name = mayReadBank ? fileNameOf(ctx, payload.fileId) : null;
+        if (name !== null) out.payloadLabels = { ...(row.payloadLabels as Record<string, unknown> | undefined), fileId: name };
+      }
       else if (verb === BANK_DETAIL_VERB) {
         out.bankDetail = mayReadMaster ? bankDetailOf(ctx, payload) : { contactName: null, oldIban: null, newIban: text(payload.iban), withheld: true };
       }

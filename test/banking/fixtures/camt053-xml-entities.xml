@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SYNTHETIC BY CONSTRUCTION: invented parties, references and amounts, never a real export. The account
+     IBAN is the published SIX sample IBAN the other synthetic fixtures use. Every text an XML entity can
+     appear in carries one: names, Ustrd, AddtlTxInf, AddtlNtryInf, NtryRef, AcctSvcrRef, EndToEndId,
+     Btch/PmtInfId, in the named (&amp; &lt; &gt; &quot; &apos;) and numeric (&#38; &#x26;) forms. -->
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08">
+<BkToCstmrStmt>
+<GrpHdr><MsgId>XE-2026-11-msg</MsgId><CreDtTm>2026-11-30T20:00:00</CreDtTm></GrpHdr>
+<Stmt>
+<Id>XE-2026-11</Id><ElctrncSeqNb>11</ElctrncSeqNb>
+<FrToDt><FrDtTm>2026-11-01T00:00:00</FrDtTm><ToDtTm>2026-11-30T23:59:59</ToDtTm></FrToDt>
+<Acct><Id><IBAN>CH9300762011623852957</IBAN></Id></Acct>
+<Bal><Tp><CdOrPrtry><Cd>OPBD</Cd></CdOrPrtry></Tp><Amt Ccy="CHF">1000.00</Amt><CdtDbtInd>CRDT</CdtDbtInd></Bal>
+<Bal><Tp><CdOrPrtry><Cd>CLBD</Cd></CdOrPrtry></Tp><Amt Ccy="CHF">2020.50</Amt><CdtDbtInd>CRDT</CdtDbtInd></Bal>
+<Ntry>
+<NtryRef>XE-001</NtryRef><Amt Ccy="CHF">1250.00</Amt><CdtDbtInd>CRDT</CdtDbtInd>
+<Sts><Cd>BOOK</Cd></Sts><RvslInd>false</RvslInd>
+<BookgDt><Dt>2026-11-10</Dt></BookgDt><ValDt><Dt>2026-11-10</Dt></ValDt>
+<AcctSvcrRef>XE-ASR-001</AcctSvcrRef>
+<BkTxCd><Domn><Cd>PMNT</Cd><Fmly><Cd>RCDT</Cd><SubFmlyCd>AUTT</SubFmlyCd></Fmly></Domn></BkTxCd>
+<NtryDtls><TxDtls>
+<Refs><AcctSvcrRef>XE-ASR-001</AcctSvcrRef><EndToEndId>RE-77&amp;A</EndToEndId></Refs>
+<Amt Ccy="CHF">1250.00</Amt><CdtDbtInd>CRDT</CdtDbtInd>
+<RltdPties><Dbtr><Pty><Nm>Müller &amp; Co AG</Nm></Pty></Dbtr><DbtrAcct><Id><IBAN>CH4431999123000889012</IBAN></Id></DbtrAcct></RltdPties>
+<RmtInf><Ustrd>Rechnung 4711 &amp; 4712</Ustrd><Ustrd>Dank &amp; Gruss</Ustrd></RmtInf>
+<AddtlTxInf>Gutschrift &lt;Inland&gt;</AddtlTxInf>
+</TxDtls></NtryDtls>
+</Ntry>
+<Ntry>
+<Amt Ccy="CHF">80.00</Amt><CdtDbtInd>CRDT</CdtDbtInd>
+<Sts><Cd>BOOK</Cd></Sts><RvslInd>false</RvslInd>
+<BookgDt><Dt>2026-11-12</Dt></BookgDt><ValDt><Dt>2026-11-12</Dt></ValDt>
+<BkTxCd><Domn><Cd>PMNT</Cd><Fmly><Cd>RCDT</Cd><SubFmlyCd>AUTT</SubFmlyCd></Fmly></Domn></BkTxCd>
+<NtryDtls><TxDtls>
+<RltdPties><Dbtr><Pty><Nm>Alpenrose &#x26; Brunnen GmbH</Nm></Pty></Dbtr></RltdPties>
+<RmtInf><Ustrd>Kurs &quot;Buchhaltung&quot; &#38; Skript</Ustrd></RmtInf>
+</TxDtls></NtryDtls>
+<AddtlNtryInf>Sammelgutschrift</AddtlNtryInf>
+</Ntry>
+<Ntry>
+<NtryRef>XE&amp;003</NtryRef><Amt Ccy="CHF">404.50</Amt><CdtDbtInd>DBIT</CdtDbtInd>
+<Sts><Cd>BOOK</Cd></Sts><RvslInd>false</RvslInd>
+<BookgDt><Dt>2026-11-20</Dt></BookgDt><ValDt><Dt>2026-11-20</Dt></ValDt>
+<AcctSvcrRef>XE-ASR&amp;003</AcctSvcrRef>
+<BkTxCd><Domn><Cd>PMNT</Cd><Fmly><Cd>ICDT</Cd><SubFmlyCd>AUTT</SubFmlyCd></Fmly></Domn></BkTxCd>
+<NtryDtls><Btch><PmtInfId>RUN&amp;7</PmtInfId></Btch><TxDtls>
+<RltdPties><Cdtr><Pty><Nm>Holzwerk Zimmerli &amp; S&#246;hne</Nm></Pty></Cdtr></RltdPties>
+</TxDtls></NtryDtls>
+<AddtlNtryInf>Zahlung &apos;November&apos;</AddtlNtryInf>
+</Ntry>
+<Ntry>
+<NtryRef>XE&amp;004</NtryRef><Amt Ccy="CHF">95.00</Amt><CdtDbtInd>CRDT</CdtDbtInd>
+<Sts><Cd>BOOK</Cd></Sts><RvslInd>false</RvslInd>
+<BookgDt><Dt>2026-11-25</Dt></BookgDt><ValDt><Dt>2026-11-25</Dt></ValDt>
+<BkTxCd><Domn><Cd>PMNT</Cd><Fmly><Cd>RCDT</Cd><SubFmlyCd>AUTT</SubFmlyCd></Fmly></Domn></BkTxCd>
+<NtryDtls><TxDtls>
+<RltdPties><Dbtr><Pty><Nm>Brunnenhof Treuhand</Nm></Pty></Dbtr></RltdPties>
+<RmtInf><Ustrd>Honorar Oktober</Ustrd></RmtInf>
+</TxDtls></NtryDtls>
+</Ntry>
+</Stmt>
+</BkToCstmrStmt>
+</Document>

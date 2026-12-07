@@ -84,6 +84,24 @@ export function ruleDisplayName(t: T, mode: string, rule: RuleShape, account: Ac
   return ruleEffectName(t, rule, account, taxKind);
 }
 
+/**
+ * D262 round 3, item 1 (`lines.account_room = spare`): a rule in a list's "Buchen auf" column. A rule that books one
+ * account (no Durchlaufkonto) and is named by what it books shows that account as number and name, as an agent's
+ * proposal does ("6200 Fahrzeugaufwand", the head already says "auf"). Every other rule, and `kept`, shows its name.
+ */
+export function ruleColumnWords(t: T, mode: string, rule: RuleShape, account: AccountOf, taxKind: TaxKindOf, room: 'spare' | 'kept'): { code: string | null; words: string } {
+  const name = ruleDisplayName(t, mode, rule, account, taxKind);
+  if (room !== 'spare' || rule.outcome === 'ignore' || name !== ruleEffectName(t, rule, account, taxKind)) return { code: null, words: name };
+  const legs = rule.legs.filter((l) => l.accountId !== '');
+  const first = legs[0];
+  if (first === undefined || legs.length !== 1 || (rule.viaAccountId !== null && rule.viaAccountId !== '')) return { code: null, words: name };
+  const a = account(first.accountId);
+  const number = a?.number ?? first.accountNumber ?? '';
+  const accountName = a?.name ?? first.accountName ?? '';
+  if (accountName === '') return { code: null, words: name };
+  return { code: number !== '' ? number : null, words: accountName };
+}
+
 /** What a rule matches, the second line of its dropdown entry: "Hausbank, Geld raus, Text enthält «Übertrag»". */
 export function ruleMatchWords(t: T, rule: { counterpartyLabel?: string | null; direction: 'in' | 'out' | null; matchText: string | null }): string {
   const parts: string[] = [];

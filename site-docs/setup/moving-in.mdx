@@ -1,0 +1,88 @@
+---
+title: "Moving in: stock, assets and employees"
+description: "What the data migration brings over from your old system, how it ties out, and what stays behind."
+---
+
+**Data migration** (`/migration`, under Settings > Data) moves your books from bexio or another system
+into TILL, one class of data at a time. Every class runs the same way: read the file, choose the scope,
+map the columns, preview, load it into a trial, check it, and commit it once a person has approved the
+check. A commit needs a backup on record. Since 1.0.0-beta.7 the migration carries three more classes:
+stock on hand, the asset register and your employees.
+
+For the whole move, from the trial book to the parallel run, start at the
+[quickstart](/quickstart#moving-from-bexio-or-another-system). The [opening balance](/setup/opening-balance)
+and your [number ranges](/setup/number-ranges) have their own pages.
+
+## Stock on hand
+
+Stock arrives as its opening position per item and location.
+
+| Column | What it holds |
+|---|---|
+| Item | The SKU, or an item name that is unique |
+| Location | Optional. Empty means the default location. |
+| Quantity | A positive whole number |
+| Unit cost or value | Exactly one of the two |
+
+The items must already exist in TILL, so commit the items class first. An item that does not track
+stock is refused, and so is an item TILL cannot tell apart from another.
+
+## The asset register
+
+Each asset arrives with its number, name, category, acquisition date, acquisition cost and the
+depreciation accumulated so far. TILL reads the usual German and English column names (Anschaffungswert,
+kumulierte Abschreibung). The asset step needs the opening balance to be posted first.
+
+## Employees
+
+Employees arrive with their master data: name, start and end date, Pensum, AHV number, personnel
+number, date of birth, nationality, permit, civil status, cantons, weekly hours, holiday weeks, and the
+IBAN their salary is paid to.
+
+- The salary IBAN is written only for a person holding the payroll right, and the AHV number and the
+  other sensitive fields only for one holding the right to sensitive HR data. Otherwise the field is
+  left out and the result says so.
+- The IBAN is checked. A QR-IBAN is refused, and by default only a Swiss or Liechtenstein IBAN is
+  accepted (`migration.payroll_iban_scope`).
+- A row with an error refuses the whole file by default. Set `migration.payroll_error_rows` to `skip`
+  to leave bad rows out; the result names each one.
+
+## Which files
+
+Stock, assets and employees come from a CSV file (comma, semicolon or tab) or an Excel file. TILL
+recognises the class by its columns: an asset register has a cost column and an
+accumulated-depreciation column, a stock list has an item, a quantity and a cost or value, a staff list
+has an AHV column or first name, last name and start date.
+
+The bexio adapter reads contacts, the chart of accounts, items, tax codes, payment terms, bank
+accounts, opening balances and the journal. It does not read stock, assets or employees: bring those
+as a CSV or Excel list with the columns above.
+
+## Nothing posts on its own, and everything ties out
+
+These three imports post no entry of their own. The money is already in the opening balance: stock
+sits on the stock account, assets on their cost and depreciation accounts. The import only fills the
+sub-ledger behind those accounts, so the two have to agree.
+
+Before the commit, TILL compares them to the Rappen:
+
+- the value of the stock against the stock control account (`inventory.control_account`, 1200 by
+  default);
+- each asset category's cost and accumulated depreciation against that category's accounts.
+
+If they differ, the check fails (`stock_value_mismatch` or `asset_value_mismatch`) and nothing is
+committed. Fix the file or the opening balance and check again. A person can waive a failed check
+with a reason; the waiver is recorded with who and when, and an agent cannot give one.
+
+A second run of the same file changes nothing: a row with the same figures is skipped, and a row with
+different figures is reported as a conflict and the existing row stays.
+
+## What does not come over
+
+- **The wage history.** Past payslips and wage journals stay in your payroll provider or your old
+  system. TILL starts with the employees' master data. See [Lohn](/features/lohn).
+- **Lot or serial tracked stock.** An item that tracks lots or serial numbers is refused, and one
+  refused row stops the whole stock step: no row is taken over. Take those items out of the file,
+  commit the rest, and enter their stock by hand.
+- **Last year's journal** comes over only into a read-only archive beside the live books, if you
+  choose to bring the history. It never mixes with this year's reports.

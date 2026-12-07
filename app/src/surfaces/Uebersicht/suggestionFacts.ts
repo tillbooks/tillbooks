@@ -10,6 +10,8 @@
  * read and cannot be imported (and `Attention/**` belongs to D212 while it is open), so this module states the
  * same rule over what the card has: the payload, the line context's rules, and the chart's names.
  *
+ * D261. A receipt link to a bank line (`files_link`) names its file where the account would stand.
+ *
  * U7. A VAT filing Vorschlag that says only "MWST-Abrechnung" names its period ("MWST Q3 2026") when the payload
  * carries one; the amount shows only where the item already carries it (`rowFacts`), never computed here.
  *
@@ -97,6 +99,10 @@ export function cardFacts(t: T, item: VorschlagItem, base: RowFacts, rules: Read
   const facts: RowFacts = { ...base };
   const target = targetWords(t, item, rules, names);
   if (target !== null && target !== facts.subject) facts.kind = target;
+  // D261 (the Belege group): a receipt link to a bank line names its file where the account would stand (the engine's
+  // `payloadLabels.fileId`); the line's counterparty and text come from its `lineFacts` as on any bank row.
+  const file = item.actionTool === 'files_link' ? item.payloadLabels?.fileId : undefined;
+  if (typeof file === 'string' && file !== '') facts.kind = file;
   if (BARE_VAT.test(facts.subject)) {
     const period = vatPeriodWords(item.payload);
     if (period !== null) facts.subject = t('dashboard.suggestions.vatPeriod', { period });

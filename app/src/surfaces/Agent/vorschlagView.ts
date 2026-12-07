@@ -70,6 +70,8 @@ export interface VorschlagItem extends DraftedAction {
    */
   postsText?: string | null;
   bookingTextMode?: string;
+  /** D261: on a batchable row, the engine's answer whether approving it mints a journal entry (a paid run does not). */
+  posts?: boolean;
 }
 
 /** D209: the owner's words, verbatim, when they were said, and who switched the setting on. */
@@ -213,6 +215,7 @@ export function itemOf(action: DraftedAction, raw: unknown): VorschlagItem {
     decidedOnOwnerWord: decidedOnOwnerWordOf(r.history),
     ...(typeof r.postsText === 'string' || r.postsText === null ? { postsText: r.postsText as string | null } : {}),
     ...(typeof r.bookingTextMode === 'string' ? { bookingTextMode: r.bookingTextMode } : {}),
+    ...(typeof r.posts === 'boolean' ? { posts: r.posts } : {}),
   };
 }
 

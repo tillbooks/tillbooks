@@ -2,7 +2,7 @@
   "mcpServers": {
     "tillbooks": {
       "command": "npx",
-      "args": ["-y", "tillbooks@1.0.0-beta.7", "mcp"]
+      "args": ["-y", "tillbooks@1.0.0-beta.8", "mcp"]
     }
   }
 }

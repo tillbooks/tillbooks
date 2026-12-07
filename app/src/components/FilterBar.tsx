@@ -122,6 +122,17 @@ export function FilterBar({
   );
 }
 
+/** One set filter as a chip with its cross (D187), for a list whose facets live elsewhere (D262: the heads' menu). */
+export function FacetChip({ label, onRemove }: { label: string; onRemove: () => void }) {
+  const t = useT();
+  return (
+    <span className="facet-chip">
+      <span className="facet-chip-value">{label}</span>
+      <IconButton icon="close" small name={t('calm.filterRemove')} context={label} onClick={onRemove} />
+    </span>
+  );
+}
+
 /**
  * The set facets as chips, then "+ Filter" for the rest (D187). Its own component so the words it needs
  * come from the i18n context only when a list has facets.

@@ -1135,7 +1135,8 @@ describe('the toolbar: facets, direction, and the Übersicht band\'s doors (D142
   });
 
   it('/bank?facet=needs lists the lines the engine marks as needing you', async () => {
-    renderBank(fakeTransport(happy({ list_drafted_actions: ok({ actions: [] }) })), '/bank?facet=needs');
+    // D262 round 3: the whole Filter menu shows while the heads are off (one filter system).
+    renderBank(fakeTransport(happy({ list_drafted_actions: ok({ actions: [] }) })), '/bank?facet=needs', { seed: { 'tables.header_filter': 'off' } });
     await findRow(/Alpina Telecom AG/);
     expect(rowOf(/Café Seeblick/)).toBeInTheDocument();
     expect(screen.queryByRole('row', { name: /Coworking Kafi AG/ })).toBeNull();
@@ -1148,11 +1149,19 @@ describe('the toolbar: facets, direction, and the Übersicht band\'s doors (D142
   });
 
   it('the facets carry their counts, and a facet that would change nothing (0, or every line) is hidden', async () => {
-    renderBank(fakeTransport(happy({ list_drafted_actions: ok({ actions: [] }) })));
+    renderBank(fakeTransport(happy({ list_drafted_actions: ok({ actions: [] }) })), '/bank', { seed: { 'tables.header_filter': 'off' } });
     await findRow(/Alpina Telecom AG/);
     const menu = await openFilter();
     await waitFor(() => expect(within(menu).getByRole('menuitemcheckbox', { name: 'Brauchen dich (2)' })).toHaveAttribute('aria-checked', 'false'));
     expect(within(menu).getByRole('menuitemcheckbox', { name: 'Sicher (1)' })).toBeInTheDocument();
+  });
+
+  it('D262 round 3: the table layout has no column heads, so its Filter menu stays and no "Weitere Filter" icon shows', async () => {
+    renderBank(fakeTransport(happy({ list_drafted_actions: ok({ actions: [] }) })), '/bank?facet=needs');
+    await findRow(/Alpina Telecom AG/);
+    expect(document.querySelector('.bank-filter')).not.toBeNull();
+    expect(document.querySelector('.hf-more-btn')).toBeNull();
+    expect(document.querySelector('.facet-chip')).toBeNull();
   });
 
   it('with every line needing the person, neither facet shows: one equals the total, the other is 0', async () => {

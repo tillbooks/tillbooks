@@ -261,7 +261,8 @@ describe('Meine Einstellungen (D178 point 7)', () => {
     await userEvent.clear(field);
     await userEvent.type(field, '25{Enter}');
     await waitFor(() => expect(e.calls.filter((c) => c.action === 'prefs_set').map((c) => c.input.value)).toEqual([25]));
-    await userEvent.click(within(row('probe.flag')).getByRole('radio', { name: 'Ja' }));
+    // D260 fix round: a yes/no is the shared switch.
+    await userEvent.click(within(row('probe.flag')).getByRole('switch'));
     await waitFor(() => expect(e.calls.filter((c) => c.action === 'prefs_set').map((c) => c.input.value)).toEqual([25, true]));
   });
 

@@ -8,13 +8,13 @@
     "url": "https://github.com/tillbooks/tillbooks",
     "source": "github"
   },
-  "version": "1.0.0-beta.7",
+  "version": "1.0.0-beta.8",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "tillbooks",
-      "version": "1.0.0-beta.7",
+      "version": "1.0.0-beta.8",
       "transport": {
         "type": "stdio"
       },
@@ -38,7 +38,7 @@
         },
         {
           "name": "TILL_MCP_PROFILE",
-          "description": "Which tools the server lists: essentials (the default, 50 everyday tools; get_api_catalog and call_tool reach every other verb) or full (all 1158 verbs).",
+          "description": "Which tools the server lists: essentials (the default, 50 everyday tools; get_api_catalog and call_tool reach almost every other verb) or full (all 1158 verbs).",
           "isRequired": false,
           "default": "essentials",
           "choices": ["essentials", "full"]

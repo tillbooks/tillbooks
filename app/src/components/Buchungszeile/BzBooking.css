@@ -402,3 +402,299 @@
 .bzb-tabs[data-fit='2'] .bzb-tab[aria-selected='false']:not(.bzb-tab--all) .bzb-tab__name {
   display: none;
 }
+
+/* D261 (judge r2): the facts' "gegen 1020 Bankkonto" stands in for the bank side a phone's one-row legs drop; two
+   rows show Haben on its own line, so the fact would say it twice. */
+.bz:has(.bzb[data-open-layout='two_rows']) .bz-fact--phone {
+  display: none;
+}
+
+/* --- D261 (`lines.open_layout = two_rows`, the owner's pick A "Zwei Zeilen", 04.12.2026) ---------------------------
+   Soll, an, Haben, MWST, Betrag under their heads; the label column ("Teil") only where the rows shown have parts.
+   Soll and Haben share the width by their content (each at least its longest word, then up to its whole name, the
+   rest to both), so the longer name is never cut while the shorter one has room left; when the row is full they wrap
+   between words. MWST
+   and Betrag keep their width and the right edge; the slot (Aufteilen, a part's remove) reaches into the actions
+   column as before. */
+.bzb[data-open-layout='two_rows'] {
+  --bzb-soll-w: minmax(min-content, auto);
+  --bzb-haben-w: minmax(min-content, auto);
+  grid-template-columns:
+    [soll] var(--bzb-soll-w) [an] max-content [haben] var(--bzb-haben-w)
+    [mwst] max-content [betr] minmax(84px, max-content) [slot] var(--bzb-slot) [end];
+}
+
+.bzb[data-open-layout='two_rows'][data-lab='on'] {
+  grid-template-columns:
+    [lab] minmax(7.5rem, max-content) [soll] var(--bzb-soll-w) [an] max-content [haben] var(--bzb-haben-w)
+    [mwst] max-content [betr] minmax(84px, max-content) [slot] var(--bzb-slot) [end];
+}
+
+/* `useShareByContent` (BzBooking.tsx) sets --bzb-soll-w and --bzb-haben-w where the even split above would wrap a name
+   that fits whole: the shorter name gets its whole width, the longer one the rest, inline on the grid. Removed, the
+   declared defaults above apply. */
+
+/* A field's own head, for a phone only (a desktop has the head row). */
+.bzb-ph {
+  display: none;
+}
+
+/* Written out in full: an account read or chosen wraps at the row's edge instead of ending in an ellipsis. */
+.bzb[data-open-layout='two_rows'] .bzb-acc {
+  white-space: normal;
+  overflow: visible;
+  overflow-wrap: break-word;
+  text-overflow: clip;
+  padding: 6px 0;
+}
+
+.bzb[data-open-layout='two_rows'] .bzb-field:not(.bzb-field--vat) .select-value,
+.bzb[data-open-layout='two_rows'] .bzb-field:not(.bzb-field--vat) .picker-trigger__value,
+.bzb[data-open-layout='two_rows'] .bzb-field:not(.bzb-field--vat) .picker-trigger__name {
+  white-space: normal;
+  overflow: visible;
+  overflow-wrap: break-word;
+  text-overflow: clip;
+}
+
+.bzb[data-open-layout='two_rows'] .bzb-field:not(.bzb-field--vat) .select-trigger,
+.bzb[data-open-layout='two_rows'] .bzb-field:not(.bzb-field--vat) .picker-trigger {
+  height: auto;
+  min-height: 32px;
+  padding-block: 5px;
+}
+
+.bzb[data-open-layout='two_rows'] .bzb-ancell {
+  display: inline-flex;
+  justify-content: center;
+}
+
+.bzb[data-open-layout='two_rows'] .bzb-note {
+  max-width: 18rem;
+}
+
+.bzb-slot--tools .btn--icon {
+  width: 22px;
+  height: 22px;
+  min-width: 22px;
+  min-height: 22px;
+  padding: 0;
+  color: var(--t-text-dim);
+}
+
+/* "Alle": each step's heading "Buchung 2 Verkäufe" with its sum at Betrag's edge. */
+.bzb[data-open-layout='two_rows'] .bzb-group {
+  font-weight: 600;
+}
+
+.bzb[data-open-layout='two_rows'] .bzb-group__sum {
+  color: var(--t-text);
+  font-weight: 500;
+}
+
+/* The steps: "Buchung 1 Auszahlung" on a quiet ground each, the shown one raised; "Alle 12" last. */
+/* Pick A wraps the steps onto a second line where they do not fit (a phone), every step still named "Buchung n". */
+.bzb-tabs[data-open-layout='two_rows'] {
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.bzb-tabs[data-open-layout='two_rows'] .bzb-tab {
+  height: 30px;
+  padding: 0 10px;
+  background: var(--t-bg);
+}
+
+.bzb-tabs[data-open-layout='two_rows'] .bzb-tab:hover {
+  background: var(--t-bg-elev);
+}
+
+.bzb-tabs[data-open-layout='two_rows'] .bzb-tab[aria-selected='true'] {
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-card);
+}
+
+.bzb-tabs[data-open-layout='two_rows'] .bzb-tab__b {
+  color: var(--t-text);
+  font-weight: 500;
+}
+
+.bzb-tabs[data-open-layout='two_rows'] .bzb-tab[aria-selected='true'] .bzb-tab__b {
+  font-weight: 600;
+}
+
+/* D261 fix 2 (b): a step named by its creditor and invoice ("Buchung 3 Rösterei Hochwacht AG, RH-24431") ends in an
+   ellipsis past 16rem; its whole name and its sum are on the tab's hover. A phone names the shown step only. */
+.bzb-tabs[data-open-layout='two_rows'] .bzb-tab__name {
+  min-width: 0;
+  max-width: 16rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Past 6 steps (`data-many`) a desktop names the shown step only too, as the phone always does. */
+.bzb-tabs[data-open-layout='two_rows'][data-many] .bzb-tab[aria-selected='false'] .bzb-tab__name {
+  display: none;
+}
+
+@container bz-list (max-width: 719px) {
+  .bzb-tabs[data-open-layout='two_rows'] .bzb-tab {
+    max-width: 100%;
+  }
+
+  .bzb-tabs[data-open-layout='two_rows'] .bzb-tab[aria-selected='false'] .bzb-tab__name {
+    display: none;
+  }
+}
+
+.bzb-tab__seen {
+  display: inline-flex;
+  color: var(--t-success);
+}
+
+/* A phone: the head row goes (Aufteilen stays at its end); a row of fields stacks each under its own head, MWST and
+   Betrag on one line; a row of reads takes two lines, its name with the amount, then Soll, an, Haben and MWST. */
+@container bz-list (max-width: 719px) {
+  .bzb[data-open-layout='two_rows'],
+  .bzb[data-open-layout='two_rows'][data-lab='on'] {
+    grid-template-columns: minmax(0, 1fr);
+    margin-right: 0;
+    row-gap: 8px;
+  }
+
+  .bzb[data-open-layout='two_rows'] .bzb-row {
+    display: grid;
+    grid-column: 1 / -1;
+    column-gap: 10px;
+    row-gap: 4px;
+    align-items: start;
+    min-width: 0;
+  }
+
+  .bzb[data-open-layout='two_rows'] .bzb-row > * {
+    grid-column: auto;
+    min-width: 0;
+  }
+
+  .bzb[data-open-layout='two_rows'] .bzb-row--head {
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .bzb[data-open-layout='two_rows'] .bzb-row--head > :not(.bzb-slot--tools),
+  .bzb[data-open-layout='two_rows'] .bzb-row--head:not(:has(.bzb-slot--tools)) {
+    display: none;
+  }
+
+  .bzb[data-open-layout='two_rows'] .bzb-ph {
+    display: block;
+    color: var(--t-text-dim);
+    font-size: var(--t-font-sm);
+    line-height: var(--t-lh-sm);
+    font-weight: 500;
+    white-space: nowrap;
+    margin-bottom: 2px;
+  }
+
+  .bzb[data-open-layout='two_rows'] .bzb-row--fields {
+    grid-template-columns: minmax(0, 1fr) max-content;
+    grid-template-areas:
+      'lab lab'
+      'soll soll'
+      'haben haben'
+      'mwst betr'
+      'slot slot';
+  }
+
+  .bzb[data-open-layout='two_rows'] .bzb-row--fields > .bzb-lab {
+    grid-area: lab;
+  }
+
+  .bzb[data-open-layout='two_rows'] .bzb-row--fields > .bzb-soll {
+    grid-area: soll;
+  }
+
+  .bzb[data-open-layout='two_rows'] .bzb-row--fields > .bzb-haben {
+    grid-area: haben;
+  }
+
+  .bzb[data-open-layout='two_rows'] .bzb-row--fields > :is(.bzb-vatcode, .bzb-field--vat) {
+    grid-area: mwst;
+  }
+
+  .bzb[data-open-layout='two_rows'] .bzb-row--fields > :is(.bzb-num, .tooltip-wrap) {
+    grid-area: betr;
+  }
+
+  .bzb[data-open-layout='two_rows'] .bzb-row--fields > .bzb-slot {
+    grid-area: slot;
+    justify-content: flex-end;
+  }
+
+  .bzb[data-open-layout='two_rows'] .bzb-row--fields > .bzb-ancell,
+  .bzb[data-open-layout='two_rows'] .bzb-row--fields > .bzb-slot:empty {
+    display: none;
+  }
+
+  /* Judge 04.12 (a 12-part line at 390): Soll and Haben side by side left Haben one digit wide ("1 / 0 / 2 / 0").
+     On the phone the part reads down: Soll on its line, then "→ Haben", both whole, the amount beside them. */
+  .bzb[data-open-layout='two_rows'] .bzb-row--read {
+    grid-template-columns: max-content minmax(0, 1fr) max-content;
+    grid-template-areas:
+      'lab lab betr'
+      'soll soll betr'
+      'an haben betr'
+      'mwst mwst betr';
+    row-gap: 0;
+    padding-top: 6px;
+    border-top: 1px solid var(--t-border);
+  }
+
+  .bzb[data-open-layout='two_rows'] .bzb-row--read .bzb-ph,
+  .bzb[data-open-layout='two_rows'] .bzb-row--read > .bzb-slot {
+    display: none;
+  }
+
+  .bzb[data-open-layout='two_rows'] .bzb-row--read > .bzb-lab {
+    grid-area: lab;
+  }
+
+  .bzb[data-open-layout='two_rows'] .bzb-row--read > .bzb-soll {
+    grid-area: soll;
+  }
+
+  .bzb[data-open-layout='two_rows'] .bzb-row--read > .bzb-ancell {
+    grid-area: an;
+    padding: 0 4px 0 0;
+  }
+
+  .bzb[data-open-layout='two_rows'] .bzb-row--read > .bzb-haben {
+    grid-area: haben;
+  }
+
+  .bzb[data-open-layout='two_rows'] .bzb-row--read > .bzb-vatcode {
+    grid-area: mwst;
+  }
+
+  .bzb[data-open-layout='two_rows'] .bzb-row--read > :is(.bzb-num, .tooltip-wrap) {
+    grid-area: betr;
+    align-self: center;
+  }
+
+  .bzb[data-open-layout='two_rows'] .bzb-row--read > :is(.bzb-acc, .bzb-vatcode) {
+    padding: 0;
+    color: var(--t-text-dim);
+    font-size: var(--t-font-sm);
+    line-height: var(--t-lh-sm);
+  }
+
+  .bzb[data-open-layout='two_rows'] .bzb-row--group,
+  .bzb[data-open-layout='two_rows'] .bzb-row--note {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .bzb[data-open-layout='two_rows'] .bzb-group__sum {
+    margin-right: 0;
+  }
+}

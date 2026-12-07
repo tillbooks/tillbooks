@@ -22,7 +22,7 @@
  * workspace settings), the read error with Erneut versuchen, the groups, and the filtered-empty state of
  * the search with Filter zurücksetzen.
  */
-import { useEffect, useId, useMemo, useState, type KeyboardEvent } from 'react';
+import { useEffect, useId, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react';
 
 import { useI18n } from '../../i18n';
 import { useWorkspaceId } from '../../app/workspace';
@@ -34,8 +34,9 @@ import { IconButton } from '../../components/IconButton';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { Segmented } from '../../components/Segmented';
 import { Select } from '../../components/Select';
-import { parseDraft } from '../Settings/SettingControl';
+import { SettingSwitch, parseDraft } from '../Settings/SettingControl';
 import { useChoiceStyle, withChoiceIcons } from '../Settings/choiceIcons';
+import { useRailOptional } from '../../app/nav-prefs';
 import './MySettings.css';
 
 type Localised = { en: string; 'de-CH': string };
@@ -176,9 +177,35 @@ const PREF_UNITS: Readonly<Record<string, string>> = {
   'bank.detail_width': 'px',
 };
 
+/**
+ * D260 point 4: the structured preferences that have an editor of their own. Their row carries "Bearbeiten", which
+ * opens it (the menu's arrangement and the favourites open the menu editor, the way the view menu does).
+ */
+const JSON_EDITORS: Readonly<Record<string, 'menu'>> = {
+  'nav.menu_layout': 'menu',
+  'nav.favourites': 'menu',
+};
+
 /** One preference: its words, its control, its default, its reset and its last refusal. */
-export function PrefRow({ pref }: { pref: PrefView }) {
+export function PrefRow({
+  pref,
+  lead,
+  marked,
+  onCopyLink,
+  noEditor = false,
+}: {
+  pref: PrefView;
+  /** D260 round 3: the page already shows the editor (Menü und Bereiche), so the row offers no door to it. */
+  noEditor?: boolean;
+  /** D260: the mark column before the name (`settings.scope_mark`). */
+  lead?: ReactNode;
+  /** D260: the name with the searched words marked. */
+  marked?: (text: string) => ReactNode;
+  /** D260: copy a link to this preference (the `?focus=` deep link), a row tool on hover. */
+  onCopyLink?: () => void;
+}) {
   const { t, locale } = useI18n();
+  const rail = useRailOptional();
   // The parent subscribes to the store and re-renders every row on a change, so a plain read is enough.
   const store = usePrefsStore();
   const ids = { label: useId() };
@@ -206,12 +233,16 @@ export function PrefRow({ pref }: { pref: PrefView }) {
       {pref.scope !== 'person' && <> {t('mySettings.scope.workspace')}</>}
     </>
   );
+  const editor = JSON_EDITORS[pref.key];
+  const onEdit = editor === 'menu' && rail !== null && !noEditor ? () => rail.setCustomising(true) : undefined;
   return (
     <SettingRow
-      label={label}
+      label={marked === undefined ? label : marked(label)}
       labelId={ids.label}
       description={description}
       dataKey={pref.key}
+      {...(lead !== undefined ? { lead } : {})}
+      {...(onCopyLink !== undefined ? { tools: <IconButton icon="copy" small name={t('mySettings.copyLink')} context={label} onClick={onCopyLink} /> } : {})}
       reset={
         !pref.isDefault || pref.stale
           ? { defaultLabel: pref.schema.type === 'json' ? '' : format(pref.default), onReset: () => void store?.reset(pref.key) }
@@ -232,7 +263,7 @@ export function PrefRow({ pref }: { pref: PrefView }) {
         </>
       }
     >
-      <PrefControl pref={pref} labelId={ids.label} describedBy={`${ids.label}-desc`} disabled={store === null} onChange={set} />
+      <PrefControl pref={pref} labelId={ids.label} describedBy={`${ids.label}-desc`} disabled={store === null} onChange={set} onEdit={onEdit} />
     </SettingRow>
   );
 }
@@ -244,12 +275,15 @@ function PrefControl({
   describedBy,
   disabled,
   onChange,
+  onEdit,
 }: {
   pref: PrefView;
   labelId: string;
   describedBy: string;
   disabled: boolean;
   onChange: (next: PrefValue) => void;
+  /** D260: open the editor a structured preference has (the menu editor), shown as "Bearbeiten". */
+  onEdit?: (() => void) | undefined;
 }) {
   const { t, locale } = useI18n();
   const choiceStyle = useChoiceStyle();
@@ -282,18 +316,8 @@ function PrefControl({
   }
 
   if (schema.type === 'boolean') {
-    return (
-      <Segmented
-        options={[
-          { value: 'true', label: t('mySettings.yes') },
-          { value: 'false', label: t('mySettings.no') },
-        ]}
-        value={pref.value === true ? 'true' : 'false'}
-        onChange={(v) => onChange(v === 'true')}
-        labelledBy={labelId}
-        disabled={disabled}
-      />
-    );
+    // D260 fix round: one switch look everywhere, the workspace settings' own.
+    return <SettingSwitch on={pref.value === true} labelledBy={labelId} disabled={disabled} onToggle={() => onChange(pref.value !== true)} />;
   }
 
   if (schema.type === 'json') {
@@ -302,7 +326,13 @@ function PrefControl({
         <span className="my-settings-json" id={`${labelId}-json`}>
           {pref.isDefault ? t('mySettings.json.default') : t('mySettings.json.custom')}
         </span>
-        <IconButton icon="info" small context={t('mySettings.json.hint')} />
+        {onEdit !== undefined ? (
+          <button type="button" className="btn btn--secondary btn--sm" aria-describedby={`${labelId}-json`} onClick={onEdit}>
+            {t('mySettings.json.edit')}
+          </button>
+        ) : (
+          <IconButton icon="info" small context={t('mySettings.json.hint')} />
+        )}
       </>
     );
   }

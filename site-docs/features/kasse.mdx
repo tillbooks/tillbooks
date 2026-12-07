@@ -1,0 +1,90 @@
+---
+title: "The Kasse"
+description: "A Kassenbuch per Kasse, the cash count, the Z report, and counter sales booked with their VAT."
+---
+
+The Kasse keeps the cash book and books what you take at the counter. It sits at **Cash** in the
+Studio (`/kasse`), with five tabs: Cash book, Count, Daily takings, Counter sale and Registers.
+
+## One Kassenbuch per Kasse
+
+Each Kasse has its own asset account (1000 by default) and its own Kassenbuch: every entry in and out,
+with the running balance. A second Kasse, or a Tresor, is added under Registers and gets its own cash
+book, count and close. Money moved between them is a transfer, booked on both.
+
+Cash in and out is entered with a reason (a Grund) that carries the account. A receipt you captured can
+become a draft entry, which you check and book. An existing cash book can be read from a CSV or Excel
+file and booked in one go.
+
+**Download the cash book** saves the month you see as a CSV file. A cell that a spreadsheet would run
+as a formula is written so it stays text.
+
+## The cash count
+
+The count (Kassensturz) compares what is in the drawer with what the books expect. Enter the notes and
+coins, or the total. With `cash.blind_count` on, the expected figure is hidden until the count is
+saved, so it cannot steer the count.
+
+A difference is booked as its own entry, without VAT:
+
+- a shortfall as an expense on `cash.difference_account` (6700 by default);
+- a surplus on the same account, or on `cash.surplus_account` (3600) when `cash.difference_mode` is
+  `split_in_out`.
+
+A surplus you judge to be an unrecorded sale can be booked as one, with VAT, if you give a reason.
+
+Counting, confirming, reversing, closing and reopening are a person's acts by default
+(`cash.agent_counts`). With `cash.count_second_person`, a second person confirms the count, and the
+person who counted cannot confirm their own.
+
+## Closing the day: the Z report
+
+Closing the day (Tagesabschluss) issues a Z report with a gapless number per Kasse: the opening
+balance, cash in and out, expected, counted, the difference, the takings by tender and VAT code, and
+the voids. It is frozen once issued and downloads as PDF or CSV. Reopening a closed day needs a reason,
+and `cash.day_reopen` can forbid it.
+
+For the year, `cash_differences` lists every difference, and `cash_year_dossier` writes one PDF with
+the cash book balance per month, every count, every difference and the list of Z reports. The year
+dossier needs `cash.year_dossier` on; both are verbs for now, without a button in the Studio.
+
+## Daily takings
+
+If you ring up on another till, book the day's takings as one entry, split by VAT rate. The preview
+shows it first. TILL can compare the card and TWINT takings with what the provider paid out, and check
+the turnover before the MWST return.
+
+## The counter sale
+
+The Counter sale tab rings up a sale and books it as **one** entry: the revenue split by VAT rate, each
+payment on its account, and a receipt with a gapless number per Kasse. It is off until a person
+switches on `pos.enabled` under Settings > Sales.
+
+| Paid by | Booked to |
+|---|---|
+| Cash | The Kasse. Change is given back. |
+| Card | `cash.tender_account.card`, 1045 by default |
+| TWINT | `cash.tender_account.twint`, 1046 by default |
+| Voucher | `vouchers.liability_account`, 2030 by default (through the verbs; the Studio tab offers cash, card and TWINT) |
+
+Card and TWINT never land in the Kasse: they wait on their clearing account until the payout, where the
+provider's fee is booked.
+
+A return is a new entry, and a sale can be voided the same day by a mirror entry; nothing is edited.
+`pos.training_mode` lets you practise without booking anything.
+
+### Receipts
+
+A receipt is frozen when the sale is booked. **Print copy** shows it again, marked KOPIE with a copy
+number. TILL drives no receipt printer itself: print the copy from your computer.
+
+TILL cannot email a receipt yet. The verb `pos_receipt_email` and the setting `pos.receipt_email` (off
+by default) exist, but sending needs a mail relay that TILL does not have yet, so the verb answers
+`needs_email_transport` and records the attempt. There is no button for it in the Studio.
+
+## For agents
+
+`cash_book` reads a Kassenbuch, `pos_sale_post` books a counter sale, and the other `cash_*` and `pos_*`
+verbs cover the rest, through `call_tool` (see [the tool list](/mcp/tool-profiles)). Everything that
+books follows the approval dial, so by default an agent's entry waits for a person. A stored automation
+rule can never book cash, count, close a day or ring up a sale.

@@ -260,6 +260,7 @@
       "label": "Approve proposals together",
       "selectAll": "Select all proposals",
       "selectRow": "Select {title}",
+      "approveSum": "What Approve ({count}) books",
       "approveSelected": "Approve ({count})",
       "approveAll": "Approve all ({count})",
       "waiting": "Waiting",
@@ -445,7 +446,10 @@
       "unnamedRule": "without a name",
       "waysGroup": "Other ways",
       "toTurnover": "Book as turnover",
-      "inBank": "Open in Bank"
+      "inBank": "Open in Bank",
+      "cardParts": "{count} parts",
+      "cardPartsAll": "All parts",
+      "cardPartsTip": "Open in Pendenzen, with every part"
     },
     "payoutPlan": {
       "changed": "The payout changed. The item now shows its new breakdown: check it and book again.",
@@ -535,7 +539,8 @@
       "none": "Choose an account to see debit and credit",
       "preset": "The settlement books sales, fees and VAT",
       "bank": "Bank",
-      "head": "Booking"
+      "head": "Booking",
+      "part": "Part"
     },
     "facts": {
       "valuta": "Value date",

@@ -4055,7 +4055,8 @@ textarea.field.bank-panel__text-input {
   }
 
   .bank-toolbar > .tooltip-wrap:has(> .bank-phone-filter),
-  .bank-toolbar > .bank-phone-filter {
+  .bank-toolbar > .bank-phone-filter,
+  .bank-toolbar > .hf-phone-only {
     order: 2;
   }
 
