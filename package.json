@@ -92,7 +92,7 @@
     "@modelcontextprotocol/client": "2.4.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@types/better-sqlite3": "^9.6.0",
-    "@types/node": "^26.6.9",
+    "@types/node": "^26.6.11",
     "jsqr": "^1.4.0",
     "typescript": "^5.7.2"
   },
