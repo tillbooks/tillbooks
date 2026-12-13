@@ -50,8 +50,8 @@ directly or use a private window.
 
 | Field | Value | Count |
 |---|---|---|
-| Name | `TILL` | 4 / 50 |
-| Bio | `Free, open-source accounting and ERP for Swiss SMEs. Your agent does the work, you approve. Every function an MCP tool, your books one local file. Public beta.` | 159 / 160 |
+| Name | `TILL · Swiss open-source ERP` | 28 / 50 |
+| Bio | `The agent-first ERP for Swiss SMEs. Free and open source (MIT). Your agent does the work, you approve. Every function an MCP tool, your data one local file.` | 156 / 160 |
 | Location | `Switzerland` | 11 / 30 |
 | Website | `https://tillbooks.ch` | |
 
@@ -91,7 +91,7 @@ Website and industry are already set.
 
 | Field | Value | Count |
 |---|---|---|
-| Tagline | `Free, open-source accounting and ERP for Swiss SMEs. Your agent does the work, you approve. MIT, local first.` | 109 / 120 |
+| Tagline | `The agent-first ERP for Swiss SMEs. Open source (MIT), local first, every function an MCP tool.` | 95 / 120 |
 | Website | `https://tillbooks.ch` | |
 | Industry | `Software Development` | |
 | Company size | `1 employee` (already set) | |
@@ -173,34 +173,39 @@ the ground up" paragraph of the About above (and its German twin); everything el
 
 ## YouTube, `https://www.youtube.com/@tillbooks`
 
-Channel `UCrl73rey084gWCAbLduDmBw`. Edit at `https://studio.youtube.com` under Customisation.
+Channel `UCrl73rey084gWCAbLduDmBw`. Edit at `https://studio.youtube.com` under Customisation. Pasted
+and published on 13.12.2026 (name, description, link, contact, avatar and channel art). The name and
+description lead with ERP, not accounting (D58, D156), like the website and X.
+
+**Why the name carries a descriptor (13.12.2026).** A YouTube search for "tillbooks" returns TillBook,
+a point-of-sale app for shops, before anything of ours. A bare `TILL` or `tillbooks` channel name reads
+as the same product. The descriptor says what we are in the one place every search result shows: the
+channel name. YouTube allows two name changes in 14 days and both were used on 13.12.2026 (first an accounting
+name, corrected to ERP the same day), so this one stays until at least 27.12.2026.
+The reasoning is in [docs/distribution/name-differentiation-2026-12.md](../../docs/distribution/name-differentiation-2026-12.md).
 
 | Field | Value | Count |
 |---|---|---|
-| Name | `TILL` | 4 / 100 |
+| Name | `TILL · Swiss open-source ERP` | 28 / 50 |
 | Handle | `@tillbooks` | 10 / 30 |
 | Links | `tillbooks.ch` -> `https://tillbooks.ch` | |
 | Contact | `hello@tillbooks.ch` | |
 
 ### Description
 
-819 of YouTube's 1'000 characters.
+German first, because the films are German; one English line for the developer audience. The first
+line names the long form and the domain, because YouTube shows it in search results.
 
-> TILL (Trusted Independent Ledger Library) is the agent-first ERP for Swiss SMEs: sales,
-> purchasing, payments, stock, projects, books and MWST. Your books live in a single SQLite file on
-> your own machine, which you can copy, back up and read without asking anyone's permission.
+> TILL (Trusted Independent Ledger Library) ist das Open-Source-ERP für Schweizer KMU, zuerst für KI-Agenten gebaut. Von tillbooks.ch.
 >
-> Every function is exposed as an MCP tool, so your agent runs it and the Studio shows you what it
-> did. By default, your agent waits for your OK before it books anything, moves your money or grants
-> access.
+> Verkauf, Einkauf, Zahlungen, Lager, Projekte, Buchhaltung und MWST: Dein KI-Agent bereitet vor, du gibst frei. Standardmässig wartet er auf dein OK, bevor er etwas bucht, Geld bewegt oder Zugriff gewährt. Deine Daten liegen als eine Datei auf deinem Rechner, nicht bei uns.
 >
-> Swiss from the ground up: QR-Rechnung with structured addresses, MWST at 8.1, 3.8 and 2.6 percent
-> and the Abrechnung, Kontenrahmen KMU, ISO 20022 camt and pain.
+> Für die Schweiz gebaut: QR-Rechnung, MWST-Abrechnung, Kontenrahmen KMU, camt und pain nach ISO 20022. Gratis unter MIT-Lizenz, ohne Grenze bei Benutzern, Firmen oder Buchungen. Öffentliche Beta seit September 2026.
 >
-> MIT licensed and free. Public beta since September 2026: Nomadik GmbH keeps its own books in TILL,
-> and we build in the open.
+> English: the agent-first ERP for Swiss SMEs. Free and open source (MIT), local first. Your agent does the work, you approve.
 >
-> https://tillbooks.ch
+> Loslegen: https://tillbooks.ch/de/starten/
+> Quellcode: https://github.com/tillbooks/tillbooks
 
 ---
 
