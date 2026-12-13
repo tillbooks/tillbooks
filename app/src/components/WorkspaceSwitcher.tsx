@@ -42,6 +42,7 @@ import { isErr } from '../lib/client';
 import { useWorkspaceId } from '../app/workspace';
 import { useMenuButton } from '../app/useMenuButton';
 import { useT, formatDate } from '../i18n';
+import { useKeepInView } from '../lib/useKeepInView';
 
 /** One row of `list_workspaces`, as the engine's `WorkspaceSummary` arrives over the wire. */
 interface WorkspaceSummary {
@@ -170,6 +171,8 @@ function SwitcherMenu({ workspaceId }: { workspaceId: string }) {
   ];
 
   const menu = useMenuButton(entries.length);
+  const popRef = useRef<HTMLDivElement | null>(null);
+  useKeepInView(popRef, menu.open);
 
   // K-03: read the waiting counts when the menu opens, capped, once per mandate.
   useEffect(() => {
@@ -246,7 +249,7 @@ function SwitcherMenu({ workspaceId }: { workspaceId: string }) {
       </button>
 
       {menu.open && (
-        <div className="ws-switcher-pop ws-switcher-pop--up">
+        <div ref={popRef} className="ws-switcher-pop ws-switcher-pop--up">
           {state.kind === 'error' && (
             // Outside the role="menu" container on purpose: a menu's owned children are menu items
             // and separators, and neither a status sentence nor its retry is one. The retry keeps a

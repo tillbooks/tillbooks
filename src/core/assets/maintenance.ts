@@ -29,6 +29,7 @@
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
+import { bookToday } from '../time/day.js';
 
 /** An ISO calendar date `YYYY-MM-DD`, the shape the asset dates already use. */
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -126,9 +127,9 @@ function readAsset(ctx: WorkspaceContext, id: string): AssetStatusRow | undefine
     .get(ctx.workspaceId, id) as AssetStatusRow | undefined;
 }
 
-/** The calendar date (YYYY-MM-DD) `days` after `nowIso`, for the far-future guard. */
-function dateOffsetFrom(nowIso: string, days: number): string {
-  const base = new Date(nowIso);
+/** The calendar date (YYYY-MM-DD) `days` after the book day `today`, for the far-future guard. */
+function dateOffsetFrom(today: string, days: number): string {
+  const base = new Date(`${today}T00:00:00.000Z`);
   const shifted = new Date(base.getTime() + days * MS_PER_DAY);
   return shifted.toISOString().slice(0, 10);
 }
@@ -187,7 +188,7 @@ export function assetMaintenanceLogCreate(ctx: WorkspaceContext, input: CreateMa
   if (logDate.length === 0) return err('missing_log_date', {});
   if (!ISO_DATE.test(logDate)) return err('invalid_input', { field: 'logDate' });
   // A date more than 30 days in the future is a typo, not a plan (spec §2/US-H08.2).
-  if (logDate > dateOffsetFrom(ctx.clock.now(), MAX_FUTURE_DAYS)) return err('log_date_too_far', { logDate });
+  if (logDate > dateOffsetFrom(bookToday(ctx), MAX_FUTURE_DAYS)) return err('log_date_too_far', { logDate });
 
   const maintenanceType = typeof input.maintenanceType === 'string' ? input.maintenanceType : '';
   if (!MAINTENANCE_TYPE_SET.has(maintenanceType)) return err('invalid_maintenance_type', { maintenanceType });

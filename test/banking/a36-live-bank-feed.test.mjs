@@ -163,6 +163,9 @@ test('sync refuses on a locked keystore and an unavailable one, without regenera
   const locked = syncBankChannel(ctxWith(t, bank, keystoreStub('locked')), { connectionId: conn, idempotencyKey: 'ks-l' });
   assert.equal(locked.ok, false);
   assert.equal(locked.error, 'keystore_locked');
+  // Locked is not "the keys are lost": the reason an agent reads names the checks and says not to start over.
+  assert.match(JSON.stringify(locked), /keys are usually intact/);
+  assert.match(JSON.stringify(locked), /Do not retire or re-initialise the connection/);
 
   const gone = syncBankChannel(ctxWith(t, bank, keystoreStub('unavailable')), { connectionId: conn, idempotencyKey: 'ks-u' });
   assert.equal(gone.ok, false);

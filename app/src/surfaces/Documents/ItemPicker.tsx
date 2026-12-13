@@ -9,7 +9,9 @@
  * `list_items`; a draft or unsold item (US-D00.10/.14) is not offered once the record carries the flag. On an
  * empty catalog the list offers "Artikel anlegen" in place. Keyboard: arrows move, Enter picks, Escape closes.
  */
-import { useId, useMemo, useState, type KeyboardEvent } from 'react';
+import { useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+
+import { useKeepInView } from '../../lib/useKeepInView';
 
 import { useT } from '../../i18n';
 // The overlay treatment of the shared Combobox (one hairline, one shadow, the listbox tier): design tokens only.
@@ -64,6 +66,8 @@ export function ItemPicker({ value, onChange, onPick, items, onCreate, ariaLabel
   const offerCreate = pickable !== null && pickable.length === 0 && onCreate !== undefined;
   const optionCount = offerCreate ? 1 : matches.length;
   const shown = open && optionCount > 0;
+  const listRef = useRef<HTMLUListElement | null>(null);
+  useKeepInView(listRef, shown);
 
   function choose(index: number) {
     if (offerCreate) {
@@ -125,7 +129,7 @@ export function ItemPicker({ value, onChange, onPick, items, onCreate, ariaLabel
         onKeyDown={onKeyDown}
       />
       {shown && (
-        <ul id={listId} role="listbox" className="combobox__list" aria-label={t('itemPicker.list')}>
+        <ul id={listId} ref={listRef} role="listbox" className="combobox__list" aria-label={t('itemPicker.list')}>
           {offerCreate ? (
             <li
               id={`${listId}-0`}

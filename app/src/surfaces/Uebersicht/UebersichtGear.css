@@ -1,19 +1,5 @@
-/* D219: the gear's menu on the Übersicht header (ViewMenu.tsx), below the gear in the overlay layer. The switch
-   "Nach Fragen ordnen" leads; one segmented control per view choice under it, its words above it; the reset and the
-   way to every setting at the foot. */
-.ueb-view {
-  display: inline-flex;
-}
-
-.overflow-menu-list--portal.ueb-view__panel {
-  width: max-content;
-  max-width: calc(100vw - 16px);
-  max-height: calc(100vh - 96px);
-  overflow: auto;
-  gap: 10px;
-  padding: var(--t-space-1);
-}
-
+/* D219: the switch "Nach Fragen ordnen" that leads the Übersicht's gear (UebersichtGear.tsx, the shared PageViewMenu's
+   `head`). The menu, its choices and its foot are PageViewMenu.css (`layout="above"`, `fill`). */
 .ueb-view__switch-row {
   display: flex;
   align-items: center;
@@ -67,35 +53,6 @@
 .ueb-view__switch:focus-visible {
   outline: 2px solid var(--t-accent);
   outline-offset: 2px;
-}
-
-.ueb-view__choice {
-  display: grid;
-  gap: 4px;
-}
-
-.ueb-view__label {
-  color: var(--t-text-dim);
-  font-size: var(--t-font-sm);
-  line-height: var(--t-lh-sm);
-  font-weight: 500;
-}
-
-.ueb-view__choice .segmented {
-  max-width: 100%;
-}
-
-.ueb-view__foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--t-border);
-}
-
-.ueb-view__all {
-  text-decoration: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

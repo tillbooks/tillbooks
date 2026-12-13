@@ -373,6 +373,17 @@ test('R2-M2: customer receipts count only on the account whose IBAN the QR-bill 
   const payId = twoAccounts(w);
   assert.equal(w.call('set_creditor_profile', { creditorName: 'Beispiel Handels GmbH', iban: IBAN_A }).ok, true);
   const docId = invoice(w, '2026-08-14', 2_000_000, 'a');
+  // D254 item 2 (owner, 27.11.2026): with no creditor address the invoice is issued without a payment part, so its
+  // paper names no account. Under the default `liquidity.unpinned_receipt_account = unknown` it is counted on either
+  // chosen account and tagged `account_unknown`; nothing is excluded as another account's.
+  for (const acc of [payId, w.bankAccountId]) {
+    const f = w.call('liquidity_forecast', { bankAccountIds: [acc] });
+    assert.deepEqual(ofKind(f, 'receivable').map((x) => [x.amountMinor, x.provenance.includes('account_unknown')]), [[2_162_000, true]], `D254 on ${acc}`);
+    assert.deepEqual(elsewhere(f), []);
+  }
+  // The rule this test pinned, kept under `current`: the receipt lands on the account an invoice issued today is paid
+  // into (the creditor IBAN's Kontokorrent), and only there.
+  assert.equal(w.call('settings_set', { key: 'liquidity.unpinned_receipt_account', value: 'current', reason: 'Testfall', idempotencyKey: 'cur' }).ok, true);
   const onPay = w.call('liquidity_forecast', { bankAccountIds: [payId] });
   assert.deepEqual(ofKind(onPay, 'receivable'), []);
   assert.deepEqual(elsewhere(onPay), [['receivable', docId, 2_162_000]], 'named, never silently dropped');
@@ -471,6 +482,13 @@ test('R2-M2: a plan solved on the paying account does not lean on receipts that 
   const v = w.vendor('Baustoff AG', 'v');
   w.bill(v, '2026-07-10', '2026-08-14', 1_500_000, 'b');
   invoice(w, '2026-07-31', 2_000_000, 'c'); // CHF 21'620, paid to the Kontokorrent
+  // D254 item 2 (owner, 27.11.2026): the invoice is issued without a payment part (no creditor address), so under the
+  // default `unknown` its receipt is counted on the paying account and tagged, never assumed to land there.
+  const tagged = w.call('liquidity_forecast', { bankAccountIds: [payId] });
+  assert.deepEqual(ofKind(tagged, 'receivable').map((x) => x.provenance.endsWith('+account_unknown')), [true], 'D254: counted and said');
+  // The rule this test pinned, kept under `current`: the receipt lands on the Kontokorrent (where an invoice issued
+  // today is paid), so the plan on the paying account cannot lean on it.
+  assert.equal(w.call('settings_set', { key: 'liquidity.unpinned_receipt_account', value: 'current', reason: 'Testfall', idempotencyKey: 'cur' }).ok, true);
   const p = w.call('liquidity_plan_propose', { floorMinor: 0, bankAccountIds: [payId], idempotencyKey: 'p' });
   assert.equal(p.error, 'floor_breached_by_schedule', JSON.stringify(p));
   assert.equal(p.overdraws, true);

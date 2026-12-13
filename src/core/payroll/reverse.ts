@@ -26,6 +26,7 @@ import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { requireString } from '../ledger/inputGuards.js';
 import { reverseOwnedEntry, claimHolderOf, WAGE_JOURNAL_REVERSAL_OWNER } from '../ledger/reverseEntry.js';
+import { bookToday } from '../time/day.js';
 
 export interface WageJournalReverseInput {
   wageJournalPostId?: string;
@@ -124,7 +125,7 @@ export function wageJournalReverse(ctx: WorkspaceContext, input: WageJournalReve
     });
   }
 
-  const date = ctx.clock.now().slice(0, 10);
+  const date = bookToday(ctx);
   // §H-PERIOD: pre-checked BEFORE the tx, a structured refusal with nothing written.
   const periodOpen = ctx.periods.assertOpen(date);
   if (!periodOpen.ok) return periodOpen;

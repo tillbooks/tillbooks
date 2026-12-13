@@ -157,6 +157,7 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   vat_seed_defaults: ['vat_code_deactivate'],
   vat_configure: ['self'],
   vat_saldo_declaration_basis: ['self'],
+  vat_due_extend: ['self'],
   vat_code_upsert: ['vat_code_deactivate'],
   vat_code_deactivate: ['vat_code_reactivate'],
   vat_code_reactivate: ['vat_code_deactivate'],
@@ -642,6 +643,10 @@ export const WAY_BACK: Readonly<Record<string, readonly string[]>> = {
   accept_invite: ['revoke_member'],
   set_role: ['self'],
   revoke_member: ['invite_member', 'accept_invite'],
+  // D264: a minted token is undone by revoking it; a revoked one is replaced by minting a new one
+  // (the secret is shown once, so a revoked token is never restored).
+  mint_api_token: ['revoke_api_token'],
+  revoke_api_token: ['mint_api_token'],
   define_role: ['self', 'archive_role'],
   archive_role: ['define_role'],
   define_field: ['archive_field'],

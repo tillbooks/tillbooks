@@ -16,6 +16,10 @@
 // cannot carry the bill) is counted on the chosen accounts and tagged `account_unknown` under the default `unknown`;
 // `current` places the first two on today's resolved account. A refusing resolve and an IBAN that cannot carry the
 // bill are `account_unknown` under both values.
+//
+// D254 items 1 and 2 (owner, 27.11.2026): a frozen account whose IBAN was edited since and an invoice issued without
+// a payment part are unpinned receipts too: tagged under `unknown`, on today's resolved account under `current`.
+// D254 item 3 (`liquidity.dunned_receipt_account`) has its own suite, `dunned-receipt-account.test.mjs`.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -180,22 +184,25 @@ test('D251: the setting exists, money path, human only, default unknown', () => 
   assert.deepEqual(def.schema.values, ['unknown', 'current']);
 });
 
-test('an invoice issued without a payment part lands where an invoice issued today would be paid, under both values', () => {
-  // Not one of D251's unpinned cases: its snapshot exists, and today's resolve decides (a refusal or an IBAN that
-  // cannot carry the bill is account_unknown, the two critic findings below).
+test('D254 item 2: an invoice issued without a payment part is unpinned: unknown by default, today\'s resolved account under current', () => {
+  // Its paper names no account, so the books cannot say where the customer pays: under `unknown` (default) it is
+  // counted on the chosen accounts and tagged; under `current` it lands where an invoice issued today would be paid
+  // (a refusal or an IBAN that cannot carry the bill stays account_unknown, the two critic findings below).
   const w = world();
   const id = invoice(w, 'nopp', 'CHF', { address: false });
   assert.equal(documentSnapshotOf(w.ctx, id).bank, null, 'issued without a payment part');
-  for (const mode of ['unknown', 'current']) {
-    if (mode !== 'unknown') setting(w, UNPINNED, mode, 'cur');
-    // Today: no mapping, the profile QR-IBAN's account A.
-    assert.equal(placeOf(forecast(w, 'CHF', [w.ids.A]), id), 'here', mode);
-    assert.equal(placeOf(forecast(w, 'CHF', [w.ids.B]), id), 'excluded:other_account', mode);
-  }
+  for (const acc of [w.ids.A, w.ids.B]) assert.equal(placeOf(forecast(w, 'CHF', [acc]), id), 'unknown', `unknown on ${acc}`);
+  setting(w, UNPINNED, 'current', 'cur');
+  // Today: no mapping, the profile QR-IBAN's account A.
+  assert.equal(placeOf(forecast(w, 'CHF', [w.ids.A]), id), 'here');
+  assert.equal(placeOf(forecast(w, 'CHF', [w.ids.B]), id), 'excluded:other_account');
   // Today's account moves with the mapping (no account was promised to the customer).
   setting(w, 'invoices.bank_account_by_currency', `CHF=${w.ids.B}`, 'map');
   assert.equal(placeOf(forecast(w, 'CHF', [w.ids.B]), id), 'here');
   assert.equal(placeOf(forecast(w, 'CHF', [w.ids.A]), id), 'excluded:other_account');
+  // Back to `unknown`: tagged again, whatever the mapping says.
+  setting(w, UNPINNED, 'unknown', 'unk');
+  for (const acc of [w.ids.A, w.ids.B]) assert.equal(placeOf(forecast(w, 'CHF', [acc]), id), 'unknown', `unknown again on ${acc}`);
 });
 
 test('a legacy invoice without a snapshot: unknown by default, where today resolves under current, tagged when nothing does', () => {
@@ -458,15 +465,43 @@ test('a snapshot whose payload has no bank key at all counts as unpinned, never 
   assert.equal(placeOf(forecast(w, 'CHF', [w.ids.B]), id), 'excluded:other_account');
 });
 
-test('a frozen account whose IBAN was edited since: no account carries the frozen IBAN, so unknown', () => {
+test('D254 item 1: a frozen account whose IBAN was edited since: unknown by default, today\'s resolved account under current', () => {
   const w = world();
   setting(w, 'invoices.bank_account_by_currency', `CHF=${w.ids.B}`, 'map');
   const id = invoice(w, 'edit', 'CHF');
   assert.equal(documentSnapshotOf(w.ctx, id).bank.iban, CHF_PLAIN);
   ok(w.call('update_bank_account', { bankAccountId: w.ids.B, iban: CHF_THIRD, idempotencyKey: 'edit-b' }), 'edit IBAN');
-  for (const mode of ['unknown', 'current']) {
-    if (mode !== 'unknown') setting(w, UNPINNED, mode, `e-${mode}`); // the default needs no write
-    assert.equal(placeOf(forecast(w, 'CHF', [w.ids.B]), id), 'unknown', `${mode} on B`);
-    assert.equal(placeOf(forecast(w, 'CHF', [w.ids.A]), id), 'unknown', `${mode} on A`);
-  }
+  // No row of this book carries the frozen IBAN any more: the default counts and tags it on every chosen account.
+  assert.equal(placeOf(forecast(w, 'CHF', [w.ids.B]), id), 'unknown', 'unknown on B');
+  assert.equal(placeOf(forecast(w, 'CHF', [w.ids.A]), id), 'unknown', 'unknown on A');
+  // `current`: today's resolved account, as for an archived one (the mapping still names B, now with the edited IBAN).
+  setting(w, UNPINNED, 'current', 'e-current');
+  assert.equal(placeOf(forecast(w, 'CHF', [w.ids.B]), id), 'here', 'current on B');
+  assert.equal(placeOf(forecast(w, 'CHF', [w.ids.A]), id), 'excluded:other_account', 'current on A');
+  // Today's resolve moves with the mapping.
+  setting(w, 'invoices.bank_account_by_currency', `CHF=${w.ids.A}`, 'remap');
+  assert.equal(placeOf(forecast(w, 'CHF', [w.ids.A]), id), 'here', 'current on A after the remap');
+  assert.equal(placeOf(forecast(w, 'CHF', [w.ids.B]), id), 'excluded:other_account', 'current on B after the remap');
+});
+
+test('D254 item 1: an edited frozen IBAN under current stays account_unknown when today\'s resolve refuses or cannot carry the bill', () => {
+  // Refuses: the mapping names an archived account.
+  const w = world();
+  w.ids.C = w.bank('CHF Drittkonto', CHF_THIRD, 'CHF', w.ledger('1024', 'Bank CHF 3'), 'b-c');
+  setting(w, 'invoices.bank_account_by_currency', `CHF=${w.ids.B}`, 'map');
+  const id = invoice(w, 'edit-r', 'CHF');
+  ok(w.call('update_bank_account', { bankAccountId: w.ids.B, iban: CH_OTHER, idempotencyKey: 'edit-br' }), 'edit IBAN');
+  ok(w.call('archive_bank_account', { bankAccountId: w.ids.B, idempotencyKey: 'arch-br' }), 'archive B');
+  setting(w, UNPINNED, 'current', 'r-current');
+  for (const acc of [w.ids.A, w.ids.C]) assert.equal(placeOf(forecast(w, 'CHF', [acc]), id), 'unknown', `refusing resolve on ${acc}`);
+
+  // Cannot carry: a EUR invoice frozen to E1, E1's IBAN edited, then a second plain EUR account so D250 does not
+  // guess between two and the resolve names the profile QR-IBAN, which cannot carry a EUR bill from 14.11.2026.
+  const v = world({ key: 'ws-carry' });
+  const eid = invoice(v, 'edit-c', 'EUR');
+  assert.equal(documentSnapshotOf(v.ctx, eid).bank.bankAccountId, v.ids.E1);
+  ok(v.call('update_bank_account', { bankAccountId: v.ids.E1, iban: CHF_THIRD, idempotencyKey: 'edit-e1' }), 'edit IBAN');
+  v.bank('EUR Zweitkonto', CH_OTHER, 'EUR', v.ledger('1025', 'Bank EUR 2'), 'b-e3');
+  setting(v, UNPINNED, 'current', 'c-current');
+  for (const acc of [v.ids.E1, v.ids.E2]) assert.equal(placeOf(forecast(v, 'EUR', [acc]), eid), 'unknown', `uncarried resolve on ${acc}`);
 });

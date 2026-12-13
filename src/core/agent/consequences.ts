@@ -623,6 +623,15 @@ export const CONSEQUENCE_FOR_VERB: Readonly<Record<string, Consequence>> = {
     'de-CH': 'Storniert die Mahngebühren mit einer Korrekturbuchung; das Original bleibt sichtbar. Versandte Briefe bleiben; die übrigen werden zurückgehalten oder ohne Gebühr neu ausgestellt, notfalls mit anderem oder ohne Zahlteil.',
     reversibility: 'correctable',
   },
+  // D254 item 5. Verified against `markDunningLetterPosted`: person only; one append-only posting row and one audit
+  // row per item, the items' `sent_at` stamped, so the letter counts as sent; no verb takes the mark back. Critic r2
+  // minor 3: TILL starts no email of it afterwards, but an email already on the wire (`dispatching`) may still be
+  // delivered and is then recorded. Owner answer C: an invoice changed since issue needs a reason, which is audited.
+  mark_dunning_letter_posted: {
+    en: 'Records that this reminder letter went out by post on the given day, so it counts as sent; the mark is final. An email already on its way may still arrive and is then recorded; a changed invoice needs a reason.',
+    'de-CH': 'Hält fest, dass dieser Mahnbrief am gewählten Tag per Post versandt wurde; er gilt als versandt, endgültig. Eine E-Mail, die schon unterwegs ist, kann noch ankommen; eine geänderte Rechnung braucht eine Begründung.',
+    reversibility: 'final',
+  },
   send_dunning_run: {
     en: "Emails the reminder letters, one per customer, skipping any letter whose invoices changed since the run was issued. A sent letter can't be called back; a correction goes out separately.",
     'de-CH': 'Versendet die Mahnbriefe per E-Mail, einen pro Kunde, ausser Briefe, deren Rechnungen sich seit dem Ausstellen geändert haben. Ein versandter Brief lässt sich nicht zurückholen.',
@@ -1182,6 +1191,12 @@ export const CONSEQUENCE_FOR_VERB: Readonly<Record<string, Consequence>> = {
   vat_saldo_declaration_basis: {
     en: "Chooses whether this tax year's net-rate turnover is declared at the highest approved rate or split per activity; the first usually raises the tax. You can withdraw it until a period of the year is filed.",
     'de-CH': 'Wählt, ob der Umsatz dieses Steuerjahres zum höchsten bewilligten Saldosteuersatz oder je Tätigkeit abgerechnet wird; ersteres erhöht meist die Steuer. Widerrufen geht, bis eine Periode eingereicht ist.',
+    reversibility: 'reversible',
+  },
+  // r-due-extend (12.12.2026): append-only; a change or a removal is a new row, so the verb itself is the way back.
+  vat_due_extend: {
+    en: 'Records the filing extension the ESTV granted for this period, with your reason; you can change or remove it until the period is filed. The statutory due date stays shown and default interest still runs from it.',
+    'de-CH': 'Hält die Fristerstreckung der ESTV für diese Periode mit deinem Grund fest; ändern oder entfernen geht, bis die Periode eingereicht ist. Die gesetzliche Frist bleibt sichtbar, der Verzugszins läuft weiter ab ihr.',
     reversibility: 'reversible',
   },
   // MWSTV Art. 45 Abs. 5: the election carries forward until changed, and is refused once the period or a

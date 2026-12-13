@@ -42,7 +42,8 @@
       "count": "{count} Treffer"
     },
     "lock": {
-      "noRight": "Dafür fehlt dir das Recht in diesem Arbeitsbereich."
+      "noRight": "Dafür fehlt dir das Recht in diesem Arbeitsbereich.",
+      "fixed": "Das legst du beim Start von TILL fest, nicht hier."
     },
     "history": {
       "name": "Änderungen",
@@ -87,7 +88,30 @@
     "allMine": "Alle meine Einstellungen auf Standard",
     "allMineDone": "Deine Einstellungen stehen wieder auf Standard",
     "menuView": "Ansicht des Menüs",
-    "loadFailed": "Die Einstellungen liessen sich nicht laden."
+    "loadFailed": "Die Einstellungen liessen sich nicht laden.",
+    "tokens": {
+      "title": "API-Tokens",
+      "add": "Neues Token",
+      "addContext": "Für einen Agenten oder ein MCP-Programm",
+      "new": "Name",
+      "labelPlaceholder": "z. B. Claude Desktop",
+      "lifetime": "Gültigkeit",
+      "days": "{days} Tage",
+      "create": "Token erstellen",
+      "createContext": "Gilt mit deinen Rechten in dieser Firma, unter dem Agenten-Regler",
+      "cancelContext": "Abbrechen",
+      "value": "Neues Token",
+      "copy": "Token kopieren",
+      "hideContext": "Token ausblenden, es ist danach nicht mehr sichtbar",
+      "onceTip": "Nur jetzt sichtbar. Kopiere es in deinen Agenten.",
+      "meta": "Erstellt {created}, gilt bis {expires}, zuletzt benutzt {used}",
+      "never": "nie",
+      "until": "bis {date}",
+      "revoke": "Widerrufen",
+      "cancel": "Abbrechen",
+      "confirmTitle": "Token «{label}» widerrufen?",
+      "confirmBody": "Der Agent mit diesem Token wird bei seinem nächsten Aufruf abgewiesen. Das lässt sich nicht rückgängig machen."
+    }
   },
   "help": {
     "Settings": {

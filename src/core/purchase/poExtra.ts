@@ -26,6 +26,7 @@ import { poDetail, poUpsert, supplierPriceFor, lineMoneyOf, poNeedsApproval } fr
 import type { PoLineInput } from './purchaseOrders.js';
 import { suggestPoLineTaxCode } from './poTaxCode.js';
 import { MILLI } from './poLineMath.js';
+import { bookToday } from '../time/day.js';
 
 const WRITE_CAP = 'manage_master_data';
 
@@ -65,7 +66,7 @@ export function poConfirmRecord(ctx: WorkspaceContext, input: PoConfirmInput): R
     }
     const cur = po as PoRow & { supplier_reference?: string | null; confirmed_on?: string | null; confirmed_delivery_on?: string | null };
     const ref = input.supplierReference !== undefined ? input.supplierReference : (cur.supplier_reference ?? null);
-    const on = input.confirmedOn !== undefined ? input.confirmedOn : (cur.confirmed_on ?? ctx.clock.now().slice(0, 10));
+    const on = input.confirmedOn !== undefined ? input.confirmedOn : (cur.confirmed_on ?? bookToday(ctx));
     const delivery = input.confirmedDeliveryOn !== undefined ? input.confirmedDeliveryOn : (cur.confirmed_delivery_on ?? null);
     ctx.store.db
       .prepare('UPDATE purchase_order SET supplier_reference = ?, confirmed_on = ?, confirmed_delivery_on = ?, updated_at = ? WHERE workspace_id = ? AND id = ?')
@@ -209,7 +210,7 @@ export function poOverdueScan(ctx: WorkspaceContext, input: { idempotencyKey?: s
   const capable = ctx.capabilities.assert(WRITE_CAP);
   if (!capable.ok) return capable;
   const run = (): Result => {
-    const today = ctx.clock.now().slice(0, 10);
+    const today = bookToday(ctx);
     const rows = ctx.store.db
       .prepare("SELECT id, number, expected_on, overdue_notified_on FROM purchase_order WHERE workspace_id = ? AND status = 'sent' AND expected_on IS NOT NULL AND expected_on < ? ORDER BY expected_on, id")
       .all(ctx.workspaceId, today) as { id: string; number: string; expected_on: string; overdue_notified_on: string | null }[];
@@ -237,7 +238,7 @@ export function poLineSuggest(ctx: WorkspaceContext, input: { supplierContactId?
   if (!capable.ok) return capable;
   if (!contactExists(ctx, input.supplierContactId)) return err('invalid_reference', { supplierContactId: input.supplierContactId });
   const supplier = input.supplierContactId as string;
-  const at = isIsoDay(input.at) ? input.at : ctx.clock.now().slice(0, 10);
+  const at = isIsoDay(input.at) ? input.at : bookToday(ctx);
   let item: { name: string; kind: string | null; default_tax_code: string | null } | undefined;
   if (typeof input.itemId === 'string' && input.itemId.length > 0) {
     item = ctx.store.db.prepare('SELECT name, kind, default_tax_code FROM item WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, input.itemId) as typeof item;

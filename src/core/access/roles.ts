@@ -17,6 +17,7 @@
  */
 
 import { ok, err } from '../result.js';
+import { isTokenActor } from './actors.js';
 import type { Result } from '../result.js';
 import type { WorkspaceContext } from '../context.js';
 import { requireString, optionalId } from '../ledger/inputGuards.js';
@@ -204,6 +205,8 @@ export interface DefineRoleInput {
 export function defineRole(ctx: WorkspaceContext, input: DefineRoleInput): Result {
   const allowed = ctx.capabilities.assert('manage_members');
   if (!allowed.ok) return allowed;
+  // D264: who may sit in this workspace is a person's call; a personal API token never makes it.
+  if (isTokenActor(ctx.actor)) return err('person_only', { reason: 'api_token' });
 
   const guard =
     // D156 critic F1: the schema requires the key, so the engine does too.
@@ -293,6 +296,8 @@ export interface ArchiveRoleInput {
 export function archiveRole(ctx: WorkspaceContext, input: ArchiveRoleInput): Result {
   const allowed = ctx.capabilities.assert('manage_members');
   if (!allowed.ok) return allowed;
+  // D264: who may sit in this workspace is a person's call; a personal API token never makes it.
+  if (isTokenActor(ctx.actor)) return err('person_only', { reason: 'api_token' });
 
   const guard = requireString(input.roleId, 'roleId') ?? optionalId(input.idempotencyKey, 'idempotencyKey');
   if (guard) return guard;

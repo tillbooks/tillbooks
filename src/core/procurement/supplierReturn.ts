@@ -37,6 +37,7 @@ import { getSetting } from '../settings/settings.js';
 import { mergeIdentityRows, resolveContactRef } from '../sales/contact.js';
 import { supplierReturnAdjustReceived } from './receipt.js';
 import { baseCurrencyOf } from '../fx/rates.js';
+import { bookThisYear } from '../time/day.js';
 
 const WRITE_CAP = 'manage_master_data';
 const READ_CAP = 'read_master_data';
@@ -342,8 +343,12 @@ function isResult(v: unknown): v is Result {
   return typeof (v as { ok?: unknown }).ok === 'boolean';
 }
 
-/** The next number of the gap-free series (ek-ret-doc): `RS-YYYY-NNNN` by year (default) or `RS-NNNN` running. */
-function nextNumber(ctx: WorkspaceContext): string {
+/**
+ * The next number of the gap-free series (ek-ret-doc): `RS-YYYY-NNNN` by year (default) or `RS-NNNN` running. The year
+ * is the book year of the ACT's own instant `now` (critic r2 R2-2): never a second clock read, so the number year and
+ * the row's `created_at` can never straddle midnight on 31.12.
+ */
+function nextNumber(ctx: WorkspaceContext, now: string): string {
   const scheme = getSetting<string>(ctx, NUMBER_SCHEME_KEY);
   if (scheme === 'count') {
     const rows = ctx.store.db
@@ -356,7 +361,7 @@ function nextNumber(ctx: WorkspaceContext): string {
     }
     return `RS-${String(last + 1).padStart(4, '0')}`;
   }
-  const prefix = `RS-${ctx.clock.now().slice(0, 4)}-`;
+  const prefix = `RS-${bookThisYear(ctx, now)}-`;
   const row = ctx.store.db
     .prepare('SELECT number FROM supplier_return WHERE workspace_id = ? AND number LIKE ? ORDER BY number DESC LIMIT 1')
     .get(ctx.workspaceId, `${prefix}%`) as { number: string } | undefined;
@@ -376,14 +381,15 @@ const AUDIT_ACTION: Record<SupplierReturnEventType, string> = {
   reopened: 'reopen',
 };
 
-function recordEvent(ctx: WorkspaceContext, returnId: string, eventType: SupplierReturnEventType, reason: string | null): void {
+/** The event row and its audit row, stamped with the act's one instant `now` (critic r2 R2-2: one clock read per act). */
+function recordEvent(ctx: WorkspaceContext, returnId: string, eventType: SupplierReturnEventType, reason: string | null, now: string): void {
   ctx.store.db
     .prepare(
       `INSERT INTO supplier_return_event (id, workspace_id, return_id, event_type, reason, actor, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
     )
-    .run(ctx.ids.next('rsev'), ctx.workspaceId, returnId, eventType, reason, ctx.actor, ctx.clock.now());
-  ctx.audit.record({ entityKind: 'supplier_return', entityId: returnId, action: AUDIT_ACTION[eventType], actor: ctx.actor, at: ctx.clock.now() });
+    .run(ctx.ids.next('rsev'), ctx.workspaceId, returnId, eventType, reason, ctx.actor, now);
+  ctx.audit.record({ entityKind: 'supplier_return', entityId: returnId, action: AUDIT_ACTION[eventType], actor: ctx.actor, at: now });
 }
 
 // --- the line figures ---------------------------------------------------------------------------------------------
@@ -489,7 +495,7 @@ function insertGoodsLines(ctx: WorkspaceContext, returnId: string, priced: reado
 }
 
 /** Re-sum the header's expected figures from the STORED lines (the totals are sums, never a second rounding). */
-function refreshTotals(ctx: WorkspaceContext, returnId: string): void {
+function refreshTotals(ctx: WorkspaceContext, returnId: string, now: string): void {
   ctx.store.db
     .prepare(
       `UPDATE supplier_return SET
@@ -502,7 +508,7 @@ function refreshTotals(ctx: WorkspaceContext, returnId: string): void {
     )
     .run(
       ctx.workspaceId, returnId, ctx.workspaceId, returnId, ctx.workspaceId, returnId, ctx.workspaceId, returnId,
-      ctx.clock.now(), ctx.workspaceId, returnId,
+      now, ctx.workspaceId, returnId,
     );
 }
 
@@ -592,7 +598,7 @@ export function supplierReturnCreate(ctx: WorkspaceContext, input: SupplierRetur
               note, currency, created_at, created_by, updated_at)
            VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .run(id, ctx.workspaceId, nextNumber(ctx), kind, h.grId, h.poId, h.agreementId, h.supplier, returnDate, headerReason, note, h.currency, now, ctx.actor, now);
+        .run(id, ctx.workspaceId, nextNumber(ctx, now), kind, h.grId, h.poId, h.agreementId, h.supplier, returnDate, headerReason, note, h.currency, now, ctx.actor, now);
     };
 
     if (kind === 'bonus') {
@@ -623,8 +629,8 @@ export function supplierReturnCreate(ctx: WorkspaceContext, input: SupplierRetur
       insertHeader({ grId: doc.id, poId: doc.po_id, agreementId: null, supplier: doc.supplier_contact_id, currency: po?.currency ?? baseCurrencyOf(ctx) });
       insertGoodsLines(ctx, id, priced);
     }
-    refreshTotals(ctx, id);
-    recordEvent(ctx, id, 'created', null);
+    refreshTotals(ctx, id, now);
+    recordEvent(ctx, id, 'created', null, now);
     return ok(detailOf(ctx, id));
   };
   return runTx(ctx, 'supplier_return_create', input.idempotencyKey, run);
@@ -653,6 +659,7 @@ export function supplierReturnUpdate(ctx: WorkspaceContext, input: SupplierRetur
   }
 
   const run = (): Result => {
+    const now = ctx.clock.now();
     const r = readReturn(ctx, input.returnId);
     if (r === undefined) return err('not_found', { returnId: input.returnId });
     if (r.status !== 'draft') return err('invalid_transition', { returnId: r.id, status: r.status });
@@ -681,9 +688,9 @@ export function supplierReturnUpdate(ctx: WorkspaceContext, input: SupplierRetur
     }
     ctx.store.db
       .prepare('UPDATE supplier_return SET return_date = ?, reason_code = ?, note = ?, updated_at = ? WHERE workspace_id = ? AND id = ?')
-      .run(returnDate, reason, note, ctx.clock.now(), ctx.workspaceId, r.id);
-    refreshTotals(ctx, r.id);
-    recordEvent(ctx, r.id, 'updated', null);
+      .run(returnDate, reason, note, now, ctx.workspaceId, r.id);
+    refreshTotals(ctx, r.id, now);
+    recordEvent(ctx, r.id, 'updated', null, now);
     return ok(detailOf(ctx, r.id));
   };
   return runTx(ctx, 'supplier_return_update', input.idempotencyKey, run);
@@ -777,8 +784,8 @@ export function supplierReturnSend(ctx: WorkspaceContext, input: SupplierReturnS
           WHERE workspace_id = ? AND id = ?`,
       )
       .run(closes ? 'closed' : 'sent', r.kind === 'goods' ? reopen : null, creditMode, now, ctx.actor, now, closes ? now : null, closes ? ctx.actor : null, ctx.workspaceId, r.id);
-    recordEvent(ctx, r.id, 'sent', null);
-    if (closes) recordEvent(ctx, r.id, 'closed', creditMode === 'none' ? 'request_credit=none' : 'nothing to credit');
+    recordEvent(ctx, r.id, 'sent', null, now);
+    if (closes) recordEvent(ctx, r.id, 'closed', creditMode === 'none' ? 'request_credit=none' : 'nothing to credit', now);
     return ok({ ...detailOf(ctx, r.id), sentReturnId: r.id, transmitted: false });
   };
   return runTx(ctx, 'supplier_return_send', input.idempotencyKey, run);
@@ -801,7 +808,7 @@ export function supplierReturnCancel(ctx: WorkspaceContext, input: SupplierRetur
     ctx.store.db
       .prepare("UPDATE supplier_return SET status = 'cancelled', cancelled_at = ?, cancel_reason = ?, updated_at = ? WHERE workspace_id = ? AND id = ?")
       .run(now, reason, now, ctx.workspaceId, r.id);
-    recordEvent(ctx, r.id, 'cancelled', reason);
+    recordEvent(ctx, r.id, 'cancelled', reason, now);
     return ok(detailOf(ctx, r.id));
   };
   return runTx(ctx, 'supplier_return_cancel', input.idempotencyKey, run);
@@ -867,7 +874,7 @@ export function supplierReturnReverse(ctx: WorkspaceContext, input: SupplierRetu
     ctx.store.db
       .prepare("UPDATE supplier_return SET status = 'reversed', reversed_at = ?, reversed_by = ?, updated_at = ? WHERE workspace_id = ? AND id = ?")
       .run(now, ctx.actor, now, ctx.workspaceId, r.id);
-    recordEvent(ctx, r.id, 'reversed', reason);
+    recordEvent(ctx, r.id, 'reversed', reason, now);
     return ok({ ...detailOf(ctx, r.id), reversedReturnId: r.id });
   };
   return runTx(ctx, 'supplier_return_reverse', input.idempotencyKey, run);
@@ -940,8 +947,8 @@ function linkCredit(ctx: WorkspaceContext, input: LinkSupplierReturnCreditSeamIn
   ctx.store.db
     .prepare('UPDATE supplier_return SET credited_gross_minor = ?, status = ?, updated_at = ? WHERE workspace_id = ? AND id = ?')
     .run(credited, covered ? 'credited' : 'sent', now, ctx.workspaceId, r.id);
-  recordEvent(ctx, r.id, 'credit_linked', creditRef);
-  if (becameCredited) recordEvent(ctx, r.id, 'credited', null);
+  recordEvent(ctx, r.id, 'credit_linked', creditRef, now);
+  if (becameCredited) recordEvent(ctx, r.id, 'credited', null, now);
   return ok({ ...detailOf(ctx, r.id), creditedReturnId: becameCredited ? r.id : null });
 }
 
@@ -987,7 +994,7 @@ export function supplierReturnClose(ctx: WorkspaceContext, input: SupplierReturn
     ctx.store.db
       .prepare("UPDATE supplier_return SET status = 'closed', closed_at = ?, closed_by = ?, updated_at = ? WHERE workspace_id = ? AND id = ?")
       .run(now, ctx.actor, now, ctx.workspaceId, r.id);
-    recordEvent(ctx, r.id, 'closed', reason);
+    recordEvent(ctx, r.id, 'closed', reason, now);
     return ok({ ...detailOf(ctx, r.id), closedReturnId: r.id });
   };
   return runTx(ctx, 'supplier_return_close', input.idempotencyKey, run);
@@ -1004,14 +1011,15 @@ export function supplierReturnReopen(ctx: WorkspaceContext, input: SupplierRetur
   if (keyErr !== undefined) return keyErr;
   const reason = trimmed(input.reason);
   const run = (): Result => {
+    const now = ctx.clock.now();
     const r = readReturn(ctx, input.returnId);
     if (r === undefined) return err('not_found', { returnId: input.returnId });
     if (r.status !== 'closed') return err('invalid_transition', { returnId: r.id, status: r.status });
     const status = r.credited_gross_minor >= r.expected_gross_minor && r.credited_gross_minor > 0 ? 'credited' : 'sent';
     ctx.store.db
       .prepare('UPDATE supplier_return SET status = ?, closed_at = NULL, closed_by = NULL, updated_at = ? WHERE workspace_id = ? AND id = ?')
-      .run(status, ctx.clock.now(), ctx.workspaceId, r.id);
-    recordEvent(ctx, r.id, 'reopened', reason);
+      .run(status, now, ctx.workspaceId, r.id);
+    recordEvent(ctx, r.id, 'reopened', reason, now);
     return ok({ ...detailOf(ctx, r.id), reopenedReturnId: r.id });
   };
   return runTx(ctx, 'supplier_return_reopen', input.idempotencyKey, run);

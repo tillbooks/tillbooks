@@ -8,12 +8,15 @@
  * `undefined` rendered as blank.
  */
 
+import { bookDayIn, type BookTimeZone } from '../../lib/bookDay';
+
 export const DUNNING_RUN_STATUSES = ['proposed', 'issued', 'sent'] as const;
 export type DunningRunStatus = (typeof DUNNING_RUN_STATUSES)[number];
 
 /** K-31 f2: the distinct cause a named invoice changed since the run was issued; D169 adds the
- *  run's fee reversed while the frozen letter still demands it. */
-export const DUNNING_ITEM_CHANGES = ['paid', 'partially_paid', 'cancelled', 'credited', 'fee_reversed'] as const;
+ *  run's fee reversed while the frozen letter still demands it; the D254 owner's answer 2 after the landing
+ *  (08.12.2026) adds, on a posting refusal only, a letter posted before a fee reversal re-froze it without the fee. */
+export const DUNNING_ITEM_CHANGES = ['paid', 'partially_paid', 'cancelled', 'credited', 'fee_reversed', 'letter_refrozen'] as const;
 export type DunningItemChange = (typeof DUNNING_ITEM_CHANGES)[number];
 
 function parseChange(value: unknown): DunningItemChange | null {
@@ -51,7 +54,11 @@ export interface DunningConfigView {
   /** D174: the registry settings in force (`dunning.refreeze`, `dunning.letter_date`). */
   refreeze: DunningRefreezeMode;
   letterDate: DunningLetterDate;
+  // The book's `time.zone` is NOT carried here (the zone seam re-cut): the surface reads the Studio's one seam.
 }
+
+/** The zones `time.zone` offers (the engine's `TIME_ZONES`); one type with the Studio's book-day helper. */
+export type { BookTimeZone };
 
 /** D174: a per-run override of the re-freeze settings, with its required reason. */
 export interface DunningRefreezeOverride {
@@ -104,6 +111,12 @@ export interface DunningDebtorGroup {
   totalsByCurrency: Record<string, number>;
   sent: boolean;
   sendError: string | null;
+  /** D254 item 5: the day a person marked this letter as sent by post (it then counts as sent), or null. */
+  postedOn: string | null;
+  /** D254 owner answer A: the day its email was delivered, or null; beside `postedOn` when it was posted and emailed. */
+  emailedOn: string | null;
+  /** D254 critic r3: posted while its email was on the wire, and that email never settled: it may have arrived too. */
+  emailUnsettled: boolean;
   /** K-31 f1: true when ANY invoice this letter names changed since issue, so the letter is held. */
   changedSinceIssue: boolean;
   /** The first changed invoice's distinct cause, for the per-letter warning; null when unchanged. */
@@ -207,6 +220,8 @@ export function parseConfig(body: Record<string, unknown>): DunningConfigView | 
   const settings = typeof body.settings === 'object' && body.settings !== null ? (body.settings as Record<string, unknown>) : {};
   const refreeze: DunningRefreezeMode = settings.refreeze === 'hold' ? 'hold' : 're-issue';
   const letterDate: DunningLetterDate = settings.letterDate === 'today' ? 'today' : 'run_date';
+  // The config's own `settings.timeZone` is ignored (the zone seam re-cut): a copy taken here went stale when the
+  // zone changed while the screen was open. Today is cut through the Studio's one seam (`lib/bookDay`).
   return { levels, configured: body.configured === true, interestFloorBp, refreeze, letterDate };
 }
 
@@ -279,6 +294,9 @@ function parseGroup(value: unknown): DunningDebtorGroup | null {
     totalsByCurrency,
     sent: raw.sent === true,
     sendError: str(raw.sendError),
+    postedOn: str(raw.postedOn),
+    emailedOn: str(raw.emailedOn),
+    emailUnsettled: raw.emailUnsettled === true,
     changedSinceIssue: raw.changedSinceIssue === true,
     changeReason: parseChange(raw.changeReason),
     changedDocumentIds,
@@ -355,4 +373,34 @@ export function parseRuns(body: Record<string, unknown>): DunningRunSummary[] | 
     });
   }
   return runs;
+}
+
+/**
+ * D254 critic minor 4 and r2 minor 5: today as this book's calendar day in its own `time.zone` (read from
+ * `get_dunning_config`, D172; Europe/Zurich by default), ISO. The default day a posted letter went out, and the bound
+ * the engine checks it against (`mark_dunning_letter_posted` reads the same setting), so a letter marked after local
+ * midnight is never refused as "after today" while the UTC date, or a browser in another zone, still says the day
+ * before, and a book that cuts its days in UTC is offered the UTC day.
+ */
+export function bookTodayIso(zone: BookTimeZone, now: Date = new Date()): string {
+  return bookDayIn(zone, now); // the Studio's one book-day helper (engine-book-day EBD-7), lifted from here
+}
+
+/** D254 owner answer C: an invoice a letter names that changed since issue, as `mark_dunning_letter_posted` refuses it. */
+export interface PostingChange {
+  documentId: string;
+  reason: DunningItemChange;
+}
+
+/** The changed invoices of a `changed_since_issue` refusal, or null when the body is another answer. */
+export function parsePostingRefusal(body: Record<string, unknown>): PostingChange[] | null {
+  if (body.ok !== false || body.error !== 'changed_since_issue' || !Array.isArray(body.changedItems)) return null;
+  const out: PostingChange[] = [];
+  for (const raw of body.changedItems) {
+    if (typeof raw !== 'object' || raw === null) continue;
+    const documentId = str((raw as Record<string, unknown>).documentId);
+    const reason = parseChange((raw as Record<string, unknown>).reason);
+    if (documentId !== null && reason !== null) out.push({ documentId, reason });
+  }
+  return out;
 }

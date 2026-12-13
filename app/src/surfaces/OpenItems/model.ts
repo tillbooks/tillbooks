@@ -1,3 +1,4 @@
+import { bookToday } from '../../lib/bookDay';
 /**
  * The A16 read-model types and the pure helpers the Offene-Posten surface renders through.
  *
@@ -478,8 +479,7 @@ export function itemsInBucket(items: readonly OpenItem[], bucket: string | null)
 
 /** Today as an ISO date, for deciding whether the `asOf` cut-off is historical. Never for money. */
 export function todayIso(now: Date = new Date()): string {
-  const pad = (n: number): string => String(n).padStart(2, '0');
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  return bookToday(now); // the book's day (engine-book-day EBD-7)
 }
 
 /** The three `invalid_input.expected` strings `validateBoundaries` can answer with, mapped to copy. */

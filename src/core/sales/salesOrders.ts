@@ -55,6 +55,7 @@ import { isValidRateDate } from '../vat/rateEras.js';
 import { appendAuditLog } from '../ledger/auditLog.js';
 import { ITEM_COSTS_CAPABILITY } from './itemStats.js';
 import { billableCeiling, invoicingPolicy, orderChargeParts, ruleChargeParts, SHIPPING_BILLED_ON_SETTING } from './orderInvoiceLink.js';
+import { bookToday } from '../time/day.js';
 
 // D235 re-critic MAJOR 1: the charge plan lives with the issue guard that recomputes it (one function, never two).
 export { SHIPPING_BILLED_ON_SETTING };
@@ -240,9 +241,13 @@ const NUMBER_PREFIX: Readonly<Record<'sales_order' | 'delivery_note', string>> =
   delivery_note: 'LS',
 };
 
-/** The bare day, from the injected clock (never the wall clock). */
+/**
+ * D03's "today": the book's day (`time.zone`, the chokepoint in `src/core/time/day.ts`). Orders, Lieferscheine, their
+ * stock movements and the year-end accrual date on it with the whole engine (engine-book-day, 12.12.2026); `UTC`
+ * keeps develop's UTC day. An act that already read the clock cuts its day from that instant (`bookToday(ctx, at)`).
+ */
 export function today(ctx: WorkspaceContext): string {
-  return ctx.clock.now().slice(0, 10);
+  return bookToday(ctx);
 }
 
 /**
@@ -374,11 +379,13 @@ function mapOrder(o: SalesOrderRow) {
 }
 
 /** D235 W1 (US-D03.22, ord-totals): the order's totals exactly as one invoice of all of it would post. */
-export function orderTotalsOf(ctx: WorkspaceContext, order: SalesOrderRow, lines: readonly SoLineRow[]) {
-  const day = (l: SoLineRow) => l.supply_date ?? order.supply_date ?? today(ctx);
+export function orderTotalsOf(ctx: WorkspaceContext, order: SalesOrderRow, lines: readonly SoLineRow[], readDay: string = today(ctx)) {
+  // A line without a Leistungsdatum is taxed at D03's day of this read (one read for every line); a verb that answers
+  // its view hands its own act day (critic r1 sweep on sales-book-day).
+  const day = (l: SoLineRow) => l.supply_date ?? order.supply_date ?? readDay;
   const goods = lines.filter((l) => !chargeLine(l));
   const charges = goods.length === 0 ? [] : orderChargeParts(ctx, lines);
-  const firstDay = goods[0] !== undefined ? day(goods[0]) : today(ctx);
+  const firstDay = goods[0] !== undefined ? day(goods[0]) : readDay;
   return salesLineTotals(ctx, [
     ...goods.map((l) => ({ itemId: l.item_id, netMinor: Math.round((l.qty * l.unit_price_rappen) / 1000), taxCode: l.tax_code, supplyDate: day(l) })),
     ...charges.map((c) => ({ itemId: c.line.item_id, netMinor: Math.round((c.qty * (c.unitPriceMinor ?? c.line.unit_price_rappen)) / 1000), taxCode: c.taxCode, supplyDate: firstDay })),
@@ -411,7 +418,7 @@ function orderMoneyOf(ctx: WorkspaceContext, docs: readonly { id: string; type: 
 }
 
 /** The full order read model: the order, its lines, its delivery notes, and its invoice links. */
-export function orderView(ctx: WorkspaceContext, id: string): Result {
+export function orderView(ctx: WorkspaceContext, id: string, day: string = today(ctx)): Result {
   const order = readOrder(ctx, id);
   if (order === undefined) return err('not_found', { salesOrderId: id });
   const policy = invoicingPolicy(ctx);
@@ -455,7 +462,7 @@ export function orderView(ctx: WorkspaceContext, id: string): Result {
     })),
     invoiceIds: invoiceLinks.map((r) => r.invoice_id),
     invoices: linked.map((d) => ({ id: d.id, type: d.type, number: d.number, status: d.status, totalMinor: d.total_minor })),
-    totals: orderTotalsOf(ctx, order, readLines(ctx, id)),
+    totals: orderTotalsOf(ctx, order, readLines(ctx, id), day),
     ...orderMoneyOf(ctx, linked),
   });
 }
@@ -510,11 +517,18 @@ export function createSalesOrder(ctx: WorkspaceContext, input: CreateSalesOrderI
     const replay = ctx.store.recallIdempotent<Result>(ctx.workspaceId, input.idempotencyKey, 'sales_order_create');
     if (replay !== undefined) return replay;
   }
+  // ONE read of the order's day (critic r2 on the recurring book's day), used for its price day, its FX rate, its
+  // number year, its `order_date` and the `needs_tax_code` day, so the order is priced on the day it is dated. The day
+  // is the book's day (engine-book-day), the same calendar as the quote it may come from and the stock it moves.
+  // The row's `created_at` is the same instant (critic r1 sweep), so its book day is the order date.
+  const createdAt = ctx.clock.now();
+  const orderDate = bookToday(ctx, createdAt);
   const resolvedLines = resolveLines(ctx, input.lines ?? [], {
     legacyContactId: contactId,
     contactId,
     currency,
     supplyDate: input.supplyDate ?? null,
+    documentDate: orderDate,
   });
   if (!resolvedLines.ok) return resolvedLines;
   // C02 S5.3: the D00 filler answers one line per input line, in order; the quote position a converted
@@ -533,22 +547,22 @@ export function createSalesOrder(ctx: WorkspaceContext, input: CreateSalesOrderI
   // D235 W0 (US-D03.11): in a VAT-registered book every line carries a code (the item's default was filled
   // above when the line named none); a free-text line without one would bill 0 %. A charge line is exempt from
   // this check by position (its code follows its goods at the invoice), so the positions stay the caller's.
-  const missingCode = needsTaxCode(ctx, lines.map((l) => (chargeLine(l) ? { taxCode: CHARGE_CODE_PLACEHOLDER } : l)), input.quoteId != null ? { quoteId: input.quoteId } : {});
+  const missingCode = needsTaxCode(ctx, lines.map((l) => (chargeLine(l) ? { taxCode: CHARGE_CODE_PLACEHOLDER } : l)), input.quoteId != null ? { quoteId: input.quoteId } : {}, orderDate);
   if (missingCode) return missingCode;
 
   // §H-FX trace: snapshot the CHF/txn rate ONCE when foreign and a rate is on record. A missing rate
   // is not a refusal here (unlike a posting), because D03 posts nothing: it stores what it knows.
   let fxRate: string | null = null;
   if (currency !== baseCurrencyOf(ctx)) {
-    const r = resolveFxRate(ctx, { currency, date: today(ctx) });
+    const r = resolveFxRate(ctx, { currency, date: orderDate });
     if (r.ok) fxRate = (r as unknown as { resolved: { rate: string } }).resolved.rate;
   }
 
   const run = (): Result => {
-    const year = today(ctx).slice(0, 4);
+    const year = orderDate.slice(0, 4);
     const id = ctx.ids.next('so');
     const number = nextNumber(ctx, 'sales_order', year);
-    const at = ctx.clock.now();
+    const at = createdAt;
     ctx.store.db
       .prepare(
         `INSERT INTO sales_order
@@ -563,7 +577,7 @@ export function createSalesOrder(ctx: WorkspaceContext, input: CreateSalesOrderI
         input.quoteId ?? null,
         currency,
         fxRate,
-        today(ctx),
+        orderDate,
         input.expectedOn ?? null,
         input.notes ?? null,
         input.actor ?? ctx.actor,
@@ -595,7 +609,7 @@ export function createSalesOrder(ctx: WorkspaceContext, input: CreateSalesOrderI
         chargeLine(line) ? 1 : 0,
       );
     });
-    return orderView(ctx, id);
+    return orderView(ctx, id, orderDate);
   };
 
   if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
@@ -734,8 +748,10 @@ export function confirmSalesOrder(
     }
     applyDerivedStatus(ctx, order.id);
     // D235 W1 (US-D03.23, ord-history): who confirmed, and when.
-    ctx.store.db.prepare('UPDATE sales_order SET confirmed_at = ?, confirmed_by = ? WHERE workspace_id = ? AND id = ?').run(ctx.clock.now(), ctx.actor, ctx.workspaceId, order.id);
-    const view = orderView(ctx, order.id);
+    // One read (critic r1 sweep): the confirmed instant and the answer's day are the same moment.
+    const confirmedAt = ctx.clock.now();
+    ctx.store.db.prepare('UPDATE sales_order SET confirmed_at = ?, confirmed_by = ? WHERE workspace_id = ? AND id = ?').run(confirmedAt, ctx.actor, ctx.workspaceId, order.id);
+    const view = orderView(ctx, order.id, bookToday(ctx, confirmedAt));
     const status = (view as unknown as { salesOrder: { status: SoStatus } }).salesOrder.status;
     // Null-collapse event ids (the D01 low-stock precedent): the automation event fires ONLY on the
     // transition that actually happened, so a rule triggers once per real move, never per verb call.
@@ -798,9 +814,10 @@ export function cancelSalesOrder(
   }
 
   const run = (): Result => {
+    const cancelledAt = ctx.clock.now();
     ctx.store.db
       .prepare("UPDATE sales_order SET status = 'cancelled', cancel_reason = ?, cancelled_at = ?, cancelled_by = ? WHERE workspace_id = ? AND id = ?")
-      .run(cancelReason, ctx.clock.now(), ctx.actor, ctx.workspaceId, order.id);
+      .run(cancelReason, cancelledAt, ctx.actor, ctx.workspaceId, order.id);
     // D235 W0 (US-D03.10): the service lines a confirm delivered fall back to nothing delivered. A stock line's
     // delivered quantity is zero here by construction (no issued note); nothing moved, nothing to take back.
     ctx.store.db
@@ -815,7 +832,7 @@ export function cancelSalesOrder(
     const voided = ctx.store.db
       .prepare("UPDATE delivery_note SET status = 'cancelled' WHERE workspace_id = ? AND sales_order_id = ? AND status = 'draft'")
       .run(ctx.workspaceId, order.id).changes;
-    const view = orderView(ctx, order.id);
+    const view = orderView(ctx, order.id, bookToday(ctx, cancelledAt));
     return ok({ ...(view as unknown as Record<string, unknown>), cancelledOrderId: order.id, voidedDraftNotes: voided });
   };
   if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
@@ -885,7 +902,7 @@ function setOrderHold(
       { store: ctx.store, ids: ctx.ids, workspaceId: ctx.workspaceId },
       { entityKind: 'sales_order', entityId: order.id, action: `${hold ? 'hold' : 'release'}: ${reason.slice(0, 200)}`, actor: ctx.actor, at },
     );
-    const view = orderView(ctx, order.id);
+    const view = orderView(ctx, order.id, bookToday(ctx, at));
     return ok({ ...(view as unknown as Record<string, unknown>), ...(hold ? { heldOrderId: order.id } : { releasedOrderId: order.id }) });
   };
   if (typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0) {
@@ -975,6 +992,9 @@ export function updateSalesOrder(ctx: WorkspaceContext, input: UpdateSalesOrderI
   const header = headerColumns(input as unknown as Record<string, unknown>);
   if ('ok' in header) return header;
   const columns: Record<string, string | number | null> = { ...header.columns };
+  // ONE read of the edit day (the book's day, critic r1 sweep): a new currency's FX rate, an added line's price and the
+  // `needs_tax_code` day below all read it.
+  const editDay = today(ctx);
 
   // The contact and the currency: a draft's only.
   let contactId = order.contact_id;
@@ -997,7 +1017,7 @@ export function updateSalesOrder(ctx: WorkspaceContext, input: UpdateSalesOrderI
     columns.currency = currency;
     let fxRate: string | null = null;
     if (currency !== baseCurrencyOf(ctx)) {
-      const r = resolveFxRate(ctx, { currency, date: today(ctx) });
+      const r = resolveFxRate(ctx, { currency, date: editDay });
       if (r.ok) fxRate = (r as unknown as { resolved: { rate: string } }).resolved.rate;
     }
     columns.fx_rate = fxRate;
@@ -1051,19 +1071,21 @@ export function updateSalesOrder(ctx: WorkspaceContext, input: UpdateSalesOrderI
     }
     if (draft) replaceAll = true;
     if (toResolve.length > 0) {
-      const resolved = resolveLines(ctx, toResolve, { legacyContactId: contactId, contactId, currency, supplyDate: order.supply_date ?? null });
+      // A line added to an order prices on D03's day of the edit, as before the filler lost its clock (critic r2):
+      // pricing it on the stored `order_date` instead would be a new behaviour, not taken in this unit.
+      const resolved = resolveLines(ctx, toResolve, { legacyContactId: contactId, contactId, currency, supplyDate: order.supply_date ?? null, documentDate: editDay });
       if (!resolved.ok) return resolved;
       newLines = (resolved as unknown as { lines: typeof newLines }).lines.map((line, index) => ({
         ...line,
         supplyPeriodEnd: line.supplyPeriodEnd ?? toResolve[index]?.supplyPeriodEnd ?? null,
         ...(toResolve[index]?.ancillary === true ? { ancillary: true, taxCode: null } : {}),
       }));
-      const missingCode = needsTaxCode(ctx, newLines.map((l) => (chargeLine(l) ? { taxCode: CHARGE_CODE_PLACEHOLDER } : l)), { salesOrderId: order.id });
+      const missingCode = needsTaxCode(ctx, newLines.map((l) => (chargeLine(l) ? { taxCode: CHARGE_CODE_PLACEHOLDER } : l)), { salesOrderId: order.id }, editDay);
       if (missingCode) return missingCode;
     }
   }
 
-  if (Object.keys(columns).length === 0 && qtyChanges.length === 0 && newLines.length === 0 && !replaceAll) return orderView(ctx, order.id);
+  if (Object.keys(columns).length === 0 && qtyChanges.length === 0 && newLines.length === 0 && !replaceAll) return orderView(ctx, order.id, editDay);
 
   const run = (): Result => {
     writeHeader(ctx, order.id, columns);
@@ -1091,7 +1113,7 @@ export function updateSalesOrder(ctx: WorkspaceContext, input: UpdateSalesOrderI
       refreshOrderLines(ctx, [...qtyChanges.map((c) => c.line.id), ...added]);
       applyDerivedStatus(ctx, order.id);
     }
-    return ok({ ...(orderView(ctx, order.id) as unknown as Record<string, unknown>), updatedOrderId: order.id });
+    return ok({ ...(orderView(ctx, order.id, editDay) as unknown as Record<string, unknown>), updatedOrderId: order.id });
   };
   return key !== undefined ? ctx.store.rememberIdempotent(ctx.workspaceId, key, 'sales_order_update', run) : ctx.store.tx(run);
 }
@@ -1140,7 +1162,7 @@ export function closeSalesOrderRemainder(
       .run(reason, at, ctx.actor, ctx.workspaceId, order.id);
     refreshOrderLines(ctx, open.map((o) => o.line.id));
     applyDerivedStatus(ctx, order.id);
-    return ok({ ...(orderView(ctx, order.id) as unknown as Record<string, unknown>), remainderClosedOrderId: order.id, closedLines: open.length });
+    return ok({ ...(orderView(ctx, order.id, bookToday(ctx, at)) as unknown as Record<string, unknown>), remainderClosedOrderId: order.id, closedLines: open.length });
   };
   return key !== undefined ? ctx.store.rememberIdempotent(ctx.workspaceId, key, 'sales_order_close_remainder', run) : ctx.store.tx(run);
 }
@@ -1189,7 +1211,9 @@ export function salesOrderInvoice(
   if (billable.length === 0) return err('nothing_to_invoice', { salesOrderId: order.id });
   // D235 W0 (US-D03.11): an order line written before the guard without a code refuses here, so nothing drafts
   // at 0 % from old data.
-  const missingCode = needsTaxCode(ctx, billable.map((b) => ({ taxCode: chargeLine(b.line) ? CHARGE_CODE_PLACEHOLDER : b.line.tax_code })), { salesOrderId: order.id });
+  // ONE read of the act's day (critic r1 sweep): the registration check and the answer's order totals.
+  const invoiceDay = today(ctx);
+  const missingCode = needsTaxCode(ctx, billable.map((b) => ({ taxCode: chargeLine(b.line) ? CHARGE_CODE_PLACEHOLDER : b.line.tax_code })), { salesOrderId: order.id }, invoiceDay);
   if (missingCode) {
     const position = (missingCode as unknown as { position: number }).position;
     return { ...missingCode, soLineId: billable[position - 1]?.line.id ?? null } as Result;
@@ -1276,7 +1300,7 @@ export function salesOrderInvoice(
     // commits the quantity (no second draft can bill it) but the order reaches `invoiced` only at issue.
     refreshOrderLines(ctx, planned.map((b) => b.line.id));
     const status = applyDerivedStatus(ctx, order.id);
-    const view = orderView(ctx, order.id);
+    const view = orderView(ctx, order.id, invoiceDay);
     return ok({
       ...(view as unknown as Record<string, unknown>),
       invoiceId,

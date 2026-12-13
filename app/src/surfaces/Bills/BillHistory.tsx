@@ -8,6 +8,7 @@ import { useEffect, useState } from 'react';
 import { useClient } from '../../lib/client-context';
 import { isErr } from '../../lib/client';
 import { useT, formatDate } from '../../i18n';
+import { bookDayOf } from '../../lib/bookDay';
 
 export interface BillHistoryEvent {
   at: string;
@@ -72,7 +73,7 @@ export function BillHistory({ workspaceId, vendorBillId }: { workspaceId: string
       <ol className="bill-history-list">
         {events.map((event, index) => (
           <li key={`${event.at}:${event.kind}:${index}`} title={event.actor ?? undefined}>
-            <span className="t-num">{formatDate(event.at.slice(0, 10))}</span>
+            <span className="t-num">{formatDate(bookDayOf(event.at))}</span>
             <span>{KINDS.has(event.kind) ? t(`bills.history.kind.${event.kind}`) : event.label}</span>
           </li>
         ))}

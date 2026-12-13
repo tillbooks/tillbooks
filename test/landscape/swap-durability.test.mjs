@@ -172,6 +172,67 @@ test('a target another connection is reading mid-transaction is refused (target_
   }
 });
 
+test('beforeReplace runs once, after the quiesce and before anything of the target is removed; throwing refuses the swap', () => {
+  const dir = tmp();
+  try {
+    const target = join(dir, 'till.db');
+    const building = `${target}.building`;
+    ledgerWithWalOnlyCommit(target, 'wal-only');
+    ledgerWithMarker(building, 'new');
+    let calls = 0;
+    let seen;
+    swapInto(building, target, {
+      beforeReplace: () => {
+        calls += 1;
+        // the old target is still there, whole, with its WAL folded in: a copy taken now is the target as it was
+        seen = { markers: markers(target), wal: existsSync(`${target}-wal`) ? statSync(`${target}-wal`).size : 0 };
+      },
+    });
+    assert.equal(calls, 1);
+    assert.deepEqual(seen, { markers: ['base', 'wal-only'], wal: 0 });
+    assert.deepEqual(markers(target), ['new']);
+
+    ledgerWithMarker(building, 'newer');
+    assert.throws(() => swapInto(building, target, { beforeReplace: () => { throw new Error('no copy'); } }), /no copy/);
+    assert.deepEqual(markers(target), ['new'], 'a refusal out of beforeReplace leaves the target as it was');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a TILL that opens the target while beforeReplace runs is not swapped over: target_in_use, and what it wrote stays (critic R4 N15)', () => {
+  const dir = tmp();
+  try {
+    const target = join(dir, 'till.db');
+    const building = `${target}.building`;
+    ledgerWithMarker(target, 'old');
+    ledgerWithMarker(building, 'new');
+    /** @type {import('better-sqlite3').Database | undefined} */
+    let late;
+    try {
+      assert.throws(
+        () =>
+          swapInto(building, target, {
+            beforeReplace: () => {
+              // a host opens the book the way the store does (WAL) and writes, while the copy is being taken
+              late = new Database(target);
+              late.pragma('journal_mode = WAL');
+              late.prepare("INSERT INTO idempotency (workspace_id, key, verb, result_json, created_at) VALUES ('marker', 'late', 'seed', '{}', ?)").run(AT);
+            },
+          }),
+        (e) => e instanceof LandscapeSwapError && e.reason === 'target_in_use',
+      );
+      late?.prepare("INSERT INTO idempotency (workspace_id, key, verb, result_json, created_at) VALUES ('marker', 'later', 'seed', '{}', ?)").run(AT);
+    } finally {
+      late?.close();
+    }
+    assert.deepEqual(markers(target), ['late', 'later', 'old'], 'the late opener kept every write');
+    assert.equal(existsSync(building), true, 'the caller still owns the build (and drops it)');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('an IDLE open connection on the target (not in any transaction) is detected: target_in_use, and its later writes are not lost', () => {
   // The critic's repro: a plain TRUNCATE checkpoint only noticed a connection that was mid-read, so an
   // idle `till up` on the target let the swap through and its next write went into the unlinked file.

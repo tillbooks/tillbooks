@@ -60,6 +60,19 @@
  *
  * `send_error` and `sent_at` on the item carry the per-debtor outbound outcome (P9: a run whose
  * relay failed for one debtor stays `issued`, and a retry sends only what has not gone out).
+ *
+ * D254 item 5 (a letter sent by post): `dunning_posting` is the FACT that a person put one debtor's letter in the
+ * post, one row per item of that letter, with the day it went out (`posted_on`) and who recorded it when. The same
+ * transaction stamps the items' `sent_at` with the moment of recording (the module's one "this letter has left"
+ * state, so `send_dunning_run` answers `already_sent`, a fee reversal never re-freezes it and the run turns `sent`
+ * when every letter has left), so a posted letter IS a sent one everywhere, and `dunning_posting` tells it apart
+ * from an emailed one and carries its real day. APPEND-ONLY by trigger (the `payment_plan` precedent): a posting is
+ * never edited or deleted, and UNIQUE per item, so a second posting of one letter cannot exist (idempotent on rows).
+ * A new table rather than new `dunning_item` columns: `CREATE TABLE IF NOT EXISTS` widens an existing book on open,
+ * and the item row an emailed letter shares keeps its shape. It names no contact (the letter's debtor is its items').
+ * `email_in_flight` keeps what the posting's `send_error = NULL` would otherwise erase: the letter's email was on the
+ * wire (`dispatching`) when it was posted, so the liquidity forecast (A40) can still treat that email as possibly
+ * reaching the customer (critic r2 MAJOR). `changed_items` and `reason` are the audited override of owner answer C.
  */
 
 export const DUNNING_SCHEMA_SQL = `
@@ -124,4 +137,36 @@ CREATE TABLE IF NOT EXISTS dunning_item (
 
 CREATE INDEX IF NOT EXISTS dunning_item_run ON dunning_item (workspace_id, run_id);
 CREATE INDEX IF NOT EXISTS dunning_item_document ON dunning_item (workspace_id, document_id);
+
+CREATE TABLE IF NOT EXISTS dunning_posting (
+  id           TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL REFERENCES workspace(id),
+  run_id       TEXT NOT NULL REFERENCES dunning_run(id),
+  item_id      TEXT NOT NULL REFERENCES dunning_item(id),
+  posted_on    TEXT NOT NULL,
+  recorded_by  TEXT NOT NULL,
+  recorded_at  TEXT NOT NULL,
+  -- D254 critic r2: 1 when the letter's email was on the wire (dispatching) when it was posted; a later dispatch
+  -- record settles it, else the email may still have reached the customer.
+  email_in_flight INTEGER NOT NULL DEFAULT 0,
+  -- D254 owner C: the invoices that had changed since issue on the posting day ([{documentId, reason}], JSON) and the
+  -- person's reason for posting the letter anyway; NULL when nothing had changed (a reason given anyway is kept).
+  changed_items TEXT,
+  reason        TEXT,
+  UNIQUE (workspace_id, item_id)
+);
+
+CREATE INDEX IF NOT EXISTS dunning_posting_run ON dunning_posting (workspace_id, run_id);
+
+CREATE TRIGGER IF NOT EXISTS dunning_posting_no_update
+BEFORE UPDATE ON dunning_posting
+BEGIN
+  SELECT RAISE(ABORT, 'dunning_posting is append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS dunning_posting_no_delete
+BEFORE DELETE ON dunning_posting
+BEGIN
+  SELECT RAISE(ABORT, 'dunning_posting is append-only');
+END;
 `;

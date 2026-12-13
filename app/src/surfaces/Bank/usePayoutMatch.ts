@@ -32,7 +32,7 @@ export function payoutMatchOf(body: unknown): PayoutMatch | null {
       ? events.flatMap((e) => {
           const x = rec(e);
           return typeof x.kind === 'string' && typeof x.amountMinor === 'number'
-            ? [{ kind: x.kind, amountMinor: x.amountMinor, vatMinor: typeof x.vatMinor === 'number' ? x.vatMinor : null, invoiceNumber: str(x.invoiceNumber), day: str(x.day) }]
+            ? [{ eventId: str(x.eventId), kind: x.kind, amountMinor: x.amountMinor, vatMinor: typeof x.vatMinor === 'number' ? x.vatMinor : null, invoiceNumber: str(x.invoiceNumber), description: str(x.description), day: str(x.day) }]
             : [];
         })
       : null,

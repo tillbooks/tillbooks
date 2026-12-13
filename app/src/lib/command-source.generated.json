@@ -1,7 +1,7 @@
 {
   "generatedFrom": "src/api/registry.ts via scripts/generate-command-source.mjs",
   "note": "DO NOT EDIT BY HAND. Regenerate: npm run generate:commands. Guarded by command-source-drift.test.mjs.",
-  "verbCount": 1158,
+  "verbCount": 1164,
   "consequenceFamilies": {
     "catalog": {
       "en": "Changes your item master: prices, VAT codes or accounts that new lines are filled from. Issued documents keep theirs; you can change it back.",
@@ -7739,6 +7739,17 @@
       "consequence": null
     },
     {
+      "name": "list_api_tokens",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
       "name": "list_automation_rules",
       "kind": "read",
       "reqCount": 0,
@@ -8758,6 +8769,24 @@
       }
     },
     {
+      "name": "mark_dunning_letter_posted",
+      "kind": "write",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "dun",
+        "send"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": null,
+      "consequence": {
+        "en": "Records that this reminder letter went out by post on the given day, so it counts as sent; the mark is final. An email already on its way may still arrive and is then recorded; a changed invoice needs a reason.",
+        "de-CH": "Hält fest, dass dieser Mahnbrief am gewählten Tag per Post versandt wurde; er gilt als versandt, endgültig. Eine E-Mail, die schon unterwegs ist, kann noch ankommen; eine geänderte Rechnung braucht eine Begründung.",
+        "reversibility": "final"
+      }
+    },
+    {
       "name": "match_bill",
       "kind": "write",
       "reqCount": 2,
@@ -9396,6 +9425,17 @@
       "capabilities": [
         "post"
       ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "mint_api_token",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [],
       "gateDynamic": false,
       "denylisted": true,
       "dialCapability": null,
@@ -12757,6 +12797,17 @@
       "consequence": null
     },
     {
+      "name": "revoke_api_token",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
       "name": "revoke_member",
       "kind": "write",
       "reqCount": 1,
@@ -15619,6 +15670,23 @@
       }
     },
     {
+      "name": "vat_due_extend",
+      "kind": "write",
+      "reqCount": 1,
+      "hasComplexInput": false,
+      "capabilities": [
+        "vat_file"
+      ],
+      "gateDynamic": false,
+      "denylisted": true,
+      "dialCapability": "vat-file",
+      "consequence": {
+        "en": "Records the filing extension the ESTV granted for this period, with your reason; you can change or remove it until the period is filed. The statutory due date stays shown and default interest still runs from it.",
+        "de-CH": "Hält die Fristerstreckung der ESTV für diese Periode mit deinem Grund fest; ändern oder entfernen geht, bis die Periode eingereicht ist. Die gesetzliche Frist bleibt sichtbar, der Verzugszins läuft weiter ab ihr.",
+        "reversibility": "reversible"
+      }
+    },
+    {
       "name": "vat_export_ech0217",
       "kind": "read",
       "reqCount": 2,
@@ -15647,6 +15715,19 @@
         "de-CH": "Hält fest, dass du diese MWST-Periode bei der ESTV eingereicht hast, und versiegelt ihre Monate endgültig. TILL sendet nichts; spätere Korrekturen gehen als Korrekturabrechnung an die ESTV.",
         "reversibility": "final"
       }
+    },
+    {
+      "name": "vat_period_checks",
+      "kind": "read",
+      "reqCount": 2,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_vat"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
     },
     {
       "name": "vat_periods",

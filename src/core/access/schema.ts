@@ -112,4 +112,23 @@ CREATE TABLE IF NOT EXISTS role_def (
 );
 
 CREATE INDEX IF NOT EXISTS role_def_by_workspace ON role_def (workspace_id, archived, name);
+
+-- D264: personal API tokens (src/core/access/tokens.ts). One row per token a person minted in one
+-- workspace; the token acts as actor 'token:<id>' with that person's live membership there. Only the
+-- SHA-256 of the secret is stored, never the secret. Revocation is a timestamp, never a delete, so the
+-- audit rows that name 'token:<id>' keep resolving to a label.
+CREATE TABLE IF NOT EXISTS api_token (
+  id           TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL REFERENCES workspace(id),
+  user_id      TEXT NOT NULL REFERENCES user(id),
+  label        TEXT NOT NULL,
+  secret_hash  TEXT NOT NULL,
+  created_at   TEXT NOT NULL,
+  expires_at   TEXT NOT NULL,
+  revoked_at   TEXT,
+  revoked_by   TEXT,
+  last_used_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS api_token_by_owner ON api_token (workspace_id, user_id, created_at);
 `;

@@ -54,8 +54,10 @@ import { refuseWrongVatDirection } from '../sales/lineGuards.js';
  * book is not registered (it seeds as before) or the account has no default; then the quote stays a draft and
  * its send answers `needs_tax_code`, so nothing leaves at 0 %.
  */
-function seedTaxCode(ctx: WorkspaceContext): string | null {
-  if (!vatRegisteredOn(ctx, ctx.clock.now().slice(0, 10))) return null;
+function seedTaxCode(ctx: WorkspaceContext, now: string): string | null {
+  // The book's day (critic r1 F5 on sales-book-day): the day `quotes_send` judges registration on, never the UTC day,
+  // of the act's own instant (critic r2 R2-2): the quote it seeds is created on the same instant.
+  if (!vatRegisteredOn(ctx, bookToday(ctx, now))) return null;
   const number = getSetting<string>(ctx, 'invoices.default_revenue_account');
   const row = ctx.store.db
     .prepare('SELECT vat_code_default FROM account WHERE workspace_id = ? AND number = ?')
@@ -79,12 +81,15 @@ import {
 } from './dealsW5.js';
 import type { DealMoreInput } from './dealsW5.js';
 import { recordDealHistory, refuseLostReason, lostReasonList, contactLifecycle, normaliseLabels, labelsOf, nextTaskOf, timelineOf, chainOf, dealsCsv } from './dealsW3.js';
+import { bookDayOf, bookToday } from '../time/day.js';
 
 /** The dispatch hand the api layer passes in, so a delegated verb's own gate is re-checked live. */
 export type DealInvoker = (
   tool: string,
   input: Record<string, unknown>,
   asActor: string,
+  /** The composite's own instant: the delegated verb runs on it (critic r2 R2-2, one clock read per act). */
+  at?: string,
 ) => Result;
 
 export interface DealRow {
@@ -274,7 +279,7 @@ function captureValue(
   valueMinor: number,
   currency: string,
 ): Result<{ valueBaseMinor: number; fxRate: string }> {
-  const resolution = resolveFxRate(ctx, { currency, date: ctx.clock.now().slice(0, 10) });
+  const resolution = resolveFxRate(ctx, { currency, date: bookToday(ctx) });
   if (!resolution.ok) return resolution;
   const { rateScaled, rate } = resolution.resolved;
   if (rateScaled === RATE_ONE) return ok({ valueBaseMinor: valueMinor, fxRate: formatRate(RATE_ONE) });
@@ -943,7 +948,8 @@ export function listDeals(ctx: WorkspaceContext, filter: ListDealsFilter = {}): 
           currency: d.currency,
           weightedMinor: d.weightedMinor,
           expectedCloseOn: d.expectedCloseOn,
-          closedAt: d.closedAt,
+          // The close instant on the book's day (engine-book-day), the day the CSV column shows.
+          closedOn: d.closedAt !== null && d.closedAt !== undefined ? bookDayOf(ctx, d.closedAt) : null,
         })),
         baseCurrency(ctx),
       ),
@@ -1002,6 +1008,9 @@ export function dealToQuote(
       return ok({ dealId: deal.id, quoteId: deal.quote_id, created: false });
     }
     if (invoke === undefined) return err('needs_quotes_module', { dealId: deal.id });
+    // ONE instant for the composite and the quote verb it delegates to (critic r2 R2-2): the seeded VAT code and the
+    // quote's own day (its validity, its price day) are judged on one book day, even across local midnight.
+    const now = ctx.clock.now();
     // K1: the key is derivable from the deal id, so the delegated quote verb runs in this composite's own
     // idempotency scope (the invoker shares this store): a quote created first under `deal-quote-<id>`
     // (any contact, any amount) used to be replayed here and linked to the deal as its quote.
@@ -1015,7 +1024,7 @@ export function dealToQuote(
           valueMinor: deal.value_minor,
           currency: deal.currency,
           idempotencyKey: `deal-quote-${deal.id}`,
-          taxCode: seedTaxCode(ctx),
+          taxCode: seedTaxCode(ctx, now),
           // D235 W1 (US-C01.7): a deal with lines seeds the quote with them, each with its own VAT code.
           lines: readDealLines(ctx, deal.id).map((l) => ({
             itemId: l.item_id,
@@ -1026,6 +1035,7 @@ export function dealToQuote(
           })),
         }),
         ctx.actor,
+        now,
       ),
     );
     if (!seeded.ok) return seeded;
@@ -1042,7 +1052,7 @@ export function dealToQuote(
     }
     ctx.store.db
       .prepare('UPDATE deal SET quote_id = ?, updated_at = ? WHERE workspace_id = ? AND id = ?')
-      .run(quoteId, ctx.clock.now(), ctx.workspaceId, deal.id);
+      .run(quoteId, now, ctx.workspaceId, deal.id);
     logActivity(ctx, {
       contactId: deal.contact_id,
       dealId: deal.id,

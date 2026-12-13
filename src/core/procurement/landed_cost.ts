@@ -52,6 +52,7 @@ import { methodOn } from '../vat/saldoGenerations.js';
 import { baseCurrencyOf } from '../fx/rates.js';
 import { allocate, hasMeasure, isAllocationMethod, isComponentType } from './landedCostAllocator.js';
 import type { AllocationMethod, AllocatorTarget, AllocationPreview } from './landedCostAllocator.js';
+import { bookThisYear, bookToday } from '../time/day.js';
 
 const WRITE_CAP = 'procurement.landed_cost';
 const READ_CAP = 'read_master_data';
@@ -245,8 +246,8 @@ function voucherPayload(ctx: WorkspaceContext, id: string): Record<string, unkno
 
 // --- helpers -----------------------------------------------------------------------------------
 
-function nextNumber(ctx: WorkspaceContext): string {
-  const year = ctx.clock.now().slice(0, 4);
+function nextNumber(ctx: WorkspaceContext, now: string): string {
+  const year = bookThisYear(ctx, now);
   const prefix = `LC-${year}-`;
   const row = ctx.store.db
     .prepare('SELECT number FROM landed_cost_voucher WHERE workspace_id = ? AND number LIKE ? ORDER BY number DESC LIMIT 1')
@@ -491,7 +492,10 @@ export function landedCostVoucherCreate(ctx: WorkspaceContext, input: VoucherCre
     return err('needs_fx_rate', { currency, baseCurrency, reason: 'a landed-cost voucher in another currency needs its rate (fxRate)' });
   }
   const fxRate = currency === baseCurrency ? null : statedRate;
-  const effectiveDate = (input.effectiveDate ?? ctx.clock.now().slice(0, 10)).slice(0, 10);
+  // ONE clock read for the act (critic EBD-3): the default effective date, the row instant and the number year.
+  const at = ctx.clock.now();
+  const givenDate = input.effectiveDate ?? null;
+  const effectiveDate = givenDate === null ? bookToday(ctx, at) : givenDate.slice(0, 10);
   if (!DATE_RE.test(effectiveDate)) return err('invalid_input', { field: 'effectiveDate' });
 
   // D236 ek-lc-estimate: a true-up names the ESTIMATED, allocated voucher it clears, and only when the
@@ -625,7 +629,7 @@ export function landedCostVoucherCreate(ctx: WorkspaceContext, input: VoucherCre
 
   return runTx(ctx, 'landed_cost_voucher_create', input.idempotencyKey, () => {
     const voucherId = ctx.ids.next('lcv');
-    const now = ctx.clock.now();
+    const now = at;
     ctx.store.db
       .prepare(
         `INSERT INTO landed_cost_voucher
@@ -638,7 +642,7 @@ export function landedCostVoucherCreate(ctx: WorkspaceContext, input: VoucherCre
       .run(
         voucherId,
         ctx.workspaceId,
-        nextNumber(ctx),
+        nextNumber(ctx, now),
         input.isEstimated === true ? 1 : 0,
         currency,
         fxRate,

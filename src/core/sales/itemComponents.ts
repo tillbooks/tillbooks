@@ -27,6 +27,7 @@
  */
 
 import type { WorkspaceContext } from '../context.js';
+import { bookToday } from './documentNumbering.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { effectiveRateBp } from '../vat/applyVat.js';
@@ -390,7 +391,8 @@ export function setItemComponents(ctx: WorkspaceContext, input: ItemComponentsSe
     if (set === undefined) return err('not_found', { itemId: input.itemId });
     const stored = readComponents(ctx, set.id);
     const next = input.components === undefined ? stored : input.components.map((c) => ({ itemId: c.itemId, quantityMilli: c.quantityMilli }));
-    const today = ctx.clock.now().slice(0, 10);
+    // The Art. 19 test's day when the call names none: the book's day (sales-book-day), never the UTC day.
+    const today = bookToday(ctx);
 
     for (const c of next) {
       if (c.itemId === set.id) return err('set_cycle', { itemId: set.id, reason: 'a set cannot contain itself' });

@@ -49,6 +49,7 @@ import { PAYABLES_PREFS } from './payables.js';
 import { SPESEN_PREFS } from './spesen.js';
 import { SETUP_PREFS } from './setup.js';
 import { TABLES_PREFS } from './tables.js';
+import { VAT_PREFS } from './vat.js';
 import type { LocalisedText, PrefArea, PrefDef, PrefJsonSchema, PrefSchema, PrefScope, PrefValue } from './types.js';
 
 export type {
@@ -134,6 +135,8 @@ export const PREF_DEFS: readonly PrefDef[] = [
   ...SETUP_PREFS,
   // D262 (area 4 of the 03.12 picker, pick B): every list sorts and filters through its column heads.
   ...TABLES_PREFS,
+  // The MWST-Abrechnung screen (owner's pick, 12.12.2026): layout, form rows and look, steps, checks, receipt.
+  ...VAT_PREFS,
 ];
 
 const KEY_SHAPE = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;

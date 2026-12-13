@@ -48,6 +48,10 @@ const REVIEWED_NOT_MONEY = [
   // payrollPayoutProfileSet already accepts (any valid, non-QR IBAN), so it widens nothing a person could not type.
   'migration.payroll_iban_scope', // which salary IBANs the import takes over; master data, no payment
   'migration.payroll_error_rows', // refuse the whole file or skip the rows in error; master data, no payment
+  // D268 tracked stock in the Datenübernahme: lot, serial and tracking-mode master data. The value still ties to A04's opening entry at zero tolerance.
+  'migration.stock_tracking_from_file', // whether a stock row with a lot or serial turns tracking on for an untracked item; J01 master data
+  'migration.stock_missing_masters', // create an unknown lot or serial, or refuse the row; J01 master data
+  'migration.stock_lot_expiry', // refuse a differing expiry date or keep the lot's own; a date, never a value
   // D236 Einkauf (W3PO): the order of a picker, an optional date field and a list selection; none books anything.
   'purchasing.item_picker',
   'purchasing.line_dates',
@@ -231,7 +235,6 @@ const REVIEWED_NOT_MONEY = [
   'procurement_analytics.anomaly_price_pct',
   'procurement_analytics.anomaly_commitment_chf',
   'procurement_analytics.anomaly_grir_chf',
-  'purchasing.in_liquidity', // a line in the liquidity plan, a forecast read
   'purchasing.po_import', // imported orders are drafts; a draft posts nothing
   // D236 Einkauf (REQ): requisitions, reorder and RFQ. A requisition and a draft PO post nothing (D02 P3, I00);
   // these keys decide when a request needs approval, what a reorder suggests or drafts, and how requests are
@@ -317,8 +320,19 @@ test('every setting is classified: money path by its family, its presentation or
 });
 
 test('the declared cases are money path', () => {
-  for (const key of ['items.line.fill', 'files.capture_on_attach', 'files.duplicate_beleg', 'agent.decide_proposals', 'agent.owner_word_excluded', 'agent.owner_word_before_draft_minutes', 'payroll.month_guard']) {
+  for (const key of ['items.line.fill', 'files.capture_on_attach', 'files.duplicate_beleg', 'agent.decide_proposals', 'agent.owner_word_excluded', 'agent.owner_word_before_draft_minutes', 'payroll.month_guard',
+    // D254 item 4: the forecast keys, a person sets them (human only) and an agent only proposes.
+    'liquidity.unpinned_receipt_account', 'liquidity.dunned_receipt_account', 'purchasing.in_liquidity']) {
     const def = SETTINGS.find((s) => s.key === key);
     assert.ok(def !== undefined && isMoneyPathSetting(def), `${key} is money path`);
+  }
+});
+
+test('D254 item 4: the three forecast keys are money path and human only', () => {
+  for (const key of ['liquidity.unpinned_receipt_account', 'liquidity.dunned_receipt_account', 'purchasing.in_liquidity']) {
+    const def = SETTINGS.find((s) => s.key === key);
+    assert.ok(def !== undefined, `${key} is registered`);
+    assert.equal(def.moneyPath, true, `${key} declares moneyPath`);
+    assert.equal(def.humanOnly, true, `${key} is human only`);
   }
 });

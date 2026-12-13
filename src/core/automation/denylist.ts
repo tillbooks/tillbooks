@@ -197,6 +197,8 @@ export const NOT_AUTOMATABLE: ReadonlySet<string> = new Set([
   // (b) statutory acts a human owns
   'vat_mark_filed',
   'vat_saldo_declaration_basis',
+  // r-due-extend (12.12.2026): recording an ESTV extension decides whether a period reads overdue; a person records it.
+  'vat_due_extend',
   'unlock_period',
   // (b) D239 B01: lifting an approval or the lock of the ArG working-time record is the time twin of
   // `unlock_period`, a human judgment with a required reason; a stored rule never reopens hours.
@@ -213,6 +215,9 @@ export const NOT_AUTOMATABLE: ReadonlySet<string> = new Set([
   'set_role',
   'define_role',
   'invite_member',
+  // D264: minting or revoking a credential is who may act, and minting is a person's act only.
+  'mint_api_token',
+  'revoke_api_token',
   // (c) applied to a money JUDGMENT (D77, 31.07.2026, answering the A21 critic's F1/F2). Both
   // verbs carry a `confirmed` field, and a stored rule's `action_input` is caller input: a rule
   // author could write `confirmed: true` once and the gate would never bind again, settling a
@@ -591,6 +596,9 @@ export const NOT_AUTOMATABLE: ReadonlySet<string> = new Set([
   // not one of them. It walks a posted receivable and its output VAT back, a correction a person
   // decides on a specific fee (a waiver, a mistake), the `landed_cost_reverse` reasoning.
   'dunning_fee_reverse',
+  // (a) D254 item 5: a person records that a reminder letter went into the post. The record is append-only and no
+  // verb takes it back, and a rule cannot know an envelope left: person only in the engine besides.
+  'mark_dunning_letter_posted',
   // (b) the asset register's undo (D170). The forward asset verbs stay automatable; the undo walks a
   // posted acquisition, capitalisation, opening or disposal back and can close the asset for good, a
   // correction a person decides on a specific wrong booking, the `landed_cost_reverse` reasoning.
@@ -893,6 +901,7 @@ export const NOT_AUTOMATABLE_LEGS: Readonly<Record<string, readonly DenylistLeg[
   // (b) statutory acts a human owns
   vat_mark_filed: ['b'],
   vat_saldo_declaration_basis: ['b'],
+  vat_due_extend: ['b'],
   unlock_period: ['b'],
   time_reopen: ['b'],
   approve_entry: ['b'],
@@ -901,6 +910,8 @@ export const NOT_AUTOMATABLE_LEGS: Readonly<Record<string, readonly DenylistLeg[
   set_role: ['c'],
   define_role: ['c'],
   invite_member: ['c'],
+  mint_api_token: ['c'],
+  revoke_api_token: ['c'],
   apply_qr_match: ['c'],
   override_qr_match: ['c'],
   mark_batch_paid: ['c'],
@@ -1020,6 +1031,8 @@ export const NOT_AUTOMATABLE_LEGS: Readonly<Record<string, readonly DenylistLeg[
   landed_cost_reverse: ['b'],
   expense_claim_reverse: ['b'],
   dunning_fee_reverse: ['b'],
+  // (a) D254 item 5: the posted mark of a reminder letter, append-only
+  mark_dunning_letter_posted: ['a'],
   asset_transaction_reverse: ['b'],
   // (f)+(e) M02's two publish dials, as their block names them
   sync_publish_enable: ['f', 'e'],

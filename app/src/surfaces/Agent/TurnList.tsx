@@ -21,6 +21,7 @@ import { argumentRows } from './vorschlagDetails';
 import { actorWords } from './vorschlagView';
 import './VorschlagLine.css';
 import { LABELLED_VERBS, TRACE_COLLAPSE_THRESHOLD, type AgentCall, type AgentTurn } from './model';
+import { bookDayOf } from '../../lib/bookDay';
 
 function verbLabel(t: (key: string) => string, verb: string): string {
   return LABELLED_VERBS.has(verb) ? t(`agent.verb.${verb}`) : verb.replace(/_/g, ' ');
@@ -116,7 +117,7 @@ function TraceRow({ call }: { call: AgentCall }) {
             className="trace-decision"
             data-decision="rejected"
             data-decided-by={call.decidedUnderGrant ? 'agent' : 'person'}
-            title={call.decidedUnderGrant ? t('agent.trace.underGrant', { grantedBy: actorWords(t, call.decidedUnderGrant.grantedBy), grantedAt: call.decidedUnderGrant.grantedAt.slice(0, 10) }) : undefined}
+            title={call.decidedUnderGrant ? t('agent.trace.underGrant', { grantedBy: actorWords(t, call.decidedUnderGrant.grantedBy), grantedAt: bookDayOf(call.decidedUnderGrant.grantedAt) }) : undefined}
           >
             {call.decidedUnderGrant
               ? t('agent.trace.rejectedByAgent')
@@ -132,9 +133,9 @@ function TraceRow({ call }: { call: AgentCall }) {
             data-decided-by={call.decidedOnOwnerWord ? 'owner-word' : call.decidedUnderGrant ? 'agent' : 'person'}
             title={
               call.decidedOnOwnerWord
-                ? t('agent.trace.onWordTitle', { quote: call.decidedOnOwnerWord.quote, saidAt: call.decidedOnOwnerWord.saidAt.slice(0, 10) })
+                ? t('agent.trace.onWordTitle', { quote: call.decidedOnOwnerWord.quote, saidAt: bookDayOf(call.decidedOnOwnerWord.saidAt) })
                 : call.decidedUnderGrant
-                  ? t('agent.trace.underGrant', { grantedBy: actorWords(t, call.decidedUnderGrant.grantedBy), grantedAt: call.decidedUnderGrant.grantedAt.slice(0, 10) })
+                  ? t('agent.trace.underGrant', { grantedBy: actorWords(t, call.decidedUnderGrant.grantedBy), grantedAt: bookDayOf(call.decidedUnderGrant.grantedAt) })
                   : undefined
             }
           >

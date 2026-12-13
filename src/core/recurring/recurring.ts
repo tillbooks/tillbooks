@@ -27,7 +27,7 @@
  * read as "settled elsewhere" and CONVERGES by advancing, never by throwing.
  *
  * THE DUE-DATE LAW (C1b -> R1 -> R1b -> F4, one rule at three moments, spec §4b): the due date is
- * clock day + dueDays, stamped at draft creation and recorded as `due_stamped`; at A12's own issue
+ * the book's day (`bookDay`, the clock cut in `time.zone`) + dueDays, stamped at draft creation and recorded as `due_stamped`; at A12's own issue
  * of an AGED draft it is re-asserted from the issue day ONLY when the draft still carries the
  * machine stamp, so a date a human negotiated on the waiting draft survives; and it never derives
  * from the caller's `asOf`, which is the catch-up cursor and nothing else.
@@ -51,11 +51,13 @@ import { refuseWrongVatDirection } from '../sales/lineGuards.js';
 import { contactPrefillTaxCode, fillGeneratedLineTaxCodes, hasTaxCode, lineSupplyKind, refuseMissingGeneratedTaxCode } from '../vat/generatedLineTax.js';
 import { getSetting } from '../settings/settings.js';
 import { previewLineFill } from '../sales/lineFill.js';
+import { ISSUE_DAY } from '../sales/document.js';
 import { computeLineTax } from '../vat/applyVat.js';
 import { listOpenItems } from '../debtors/openItems.js';
 import { baseCurrencyOf } from '../fx/rates.js';
 import { mandateLang, periodLabel, type MandateLang } from '../retainers/lineText.js';
 import { checkedContract, checkedEndReason, contractView, type ContractTerms } from './contract.js';
+import { workDayOf } from '../time/day.js';
 import {
   BILLING_TIMINGS,
   CATCH_UP_CAP,
@@ -74,13 +76,28 @@ import {
 import {
   addDays,
   addMonths,
-  dayOf,
   firstOccurrenceOnOrAfter,
   isIsoDate,
   lastDayOfMonth,
   nextOccurrenceAfter,
   type SeriesShape,
 } from './dates.js';
+
+/**
+ * THE recurring today (owner, 09.12.2026: "Yes, book's day", the D254 rule for dunning extended to A12): the
+ * calendar day of the injected clock in the book's own `time.zone` (D172; Europe/Zurich by default, `UTC` keeps the
+ * old cut). EVERY reader of "what day is it" in this module goes through here: the tick (what is due, the
+ * `as_of_in_future` gate, the `until` bound, due pauses, index proposals, the stamped due date), pause and resume
+ * (`resumeOn`, the missed count, `skip_through`), the cadence restart, the index base, the term view, the end check,
+ * the copy's anchor and the preview's due date. One cut, so no two readers ever disagree about the day; A10 issues
+ * on the same day (`documentDayOf`), so an auto-issued invoice's issue date and its stamped due date agree.
+ */
+function bookDay(ctx: WorkspaceContext, now: string = ctx.clock.now()): string {
+  return workDayOf(ctx, now);
+}
+
+/** An ISO instant that names its offset (`Z` or `+hh:mm` / `-hh:mm`), so its day does not depend on the host zone. */
+const INSTANT_WITH_OFFSET = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/;
 
 // --- Row and input shapes ----------------------------------------------------------------------
 
@@ -787,7 +804,9 @@ function preparedLines(
             taxCode: line.taxCode ?? null,
             description: line.description ?? null,
           },
-          { verb: 'document', legacyContactId: scope.contactId, contactId: scope.contactId, currency: scope.currency ?? baseCurrencyOf(ctx) },
+          // The Serie template is not a dated document: saving it previews the item's price on the book's day
+          // (`bookDay`), the same day the tick reads. Each run prices again on its own tick day (itemPricedLines).
+          { verb: 'document', legacyContactId: scope.contactId, contactId: scope.contactId, currency: scope.currency ?? baseCurrencyOf(ctx), documentDate: bookDay(ctx) },
         );
         if (!filled.ok) {
           const refusal = filled as unknown as { error: string } & Record<string, unknown>;
@@ -1040,7 +1059,7 @@ export function updateRecurringSchedule(ctx: WorkspaceContext, input: UpdateRecu
     }
     // Up only, unless the clause works both ways.
     if (num < den && clause.bothWays !== true) num = den;
-    const today = dayOf(ctx.clock.now());
+    const today = bookDay(ctx);
     const base = row.next_run_date > today ? row.next_run_date : firstOccurrenceOnOrAfter(row.anchor_date, row.interval as RecurringInterval, row.custom_days, today, shapeOf(row));
     if (base === undefined) return err('invalid_input', { field: 'confirmIndex' });
     if (num !== den) {
@@ -1062,7 +1081,7 @@ export function updateRecurringSchedule(ctx: WorkspaceContext, input: UpdateRecu
     patch.monthlyRule !== undefined;
   let nextRunDate = row.next_run_date;
   if (cadenceChanged) {
-    const today = dayOf(ctx.clock.now());
+    const today = bookDay(ctx);
     const next = firstOccurrenceOnOrAfter(
       cadence.cadence.anchorDate,
       cadence.cadence.interval,
@@ -1183,7 +1202,7 @@ export function pauseRecurringSchedule(ctx: WorkspaceContext, input: { scheduleI
   // D234 W2 (US-A12.18): pause until a date. The tick resumes it on that day, with the workspace's choice.
   if (input.resumeOn !== undefined && input.resumeOn !== null) {
     if (!isIsoDate(input.resumeOn)) return err('invalid_input', { field: 'resumeOn' });
-    if (input.resumeOn <= dayOf(ctx.clock.now())) return err('invalid_input', { field: 'resumeOn', reason: 'not_in_future' });
+    if (input.resumeOn <= bookDay(ctx)) return err('invalid_input', { field: 'resumeOn', reason: 'not_in_future' });
   }
   const res = setStatus(ctx, input.scheduleId, 'paused');
   if (!res.ok || input.resumeOn === undefined) return res;
@@ -1211,8 +1230,7 @@ function missedPeriods(row: ScheduleRow, day: string): string[] {
  * Resume one paused Serie. US-A12.18: with `skip` the periods due on or before today are marked for the tick to
  * settle as `skipped`; with `bill` (today's behaviour, D66) the tick bills them, at most 24 per tick.
  */
-function applyResume(ctx: WorkspaceContext, row: ScheduleRow, missed: ResumeMissed, reason: string | null): void {
-  const today = dayOf(ctx.clock.now());
+function applyResume(ctx: WorkspaceContext, row: ScheduleRow, missed: ResumeMissed, reason: string | null, today: string = bookDay(ctx)): void {
   ctx.store.db
     .prepare("UPDATE recurring_schedule SET status = 'active', resume_on = NULL, skip_through = ?, updated_at = ? WHERE workspace_id = ? AND id = ?")
     .run(missed === 'skip' ? JSON.stringify({ through: today, reason: reason ?? 'resume_skip' }) : null, ctx.clock.now(), ctx.workspaceId, row.id);
@@ -1236,10 +1254,12 @@ export function resumeRecurringSchedule(
   if (row === undefined) return err('not_found', { scheduleId: input.scheduleId });
   if (row.status === 'ended') return err('schedule_ended', { scheduleId: input.scheduleId });
   const wasPaused = row.status === 'paused';
-  const periods = wasPaused ? missedPeriods(row, dayOf(ctx.clock.now())) : [];
+  // One day for the count the dialog shows and the `skip_through` the tick settles by (D254 book's day).
+  const today = bookDay(ctx);
+  const periods = wasPaused ? missedPeriods(row, today) : [];
   if (wasPaused) {
     ctx.store.tx(() => {
-      applyResume(ctx, row, missed, reason.length > 0 ? reason : null);
+      applyResume(ctx, row, missed, reason.length > 0 ? reason : null, today);
       recordHistory(ctx, row.id, 'recurring_schedule_resumed');
       if (differs) {
         ctx.audit.record({ entityKind: 'recurring_schedule', entityId: row.id, action: 'recurring_resume_missed_override', actor: ctx.actor, at: ctx.clock.now() });
@@ -1266,7 +1286,7 @@ export function endRecurringSchedule(ctx: WorkspaceContext, input: { scheduleId:
     if (reason.value === null && getSetting<string>(ctx, 'recurring.end_reason_required') === 'on') {
       return err('invalid_input', { field: 'reason', reason: 'end_reason_required' });
     }
-    const today = dayOf(ctx.clock.now());
+    const today = bookDay(ctx);
     const view = contractView(contractOf(row), today);
     if (view.termEnd !== null && today < view.termEnd && input.confirm !== true) {
       return err('needs_confirmation', { reason: 'before_minimum_term', termEnd: view.termEnd, lastNoticeDay: view.lastNoticeDay });
@@ -1440,7 +1460,7 @@ export function getRecurringSchedule(ctx: WorkspaceContext, input: { scheduleId:
     // D234 W4 (US-A12.23): who changed the Serie, what kind of change, and when (the tick's own acts included).
     history: recordHistoryOf(ctx, 'recurring_schedule', row.id),
     // D234 W4 (US-A12.24): the term running today and the last day to give notice (null without a term).
-    contract: contractView(contractOf(row), dayOf(ctx.clock.now())),
+    contract: contractView(contractOf(row), bookDay(ctx)),
     runs: runs.map((r) => ({
       id: r.id,
       periodKey: r.period_key,
@@ -1477,7 +1497,7 @@ export function duplicateRecurringSchedule(
   const source = readSchedule(ctx, input.scheduleId);
   if (source === undefined) return err('not_found', { scheduleId: input.scheduleId });
   if (input.anchorDate !== undefined && !isIsoDate(input.anchorDate)) return err('invalid_input', { field: 'anchorDate' });
-  const anchorDate = typeof input.anchorDate === 'string' ? input.anchorDate : nextFirstOfMonthIso(ctx.clock.now().slice(0, 10));
+  const anchorDate = typeof input.anchorDate === 'string' ? input.anchorDate : nextFirstOfMonthIso(bookDay(ctx));
   const created = createRecurringSchedule(ctx, {
     ...(typeof input.name === 'string' ? { name: input.name } : source.name !== null ? { name: source.name } : {}),
     contactId: typeof input.contactId === 'string' ? input.contactId : source.contact_id,
@@ -1551,11 +1571,10 @@ interface WalkedRun extends UpcomingRun {
  * (`decidePeriod` in its dry-run mode): a pending change, a skip request, a resume skip, the unpaid pause and the
  * item price apply in the run they affect; a line without its VAT code in a registered book is the tick's refusal.
  */
-function walkRuns(ctx: WorkspaceContext, schedule: ScheduleRow, count: number): WalkedRun[] {
+function walkRuns(ctx: WorkspaceContext, schedule: ScheduleRow, count: number, today: string): WalkedRun[] {
   const row = { ...schedule };
   const out: WalkedRun[] = [];
   if (row.status === 'ended') return out;
-  const today = ctx.clock.now().slice(0, 10);
   const wordsMode = getSetting<string>(ctx, 'recurring.line_period_text');
   const lang = contactLangOf(ctx, row.contact_id);
   for (let guard = 0; out.length < count && guard < count * 4 + 8; guard += 1) {
@@ -1565,7 +1584,7 @@ function walkRuns(ctx: WorkspaceContext, schedule: ScheduleRow, count: number): 
     if (row.end_date !== null && period > row.end_date) break;
     if (row.max_occurrences !== null && row.occurrences_done >= row.max_occurrences) break;
     const changeBefore = row.pending_change ?? null;
-    const decision = decidePeriod(ctx, row, period, dueOn, today, true);
+    const decision = decidePeriod(ctx, row, period, dueOn, true, today);
     const changeApplies = changeBefore !== null && row.pending_change === null ? { changeApplies: true } : {};
     if (decision.kind === 'converge') {
       advanceInMemory(row, period);
@@ -1583,7 +1602,7 @@ function walkRuns(ctx: WorkspaceContext, schedule: ScheduleRow, count: number): 
       continue;
     }
     const words = wordsMode === 'off' ? null : periodWords(row, period, lang, wordsMode);
-    const priced = itemPricedLines(ctx, row, readTemplateLines(row.lines_json), {});
+    const priced = itemPricedLines(ctx, row, readTemplateLines(row.lines_json), {}, today);
     const lines: (RecurringLineInput & { supplyDate?: string })[] = [
       ...priced.map((l) => ({ ...l, description: withPeriod(l.description, words) ?? null, supplyDate: period })),
       ...nextOnlyOf(row).map((l) => ({ ...l, supplyDate: period })),
@@ -1625,7 +1644,7 @@ function walkRuns(ctx: WorkspaceContext, schedule: ScheduleRow, count: number): 
 }
 
 function upcomingRuns(ctx: WorkspaceContext, row: ScheduleRow, count: number): UpcomingRun[] {
-  return walkRuns(ctx, row, count).map(({ lines: _lines, ...r }) => r);
+  return walkRuns(ctx, row, count, bookDay(ctx)).map(({ lines: _lines, ...r }) => r);
 }
 
 /**
@@ -1640,7 +1659,9 @@ export function previewRecurringInvoice(ctx: WorkspaceContext, input: { schedule
   const row = readSchedule(ctx, input.scheduleId);
   if (row === undefined) return err('not_found', { scheduleId: input.scheduleId });
   if (row.status === 'ended') return err('schedule_ended', { scheduleId: row.id });
-  const runs = walkRuns(ctx, row, 12);
+  // ONE book day for the whole preview: the prices it lists (item_current) and the run day of its due date.
+  const today = bookDay(ctx);
+  const runs = walkRuns(ctx, row, 12, today);
   const next = runs.find((r) => r.outcome === 'due' || r.outcome === 'refused' || r.outcome === 'paused_unpaid');
   if (next === undefined) return err('invalid_state', { scheduleId: row.id, reason: 'no_coming_run' });
   if (next.outcome === 'refused') {
@@ -1681,7 +1702,8 @@ export function previewRecurringInvoice(ctx: WorkspaceContext, input: { schedule
   }
   const netMinor = priced.reduce((n, l) => n + l.netMinor, 0);
   const taxMinor = priced.reduce((n, l) => n + l.taxMinor, 0);
-  const runDay = next.dueOn > ctx.clock.now().slice(0, 10) ? next.dueOn : ctx.clock.now().slice(0, 10);
+  // The day the tick would run it: its due day, or the book's day when that is later (the tick's own stamp rule).
+  const runDay = next.dueOn > today ? next.dueOn : today;
   return ok({
     scheduleId: row.id,
     periodKey: next.periodKey,
@@ -1883,7 +1905,9 @@ function stampedDueDate(
     )
     .get(ctx.workspaceId, row.id, period) as { due_stamped: string | null } | undefined;
   if (recorded !== undefined && recorded.due_stamped !== null) return recorded.due_stamped;
-  return addDays(dayOf(doc.created_at), row.due_days);
+  // The tick stamped `bookDay + dueDays` in the same moment it created the draft, so the fallback cuts the creation
+  // INSTANT in the same zone (D254 book's day); a slice would re-derive a different day in the local-midnight window.
+  return addDays(bookDay(ctx, doc.created_at), row.due_days);
 }
 
 /**
@@ -2023,7 +2047,7 @@ function runOccurrence(
   const author = row.created_by;
   const templateLines = normalizeTemplateLines(JSON.parse(row.lines_json), true);
   // D234 W2: the line's price (US-A12.9) and its period in words (US-A12.6, the contact's language).
-  const priced = itemPricedLines(ctx, row, templateLines.ok ? templateLines.lines : [], note);
+  const priced = itemPricedLines(ctx, row, templateLines.ok ? templateLines.lines : [], note, today);
   const wordsMode = getSetting<string>(ctx, 'recurring.line_period_text');
   const words = wordsMode === 'off' ? null : periodWords(row, period, contactLangOf(ctx, row.contact_id), wordsMode);
   // US-A12.10: the one-off lines ride after the template lines, without period words.
@@ -2063,7 +2087,7 @@ function runOccurrence(
     insertRunRow(ctx, row, period, 'failed', null, code, null);
     return { kind: 'open', outcome: 'failed', documentId: null, error: code };
   }
-  // THE DUE-DATE LAW, moment one: clock day + dueDays. Never the asOf cursor (R1/F1/F7).
+  // THE DUE-DATE LAW, moment one: the book's day (`bookDay`) + dueDays. Never the asOf cursor (R1/F1/F7).
   const dueStamped = row.due_days !== null ? addDays(today, row.due_days) : null;
 
   // D141 (non-author critic F1/R2): the key is derivable, so a caller can claim it first. Whether the
@@ -2170,12 +2194,17 @@ function runOccurrence(
     }
   }
 
+  // The tick hands its ONE today to the issue (sales-book-day, closing the recurring brief's residual): the invoice
+  // is dated on the day it was priced and its due date stamped, even when local midnight passes mid-tick. The day
+  // rides the in-process `ISSUE_DAY` key, which no outside input can carry; `issue_invoice` stays a clock read for
+  // every other caller.
   const issued = invoke(
     'issue_invoice',
     {
       workspaceId: ctx.workspaceId,
       invoiceId: documentId,
       idempotencyKey: `recurring_issue:${row.id}:${period}`,
+      [ISSUE_DAY]: today,
     },
     author,
   );
@@ -2188,6 +2217,12 @@ function runOccurrence(
     }
     insertRunRow(ctx, row, period, 'failed', documentId, issued.error, dueStamped, draftFingerprint(ctx, documentId));
     return { kind: 'open', outcome: 'failed', documentId, error: issued.error };
+  }
+  // D270 critic F1: the issue's warnings (an uncoded line issued under `invoices.issue_without_tax_code = allow`, which
+  // is missing from the MWST return) are kept on the run row's note, so an unattended issue does not swallow them.
+  const issueWarnings = (issued as { warnings?: unknown }).warnings;
+  if (Array.isArray(issueWarnings) && issueWarnings.length > 0) {
+    return { kind: 'settle', outcome: 'issued', documentId, dueStamped, generatedDocument: true, note: { ...(note ?? {}), warnings: issueWarnings }, nextOnlyJson };
   }
   return { kind: 'settle', outcome: 'issued', documentId, dueStamped, generatedDocument: true, note, nextOnlyJson };
 }
@@ -2253,7 +2288,7 @@ function netOf(lines: readonly RecurringLineInput[]): number {
  * read through Artikel's one line filler (never a second resolver). A line a pending change wrote keeps its price.
  * A refused fill (an archived or deleted item) keeps the stored price, and the note says so.
  */
-function itemPricedLines(ctx: WorkspaceContext, row: ScheduleRow, lines: RecurringLineInput[], note: Record<string, unknown>): RecurringLineInput[] {
+function itemPricedLines(ctx: WorkspaceContext, row: ScheduleRow, lines: RecurringLineInput[], note: Record<string, unknown>, today: string): RecurringLineInput[] {
   if (getSetting<string>(ctx, 'recurring.item_price') !== 'item_current') return lines;
   const used: { position: number; unitPriceMinor: number }[] = [];
   const kept: { position: number; error: string }[] = [];
@@ -2263,7 +2298,9 @@ function itemPricedLines(ctx: WorkspaceContext, row: ScheduleRow, lines: Recurri
     const filled = previewLineFill(
       ctx,
       { itemId: line.itemId, ...(line.quantityMilli !== undefined ? { quantityMilli: line.quantityMilli } : {}), taxCode: line.taxCode ?? null, description: line.description ?? null },
-      { verb: 'document', legacyContactId: row.contact_id, contactId: row.contact_id, currency },
+      // D254 book's day (critic r1 blocker): the price of the run day is the price on the tick's OWN today, handed
+      // down as the fill's date, never the filler's own clock read (which would be a second, possibly different day).
+      { verb: 'document', legacyContactId: row.contact_id, contactId: row.contact_id, currency, documentDate: today },
     );
     const price = filled.ok ? (filled as unknown as { line: { unitPriceMinor?: number } }).line.unitPriceMinor : undefined;
     if (!filled.ok || !Number.isInteger(price)) {
@@ -2289,6 +2326,11 @@ function overdueOwnInvoices(ctx: WorkspaceContext, row: ScheduleRow, today: stri
   );
   if (ids.size === 0) return [];
   const days = getSetting<number>(ctx, 'recurring.unpaid_days');
+  // D254 (coordinator call after critic r2, 08.12.2026): the unpaid check reads A16 on the book's calendar day in its
+  // own `time.zone` (D172), the day a Mahngebühr's reversal is dated on, never the UTC day: a fee reversed just after
+  // local midnight no longer counts as open and pauses the Serie until UTC midnight. Since the owner's answer of
+  // 09.12.2026 the tick's own today is the same day (`bookDay`), so this check and what the tick dates agree. It is the
+  // tick's (or the preview's) ONE read, handed down (critic r2 minor 2), never a second clock read here.
   const open = listOpenItems(ctx, { customerId: row.contact_id, asOf: today });
   if (!open.ok) return [];
   const items = (open as unknown as { items: { kind: string; documentId: string | null; daysOverdue: number; openMinor: number }[] }).items;
@@ -2309,7 +2351,7 @@ type PeriodDecision =
  * to skip, or that a resume chose to skip, settles `skipped` (US-A12.19, US-A12.18); an unpaid Serie is paused or
  * flagged (US-A12.26); everything else bills. A dry run (US-A12.20) decides the same way and writes nothing.
  */
-function decidePeriod(ctx: WorkspaceContext, row: ScheduleRow, period: string, dueOn: string, today: string, dryRun: boolean): PeriodDecision {
+function decidePeriod(ctx: WorkspaceContext, row: ScheduleRow, period: string, dueOn: string, dryRun: boolean, today: string): PeriodDecision {
   // US-A12.21: the pending change applies from the first period that starts on or after its day, catch-ups
   // included, and is cleared. A line it writes is pinned, so `item_current` never overrides an agreed price.
   const change = pendingChangeOf(row);
@@ -2430,7 +2472,7 @@ function tickSchedule(
       if (!dryRun) endAtBound(ctx, row);
       break;
     }
-    const decision = decidePeriod(ctx, row, period, dueOn, today, dryRun);
+    const decision = decidePeriod(ctx, row, period, dueOn, dryRun, today);
     if (decision.kind === 'converge') {
       // Settled elsewhere (a skip, a crash-rewound cursor): advance without a second row (I3).
       if (dryRun) advanceInMemory(row, period);
@@ -2458,7 +2500,7 @@ function tickSchedule(
       continue;
     }
     if (dryRun) {
-      const lines = itemPricedLines(ctx, row, readTemplateLines(row.lines_json), {});
+      const lines = itemPricedLines(ctx, row, readTemplateLines(row.lines_json), {}, today);
       // D234 W6 (US-A12.38): the dry run lists what the tick does, one invoice for every period it bills ahead.
       const ahead = prebillAhead(ctx, row, period);
       results.push({
@@ -2542,7 +2584,7 @@ function resumeDuePauses(ctx: WorkspaceContext, today: string): void {
     .prepare("SELECT * FROM recurring_schedule WHERE workspace_id = ? AND status = 'paused' AND resume_on IS NOT NULL AND resume_on <= ?")
     .all(ctx.workspaceId, today) as ScheduleRow[];
   const missed: ResumeMissed = getSetting<string>(ctx, 'recurring.resume_missed') === 'skip' ? 'skip' : 'bill';
-  for (const row of rows) applyResume(ctx, row, missed, missed === 'skip' ? 'resume_on_skip' : null);
+  for (const row of rows) applyResume(ctx, row, missed, missed === 'skip' ? 'resume_on_skip' : null, today);
 }
 
 /**
@@ -2563,9 +2605,14 @@ export function runDueRecurring(
   input: { asOf?: string; issue?: RecurringIssueMode; until?: string; dryRun?: boolean; confirm?: boolean; scheduleIds?: string[] } = {},
 ): Result {
   const now = ctx.clock.now();
-  const today = dayOf(now);
+  // D254 book's day (owner, 09.12.2026): ONE today for the whole tick, cut in the book's `time.zone`. A caller's
+  // `asOf` instant is cut in the same zone; a bare YYYY-MM-DD stays as given (`dayInZone` passes it through).
+  const today = bookDay(ctx, now);
   const asOfRaw = typeof input.asOf === 'string' && input.asOf.length > 0 ? input.asOf : now;
-  let asOfDay = dayOf(asOfRaw);
+  // Critic r1 minor 2: an instant without an offset ('2027-01-01T00:30') would be read in the HOST's zone by
+  // Date.parse, neither UTC nor the book's; it is refused. A bare day, or an instant with Z or +hh:mm, is accepted.
+  if (asOfRaw.length > 10 && !INSTANT_WITH_OFFSET.test(asOfRaw)) return err('invalid_input', { field: 'asOf', reason: 'instant_without_offset' });
+  let asOfDay = bookDay(ctx, asOfRaw);
   if (!isIsoDate(asOfDay)) return err('invalid_input', { field: 'asOf' });
   // The injected clock decides what is due, never the caller (the G01 tick's rule): a past asOf is
   // legal (catch up only this far), a future one is refused rather than silently clamped.

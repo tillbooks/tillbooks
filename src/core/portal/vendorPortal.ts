@@ -48,12 +48,13 @@ import {
 import type { PortalScope } from './grants.js';
 import { VENDOR_PORTAL_SCOPE_KINDS } from './enums.js';
 import { resolveContactRef, mergeIdentityRows } from '../sales/contact.js';
+import { bookToday } from '../time/day.js';
 
 // --- Shared helpers ------------------------------------------------------------------------------
 
 /** The bare day (YYYY-MM-DD) of the injected clock. */
 function today(ctx: WorkspaceContext): string {
-  return ctx.clock.now().slice(0, 10);
+  return bookToday(ctx);
 }
 
 /** The uniform token denial (spec §2 US-F03.2 error): no oracle for expired vs revoked vs never. */

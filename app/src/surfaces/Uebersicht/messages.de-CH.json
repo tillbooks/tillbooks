@@ -209,7 +209,7 @@
         "checkUnreachable": "Die letzte Nachfrage bei der {bank} kam nicht durch.",
         "checkNoWire": "In diesem TILL ist keine Bankverbindung eingerichtet, deshalb kann TILL nicht bei der {bank} nachfragen.",
         "checkNoKeystore": "Die Schlüsselablage fehlt oder ist beschädigt, deshalb kann TILL nicht bei der {bank} nachfragen.",
-        "checkLocked": "Die Schlüsselablage ist gesperrt, deshalb kann TILL nicht bei der {bank} nachfragen.",
+        "checkLocked": "TILL kann die Schlüsseldatei nicht öffnen, deshalb kann es nicht bei der {bank} nachfragen.",
         "lastAttempt": "Letzter Versuch {when}",
         "checkNotStarted": "Die Nachfrage bei der {bank} konnte nicht starten."
       },
@@ -255,8 +255,8 @@
         "blocked": "Der Abruf ist gesperrt.",
         "manage": "Zu den Bankkonten",
         "members": "Zu den Mitgliedern",
-        "keystoreLocked": "Die Schlüsselablage ist gesperrt, deshalb ruft TILL keine Auszüge ab.",
-        "keystoreLockedAction": "Starte TILL mit der Passphrase der Schlüsselablage neu. Von selbst versucht TILL es nicht erneut."
+        "keystoreLocked": "TILL kann die Schlüsseldatei nicht öffnen, deshalb ruft es keine Auszüge ab.",
+        "keystoreLockedAction": "Starte TILL neu. Hilft das nicht, schau in die Anleitung."
       },
       "jumpLink": "Zu {name}",
       "when": {
@@ -586,6 +586,23 @@
       "money": "Geld",
       "business": "Geschäft",
       "label": "Übersicht nach Fragen"
+    },
+    "vatRow": {
+      "title": "MWST {period}",
+      "open": "MWST-Abrechnung öffnen",
+      "overdue": "überfällig",
+      "extended": "verlängert",
+      "interest": "Verzugszins läuft ab dem gesetzlichen Fälligkeitsdatum, {date}.",
+      "bank": "{count} offene Bankzeilen in der Periode",
+      "bankShort": "Bank {count}",
+      "receipts": "{count} Buchungen ohne Beleg",
+      "receiptsShort": "Belege {count}",
+      "extendedUntil": "verlängert bis {date}",
+      "agent": "{period} vorbereiten",
+      "agentCount": "{count} Vorschläge für offene Bankzeilen der Periode; jeder wird auf seiner Bankzeile entschieden",
+      "agentShow": "Vorschläge zeigen",
+      "agentHide": "Vorschläge zuklappen",
+      "agentCountOne": "1 Vorschlag für eine offene Bankzeile der Periode; er wird auf seiner Bankzeile entschieden"
     }
   },
   "help": {

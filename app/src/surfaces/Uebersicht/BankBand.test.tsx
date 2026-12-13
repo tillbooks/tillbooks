@@ -427,8 +427,8 @@ describe('the Bankeingang band', () => {
     expect(m.tone).toBe('danger');
     expect(m.wrap.querySelector('.bank-mark__pip.is-fault')).not.toBeNull();
     const c = await card('ZKB: Nachfrage gestört');
-    expect(c).toHaveTextContent('Die Schlüsselablage ist gesperrt, deshalb kann TILL nicht bei der ZKB nachfragen.');
-    expect(c).toHaveTextContent('Starte TILL mit der Passphrase der Schlüsselablage neu.');
+    expect(c).toHaveTextContent('TILL kann die Schlüsseldatei nicht öffnen, deshalb kann es nicht bei der ZKB nachfragen.');
+    expect(c).toHaveTextContent('Starte TILL neu.');
     expect(c).not.toHaveTextContent('Auszüge');
   });
 
@@ -441,7 +441,7 @@ describe('the Bankeingang band', () => {
     const m = await mark('ZKB: warte auf Freischaltung');
     expect(m.tone).toBe('warn');
     const c = await card('ZKB: warte auf Freischaltung');
-    expect(c).not.toHaveTextContent(/Schlüsselablage/);
+    expect(c).not.toHaveTextContent(/Schlüsseldatei nicht öffnen/);
   });
 
   it('ACTIVATION not_activated: the calm wait, and there truly is nothing to do', async () => {
@@ -649,9 +649,9 @@ describe('the Bankeingang band', () => {
   it('KEYSTORE LOCKED (critic F3): says the key is locked, names the one action that clears it, promises no retry', async () => {
     band(tile({ channels: [channel({ keystoreState: 'locked' })] }));
     const c = await card('ZKB: Abruf gestört');
-    expect(c).toHaveTextContent('Die Schlüsselablage ist gesperrt, deshalb ruft TILL keine Auszüge ab.');
+    expect(c).toHaveTextContent('TILL kann die Schlüsseldatei nicht öffnen, deshalb ruft es keine Auszüge ab.');
     // Critic R2-1: true for every install (app/ ships MIT), no launcher or Keychain of one machine.
-    expect(c).toHaveTextContent('Starte TILL mit der Passphrase der Schlüsselablage neu. Von selbst versucht TILL es nicht erneut.');
+    expect(c).toHaveTextContent('Starte TILL neu. Hilft das nicht, schau in die Anleitung.');
     expect(c.textContent ?? '').not.toMatch(/Launcher|Schlüsselbund|Nächster Versuch|Nächster automatischer Abruf/);
   });
 
@@ -659,7 +659,7 @@ describe('the Bankeingang band', () => {
     band(tile({ channels: [channel({ lastSyncAt: '2026-09-27T05:01:00.000Z', autoSync: { ...AUTO, lastAuto: { ...LAST_AUTO, ok: false, code: 'keystore_locked', detail: null } } })] }));
     const c = await card('ZKB aktiv');
     expect(c).toHaveTextContent('Abgerufen gestern 07:01');
-    expect(c).not.toHaveTextContent(/Schlüsselablage/);
+    expect(c).not.toHaveTextContent(/Schlüsseldatei nicht öffnen/);
   });
 
   it('CHANGED BANK KEYS: a warn dot, the reason, and the compare as the one action', async () => {
@@ -786,7 +786,7 @@ describe('the Bankeingang band', () => {
       }),
     );
     await userEvent.click(await screen.findByRole('button', { name: 'Jetzt abrufen' }));
-    expect(await screen.findByRole('status')).toHaveTextContent('Die ZKB hat keine neuen Auszüge.');
+    expect(await screen.findByRole('status')).toHaveTextContent('Keine neuen Auszüge.');
     expect(syncs).toHaveLength(1);
     expect(syncs[0]).toMatchObject({ workspaceId: 'ws_test', connectionId: 'ebc_1' });
     expect(String(syncs[0]?.idempotencyKey)).toMatch(/^a36-press-ebc_1-/);

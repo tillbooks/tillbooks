@@ -158,7 +158,7 @@ function isEnvelope(v: unknown): v is Envelope {
 /**
  * The concrete file keystore. It ALWAYS implements the signing facet (sign/decrypt/publicKeyMaterial),
  * so its type is the signing-capable `EbicsSigningKeystore`, not the bare port: the runtime hands it
- * straight to the private wire (which requires a signing keystore) with no cast. Adds `unlock`
+ * straight to the wire (which requires a signing keystore) with no cast. Adds `unlock`
  * (host-facing); the core only ever calls the port methods.
  */
 export interface FileEbicsKeystore extends EbicsSigningKeystore {
@@ -173,9 +173,10 @@ export interface FileEbicsKeystore extends EbicsSigningKeystore {
 /**
  * Wire a persistent, passphrase-encrypted EBICS keystore at `path`.
  *
- * `passphraseProvider` is the host prompt (Studio dialog / CLI). It is consulted lazily the first time
- * the store needs the passphrase and never after a successful unlock this session. A host that drives
- * `unlock()` explicitly may omit it.
+ * `passphraseProvider` is where the host gets the passphrase (the device's store, D266). It is consulted
+ * lazily the first time the store needs the passphrase, and again only when another process changed
+ * the file and the passphrase this session holds no longer opens it. A host that drives `unlock()`
+ * explicitly may omit it.
  */
 export function fileEbicsKeystore(path: string, passphraseProvider?: PassphraseProvider): FileEbicsKeystore {
   let map: KeyMap | null = null; // the decrypted, in-session map; null while locked/unopened
@@ -230,10 +231,30 @@ export function fileEbicsKeystore(path: string, passphraseProvider?: PassphraseP
     return 'ready';
   }
 
-  /** Ensure the store is open, consulting the provider once if a passphrase has not yet been supplied. */
+  /**
+   * The file is no longer the one this process read or wrote: another process changed it (the Studio's
+   * server and an agent host share one keystore). Read it again before anything uses it, so this
+   * process sees the keys made there and never signs with a map that is out of date. The passphrase
+   * this session holds is tried first; a fresh store that never wrote holds one of its own, so the
+   * provider is asked as well. A file that opens with neither is `locked`.
+   */
+  function reopen(held: string): EbicsKeystoreState {
+    map = null;
+    sessionPassphrase = null;
+    const first = tryUnlock(held);
+    if (first !== 'locked') return first;
+    if (passphraseProvider === undefined) return 'locked';
+    const supplied = passphraseProvider();
+    if (typeof supplied !== 'string' || supplied.length === 0 || supplied === held) return 'locked';
+    return tryUnlock(supplied);
+  }
+
+  /** Ensure the store is open, consulting the provider if a passphrase has not yet been supplied. */
   function ensureOpen(): EbicsKeystoreState {
     if (corrupt) return 'unavailable';
-    if (map !== null && sessionPassphrase !== null) return 'ready';
+    if (map !== null && sessionPassphrase !== null) {
+      return fileFingerprint(path) === lastSeen ? 'ready' : reopen(sessionPassphrase);
+    }
     const env = readEnvelope();
     if (env === 'corrupt') {
       corrupt = true;
@@ -245,7 +266,12 @@ export function fileEbicsKeystore(path: string, passphraseProvider?: PassphraseP
     return tryUnlock(supplied);
   }
 
-  /** Refuse a write when the file is no longer the one this process last read or wrote (A36 §4.2). */
+  /**
+   * Refuse a write when the file is no longer the one this process last read or wrote (A36 §4.2).
+   * `ensureOpen` reads a changed file again before a verb starts, so what is left for this refusal is
+   * the window between that read and the write (another process writing while this one makes keys or
+   * seals the file). `persist` asks twice: before it seals, and again directly before the swap.
+   */
   function assertUnchangedOnDisk(): void {
     if (fileFingerprint(path) !== lastSeen) throw new Error(KEYSTORE_CHANGED_ELSEWHERE);
   }
@@ -269,6 +295,19 @@ export function fileEbicsKeystore(path: string, passphraseProvider?: PassphraseP
       closeSync(fd);
     }
     fsyncDir(dir);
+    // Checked a second time, directly before the swap: sealing takes about a tenth of a second (scrypt),
+    // long enough for another process to finish a write of its own. Its key must not be replaced by a
+    // file that never saw it. What is left after this check is the instant between it and the rename.
+    try {
+      assertUnchangedOnDisk();
+    } catch (e) {
+      try {
+        unlinkSync(tmp);
+      } catch {
+        // the temp file holds only ciphertext; a leftover is harmless
+      }
+      throw e;
+    }
     renameSync(tmp, path);
     fsyncDir(dir);
     lastSeen = createHash('sha256').update(bytes).digest('hex');

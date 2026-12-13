@@ -20,7 +20,7 @@
       "fetching": "Fetching…",
       "lastFetched": "Last fetched: {date}",
       "fetched": "Fetched: {imported} statements imported, {waiting} waiting.",
-      "fetchedNothing": "ZKB has no new statements.",
+      "fetchedNothing": "No new statements.",
       "getStatement": "Get statement",
       "fetchFromBank": "Fetch from the bank",
       "importFile": "Import a file"
@@ -2000,6 +2000,15 @@
       "earlierPeriod": "Earlier VAT period",
       "entry": "Entry of {date}",
       "stale": "The payout from {party} can no longer be booked this way: {reason} The line now shows what TILL proposes."
+    },
+    "group": {
+      "needs": "Need you",
+      "ready": "Ready",
+      "pick": "Select all of «{name}»",
+      "fold": "Fold",
+      "unfold": "Unfold",
+      "emptyNeeds": "No line needs you",
+      "emptyReady": "Nothing ready"
     }
   },
   "qrmatch": {

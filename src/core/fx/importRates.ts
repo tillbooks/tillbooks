@@ -34,6 +34,7 @@ import { isCurrencyCode, RATE_DECIMALS } from './rateMath.js';
 import { assertFxMethodAdmissible, electedFxMethod } from './method.js';
 import { parseBazgFeed, RATE_FEED_SERIES, BAZG_DAILY_URL, BAZG_MONTHLY_URL } from './bazgFeed.js';
 import type { ParsedFeed, RateFeedSeries } from './bazgFeed.js';
+import { bookToday } from '../time/day.js';
 
 export interface ImportExchangeRatesInput {
   /** The published XML, as fetched from the endpoint `describeRateFeed` names. */
@@ -254,7 +255,7 @@ function holdsImportedRate(ctx: WorkspaceContext, rateId: unknown, baseCurrency:
  * payload straight back to `import_exchange_rates`.
  */
 export function describeRateFeed(ctx: WorkspaceContext): Result {
-  const today = ctx.clock.now().slice(0, 10);
+  const today = bookToday(ctx);
   const elected = electedFxMethod(ctx, today);
   const recommended = RATE_FEED_SERIES.find((s) => s.method === elected?.method) ?? null;
   return ok({

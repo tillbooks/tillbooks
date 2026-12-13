@@ -30,6 +30,7 @@
  */
 
 import type { WorkspaceContext } from '../context.js';
+import { bookToday } from './documentNumbering.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { getDocument } from './document.js';
@@ -247,9 +248,10 @@ export function prepareEbill(
 
   const pdfaProfile = pdf.pdfaProfile; // null until A32-OI1 lands on A11
   const byteLength = pdf.byteLength;
-  const shipDate = ctx.clock.now().slice(0, 10);
-  const id = ctx.ids.next('ebd');
+  // ONE clock read: the instant stamps the row, its book's day (`time.zone`, sales-book-day) is the ship date.
   const at = ctx.clock.now();
+  const shipDate = bookToday(ctx, at);
+  const id = ctx.ids.next('ebd');
   const key = typeof input.idempotencyKey === 'string' && input.idempotencyKey.length > 0 ? input.idempotencyKey : null;
 
   const run = (): Result => {

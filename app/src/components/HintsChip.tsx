@@ -18,6 +18,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 
 import { useT } from '../i18n';
 import { VOCABULARY } from './icons';
+import { useKeepInView } from '../lib/useKeepInView';
 import './HintsChip.css';
 
 const InfoGlyph = VOCABULARY.info.glyph;
@@ -42,6 +43,8 @@ export function HintsChip({ hints }: { hints: readonly Hint[] }) {
   const rootRef = useRef<HTMLSpanElement>(null);
   const timer = useRef<number | undefined>(undefined);
   const cardId = useId();
+  const cardRef = useRef<HTMLDivElement>(null);
+  useKeepInView(cardRef, open);
 
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
@@ -99,7 +102,7 @@ export function HintsChip({ hints }: { hints: readonly Hint[] }) {
         <InfoGlyph size={14} />
         {hints.length === 1 ? t('calm.hintsOne') : t('calm.hints', { count: hints.length })}
       </button>
-      <div id={cardId} className="hints-card" hidden={!open}>
+      <div id={cardId} ref={cardRef} className="hints-card" hidden={!open}>
         {hints.map((hint) => (
           <div key={hint.key} className="hints-card-item">
             <p className="hints-card-title">{hint.title}</p>

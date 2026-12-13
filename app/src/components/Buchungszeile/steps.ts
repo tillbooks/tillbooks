@@ -64,10 +64,14 @@ export interface TargetLeg {
   taxCode?: string | null;
   /** A payout breakdown's stated VAT (positive Rappen). */
   taxAmountMinor?: number | null;
+  /** A payout breakdown's member leg: the settlement event it books (display only), or absent. */
+  eventId?: string | null;
 }
 
 /** One event of a payout's composition, as `settlement_payout_for_bank_line` states it (feed signs). */
 export interface PayoutEventFact {
+  /** The feed's id of the event: a leg naming it is matched to it exactly. */
+  eventId?: string | null;
   kind: string;
   amountMinor: number;
   vatMinor: number | null;
@@ -135,19 +139,34 @@ export function throughSteps(input: ThroughInput): BookingStep[] {
   const { legs, bankId, viaId, lineMinor, events } = input;
   const incoming = lineMinor > 0;
   const vatAccountFor = input.vatAccountFor ?? (() => null);
-  // Each leg's kind, by the event with its amount and stated VAT (each event used once; exact sign first).
+  // Each leg's event. A leg that names its event (`eventId`, the engine's payout proposal) is matched to exactly that
+  // event, or to none when the composition does not carry it (an open event outside the payout): never to another
+  // event of the same amount. A leg without one (an older draft) falls back to the amount and stated VAT, each event
+  // used once, exact sign first, after every named leg has taken its own.
+  type Fact = { kind: StepKind; note: string | null; member?: { kind: StepKind; day: string | null } };
   const used = new Set<number>();
-  const facts = legs.map((leg): { kind: StepKind; note: string | null; member?: { kind: StepKind; day: string | null } } => {
+  const factOf = (at: number): Fact => {
+    used.add(at);
+    const e = (events as readonly PayoutEventFact[])[at] as PayoutEventFact;
+    return { kind: stepKindOfEvent(e.kind), note: memberNote(e, input.partNames), member: { kind: stepKindOfEvent(e.kind), day: e.day ?? null } };
+  };
+  const named = (leg: TargetLeg): string | null => (typeof leg.eventId === 'string' && leg.eventId !== '' ? leg.eventId : null);
+  const byId: (Fact | undefined)[] = legs.map((leg) => {
+    const id = named(leg);
+    if (events === null || id === null) return undefined;
+    const at = events.findIndex((e, i) => !used.has(i) && e.eventId === id);
+    return at === -1 ? { kind: 'other', note: null } : factOf(at);
+  });
+  const facts = legs.map((leg, li): Fact => {
+    const own = byId[li];
+    if (own !== undefined) return own;
     if (events === null) return { kind: 'other', note: null };
     const vat = Math.abs(leg.taxAmountMinor ?? 0);
     const find = (exact: boolean) =>
       events.findIndex((e, i) => !used.has(i) && (exact ? e.amountMinor === leg.amountMinor : Math.abs(e.amountMinor) === Math.abs(leg.amountMinor)) && Math.abs(e.vatMinor ?? 0) === vat);
     let at = find(true);
     if (at === -1) at = find(false);
-    if (at === -1) return { kind: 'other', note: null };
-    used.add(at);
-    const e = events[at] as PayoutEventFact;
-    return { kind: stepKindOfEvent(e.kind), note: memberNote(e, input.partNames), member: { kind: stepKindOfEvent(e.kind), day: e.day ?? null } };
+    return at === -1 ? { kind: 'other', note: null } : factOf(at);
   });
   const partOf = (leg: TargetLeg, i: number, against: string | null): BookingPart => {
     // A leg runs with the line when positive: money in arrives on the leg's account as a credit there.

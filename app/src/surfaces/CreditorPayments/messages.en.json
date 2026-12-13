@@ -79,7 +79,14 @@
       "held": "Held",
       "heldWhy": "Why held",
       "heldBody": "The bill differs from its order beyond the tolerance. Override the match or correct the bill, then it can be paid.",
-      "mark": { "matched": "Matched", "in_tolerance": "Within tolerance", "partial": "Partly matched", "overridden": "Overridden", "variance": "Differs from the order", "nothing_received": "Nothing received" }
+      "mark": {
+        "matched": "Matched",
+        "in_tolerance": "Within tolerance",
+        "partial": "Partly matched",
+        "overridden": "Overridden",
+        "variance": "Differs from the order",
+        "nothing_received": "Nothing received"
+      }
     },
     "referenceKind": {
       "qrr": "QR reference",
@@ -195,6 +202,18 @@
         "other": "{n} days"
       },
       "baseBreach": "Even without payments the balance falls to {amount} on {date}, below the minimum. Nothing is paid before then.",
+      "unknownReceipts": {
+        "counted": {
+          "one": "1 incoming payment with no known account ({amount}) is counted.",
+          "other": "{n} incoming payments with no known account ({amount}) are counted."
+        },
+        "notCounted": {
+          "one": "1 incoming payment with no known account ({amount}) is not counted.",
+          "other": "{n} incoming payments with no known account ({amount}) are not counted."
+        },
+        "list": "Incoming payments with no known account",
+        "detail": "{kind}: {label}"
+      },
       "nothingToSchedule": "No open bill needs scheduling in this period.",
       "draft": "Draft payment runs",
       "drafting": "Drafting…",

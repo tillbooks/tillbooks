@@ -41,7 +41,9 @@ export type DeadlineRule =
   | 'prior_year_umsatzabstimmung'
   /**
    * Art. 71 Abs. 1 MWSTG (SR 641.20): "Die Abrechnung muss jeweils innert 60 Tagen nach Ablauf der
-   * entsprechenden Abrechnungsperiode unaufgefordert eingereicht werden." Period end + 60 days.
+   * entsprechenden Abrechnungsperiode unaufgefordert eingereicht werden." Resolved by `vatStatutoryDueDate`
+   * under the workspace's `vat.due_rule` (default `earliest`: the earlier of period end + 60 days and the
+   * last day of the second month after it). The id keeps `_60`: it is persisted on templates and run items.
    * Verified 2026-09-09 against the ESTV's own page https://www.estv.admin.ch/de/mwst-bezahlen,
    * which quotes the sentence and links https://www.fedlex.admin.ch/eli/cc/2009/615/de#art_71
    * (fedlex itself is JavaScript-gated and its data export answered 404).
@@ -50,7 +52,8 @@ export type DeadlineRule =
   /**
    * Art. 86 Abs. 1 MWSTG: the tax for the Abrechnungsperiode is paid within 60 days after its end
    * (the same ESTV sentence continues "und bezahlt werden (Art. 86 Abs. 1 MWSTG)", linking
-   * https://www.fedlex.admin.ch/eli/cc/2009/615/de#art_86). Period end + 60 days.
+   * https://www.fedlex.admin.ch/eli/cc/2009/615/de#art_86). Resolved like `vat_filing_60` (`vat.due_rule`,
+   * default `earliest`). An ESTV extension of the filing never moves this date.
    */
   | 'vat_payment_60'
   /**
@@ -241,6 +244,12 @@ export interface ChecklistChoiceOption {
 /** One checklist item: the template of one `checklist_run_item`. */
 export interface ChecklistTemplateItem extends RunbookTemplateItemBase {
   readonly evidenceKind: ChecklistEvidenceKind;
+  /**
+   * What an AGENT does for this item, in its own words, appended to the item's line in the checklist's MCP
+   * prompt (house pattern: procedures are checklist templates plus MCP prompts). `{periodStart}`,
+   * `{periodEnd}`, `{period}` and `{workspaceId}` are filled from the run. Never shown in the Studio.
+   */
+  readonly agentStep?: string;
   /** The live check that IS this item's state (`evidenceKind: 'check'`). */
   readonly check?: ChecklistCheckKey;
   /** A check that must pass before a sign-off item may be completed (item 5's bridge). */

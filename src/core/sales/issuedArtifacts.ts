@@ -25,6 +25,7 @@
  */
 
 import type { WorkspaceContext } from '../context.js';
+import { bookToday } from './documentNumbering.js';
 import { ok, err } from '../result.js';
 import type { Err, Result } from '../result.js';
 import { getSetting } from '../settings/settings.js';
@@ -550,7 +551,8 @@ function legacyLive(ctx: WorkspaceContext, documentId: string, opts: { withPdf?:
     .get(ctx.workspaceId, documentId) as LegacyDocRow | undefined;
   if (doc === undefined) return err('not_found', { documentId }) as Result<IssuedArtifacts>;
   const ws = ctx.store.db.prepare('SELECT creditor_iban FROM workspace WHERE id = ?').get(ctx.workspaceId) as { creditor_iban: string | null } | undefined;
-  const billDate = doc.issue_date ?? ctx.clock.now().slice(0, 10);
+  // A draft render has no issue date yet: it is dated on the book's day (sales-book-day), never the UTC day.
+  const billDate = doc.issue_date ?? bookToday(ctx);
   const account = cutoverAccount(
     ctx,
     ws?.creditor_iban ?? null,

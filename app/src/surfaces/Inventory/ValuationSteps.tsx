@@ -25,9 +25,10 @@ import { DateField } from '../../components/DateField';
 import { Modal } from '../../components/Modal';
 import { Status } from '../../components/Status';
 import { ErrorBanner, refusalText } from '../../components/states';
+import { bookToday } from '../../lib/bookDay';
 
 const ALERT_DIALOG = 'alertdialog' as const;
-const today = (): string => new Date().toISOString().slice(0, 10);
+const today = (): string => bookToday();
 const newKey = (): string => crypto.randomUUID();
 
 export type ValuationChoice = 'item' | 'fifo' | 'weighted_avg';

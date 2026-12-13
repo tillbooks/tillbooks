@@ -98,6 +98,7 @@ import type { ResolvedContactRef } from '../sales/contact.js';
 // going through it would close a cycle. `reads.ts` itself imports nothing from debtors or payments,
 // so this edge is one-way.
 import { liveDunningFeeItemsAsOf, dunningFeeLabel } from '../dunning/reads.js';
+import { workDayOf } from '../time/day.js';
 
 /** The reconciliation target (§3, fixed): Kontenrahmen KMU 1100 Debitoren, from the one enum point. */
 const RECEIVABLE_ACCOUNT = ROLE_ACCOUNT_NUMBER.receivable;
@@ -967,6 +968,16 @@ export interface ListOpenItemsInput {
 }
 
 /**
+ * The day a report without its own `asOf` is read on. D254 (critic r1 on the time-zone unit, coordinator call
+ * 08.12.2026): the book's calendar day in its own `time.zone` (D172), never the UTC day, so a Mahngebühr reversed just
+ * after local midnight (its mirror dated the new local day) is gone from the Debitorenbuch the same local day, and an
+ * invoice ages by the day its holder sees on the wall. A caller passing `asOf` is unaffected.
+ */
+function defaultAsOf(ctx: WorkspaceContext): string {
+  return workDayOf(ctx, ctx.clock.now());
+}
+
+/**
  * The OP-Liste (US-A16.1, US-A16.2, US-A16.4, US-A16.5).
  *
  * `reconciled` describes the WORKSPACE, not the filtered slice: a caller who asked a narrower
@@ -982,7 +993,7 @@ export function listOpenItems(ctx: WorkspaceContext, input: ListOpenItemsInput =
       : null);
   if (guard) return guard;
 
-  const asOf = input.asOf ?? ctx.clock.now().slice(0, 10);
+  const asOf = input.asOf ?? defaultAsOf(ctx);
   const boundaries = agingBoundariesOf(ctx);
   const keys = bucketKeys(boundaries);
   const all = collectOpenItems(ctx, asOf, boundaries);
@@ -1035,7 +1046,7 @@ export function customerBalance(ctx: WorkspaceContext, input: CustomerBalanceInp
   const guard = requireString(input.customerId, 'customerId') ?? optionalDate(input.asOf, 'asOf');
   if (guard) return guard;
 
-  const asOf = input.asOf ?? ctx.clock.now().slice(0, 10);
+  const asOf = input.asOf ?? defaultAsOf(ctx);
   const boundaries = agingBoundariesOf(ctx);
   const keys = bucketKeys(boundaries);
   // ONE PARTY, ONE BALANCE. A merged customer used to answer twice: the survivor reported the invoices
@@ -1084,7 +1095,7 @@ export function agingReport(ctx: WorkspaceContext, input: AgingReportInput = {})
   const guard = optionalDate(input.asOf, 'asOf');
   if (guard) return guard;
 
-  const asOf = input.asOf ?? ctx.clock.now().slice(0, 10);
+  const asOf = input.asOf ?? defaultAsOf(ctx);
   const boundaries = agingBoundariesOf(ctx);
   const keys = bucketKeys(boundaries);
   const items = collectOpenItems(ctx, asOf, boundaries);

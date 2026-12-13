@@ -21,12 +21,14 @@ import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { useWorkspaceId } from '../../app/workspace';
 import { useT, formatDate, formatMoney } from '../../i18n';
+import { bookDayOf } from '../../lib/bookDay';
 import { DataTable, type DataTableColumn } from '../../components/DataTable';
 import { EmptyState, ErrorBanner, Skeleton, refusalText } from '../../components/states';
 import { Field } from '../../components/Field';
 import { Select } from '../../components/Select';
 import { VOCABULARY, WarnTriangleGlyph } from '../../components/icons';
 import { useMemberNames } from '../../lib/useMemberNames';
+import { displayName } from '../../lib/displayName';
 import { parseFrancsToMinor } from '../../lib/stockInput';
 import { LinkedFiles } from '../Files/LinkedFiles';
 import { LineEditor, TAX_NONE } from './LineEditor';
@@ -149,15 +151,40 @@ export function ClaimDetail({
   const projectLabel = new Map(projects.map((p) => [p.id, p.label]));
   const centerLabel = new Map(costCenters.map((c) => [c.id, c.label]));
   const money = (minor: number) => formatMoney(minor, claim.currency);
+  // A member's name, else the seat named by its kind ("Person 3"), never the raw id (class i).
+  const actorName = (id: string): string => {
+    const r = names.resolve(id);
+    return r.resolved ? r.label : displayName(id, [], t).label;
+  };
 
   const columns: DataTableColumn<ClaimLine>[] = [
-    { key: 'date', header: t('spesen.line.date'), render: (l) => <span className="t-num">{formatDate(l.expenseDate)}</span> },
-    { key: 'category', header: t('spesen.line.category'), render: (l) => <span className="hr-clip">{catLabel.get(l.category) ?? l.category}</span> },
+    // At phone width a line reads as two lines (Hr.css `hr-ph`): the text and the amount, then the date with the
+    // category and the receipt glyph; the VAT columns leave the phone row.
+    {
+      key: 'date',
+      header: t('spesen.line.date'),
+      render: (l) => (
+        <span className="t-num" data-ph="c">
+          {formatDate(l.expenseDate)}
+          <span className="hr-ph-only"> · {catLabel.get(l.category) ?? l.category}</span>
+        </span>
+      ),
+    },
+    {
+      key: 'category',
+      header: t('spesen.line.category'),
+      render: (l) => (
+        <span className="hr-clip" title={catLabel.get(l.category) ?? l.category}>
+          {catLabel.get(l.category) ?? l.category}
+        </span>
+      ),
+    },
     {
       key: 'what',
       header: t('spesen.line.text'),
+      fill: true,
       render: (l) => (
-        <span className="hr-text">
+        <span className="hr-text" data-ph="a" title={[l.merchant, l.description].filter((x) => x !== null && x !== '').join(', ')}>
           <span>{[l.merchant, l.description].filter((x) => x !== null && x !== '').join(', ')}</span>
           {l.warnings.map((w) => (
             <span key={w} className="hr-warn">
@@ -172,7 +199,7 @@ export function ClaimDetail({
             </span>
           )}
           {l.ownNote !== null && <span className="hr-mute">{t('spesen.line.ownNoteOf', { note: l.ownNote })}</span>}
-          {!extraColumns && l.projectId !== null && <span className="hr-mute">{t('spesen.line.billable', { project: projectLabel.get(l.projectId) ?? l.projectId })}</span>}
+          {!extraColumns && l.projectId !== null && projectLabel.has(l.projectId) && <span className="hr-mute">{t('spesen.line.billable', { project: projectLabel.get(l.projectId) ?? '' })}</span>}
         </span>
       ),
     },
@@ -182,14 +209,14 @@ export function ClaimDetail({
       numeric: true,
       render: (l) =>
         l.currency !== '' && l.currency !== claim.currency ? (
-          <span>
+          <span data-ph="b">
             <span className="hr-mute" title={l.fxRate !== null ? t('spesen.line.rate', { rate: String(l.fxRate) }) : undefined}>
               {formatMoney(l.amountMinor, l.currency)}
             </span>{' '}
             {money(l.amountBaseMinor)}
           </span>
         ) : (
-          money(l.amountBaseMinor)
+          <span data-ph="b">{money(l.amountBaseMinor)}</span>
         ),
     },
     ...(lineVat
@@ -214,8 +241,8 @@ export function ClaimDetail({
       : []),
     ...(extraColumns
       ? [
-          { key: 'center', header: t('spesen.line.costCenter'), render: (l: ClaimLine) => (l.costCenterId === null ? '' : (centerLabel.get(l.costCenterId) ?? l.costCenterId)) },
-          { key: 'project', header: t('spesen.line.project'), render: (l: ClaimLine) => (l.projectId === null ? '' : (projectLabel.get(l.projectId) ?? l.projectId)) },
+          { key: 'center', header: t('spesen.line.costCenter'), render: (l: ClaimLine) => (l.costCenterId === null ? '' : (centerLabel.get(l.costCenterId) ?? '')) },
+          { key: 'project', header: t('spesen.line.project'), render: (l: ClaimLine) => (l.projectId === null ? '' : (projectLabel.get(l.projectId) ?? '')) },
         ]
       : []),
     {
@@ -224,15 +251,15 @@ export function ClaimDetail({
       headerHidden: true,
       render: (l) =>
         l.receiptDocumentId !== null ? (
-          <span className="hr-glyph" role="img" aria-label={t('spesen.line.receiptAttached')} title={t('spesen.line.receiptAttached')}>
+          <span className="hr-glyph" data-ph="d" role="img" aria-label={t('spesen.line.receiptAttached')} title={t('spesen.line.receiptAttached')}>
             <AttachGlyph size={16} />
           </span>
         ) : l.ownNote !== null ? (
-          <span className="hr-glyph" role="img" aria-label={t('spesen.line.ownNoteShort')} title={t('spesen.line.ownNoteShort')}>
+          <span className="hr-glyph" data-ph="d" role="img" aria-label={t('spesen.line.ownNoteShort')} title={t('spesen.line.ownNoteShort')}>
             <AttachGlyph size={16} />
           </span>
         ) : (
-          <span className="hr-glyph hr-glyph--warn" role="img" aria-label={t('spesen.line.receiptNone')} title={t('spesen.line.receiptNone')}>
+          <span className="hr-glyph hr-glyph--warn" data-ph="d" role="img" aria-label={t('spesen.line.receiptNone')} title={t('spesen.line.receiptNone')}>
             <WarnTriangleGlyph size={16} />
           </span>
         ),
@@ -326,7 +353,7 @@ export function ClaimDetail({
       )}
 
       {booked && (
-        <details className="hr-history">
+        <details className="hr-history hr-booking">
           <summary>{t('spesen.col.entry')}</summary>
           <p className="hr-line">
             {claim.postedEntryId !== null && (
@@ -350,8 +377,8 @@ export function ClaimDetail({
         <ol className="hr-hist" aria-label={t('spesen.history.title')}>
           {history.map((h, i) => (
             <li key={`${h.at}-${i}`}>
-              <span className="t-num">{formatDate(h.at.slice(0, 10))}</span> · {historyText(t, h.action)}
-              {h.actor !== null ? `, ${names.resolve(h.actor).label}` : ''}
+              <span className="t-num">{formatDate(bookDayOf(h.at))}</span> · {historyText(t, h.action)}
+              {h.actor !== null ? `, ${actorName(h.actor)}` : ''}
               {h.reason !== null ? `: ${h.reason}` : ''}
             </li>
           ))}
@@ -421,7 +448,7 @@ function SplitForm({ line, currency, categories, taxCodes, onCancel, onSplit }: 
         <button type="button" className="btn btn--secondary" onClick={onCancel}>
           {t('spesen.reverseDialog.cancel')}
         </button>
-        <button type="submit" className="btn btn--primary" disabled={!ok}>
+        <button type="submit" className="btn btn--secondary" disabled={!ok}>
           {t('spesen.line.split')}
         </button>
       </div>

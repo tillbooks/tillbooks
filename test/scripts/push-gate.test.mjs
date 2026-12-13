@@ -11,6 +11,7 @@ import { classifyCiFailure, depsIntact, installedMatchesLock, provideDeps } from
 import {
   CONVENTION_DIRS,
   DEVELOP_REF,
+  GATE_HEAP_MB,
   UNTESTED_LABEL,
   backgroundTestEnv,
   backgroundVerdict,
@@ -20,6 +21,7 @@ import {
   stateLabel,
   classifyPath,
   fastPhases,
+  gateHeapEnv,
   gatedUpdates,
   needlesFor,
   parsePushLines,
@@ -179,6 +181,39 @@ test('backgroundTestEnv (D245): patient defaults for the background run; the pus
   assert.equal(backgroundTestEnv({ TILL_TEST_TIMEOUT_MS: '900000' }).TILL_TEST_TIMEOUT_MS, '900000');
   const cli = readFileSync(new URL('../../scripts/pre-push-gate.mjs', import.meta.url), 'utf8');
   assert.match(cli, /const options = \{ cwd: dir, env: backgroundTestEnv\(process\.env\) \};/);
+});
+
+test('the Studio build gives its own type check the heap, without the gate around it', () => {
+  // 13.12.2026: `npm run build:studio` from a plain shell died at Node's default heap on an 8 GB machine (the type
+  // check needs about 2.1 GB, the default there is about 2 GB). The gate had its heap since 08.12; a build from
+  // source and the runtime upgrade script had none.
+  const pkg = JSON.parse(readFileSync(new URL('../../app/package.json', import.meta.url), 'utf8'));
+  const heap = /--max-old-space-size=(\d+)\b[^&]*\btsc -b/.exec(pkg.scripts.build);
+  assert.ok(heap, `the Studio build runs tsc with a stated heap: ${pkg.scripts.build}`);
+  assert.ok(Number(heap[1]) >= 4096, 'at least 4 GB, the gate default');
+});
+
+test('the fast lane gives its phases the gate heap too, not only the full gate', () => {
+  const source = readFileSync(new URL('../../scripts/pre-push-gate.mjs', import.meta.url), 'utf8');
+  const phase = source.slice(source.indexOf('function phase('), source.indexOf('function phase(') + 900);
+  assert.match(phase, /\.\.\.cleanEnv\(\), \.\.\.gateHeapEnv\(process\.env\), \.\.\.options\.env/, 'phase() lays the heap over every phase it starts');
+});
+
+test('gateHeapEnv: every full gate gets a heap the Studio type check fits in; the caller can set or drop it', () => {
+  // 08.12.2026: a background gate went red on a heap limit in `tsc -b` with every node test green.
+  assert.deepEqual(gateHeapEnv({}), { NODE_OPTIONS: `--max-old-space-size=${GATE_HEAP_MB}` });
+  assert.ok(GATE_HEAP_MB > 2096, 'the default is above the Node default that ran out');
+  assert.deepEqual(gateHeapEnv({ TILL_GATE_HEAP_MB: '6144' }), { NODE_OPTIONS: '--max-old-space-size=6144' }, 'the setting picks the size');
+  assert.deepEqual(gateHeapEnv({ TILL_GATE_HEAP_MB: '0' }), {}, '0 leaves the Node default');
+  assert.deepEqual(gateHeapEnv({ TILL_GATE_HEAP_MB: 'lots' }), { NODE_OPTIONS: `--max-old-space-size=${GATE_HEAP_MB}` }, 'a value that is no number falls back to the default');
+  assert.deepEqual(gateHeapEnv({ NODE_OPTIONS: '--max-old-space-size=8192' }), {}, 'a heap the caller set wins');
+  assert.deepEqual(gateHeapEnv({ NODE_OPTIONS: '--max_old_space_size=8192', TILL_GATE_HEAP_MB: '1024' }), {}, 'in either spelling');
+  assert.deepEqual(gateHeapEnv({ NODE_OPTIONS: '--no-warnings' }), { NODE_OPTIONS: `--no-warnings --max-old-space-size=${GATE_HEAP_MB}` }, 'other flags are kept');
+  // The one chokepoint: `npm run gate` is `--with-lock ...`, and the push and background gates both call `npm run gate`.
+  const cli = readFileSync(new URL('../../scripts/pre-push-gate.mjs', import.meta.url), 'utf8');
+  assert.match(cli, /const env = \{ \.\.\.cleanEnv\(\), \.\.\.gateHeapEnv\(process\.env\) \};\n\s+return withLock\(/, 'the locked gate command runs with the heap');
+  const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
+  assert.match(pkg.scripts.gate, /pre-push-gate\.mjs --with-lock npm run gate:unlocked$/, 'and `npm run gate` is that command');
 });
 
 test('ratchet (D245): inheriting moves only the develop-green ref; it records no green tree', () => {

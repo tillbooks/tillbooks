@@ -49,6 +49,7 @@ import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { COMMIT_TARGET_CLASS, useCommitAck } from '../../lib/motion';
 import { lastEndedYears, parseRunList, todayIso, YEAR_CLOSE_TEMPLATE_ID } from '../Checklists/model';
 import './Periods.css';
+import { bookThisMonthNumber, bookThisYear } from '../../lib/bookDay';
 
 /** Hard locks carrying one of these reasons are legally final and cannot be casually reopened. */
 const SEALED_REASONS = new Set(['vat_filed', 'year_close']);
@@ -91,9 +92,9 @@ const GUIDED_YEARS = 3;
  * view, not the top of a list of sealed rows (J8.6).
  */
 function previousMonth(now = new Date()): string {
-  // `getMonth()` is 0-based, so its value IS the previous month in 1-based terms; January rolls back.
-  const y = now.getFullYear();
-  const m = now.getMonth();
+  // The book's month (engine-book-day EBD-7); its 1-based number is the previous month's 0-based one.
+  const y = bookThisYear(now);
+  const m = bookThisMonthNumber(now) - 1;
   return m === 0 ? `${y - 1}-12` : `${y}-${String(m).padStart(2, '0')}`;
 }
 
@@ -466,10 +467,12 @@ function PeriodsSurface(props: PeriodsProps) {
     state.kind === 'ok' && state.locks.some((l) => l.period === monthInput || l.period === monthInput.slice(0, 4));
 
   // A year that has not happened cannot be closed, so the list ends at the current one.
-  const closableYears = useMemo(() => {
-    const thisYear = new Date().getFullYear();
-    return Array.from({ length: CLOSABLE_YEARS_BACK + 1 }, (_, i) => String(thisYear - i));
-  }, []);
+  // The book's year is read at render (the zone seam re-cut), so a zone the engine states later moves the list.
+  const thisYear = bookThisYear();
+  const closableYears = useMemo(
+    () => Array.from({ length: CLOSABLE_YEARS_BACK + 1 }, (_, i) => String(thisYear - i)),
+    [thisYear],
+  );
 
   /**
    * The year the guided start is handed when no run is open: the newest ENDED year the guided start
@@ -750,7 +753,7 @@ function PeriodsSurface(props: PeriodsProps) {
             <>
               <button
                 type="button"
-                className="btn btn--secondary btn--sm"
+                className="btn btn--secondary"
                 onClick={() => {
                   setDirectOpen(false);
                   setYearInput('');
@@ -869,7 +872,7 @@ function ConfirmPeriodDialog({
       closeLabel={t('period.closeDialog')}
       footer={
         <>
-          <button type="button" className="btn btn--secondary btn--sm" onClick={onCancel}>
+          <button type="button" className="btn btn--secondary" onClick={onCancel}>
             {t('period.cancel')}
           </button>
           <button type="button" className="btn btn--danger" onClick={onConfirm}>

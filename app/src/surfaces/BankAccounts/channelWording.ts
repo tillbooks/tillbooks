@@ -106,8 +106,33 @@ const NO_ACTOR_KEYS: ReadonlyMap<string, string> = new Map([
   ['agent', 'channel.notice.autoSyncNoActorAgent'],
 ]);
 
+type T = (k: string, p?: Record<string, string | number>) => string;
+
+/**
+ * The bank in a sentence. `bank` is the channel's `bankName` from `bank_channel_status` (directory entry,
+ * else the host ID), or null when no channel is known: then the sentence says "your bank" / "deine Bank".
+ * English uses `{bank}` and `{Bank}` (sentence start); de-CH needs the case, so `{bankNom}` (sentence
+ * start: "Die ZKB"), `{bankAcc}` (also the nominative inside a sentence: "die ZKB") and `{bankDat}`
+ * (dative and genitive: "der ZKB"). Every sentence that names the bank takes its words from here, so a
+ * stranger's bank is never called ZKB.
+ */
+export function bankParams(t: T, bank: string | null | undefined): Record<string, string> {
+  const name = typeof bank === 'string' && bank.trim().length > 0 ? bank.trim() : null;
+  if (name === null) {
+    const fallback = t('channel.bank.fallback');
+    return {
+      bank: fallback,
+      Bank: fallback.charAt(0).toUpperCase() + fallback.slice(1),
+      bankNom: t('channel.bank.fallbackNom'),
+      bankAcc: t('channel.bank.fallbackAcc'),
+      bankDat: t('channel.bank.fallbackDat'),
+    };
+  }
+  return { bank: name, Bank: name, bankNom: `Die ${name}`, bankAcc: `die ${name}`, bankDat: `der ${name}` };
+}
+
 /** An engine refusal on the channel, worded through the one path (`refusalText`). */
-export function channelRefusal(t: (k: string, p?: Record<string, string | number>) => string, error: Err): string {
+export function channelRefusal(t: T, error: Err, bank?: string | null): string {
   const e = error as Err & { kind?: unknown; code?: unknown; syncStartedAt?: unknown; freesAt?: unknown; setterKnown?: unknown; scheduleSetter?: unknown };
   const kind = typeof e.kind === 'string' ? e.kind : 'other';
   const code = typeof e.code === 'string' ? e.code : '';
@@ -121,7 +146,7 @@ export function channelRefusal(t: (k: string, p?: Record<string, string | number
   return refusalText(t, error, {
     keys: { ...CHANNEL_REFUSAL_KEYS, ...noSetter, download_refused: DOWNLOAD_REFUSED_KEYS[kind] ?? 'channel.downloadRefused.other' },
     // D142 critic F2: `sync_in_progress` says when the running mark was set and when it frees itself.
-    params: { code, started: swissTime(e.syncStartedAt), frees: swissTime(e.freesAt) },
+    params: { ...bankParams(t, bank), code, started: swissTime(e.syncStartedAt), frees: swissTime(e.freesAt) },
     fallback: 'channel.error.generic',
   });
 }

@@ -69,7 +69,7 @@ import { recordRouteOf, rowFacts, type RowFacts } from '../Agent/vorschlagView';
 import { useAccountNames } from '../Agent/useAccountNames';
 import { accountsPhrase, readbackRows } from '../Agent/vorschlagDetails';
 import { PendenzLine, type LineCommit, type OpenLineSpec } from './PendenzLine';
-import { ViewMenu } from './ViewMenu';
+import { LinesGear } from './LinesGear';
 import { rowLineOf, useKeepRowInPlace } from './keepRowInPlace';
 import { booksLike, draftLegs, editableLeg, missingBeleg, prefillText, ruleWords, shownSlotOf, slotRuleOf, sourceOf, textRuleOf, useLineContext, type RuleInfo, type ShownSlot } from './lineContext';
 import { commitOpenLine, lineKeysFor, type LineKeys } from './openLineCommit';
@@ -1604,7 +1604,7 @@ export function Attention() {
         <>
           {data.incomplete && <span className="att-incomplete">{t('attention.incomplete')}</span>}
           {/* UI pilot: "Ansicht anpassen", the bank lines' view choices in a menu below the gear. */}
-          <ViewMenu />
+          <LinesGear />
           {/* US-A21.6: a hand-typed incoming credit lands as a row of the qr_match queue. */}
           <RecordCredit onRecorded={() => void load()} />
           {/* The "Stand" time is the refresh control's tooltip: no line of its own. */}
@@ -1703,7 +1703,7 @@ export function Attention() {
           ) : (
             // D216 P1/P2: ONE grid for the page (`BzGrid`): every section, bank line and to-do on the same tracks, one
             // left edge and one right edge; on a phone the same two lines as Bank.
-            <BzGrid box role={null} className="att-sections" spareDefault="text" actsWidth={ruleSavePref === 'star' || ruleSaveMeta.isDefault ? 124 : 92} selecting={ticked.size > 0} gridProps={{ onKeyDown: onListKeyDown }}>
+            <BzGrid box receipt role={null} className="att-sections" spareDefault="text" actsWidth={ruleSavePref === 'star' || ruleSaveMeta.isDefault ? 124 : 92} selecting={ticked.size > 0} gridProps={{ onKeyDown: onListKeyDown }}>
               {headShown && <HeaderFilterHead view={head.view} box={<span />} more={moreFilters} />}
               {head.view.activeCount > 0 && head.view.shown === 0 && pendingRules.length === 0 && <HeaderFilterEmpty view={head.view} />}
               {(['bank', 'other', 'todo'] as const).map((key) => {

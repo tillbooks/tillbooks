@@ -29,6 +29,7 @@ import { usePhone } from '../Projects/usePhone';
 import { usePref } from '../../lib/prefs';
 import { formatMinutes } from './model';
 import './Unbilled.css';
+import { bookDayOf } from '../../lib/bookDay';
 
 const newKey = () => crypto.randomUUID();
 
@@ -495,7 +496,7 @@ export function Unbilled({ embedded = false, onSummary }: { embedded?: boolean; 
                       <td className="time-billing-check">
                         <Check checked={selected.has(e.id)} onChange={() => toggle(e.id)} label={t('billing.col.selectEntry', { project: `${r.ref.code} ${r.ref.name}`.trim() })} />
                       </td>
-                      <td className="time-billing-dim">{formatDate(e.startedAt.slice(0, 10))}</td>
+                      <td className="time-billing-dim">{formatDate(bookDayOf(e.startedAt))}</td>
                       <td colSpan={byProject ? 3 : 2} className="time-billing-note time-billing-fill" title={e.notes ?? undefined}>
                         {e.notes ?? ''}
                       </td>

@@ -10,6 +10,7 @@ import { isErr } from '../../lib/client';
 import { useT, formatDate } from '../../i18n';
 import { DetailDrawer } from '../../components/DetailDrawer';
 import { formatMinutes, type TimeEntry } from './model';
+import { bookDayOf } from '../../lib/bookDay';
 
 /** The changed columns a person reads in the trail, by their screen names; the rest stay in the engine's record. */
 const FIELD_LABEL: Record<string, string> = {
@@ -24,7 +25,7 @@ const FIELD_LABEL: Record<string, string> = {
 function shown(key: string, value: unknown): string {
   if (value === null || value === undefined) return '–';
   if ((key === 'minutes' || key === 'billable_minutes') && typeof value === 'number') return formatMinutes(value);
-  if (key === 'started_at' && typeof value === 'string') return formatDate(value.slice(0, 10));
+  if (key === 'started_at' && typeof value === 'string') return formatDate(bookDayOf(value));
   return String(value);
 }
 
@@ -87,8 +88,8 @@ export function EntryDetail({ workspaceId, entry, projectLabel, personLabel, can
 
       {why !== null && (
         <section aria-label={t('time.detail.why')} className="time-detail-why">
-          {why.approvedAt !== null && <p>{t('time.detail.approvedOn', { date: formatDate(why.approvedAt.slice(0, 10)), who: personLabel(why.approvedBy ?? '') })}</p>}
-          {why.lockedAt !== null && <p>{t('time.detail.lockedOn', { date: formatDate(why.lockedAt.slice(0, 10)) })}</p>}
+          {why.approvedAt !== null && <p>{t('time.detail.approvedOn', { date: formatDate(bookDayOf(why.approvedAt)), who: personLabel(why.approvedBy ?? '') })}</p>}
+          {why.lockedAt !== null && <p>{t('time.detail.lockedOn', { date: formatDate(bookDayOf(why.lockedAt)) })}</p>}
           {why.documentId !== null && <p>{t('time.detail.billedOn', { document: why.documentNumber ?? why.documentId })}</p>}
         </section>
       )}
@@ -139,7 +140,7 @@ export function EntryDetail({ workspaceId, entry, projectLabel, personLabel, can
           <ol className="time-history-list">
             {events.map((ev) => (
               <li key={ev.id}>
-                <span className="time-history-when">{formatDate(ev.at.slice(0, 10))}</span>{' '}
+                <span className="time-history-when">{formatDate(bookDayOf(ev.at))}</span>{' '}
                 <b>{t(`time.history.${ev.action}`)}</b> · {personLabel(ev.actor)}
                 {Object.keys(ev.changes).length > 0 && (
                   <span className="time-notes">

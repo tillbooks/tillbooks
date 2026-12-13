@@ -409,6 +409,8 @@ export const DIAL_CAPABILITY_FOR_ACTION: Readonly<Record<string, string>> = {
   vat_configure: 'vat-file',
   vat_saldo_declaration_basis: 'vat-file',
   set_fx_method: 'vat-file',
+  // r-due-extend (12.12.2026): the ESTV extension of a period's filing date sits with the filing claim.
+  vat_due_extend: 'vat-file',
   // customize: the rate table the books read when they convert, the role list, the outward templates and
   // texts, and re-driving a stuck automation run (the rule family's floor; `ruleTier.ts` still drafts
   // it at the stricter tier of the verb the stored run fires).
@@ -575,6 +577,10 @@ export const INSTANCE_WIDE_DIAL_ACTIONS: ReadonlySet<string> = new Set(['env_res
  * deletes, discards, purges, resets, merges or revokes, to be listed here, and drops a stale entry.
  */
 export const NOT_DIAL_GOVERNED: Readonly<Record<string, string>> = {
+  mint_api_token:
+    'human-only: mintApiToken refuses every governed seat (D264) with person_only before any read, so no agent ever runs or drafts it; a token holds only its minter\'s live rights, and revoke_api_token ends it',
+  revoke_api_token:
+    'human-only: revokeApiToken refuses every governed seat (D264) with person_only before any read, so no agent ever runs or drafts it; revoking only takes access away',
   project_import_commit:
     'D239 pj-io-import-projects: creates DRAFT projects and service items through the same project_create and create_item an agent may call ungoverned; it seals nothing despite its name, posts nothing, and every draft it made is taken back by project_delete',
   time_import_commit:
@@ -583,6 +589,8 @@ export const NOT_DIAL_GOVERNED: Readonly<Record<string, string>> = {
     'D240 (sp-exp-line-delete): removes a line from a DRAFT claim only (a submitted or posted claim keeps its lines, a trigger enforces it); nothing was posted, paid or sent, and expense_line_upsert writes the line again',
   sales_order_close_remainder:
     'D235 W1 (US-D03.20): strikes the open remainder of an order with a required, recorded reason; it posts nothing, moves no stock and mints no document, and sales_order_update raises the quantity again under edit_after_confirm = remainder (D03 §11 names it for the owner\'s A24 dial, an open question for the W1 critic)',
+  mark_dunning_letter_posted:
+    'human-only (D254 item 5): the engine refuses every governed seat with human_only before any read, so no agent ever runs or drafts it; only a person knows a reminder letter went into the post, and the record is append-only',
   config_apply:
     'human-only (G23, D230): the engine refuses every governed seat and the system actor (human_only, reason person_only), so no agent ever runs or drafts it; an agent sets a package up through the per-item calls config_diff lists, each governed as by hand',
   grant_rule_autobook:

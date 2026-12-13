@@ -103,6 +103,7 @@ const SUB = {
   dreiwegabgleich: ['Dreiwegabgleich', 'Three-way match'],
   mail: ['Mail-Programm', 'Mail client'],
   darf: ['Was der Agent darf', 'What the agent may do'],
+  tokens: ['API-Tokens', 'API tokens'],
   regeln: ['Regeln und Autopilot', 'Rules and autopilot'],
   hausbuch: ['Hausbuch', 'House book'],
   technik: ['Technik', 'Technical'],
@@ -463,6 +464,7 @@ export const SETTING_PRESENTATION: Readonly<Record<string, SettingPresentation>>
 
   // --- MWST ----------------------------------------------------------------------------------------
   // D257 item 2: what the Firmenprofil pre-selects while a book has no MWST answer.
+  'vat.due_rule': entry({ area: 'mwst', sub: ['Fälligkeit', 'Due date'], label: ['Regel für die MWST-Fälligkeit', 'VAT due date rule'], values: { earliest: ['Das frühere Datum', 'The earlier date'], estv_calendar: ['Monatsende (ESTV-Beispiele)', 'Month end (ESTV examples)'], days_60: ['60 Tage (Gesetzestext)', '60 days (wording of the law)'] }, kw: ['Fälligkeit', 'Frist', '60 Tage', 'Verzugszins', 'Abrechnung einreichen'], kwEn: ['due date', 'deadline', '60 days', 'default interest'] }),
   'vat.setup_preselect': entry({ area: 'mwst', sub: ['Einrichten', 'Setup'], label: ['Vorausgewählte MWST-Wahl im Firmenprofil', 'VAT choice pre-selected in the company profile'], values: { none: ['Nicht MWST-pflichtig', 'Not VAT-registered'], effektiv: ['MWST-pflichtig, effektive Methode', 'VAT-registered, effective method'] }, kw: ['MWST-pflichtig', 'Steuerpflicht', 'Firmenprofil', 'Mehrwertsteuer'], kwEn: ['VAT registered', 'tax liability', 'company profile'] }),
   'bank.anzahlung_vat': entry({ area: 'mwst', sub: SUB.mwstAnzahlungen, label: ['MWST auf erhaltenen Anzahlungen', 'VAT on advances received'], kw: ['Anzahlung', 'Mehrwertsteuer'], kwEn: ['advance'] }),
   'bank.anzahlung_vat_code': entry({ area: 'mwst', sub: SUB.mwstAnzahlungen, label: ['MWST-Code für Anzahlungen', 'VAT code for advances'], kw: ['Anzahlung', 'Steuercode'], kwEn: ['advance', 'tax code'] }),
@@ -506,7 +508,7 @@ export const SETTING_PRESENTATION: Readonly<Record<string, SettingPresentation>>
   'documents.number_start.credit_note': entry({ area: 'verkauf', sub: SUB.nummernkreise, label: ['Gutschriften ab Nummer', 'Credit notes from number'], kw: ['Nummernkreis', 'Startnummer', 'Belegnummer', 'fortsetzen', 'Migration', 'bexio', 'Gutschriftnummer'], kwEn: ['number range', 'start number', 'continue numbering', 'migration'] }),
   'dunning.letter_date': entry({ area: 'verkauf', sub: SUB.mahnwesen, label: ['Datum eines neu ausgestellten Briefs', 'Date of a re-issued letter'], values: { run_date: ['Datum des Mahnlaufs', 'Run date'], today: ['Heute', 'Today'] }, kw: ['Mahnung', 'Datum'], kwEn: ['dunning', 'date'] }),
   'dunning.interest_from': entry({ area: 'verkauf', sub: SUB.mahnwesen, label: ['Verzugszins ab', 'Default interest starts'], values: { first_reminder_deadline: ['Nach der Frist der ersten Mahnung', 'After the first reminder\'s deadline'], first_reminder: ['Nach dem Versand der ersten Mahnung', 'After the first reminder was sent'], due_date: ['Nach der Fälligkeit', 'After the due date'] }, kw: ['Mahnung', 'Verzugszins', 'Zins'], kwEn: ['dunning', 'interest'] }),
-  'dunning.interest_first_reminder': entry({ area: 'verkauf', sub: SUB.mahnwesen, label: ['Verzugszins braucht versandte erste Mahnung', 'Default interest needs a sent first reminder'], values: { issued: ['Ab jeder ausgestellten Mahnung, ab Briefdatum', 'Any issued reminder, from its letter date'], sent: ['Nur ab über TILL versandter Mahnung, ab Versandtag', 'Only a reminder sent through TILL, from the day sent'] }, kw: ['Mahnung', 'Verzugszins', 'Versand'], kwEn: ['dunning', 'interest', 'sent'] }),
+  'dunning.interest_first_reminder': entry({ area: 'verkauf', sub: SUB.mahnwesen, label: ['Verzugszins braucht versandte erste Mahnung', 'Default interest needs a sent first reminder'], values: { issued: ['Ab jeder ausgestellten Mahnung, ab Briefdatum', 'Any issued reminder, from its letter date'], sent: ['Nur ab versandter Mahnung (E-Mail oder Post), ab Versandtag', 'Only a reminder that has left (email or post), from the day it went out'] }, kw: ['Mahnung', 'Verzugszins', 'Versand'], kwEn: ['dunning', 'interest', 'sent'] }),
   'contacts.document_currency': entry({
     area: 'verkauf',
     sub: SUB.allgemein,
@@ -679,6 +681,15 @@ export const SETTING_PRESENTATION: Readonly<Record<string, SettingPresentation>>
   // D234 W3 (US-A12.37): the year-end Abgrenzung of Serien and Mandate.
   'recurring.year_end_accrual': entry({ area: 'verkauf', sub: SUB.serien, label: ['Abgrenzung am Jahresende', 'Year-end accruals'], values: { off: ['Aus', 'Off'], propose: ['Vorschlagen', 'Propose'] }, kw: ['Serie', 'Mandat', 'Abgrenzung', 'Jahresabschluss', '2300', '1300'], kwEn: ['recurring', 'retainer', 'accrual', 'year end'] }),
   'invoices.default_revenue_account': entry({ area: 'verkauf', sub: SUB.rechnungen, label: ['Ertragskonto für Positionen ohne Artikel', 'Revenue account for lines without an item'], kw: ['Ertrag', 'Konto', '3200', '3400'], kwEn: ['revenue', 'account'] }),
+  // D270 (A11 US-A11.22): a line without a VAT code judged again on the issue day.
+  'invoices.issue_without_tax_code': entry({
+    area: 'verkauf',
+    sub: SUB.rechnungen,
+    label: ['Position ohne MWST-Code beim Ausstellen', 'Line without a VAT code at issue'],
+    values: { refuse: ['Nicht ausstellen', 'Do not issue'], allow: ['Ausstellen, fehlt in der MWST-Abrechnung', 'Issue, missing from the VAT return'] },
+    kw: ['MWST-Code', 'Steuercode', 'ausstellen', 'Registrierung', 'MWST-pflichtig'],
+    kwEn: ['VAT code', 'tax code', 'issue', 'registration'],
+  }),
   'invoices.period_across_rate_change': entry({
     area: 'verkauf',
     sub: SUB.rechnungen,
@@ -758,6 +769,31 @@ export const SETTING_PRESENTATION: Readonly<Record<string, SettingPresentation>>
     kw: ['Lager', 'Charge', 'Verfall'],
     kwEn: ['stock', 'lot', 'expiry'],
   }),
+  // --- D268: lot and serial tracked stock in the Datenübernahme ---
+  'migration.stock_tracking_from_file': entry({
+    area: 'verkauf',
+    sub: SUB.lager,
+    label: ['Chargen und Seriennummern aus der Bestandesdatei', 'Lot and serial tracking from the stock file'],
+    values: { enable: ['Verfolgung einschalten', 'Turn tracking on'], refuse: ['Ablehnen', 'Refuse'] },
+    kw: ['Datenübernahme', 'Charge', 'Seriennummer', 'Anfangsbestand'],
+    kwEn: ['migration', 'lot', 'serial', 'opening stock'],
+  }),
+  'migration.stock_missing_masters': entry({
+    area: 'verkauf',
+    sub: SUB.lager,
+    label: ['Unbekannte Chargen und Seriennummern in der Bestandesdatei', 'Unknown lots and serial numbers in the stock file'],
+    values: { create: ['Anlegen', 'Create'], refuse: ['Ablehnen', 'Refuse'] },
+    kw: ['Datenübernahme', 'Charge', 'Seriennummer', 'Anfangsbestand'],
+    kwEn: ['migration', 'lot', 'serial', 'opening stock'],
+  }),
+  'migration.stock_lot_expiry': entry({
+    area: 'verkauf',
+    sub: SUB.lager,
+    label: ['Verfalldatum weicht von der Charge ab', 'Expiry date that differs from the lot'],
+    values: { refuse: ['Ablehnen', 'Refuse'], keep_existing: ['Datum der Charge behalten', "Keep the lot's date"] },
+    kw: ['Datenübernahme', 'Charge', 'Verfall'],
+    kwEn: ['migration', 'lot', 'expiry'],
+  }),
   // --- D236 Einkauf: the three-way match (match slice) ---
   'purchasing.match_tolerance_bp': entry({ area: 'verkauf', sub: SUB.dreiwegabgleich, label: ['Toleranz im Abgleich (Basispunkte)', 'Match tolerance (basis points)'], kw: ['Abgleich', 'Toleranz', 'Prozent', 'Lieferantenrechnung'], kwEn: ['match', 'tolerance', 'percent', 'supplier bill'] }),
   'purchasing.match_tolerance_floor_rappen': entry({ area: 'verkauf', sub: SUB.dreiwegabgleich, label: ['Toleranz im Abgleich, mindestens (Rappen)', 'Match tolerance, at least (Rappen)'], kw: ['Abgleich', 'Toleranz', 'Minimum'], kwEn: ['match', 'tolerance', 'floor'] }),
@@ -802,6 +838,9 @@ export const SETTING_PRESENTATION: Readonly<Record<string, SettingPresentation>>
     kw: ['Pendenzen', 'Beleg', 'Hinweis'],
     kwEn: ['receipt', 'hint'],
   }),
+  'access.api_tokens': entry({ area: 'agent', sub: SUB.tokens, label: ['Persönliche API-Tokens', 'Personal API tokens'], kw: ['Token', 'API', 'MCP', 'Agent'], kwEn: ['token', 'API', 'MCP', 'agent'], widensAgent: true }),
+  'access.api_token_default_days': entry({ area: 'agent', sub: SUB.tokens, label: ['Übliche Laufzeit eines API-Tokens', 'Default API token lifetime'], kw: ['Token', 'API', 'Ablauf', 'Laufzeit'], kwEn: ['token', 'API', 'expiry', 'lifetime'], widensAgent: true }),
+  'access.api_token_max_days': entry({ area: 'agent', sub: SUB.tokens, label: ['Längste Laufzeit eines API-Tokens', 'Longest API token lifetime'], kw: ['Token', 'API', 'Ablauf', 'MCP'], kwEn: ['token', 'API', 'expiry', 'MCP'], widensAgent: true }),
   'attention.undo_seconds': entry({ area: 'agent', sub: SUB.darf, label: ['Sekunden zum Rückgängigmachen', 'Seconds to undo'], kw: ['Pendenzen', 'Rückgängig', 'freigeben'], kwEn: ['undo', 'approve'] }),
   'attention.keys': entry({ area: 'agent', sub: SUB.darf, label: ['Tasten in der Vorschlagsliste', 'Keys in the proposal list'], kw: ['Pendenzen', 'Tastatur'], kwEn: ['keyboard', 'shortcut'] }),
   'agent.decide_proposals': entry({
@@ -1121,6 +1160,13 @@ export const SETTING_PRESENTATION: Readonly<Record<string, SettingPresentation>>
   'purchasing.in_liquidity': entry({ area: 'verkauf', sub: ['Einkauf', 'Purchasing'], label: ['Offene Bestellungen im Liquiditätsplan', 'Open orders in the liquidity plan'], values: { off: ['Aus', 'Off'], open_commitments: ['Als Abfluss', 'As an outflow'] }, kw: ['Liquidität', 'Bestellung'], kwEn: ['liquidity', 'purchase order'] }),
   // D251 item 4 (A40): the Zahlungsplanung forecast for some accounts.
   'liquidity.unpinned_receipt_account': entry({ area: 'bank', sub: ['Liquidität', 'Liquidity'], label: ['Kundenzahlungen ohne bekanntes Konto', 'Customer payments without a known account'], values: { unknown: ['Als unbekannt zählen', 'Count as unknown'], current: ['Heutiges Konto', "Today's account"] }, kw: ['Liquidität', 'Prognose', 'Zahlungsplanung', 'Konto unbekannt'], kwEn: ['liquidity', 'forecast', 'account unknown'] }),
+  // D254 item 3 (A40): the account a reminded invoice's payment counts on, in the forecast for some accounts.
+  // D254 items 5 to 8 (A40): which reminders count, an unknown send outcome, the latest one, and the payment plan.
+  'liquidity.reminder_counts_when': entry({ area: 'bank', sub: ['Liquidität', 'Liquidity'], label: ['Welche Mahnungen zählen', 'Which reminders count'], values: { sent_or_posted: ['Per E-Mail oder Post versandt', 'Sent by email or post'], issued: ['Jede ausgestellte', 'Every issued one'], emailed_only: ['Nur per E-Mail versandt', 'Emailed only'] }, kw: ['Liquidität', 'Prognose', 'Mahnung', 'Post', 'versandt'], kwEn: ['liquidity', 'forecast', 'reminder', 'post', 'sent'] }),
+  'liquidity.unconfirmed_reminder': entry({ area: 'bank', sub: ['Liquidität', 'Liquidity'], label: ['Mahnung mit unklarem Versand', 'Reminder with an unknown send outcome'], values: { unknown: ['Konto unbekannt', 'Account unknown'], sent: ['Als versandt zählen', 'Count as sent'], ignore: ['Nicht zählen', "Don't count"] }, kw: ['Liquidität', 'Prognose', 'Mahnung', 'Versand'], kwEn: ['liquidity', 'forecast', 'reminder', 'send outcome'] }),
+  'liquidity.latest_reminder_by': entry({ area: 'bank', sub: ['Liquidität', 'Liquidity'], label: ['Letzte Mahnung', 'Latest reminder'], values: { sent_at: ['Nach Versanddatum', 'By send date'], run_date: ['Nach Laufdatum', 'By run date'] }, kw: ['Liquidität', 'Prognose', 'Mahnung', 'Versanddatum'], kwEn: ['liquidity', 'forecast', 'reminder', 'send date'] }),
+  'liquidity.plan_unknown_receipts': entry({ area: 'bank', sub: ['Liquidität', 'Liquidity'], label: ['Zahlungen mit unbekanntem Konto im Zahlungsplan', 'Payments of unknown account in the payment plan'], values: { exclude: ['Nicht einrechnen', "Don't count"], include: ['Einrechnen', 'Count them'] }, kw: ['Liquidität', 'Zahlungsplanung', 'Zahlungsplan', 'Konto unbekannt'], kwEn: ['liquidity', 'payment plan', 'account unknown'] }),
+  'liquidity.dunned_receipt_account': entry({ area: 'bank', sub: ['Liquidität', 'Liquidity'], label: ['Konto einer gemahnten Kundenzahlung', 'Account of a reminded customer payment'], values: { latest_reminder: ['Konto der letzten Mahnung', 'Account of the latest reminder'], invoice: ['Konto der Rechnung', "The invoice's account"] }, kw: ['Liquidität', 'Prognose', 'Zahlungsplanung', 'Mahnung', 'Konto'], kwEn: ['liquidity', 'forecast', 'reminder', 'dunning', 'account'] }),
   'purchasing.po_import': entry({ area: 'verkauf', sub: ['Einkauf', 'Purchasing'], label: ['Bestellungen importieren', 'Import purchase orders'], values: ON_OFF, kw: ['Bestellung', 'Import', 'CSV'], kwEn: ['purchase order', 'import'] }),
 
   // --- D236 Einkauf (slice C1, ek-set-screen): the purchase-order keys, on the Einkauf section ---

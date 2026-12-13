@@ -182,12 +182,15 @@ describe('UI pilot: the closed row', () => {
     expect(row().querySelector('[data-stale="clock"]')).not.toBeNull();
   });
 
-  it('side-by-side 5: a missing Beleg is the warn paperclip', async () => {
+  // D271: with the receipt column on (the default) the missing Beleg is that column's dashed clip, one mark per
+  // line; the inline hint glyph stays for a line without the column.
+  it('side-by-side 5: a missing Beleg is the dashed clip in the receipt column', async () => {
     const TAXED = { ...OUT, payload: { ...(OUT as unknown as { payload: Record<string, unknown> }).payload, target: { kind: 'accounts', legs: [{ accountId: 'acc_57', taxCode: 'VST-M', amountMinor: -4870 }] } } };
     renderHub(world({ list_drafted_actions: ok({ actions: [TAXED] }) }));
     await screen.findByText('Papeterie Sonnhalde GmbH');
     await settle();
-    expect(row().querySelector('[data-hint="beleg"] svg')).not.toBeNull();
+    expect(row().querySelector('[data-receipt="missing"]')).not.toBeNull();
+    expect(row().querySelector('[data-hint="beleg"]')).toBeNull();
   });
 
   it('never changes when it opens: the same cells; the text and rule fields open above the booking', async () => {

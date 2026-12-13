@@ -1,0 +1,171 @@
+---
+title: "What an upgrade keeps"
+description: "What TILL leaves alone when you install a new version, how that is checked before a release, and what is not promised yet."
+---
+
+You set TILL up once: your settings, your own fields, saved views, document templates, booking rules.
+A new version must not undo that work. Below is what an upgrade keeps, how we check each point before a
+release, and where the promise stops.
+
+## During the beta and after 1.0
+
+The rules on this page hold today, in the beta. None of them hangs on a version number. The ones
+about your setup and your entries are tests, and the tests run before a release goes out.
+
+One of those tests opens books that earlier releases wrote. We install an earlier published release,
+let it create three companies and keep the file: a demo company with a customised setup, an untouched
+one, and one where every setting that is a list, a yes or no, or a number is moved off its default. The data in them is invented. Then
+the current code opens each book, and the checks below run on what comes out.
+
+There is no separate set of rules for 1.0. Until we write one, these are the rules, before 1.0 and
+after it.
+
+## What an upgrade keeps
+
+### Your settings
+
+TILL's code holds the defaults, and your book holds only what you changed. So a new version can bring
+new defaults without touching a value you chose. After the upgrade, every setting you stored reads
+back the value you gave it. The one exception is a setting that no longer exists, and
+[that case](#when-a-setting-is-retired) has its own rules.
+
+### The way your book handles money
+
+When a release changes the default of a setting that affects money, a book that already exists keeps
+the old behaviour. The upgrade writes the old default into your book as your choice. Only a company
+created after the upgrade starts with the new default.
+
+1.0.0-beta.7 did this for supplier IBAN changes, among others: new books wait for a person to confirm
+a changed IBAN, existing books kept paying directly. See
+[upgrading to 1.0.0-beta.7](/self-hosting/upgrade-to-beta-7) for the list.
+
+Defaults that do not affect money are different. What a list shows first, say, can change with a
+release, and if you never set it yourself you get the new default.
+
+### Your fields, views, templates and rules
+
+Custom fields and their values, saved views, document templates, bank booking rules, automation rules
+and form layouts are records in your book. An upgrade may add tables and columns around them, but
+what you set up reads back the same.
+
+Comparing them before and after is half of the release test. The other half uses them: the saved view
+has to leave out a contact it should not show, the template has to be the one an invoice takes and
+render a preview, the bank rule has to propose its booking, and the automation has to run when its
+trigger happens.
+
+### Your posted entries
+
+Nobody edits or deletes a posted entry, not you and not an upgrade. A correction is a reversing entry.
+The release test compares every journal entry and every line of the old book with the upgraded one,
+and the trial balance must match to the Rappen.
+
+## When a setting is retired
+
+The name of a setting is never reused for something else. When a setting goes away, one of two things
+happens.
+
+If it has a successor, the upgrade moves your stored value to the new name. The old name keeps
+answering with the successor's value, and the answer says which name it stands for (`aliasOf`). A
+[configuration package](/features/config-package) that still uses the old name still applies.
+
+If it has no successor, the behaviour it controlled is gone. Asking for it answers `retired_setting`
+and names the decision that retired it. The value you stored stays in your book as it was.
+
+So far one setting has been retired: `payroll.nonregular_reason`, without a successor.
+
+## The database upgrade
+
+A book carries a schema generation. The first time a newer TILL opens your book, it upgrades the file
+in one transaction. If the upgrade is interrupted, the file stays at the old generation with every row
+as it was, and the next start tries again.
+
+From then on an older TILL refuses the book. The message names both generations, and the file is not
+changed.
+
+## Backups and the way back
+
+**On a server**, `./till-server upgrade` copies the book to a pre-upgrade backup and checks the copy
+with SQLite's integrity check before it starts the new version. If the new version does not start,
+does not migrate or fails a check, the script puts the backup back and starts the old version. See
+[upgrade and roll back a server](/self-hosting/upgrade-and-rollback).
+
+**On your own computer**, TILL saves a copy of the book before it upgrades it. When a new version
+opens a book that an older one wrote, it first writes the book as it was to `pre-upgrade` in your
+backup folder (`~/.till/backups/pre-upgrade/` unless you moved it), into a folder named after the
+time and the generation, for example `20261211T200000Z-generation-19`. It checks the copy with
+SQLite's integrity check, and only then upgrades. TILL never deletes these copies. Remove old ones
+yourself when you no longer need them.
+
+Stop every TILL that has the book open before you start the new version, agent sessions (`till mcp`)
+included. What an older TILL writes in the moment between the copy and the upgrade is not in the copy.
+
+Environments follow the same rule. When you copy a mandate into an environment whose book an older
+TILL wrote, that copy upgrades the book, so TILL saves it first. The saved book goes to `pre-upgrade`
+in that environment's own `backups` folder, not beside the copies of your main book. If it cannot be
+written, TILL copies nothing and the environment keeps its book as it was.
+
+If the copy cannot be written, because the disk is full or the folder is not writable, TILL does not
+upgrade the book. The message names the folder and the reason. In the Mac app, the window says that
+TILL is not running and points to a log file, and the message is in that log. You can decide
+otherwise when you start TILL: `TILL_PRE_UPGRADE_BACKUP=try` upgrades even when the copy fails, and
+`off` takes no copy at all.
+From a terminal that is `TILL_PRE_UPGRADE_BACKUP=off till up`. The Mac app starts TILL with the
+environment macOS gives the app, so set the variable there first:
+
+```bash
+launchctl setenv TILL_PRE_UPGRADE_BACKUP off
+```
+
+Quit TILL, open it again and let it upgrade. Then take the variable away with
+`launchctl unsetenv TILL_PRE_UPGRADE_BACKUP`. Otherwise the next upgrade also runs without a copy.
+
+The Studio shows which choice is in force: open Settings, then Access and data, and look for "Backup
+before an upgrade". The row is read-only, because the choice is made when TILL starts.
+
+To go back to the older version:
+
+1. Stop TILL, and every agent session that has the book open.
+2. Install the older version again.
+3. Put `till.db` from the copy folder in place of your book, under the book's own file name. The book
+   is `~/.till/till.db`, unless you adopted another file in the Studio or `TILL_DB_PATH` names one.
+   Delete the two files beside the book whose names end in `-wal` and `-shm`, if they are there.
+
+What you entered after the upgrade is not in the copy. The copy also stays on this computer, so it
+does not help when the computer is lost. For that, keep using **Data & Backup**, then **Back up
+now**, and copy the `.tillbackup` file off the computer. A `.tillbackup` restores only into a TILL of
+the same generation, which is why it is not the way back across an upgrade.
+
+## Plugins
+
+Plugins (extensions) cannot run their own code in the release yet: the sandbox host they need is not
+published. The version rule is already in place.
+
+A plugin states which versions of TILL's plugin contract it works with, as a semver range
+(`compat_range`), for example `^1.0.0`. The contract has its own version number, 1.0.0 today. It is
+not TILL's release number, so a new TILL release does not by itself put a plugin out of range.
+
+TILL compares the range when a plugin is installed, when it is enabled, and when you ask it to check
+again (`refresh_plugin_compat`). A plugin installed outside the range is marked `incompatible`, and so
+is an enabled one that a check finds outside it. What it added to TILL is taken out of use. Enabling
+it is refused for as long as the range does not fit. Its manifest and the permissions you granted stay, so a later check brings it
+back once the range fits again. A range TILL cannot read counts as outside.
+
+## Check before you upgrade
+
+**Configuration**, then **Check an update** reads the manifest of the incoming version and lists what
+it means for your setup: a setting you changed that it retires, a default you follow that moves, a
+stored value it no longer accepts, a form layout that names a field it retires or locks. An agent
+reaches the same check as `config_upgrade_check`.
+
+## Not promised yet
+
+- You cannot downgrade a book. An older TILL does not open a book that a newer one upgraded, and a
+  `.tillbackup` restores only into the same generation. The way back is the copy from before the
+  upgrade, and it holds nothing you entered after it.
+- The copy before an upgrade stays on this computer. TILL does not send it anywhere.
+- TILL has no upgrade button. You install the new version yourself.
+- Views, rules and templates do not travel yet. They stay in your book across upgrades, but the
+  configuration package carries settings, form layouts and custom fields only.
+- A default that does not affect money can change under you.
+- TILL does not recheck plugins by itself after an upgrade. The plugin list shows whether each range
+  still fits, and the status changes when you run the check.

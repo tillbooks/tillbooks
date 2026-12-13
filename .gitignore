@@ -51,3 +51,7 @@ packaging/macos/TILL.iconset/
 
 # A symlinked build output (a worktree pointing at another dist) is never tracked; dist/ above only matches a directory.
 /dist
+
+# The private halves of the synthetic golden-vector keys (test/ebics-wire/golden-tool/generate.mjs
+# creates them when it regenerates the vectors). Only vectors/golden/public-keys.json is committed.
+test/ebics-wire/vectors/golden/keys/

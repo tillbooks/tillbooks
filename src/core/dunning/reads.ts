@@ -15,10 +15,11 @@ import { applySavedView } from '../customization/views.js';
 import { listOpenItems } from '../debtors/index.js';
 import type { OpenItem } from '../debtors/index.js';
 import { DUNNING_RUN_STATUSES } from './config.js';
+import { dayInZone, workZone } from '../time/day.js';
 // D252 critic F5: the letter date and the fee chain live in leaves (`./interest.ts`, `./feeChain.ts`), the one source the
 // content pin of an agent proposal reads too; re-exported here for this module's callers.
 import { addDaysIso, letterDateOf, REFREEZE_WITHOUT_FEE_REDATED_ACTION } from './interest.js';
-import { feeReversalOf } from './feeChain.js';
+import { feeReversalAsOf, feeReversalOf } from './feeChain.js';
 export { addDaysIso, letterDateOf, REFREEZE_WITHOUT_FEE_REDATED_ACTION } from './interest.js';
 export { feePostingChain, feeReversalOf } from './feeChain.js';
 import { documentContactOf, erasedRecordRefusal, isContactErased } from '../sales/erasure.js';
@@ -369,11 +370,16 @@ function classifyItemChange(
  * Empty for a proposed run (nothing is frozen yet) and for a run whose every item is unchanged.
  * The one call both the send path and the read model make, so they can never disagree on which
  * letters are safe to mail.
+ *
+ * `feeReversalAsOf` (D254 critic r3, the posting only): judge the `fee_reversed` cause as of `asOf` too, by the date of
+ * the Storno entry, as every other cause is. A letter posted on a day before its fee was reversed then needs no reason.
+ * The send and the read model leave it off and count any reversal, whatever its date (the behaviour before).
  */
 export function dunningRunChangesSinceIssue(
   ctx: WorkspaceContext,
   run: RunRow,
   asOf: string,
+  options: { readonly feeReversalAsOf?: boolean } = {},
 ): Map<string, DunningItemChange> {
   const changes = new Map<string, DunningItemChange>();
   if (run.status !== 'issued' && run.status !== 'sent') return changes;
@@ -385,7 +391,7 @@ export function dunningRunChangesSinceIssue(
   // D169: the fee the frozen letters demand is gone (reversed by `dunning_fee_reverse`, or by a raw
   // Storno in a book written before it). The invoice's own causes are named first; a letter whose
   // invoice is unchanged but which demands the reversed fee is `fee_reversed`.
-  const feeReversed = feeReversalOf(ctx, run) !== null;
+  const feeReversed = (options.feeReversalAsOf === true ? feeReversalAsOf(ctx, run, asOf) : feeReversalOf(ctx, run)) !== null;
 
   const open = listOpenItems(ctx, { asOf });
   const openByDoc = new Map<string, OpenItem>();
@@ -427,6 +433,20 @@ interface ItemView {
   dueDate: string | null;
   sentAt: string | null;
   sendError: string | null;
+  /** D254 item 5: the day this letter went into the post (`dunning_posting`), or null (emailed, or not sent). */
+  postedOn: string | null;
+  /**
+   * D254 owner answer A (28.11.2026): the day this letter's email was delivered (the relay's `sent` dispatch record,
+   * else the `sent_at` of a letter that was not posted), in the book's `time.zone`; null when no email is known to
+   * have left. A letter posted and then also emailed names both days.
+   */
+  emailedOn: string | null;
+  /**
+   * D254 critic r3: true when this letter was posted while its email was on the wire (`dunning_posting.email_in_flight`)
+   * and no dispatch record of the letter as late as the posting has settled that email since (the forecast's rule, A40):
+   * the email may also have reached the customer.
+   */
+  emailUnsettled: boolean;
   /** D233 (US-A15.8): the payment window this letter names, frozen at issue (null before P2). */
   deadlineDays: number | null;
   /** D233 (US-A15.8): the letter date plus `deadlineDays`, derived (null before P2). */
@@ -453,8 +473,9 @@ interface ItemView {
 /** The full view of one run: its items, grouped per debtor the way the letters group. */
 export function runView(ctx: WorkspaceContext, run: RunRow): Record<string, unknown> {
   // K-31: the settlement re-validation reaches the READ model (the manual/download path), not only
-  // the never-present relay send. Computed once per run view, as of today.
-  const changes = dunningRunChangesSinceIssue(ctx, run, ctx.clock.now().slice(0, 10));
+  // the never-present relay send. Computed once per run view, as of today in the book's own `time.zone` (D172; D254,
+  // the owner's answer of 28.11.2026): the day the send and the posting check on, so the warning never disagrees.
+  const changes = dunningRunChangesSinceIssue(ctx, run, dayInZone(workZone(ctx), ctx.clock.now()));
   const items = ctx.store.db
     .prepare(
       `SELECT i.*, c.name AS debtor_name
@@ -474,6 +495,37 @@ export function runView(ctx: WorkspaceContext, run: RunRow): Record<string, unkn
       )
       .all(ctx.workspaceId, REFREEZE_WITHOUT_FEE_ACTION, REFREEZE_WITHOUT_FEE_REDATED_ACTION, run.id) as { id: string }[]).map((r) => r.id),
   );
+  // D254 item 5: the letters a person posted, with their day (append-only `dunning_posting`, §H-TENANT).
+  const postings = ctx.store.db
+    .prepare('SELECT item_id AS id, posted_on AS day, recorded_at AS at, email_in_flight AS inFlight FROM dunning_posting WHERE workspace_id = ? AND run_id = ?')
+    .all(ctx.workspaceId, run.id) as { id: string; day: string; at: string; inFlight: number }[];
+  const postedOn = new Map(postings.map((r) => [r.id, r.day] as const));
+  // Critic r3: a posting made while the letter's email was on the wire, and when it was recorded.
+  const inFlightSince = new Map(postings.filter((r) => r.inFlight === 1).map((r) => [r.id, r.at] as const));
+  // Owner answer A: when each letter's email was delivered, by debtor (the G05 `sent` records of this run, §H-TENANT).
+  const zone = workZone(ctx);
+  const emailedAt = new Map(
+    (ctx.store.db
+      .prepare(
+        `SELECT contact_id AS debtorId, MAX(sent_at) AS at FROM dispatches
+          WHERE workspace_id = ? AND dunning_run_id = ? AND outcome = 'sent' AND contact_id IS NOT NULL GROUP BY contact_id`,
+      )
+      .all(ctx.workspaceId, run.id) as { debtorId: string; at: string }[]).map((r) => [r.debtorId, r.at] as const),
+  );
+  const emailedOnOf = (i: ItemRow): string | null => {
+    const at = emailedAt.get(i.debtor_id) ?? (postedOn.has(i.id) ? null : i.sent_at);
+    return at === null ? null : dayInZone(zone, at);
+  };
+  // Critic r3: the email on the wire at the posting is settled once a dispatch record of the letter (`sent`, or
+  // `failed`: the relay refused it) is as late as the posting or later, the rule the forecast reads (A40). §H-TENANT.
+  const settledSince = ctx.store.db.prepare(
+    'SELECT COUNT(*) AS n FROM dispatches WHERE workspace_id = ? AND dunning_run_id = ? AND contact_id = ? AND sent_at >= ?',
+  );
+  const emailUnsettledOf = (i: ItemRow): boolean => {
+    const since = inFlightSince.get(i.id);
+    if (since === undefined || emailedAt.has(i.debtor_id)) return false;
+    return (settledSince.get(ctx.workspaceId, run.id, i.debtor_id, since) as { n: number }).n === 0;
+  };
   const letterDates = new Map<string, string>();
   const letterDateFor = (debtorId: string): string => {
     const known = letterDates.get(debtorId);
@@ -500,6 +552,9 @@ export function runView(ctx: WorkspaceContext, run: RunRow): Record<string, unkn
     dueDate: i.due_date,
     sentAt: i.sent_at,
     sendError: i.send_error,
+    postedOn: postedOn.get(i.id) ?? null,
+    emailedOn: emailedOnOf(i),
+    emailUnsettled: emailUnsettledOf(i),
     deadlineDays: i.deadline_days,
     payByDate: i.deadline_days === null ? null : addDaysIso(letterDateFor(i.debtor_id), i.deadline_days),
     interestFrom: i.interest_from,
@@ -560,6 +615,12 @@ export function runView(ctx: WorkspaceContext, run: RunRow): Record<string, unkn
       }, {}),
       sent: g.items.every((i) => i.sentAt !== null),
       sendError: g.items.find((i) => i.sendError !== null)?.sendError ?? null,
+      // D254 item 5: the day a person posted this letter (it then counts as sent), or null.
+      postedOn: g.items.find((i) => i.postedOn !== null)?.postedOn ?? null,
+      // Owner answer A (28.11.2026): the day its email was delivered, or null; beside postedOn when both happened.
+      emailedOn: g.items.find((i) => i.emailedOn !== null)?.emailedOn ?? null,
+      // Critic r3: posted while its email was on the wire, and that email never settled: it may have arrived too.
+      emailUnsettled: g.items.some((i) => i.emailUnsettled),
       // K-31 f1: the per-debtor warning the Studio reads BEFORE offering a manual mail or download.
       // A letter is held whole (K-32/D73) when ANY invoice it names changed since issue; the reason
       // is the first changed invoice's distinct cause, and every changed invoice is listed.

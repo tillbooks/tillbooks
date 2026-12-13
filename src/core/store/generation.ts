@@ -189,3 +189,55 @@ export function bookGenerationOf(db: Database.Database): number {
   const value = db.pragma('user_version', { simple: true });
   return typeof value === 'number' ? value : 0;
 }
+
+/** The machine code of an open that met an older book and is not allowed to upgrade one. */
+export const BOOK_UPGRADE_REFUSED = 'book_upgrade_refused';
+
+/**
+ * Thrown out of the store's open by `refuseUpgrade`: this opener met a book an OLDER TILL wrote, and it
+ * is not a place where a book may be upgraded. The book is not upgraded.
+ */
+export class BookUpgradeRefusedError extends Error {
+  readonly code = BOOK_UPGRADE_REFUSED;
+  readonly path: string;
+  readonly bookGeneration: number;
+  readonly buildGeneration = SCHEMA_GENERATION;
+
+  constructor(who: string, path: string, bookGeneration: number) {
+    super(
+      [
+        `This book was not upgraded: ${path}`,
+        `An older TILL wrote it (generation ${bookGeneration}; this TILL needs ${SCHEMA_GENERATION}). ${who} never upgrades a book.`,
+        'Stop every TILL that has this book open, then start TILL on it: it saves a copy of the book and upgrades it then.',
+      ].join('\n'),
+    );
+    this.name = 'BookUpgradeRefusedError';
+    this.path = path;
+    this.bookGeneration = bookGeneration;
+  }
+}
+
+/**
+ * WHAT EVERY FILE-BACKED OPEN MUST SAY (`SqliteStoreOptions.beforeUpgrade`, held by
+ * `test/core/store-upgrade-openers.test.mjs`). Opening an older book upgrades it, and an older TILL
+ * then refuses the file, so an opener is one of three things and says which:
+ *
+ *   1. a place that UPGRADES a real book, and saves a copy of it first (`./pre-upgrade-backup.ts`): a
+ *      host, through `hostBeforeUpgrade`, and a mandate copy into an environment, before its swap;
+ *   2. an opener that must NEVER upgrade a book: `refuseUpgrade(who)`. A background job, or a build
+ *      whose file is new by construction. Meeting an older book there is refused;
+ *   3. an opener whose file is a THROWAWAY copy that nothing else reads: `upgradeOfThrowawayCopy`.
+ *
+ * Critic R2 N1: the bank worker opened the book with a bare `new SqliteStore`, and upgraded an older
+ * book with no copy when a new TILL was installed under a running older one.
+ */
+export function refuseUpgrade(who: string): (book: { location: string; generation: number }) => void {
+  return ({ location, generation }) => {
+    throw new BookUpgradeRefusedError(who, location, generation);
+  };
+}
+
+/** See `refuseUpgrade`, case 3. Only for a file this code made itself and removes itself. */
+export function upgradeOfThrowawayCopy(): void {
+  // Nothing to keep: the file is a scratch copy, and the book it was copied from is never opened here.
+}

@@ -17,8 +17,9 @@
  * `recordPayment`, nothing from `ledger/` or `payments/`. It produces a draft through E06's
  * already-idempotent path and touches the ledger not at all.
  *
- * TENANCY (§H-TENANT): both verbs take `workspaceId`. `egressStatus` reads NO rows (it reports the
- * PROCESS's observed socket count, which is workspace-independent by construction). `egressSelfTest`
+ * TENANCY (§H-TENANT): both verbs take `workspaceId`. `egressStatus` reads NO rows. Its socket count
+ * is the PROCESS's (workspace-independent by construction); the connections it lists are the calling
+ * workspace's own (`connections.ts`: a host name belongs to the workspace that set it up). `egressSelfTest`
  * reads only the workspace-scoped E04/E05 registers and runs the workspace-scoped `generateDraft`, so
  * a foreign workspace's mail can never be drawn into another tenant's proof.
  */
@@ -31,6 +32,7 @@ import { listVoiceProfiles, registeredRuntime } from '../voice/index.js';
 import { generateDraft } from '../drafting/index.js';
 import { installEgressProbe } from './probe.js';
 import { observedEgress, observedOffenders } from './monitor.js';
+import { observedConnections } from './connections.js';
 
 /** The stages of the local-correspondence loop the self-test exercises, in order (US-E07.1). */
 const SELF_TEST_STEPS = ['mail_read', 'voice_retrieve', 'draft_compose', 'draft_write'] as const;
@@ -40,13 +42,20 @@ const SELF_TEST_STEPS = ['mail_read', 'voice_retrieve', 'draft_compose', 'draft_
  * egress state: `local` when the monitor is installed and has seen zero sockets, `violated` when it
  * has seen one or more (with the offenders), `unknown` when the monitor could not install (an
  * unverified claim renders as unverified, never as optimism). Observed, never persisted.
+ *
+ * `connections` is the other half of the answer: the connections a person set up (a settlement
+ * source, a Shopify store, a bank) that this process has started a request on, with the host and the
+ * time. Their requests run in a child process or a worker thread, where the socket count cannot see
+ * them, so each is noted by the function that starts it (`connections.ts`). The three states do not
+ * change: a connection a person set up is not a violation, and it is not hidden either.
  */
-export function egressStatus(_ctx: WorkspaceContext): Result {
+export function egressStatus(ctx: WorkspaceContext): Result {
   const observed = observedEgress();
   return ok({
     state: observed.state,
     socketsOpened: observed.socketsOpened,
     since: observed.since,
+    connections: observedConnections(ctx.workspaceId),
     // The offenders ride along ONLY when there is something to report, so the happy read is small
     // and a `violated` panel has the host and stack it needs to name the bug (US-E07.2 Error).
     ...(observed.state === 'violated' ? { offenders: observedOffenders() } : {}),

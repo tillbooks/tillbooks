@@ -65,7 +65,7 @@ export function ResetDialog({
       closeLabel={t('env.reset_dialog.cancel')}
       footer={
         <>
-          <button type="button" className="btn btn--secondary btn--sm" onClick={onClose}>
+          <button type="button" className="btn btn--secondary" onClick={onClose}>
             {t('env.reset_dialog.cancel')}
           </button>
           <button type="button" className="btn btn--danger" onClick={() => void confirm()} disabled={busy}>

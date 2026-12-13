@@ -30,10 +30,11 @@
  * stays only for a caller that passes `onCollapse`. It is the
  * rail's shared menu button (`useMenuButton`), opening upward from the footer.
  */
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 import { useT } from '../i18n';
+import { useKeepInView } from '../lib/useKeepInView';
 import { useClient } from '../lib/client-context';
 import { Tooltip } from '../components/Tooltip';
 import type { EgressIndicatorState } from '../components/EgressIndicator';
@@ -151,6 +152,8 @@ export function RailStatusMenu({ onCollapse, egress = 'local', dotOnly = false }
   });
 
   const menu = useMenuButton(entries.length);
+  const popRef = useRef<HTMLDivElement | null>(null);
+  useKeepInView(popRef, menu.open);
 
   const label =
     envName === null
@@ -220,7 +223,7 @@ export function RailStatusMenu({ onCollapse, egress = 'local', dotOnly = false }
       </Tooltip>
 
       {menu.open && (
-        <div className="ws-switcher-pop ws-switcher-pop--up">
+        <div ref={popRef} className="ws-switcher-pop ws-switcher-pop--up">
           {/* The status lines sit OUTSIDE role="menu" (a menu owns items and separators only). */}
           <p className="rail-status-line">
             <span className="rail-env-dot" data-egress={egress} aria-hidden="true" />

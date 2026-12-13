@@ -65,12 +65,14 @@ import { BatchConfirm, SelectionDock, batchTotalsOf, parseBatchAnswer } from '..
 import { cardFacts } from './suggestionFacts';
 import { CARD_PENDENZ_QUEUES, SUGGESTION_KINDS, WIDE_SCREEN_PX, batchApprovable, batchRejectable, groupSums, groupSuggestions, idsToSend, isVatAccountNumber, kindOf, kindOfPendenz, newestFirst, postsEntry, rowsPerGroup, selectable, type DecideContext, type SuggestionKind } from './suggestionGroups';
 import { parseItem, type Item as AttentionItem } from '../Attention/model';
+import { VatAgentRow, VatDueMarks, isVatPeriodStep, oneVatRowPerPeriod, vatPeriodName, vatPeriodVorschlaege } from './VatDueRow';
 import { itemSubtitle, itemTitle } from '../Attention/itemText';
 import { IssueDunningConfirm } from '../Attention/IssueDunningConfirm';
 import { IconButton } from '../../components/IconButton';
 import { Fill } from './Fill';
-import { BzGrid, BzLine, BzLookScope, bzListDate, useBzColumnsFrom, useNarrowBox } from '../../components/Buchungszeile/Buchungszeile';
+import { BzGrid, BzLine, BzLookScope, bzListDate, useBzColumnsFrom, useNarrowBox, useReceiptColumn } from '../../components/Buchungszeile/Buchungszeile';
 import './SuggestionsCard.css';
+import { bookDayOf } from '../../lib/bookDay';
 
 /** How many suggestions the card lists; "Alle ansehen" opens the rest in Pendenzen. */
 export const SUGGESTION_ROWS = 5;
@@ -128,7 +130,8 @@ export function useSuggestions(workspaceId: string | null): [SuggestionsLoad, ()
       }
     }
     if (active.current !== ws || seq.current !== mine) return;
-    setLoad({ state: 'ready', items: answer.items.filter((item) => item.status === 'pending'), batchMode: answer.batchMode, pendenzen });
+    // r-home-row (12.12.2026): a MWST period is ONE line, however many of its checklist steps are due.
+    setLoad({ state: 'ready', items: answer.items.filter((item) => item.status === 'pending'), batchMode: answer.batchMode, pendenzen: oneVatRowPerPeriod(pendenzen) });
   }, [client, workspaceId]);
 
   useEffect(() => {
@@ -356,6 +359,8 @@ export function SuggestionsCard({
   // `overview.suggestions_layout = flat` keeps the earlier line, whose star takes the fourth icon's width like Pendenzen.
   const [ruleSavePref, , ruleSaveMeta] = usePref<string>('lines.rule_save');
   const actsWidth = !grouped && (ruleSavePref === 'star' || ruleSaveMeta.isDefault) ? 124 : 92;
+  // D271: the further rows' own grid names the receipt track too, for the moment it stops copying the main grid's.
+  const receiptOn = useReceiptColumn(true);
   useBzColumnsFrom(cardRef, '.uebersicht-sugg__grid', '.uebersicht-sugg__further', further.length > 0 && !further.some((item) => open.has(item.actionId)), `${shown.length}:${further.length}`);
   const showSkeleton = useSkeletonHold(load.state === 'loading');
 
@@ -798,6 +803,10 @@ export function SuggestionsCard({
 
   /** D261 fix 1: a Pendenz's way into its owning place (the Mahnlauf, the checklist run). */
   const openPendenz = (p: AttentionItem) => {
+    if (isVatPeriodStep(p)) {
+      navigate('/mwst');
+      return;
+    }
     const qs = new URLSearchParams(p.deepLink.params).toString();
     navigate(qs === '' ? p.deepLink.route : `${p.deepLink.route}?${qs}`);
   };
@@ -831,6 +840,38 @@ export function SuggestionsCard({
     const issue = p.decisionOptions?.find((o) => o.verb === 'issue_dunning_run');
     const openOption = p.decisionOptions?.find((o) => o.role === 'link');
     const refusal = refusals.get(key) ?? null;
+    if (isVatPeriodStep(p)) {
+      const period = String(p.titleParams.period ?? '');
+      const name = t('dashboard.vatRow.title', { period: vatPeriodName(period) });
+      // The statutory date (the payment's, and the one interest runs from); an extension shows beside it.
+      const due = typeof p.titleParams.vatDueDate === 'string' ? p.titleParams.vatDueDate : (p.dueAt ?? bookDayOf(p.since)).slice(0, 10);
+      return [
+        <li key={key} className="uebersicht-sugg__row bz-sub" data-arrive-key={key} data-pendenz={p.queueId} data-vat-period={period}>
+          <BzLine
+            listItem={false}
+            id={key}
+            open={false}
+            onToggle={() => openPendenz(p)}
+            date={bzListDate(due)}
+            party={name}
+            text=""
+            books={{ words: '', source: null }}
+            amountMinor={p.amountMinor ?? null}
+            currency={p.currency ?? 'CHF'}
+            ariaLabel={name}
+            state={<VatDueMarks item={p} />}
+            acts={<IconButton icon="open" small name={t('dashboard.vatRow.open')} context={name} onClick={() => openPendenz(p)} />}
+          />
+        </li>,
+        // D272: the agent row, only when Vorschläge already exist for the period's open bank lines.
+        <VatAgentRow
+          key={`${key}:agent`}
+          period={period}
+          items={vatPeriodVorschlaege(items, period)}
+          accountsOf={(item) => accountsPhrase(t, item, accountNames, false) ?? ''}
+        />,
+      ];
+    }
     const title = itemTitle(t, p);
     return (
       <li key={key} className="uebersicht-sugg__row bz-sub" data-arrive-key={key} data-pendenz={p.queueId}>
@@ -839,7 +880,7 @@ export function SuggestionsCard({
           id={key}
           open={false}
           onToggle={() => openPendenz(p)}
-          date={bzListDate((p.dueAt ?? p.since).slice(0, 10))}
+          date={bzListDate((p.dueAt ?? bookDayOf(p.since)).slice(0, 10))}
           party={title}
           text={itemSubtitle(t, p) ?? ''}
           books={{ words: '', source: null }}
@@ -870,13 +911,13 @@ export function SuggestionsCard({
   const groupedBody = () => {
     const rows: CardRow[] = newestFirst<CardRow>(
       [...items.map((v) => ({ v })), ...pendenzen.map((p) => ({ p }))],
-      (row) => ('v' in row ? (businessDate(row.v) ?? row.v.createdAt).slice(0, 10) : (row.p.dueAt ?? row.p.since).slice(0, 10) || null),
+      (row) => ('v' in row ? bookDayOf(businessDate(row.v) ?? row.v.createdAt) : (row.p.dueAt ?? bookDayOf(row.p.since)).slice(0, 10) || null),
       (row) => ('v' in row ? factsFor(row.v).subject : itemTitle(t, row.p)),
     );
     const groups = groupSuggestions(rows, (row) => ('v' in row ? kindOfItem(row.v) : (kindOfPendenz(row.p) ?? 'other')));
     const perGroup = rowsPerGroup(suggestionRowsPref, wide, cardNarrow);
     return (
-      <BzGrid box role={null} className="uebersicht-sugg__grid uebersicht-sugg__grid--grouped" spareDefault="text" actsWidth={actsWidth} selecting={ticked.size > 0}>
+      <BzGrid box receipt role={null} className="uebersicht-sugg__grid uebersicht-sugg__grid--grouped" spareDefault="text" actsWidth={actsWidth} selecting={ticked.size > 0}>
         {groups.map((g) => {
           const name = t(`dashboard.suggestions.group.${g.kind}`);
           const headId = `${groupIdBase}-${g.kind}`;
@@ -1004,7 +1045,7 @@ export function SuggestionsCard({
     body = (
       // D214 point 3, D216 Z1: ONE grid for the card's rows (`BzGrid`), every row a subgrid of it, so the dates and
       // amounts line up and each column is as wide as its longest entry; `attention.row_actions` still read below.
-      <BzGrid role={null} className="uebersicht-sugg__grid" actsWidth={actsWidth}>
+      <BzGrid receipt role={null} className="uebersicht-sugg__grid" actsWidth={actsWidth}>
         <ul className="uebersicht-sugg__list bz-sub" ref={listRef} aria-label={t('dashboard.suggestions.title')} data-row-actions={rowActions} data-open-line={openLineStyle}>
           {shown.map(renderRow)}
         </ul>
@@ -1015,9 +1056,9 @@ export function SuggestionsCard({
     // it is a grid of its own on the main grid's columns (`useBzColumnsFrom`).
     if (further.length > 0) {
       body = (
-        <BzLookScope narrow={cardNarrow}>
+        <BzLookScope narrow={cardNarrow} receipt>
           {body}
-          <Fill as="ul" align="start" open={further.some((item) => open.has(item.actionId))} className="uebersicht-sugg__list uebersicht-sugg__further bz-grid" data={{ 'data-row-actions': rowActions, 'data-open-line': openLineStyle }}>
+          <Fill as="ul" align="start" open={further.some((item) => open.has(item.actionId))} className="uebersicht-sugg__list uebersicht-sugg__further bz-grid" data={{ 'data-row-actions': rowActions, 'data-open-line': openLineStyle, ...(receiptOn ? { 'data-bz-receipt': 'on' } : {}) }}>
             {further.map(renderRow)}
           </Fill>
         </BzLookScope>

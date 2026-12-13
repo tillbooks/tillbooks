@@ -33,6 +33,9 @@ export {
   SERVED_MEMBER_ACTOR_PREFIX,
   servedMemberActor,
   SERVED_STRANGER_ACTOR,
+  TOKEN_ACTOR_PREFIX,
+  tokenActor,
+  isTokenActor,
   IDENTITY_SOURCES,
   MEMBER_KINDS,
   isMemberKind,
@@ -88,3 +91,17 @@ export {
 export type { MemberView, InviteMemberInput, SetRoleInput, AcceptInviteDeps } from './members.js';
 
 export { ACCESS_SCHEMA_SQL } from './schema.js';
+
+// D264: personal API tokens (mint, list, revoke) and the served door's check.
+export {
+  mintApiToken,
+  listApiTokens,
+  revokeApiToken,
+  verifyApiToken,
+  parseToken,
+  formatToken,
+  TOKEN_PREFIX,
+  TOKEN_MAX_DAYS_SETTING,
+  TOKEN_DEFAULT_DAYS,
+} from './tokens.js';
+export type { TokenCheck, ApiTokenView } from './tokens.js';

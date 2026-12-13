@@ -17,6 +17,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { refuseUpgrade } from '../store/generation.js';
 import { SqliteStore } from '../store/sqlite-store.js';
 
 /** Populate the SQLite file at `targetDbPath`. Throws on any failure (the build-then-swap contract). */
@@ -33,7 +34,7 @@ export const DEFAULT_SEED = 'seeblick';
  * schema) and close it. Fast, in-process, no build required. This is the seed a gate/test selects.
  */
 export const minimalSeeder: Seeder = (targetDbPath) => {
-  const store = new SqliteStore({ location: targetDbPath });
+  const store = new SqliteStore({ location: targetDbPath, beforeUpgrade: refuseUpgrade('A seed') });
   store.close();
 };
 

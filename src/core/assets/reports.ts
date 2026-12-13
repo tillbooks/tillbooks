@@ -37,6 +37,7 @@ import type { Result } from '../result.js';
 import { projectDepreciationSchedule, isPeriod, nextPeriod } from './depreciation/index.js';
 import type { AssetSnapshot, ScheduleLine } from './depreciation/index.js';
 import { getSetting } from '../settings/settings.js';
+import { bookThisMonth, bookToday } from '../time/day.js';
 
 /** An ISO calendar date `YYYY-MM-DD`. */
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -97,7 +98,7 @@ const NOT_REVERSED =
 
 /** A workspace `YYYY-MM` from the injected clock (never the wall clock directly, §context). */
 function currentPeriod(ctx: WorkspaceContext): string {
-  return ctx.clock.now().slice(0, 7);
+  return bookThisMonth(ctx);
 }
 
 /** Read a plain string-keyed record from an untrusted input, or undefined. */
@@ -1429,7 +1430,7 @@ function plusTwelveMonths(iso: string): string {
 export function assetAnhangReport(ctx: WorkspaceContext, input: AssetAnhangReportInput = {}): Result {
   const gate = requireReportSetting(ctx, 'assets.anhang_report');
   if (gate !== null) return gate;
-  const asOf = input.asOf ?? ctx.clock.now().slice(0, 10);
+  const asOf = input.asOf ?? bookToday(ctx);
   if (typeof asOf !== 'string' || !ISO_DATE.test(asOf)) return err('invalid_input', { field: 'asOf' });
 
   // Everything up to `asOf` lands in the opening block when the window starts after it.

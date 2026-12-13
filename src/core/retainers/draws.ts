@@ -40,7 +40,7 @@ import { entryValueMinor } from '../time/index.js';
 import { resolveTax } from '../vat/index.js';
 import { createDocument, passWarnings } from '../sales/document.js';
 import { getSetting } from '../settings/settings.js';
-import { dayStartUtc, workDayOf } from '../time/day.js';
+import { bookDayOf, bookToday, dayStartUtc, workDayOf } from '../time/day.js';
 import type { DocumentLineInput } from '../sales/document.js';
 import { isVatRegisteredBook, refuseMissingGeneratedTaxCode } from '../vat/generatedLineTax.js';
 import { feeLineText, mandateLang, overageLineText, periodLabel } from './lineText.js';
@@ -87,7 +87,7 @@ class RetainerAbort {
 }
 
 function today(ctx: WorkspaceContext): string {
-  return ctx.clock.now().slice(0, 10);
+  return bookToday(ctx);
 }
 
 interface EligibleTimeRow {
@@ -100,9 +100,9 @@ interface EligibleTimeRow {
   day?: string;
 }
 
-/** An entry's work day: the stamped one, else (a hand-built row) the UTC day. */
-function workDay(e: EligibleTimeRow): string {
-  return e.day ?? e.started_at.slice(0, 10);
+/** An entry's work day: the stamped one (`workDayOf`), else (a hand-built row) the book's day of its start. */
+function workDay(ctx: WorkspaceContext, e: EligibleTimeRow): string {
+  return e.day ?? bookDayOf(ctx, e.started_at);
 }
 
 /**
@@ -144,7 +144,7 @@ function scopeEntries(
   const firstStart = periodStartOf(period, periodKeyOf(period, retainer.starts_on));
   const thisStart = periodStartOf(period, periodKey);
   if (firstStart >= thisStart) return own;
-  const late = entriesInWindow(ctx, retainer, firstStart, thisStart).filter((e) => settled.has(periodKeyOf(period, workDay(e))));
+  const late = entriesInWindow(ctx, retainer, firstStart, thisStart).filter((e) => settled.has(periodKeyOf(period, workDay(ctx, e))));
   return [...late, ...own];
 }
 
@@ -333,7 +333,9 @@ export function generateInvoice(ctx: WorkspaceContext, input: GenerateInvoiceInp
   if (!isPeriodKey(period, input.periodKey)) return err('invalid_period_key', { field: 'periodKey', period });
   const periodKey = input.periodKey;
 
-  const outcome = generateForPeriod(ctx, retainer, periodKey, today(ctx), input.idempotencyKey);
+  // ONE clock read for the act (critic EBD-3): the period gates, the due date and the draw rows all read `at`.
+  const at = ctx.clock.now();
+  const outcome = generateForPeriod(ctx, retainer, periodKey, bookToday(ctx, at), at, input.idempotencyKey);
   return outcome;
 }
 
@@ -352,7 +354,7 @@ export function generateInvoice(ctx: WorkspaceContext, input: GenerateInvoiceInp
  *    and under `advance` it is "P's fee with the time of the period just ended".
  * A call that finds P's fee drawn and no open time answers the existing invoice and writes nothing.
  */
-function generateForPeriod(ctx: WorkspaceContext, outer: RetainerRow, periodKey: string, asOf: string, idempotencyKey?: string): Result {
+function generateForPeriod(ctx: WorkspaceContext, outer: RetainerRow, periodKey: string, asOf: string, at: string, idempotencyKey?: string): Result {
   // Critic 0424 (hole 6): every plan read runs INSIDE the IMMEDIATE write transaction, so what the plan read
   // (carry-ins, fee draws, settlements, eligible time) cannot move under it before the writes land. A refusal or
   // the existing-draft answer throws `RetainerAbort`, so the transaction rolls back and nothing is memoised.
@@ -412,7 +414,7 @@ function generateForPeriod(ctx: WorkspaceContext, outer: RetainerRow, periodKey:
       for (const e of all) if (e.rate_currency !== retainer.currency) foreign.push(e.id);
       const carryIn = carryoverInMinutes(ctx, retainer.id, q) + carryForward;
       // US-B04.18: each period at its own terms (a pending change applies from its key on).
-      const plan = planPeriod(termsFor(retainer, q), q, entries, carryIn);
+      const plan = planPeriod(ctx, termsFor(retainer, q), q, entries, carryIn);
       plans.push(plan);
       // The next period settled in this same invoice sees the carry minted here (it is written in the tx).
       carryForward = plan.carryOut;
@@ -487,7 +489,7 @@ function generateForPeriod(ctx: WorkspaceContext, outer: RetainerRow, periodKey:
           currency: retainer.currency,
           lines,
           // US-B04.15: the Mandat's own payment terms (the clock day plus dueDays); else A11's law at issue.
-          ...(typeof retainer.due_days === 'number' ? { dueDate: addDays(today(ctx), retainer.due_days) } : {}),
+          ...(typeof retainer.due_days === 'number' ? { dueDate: addDays(bookToday(ctx, at), retainer.due_days) } : {}),
           // US-B04.9: no machine note on the customer's invoice.
           overrideReason: `Fortsetzung: Mandat ${periodKey}`,
         });
@@ -497,7 +499,7 @@ function generateForPeriod(ctx: WorkspaceContext, outer: RetainerRow, periodKey:
         invoiceLines = invoice.lines;
         if (invoiceLines.length !== lines.length) throw new RetainerAbort(err('invoice_line_missing', { position: invoiceLines.length + 1 }));
       }
-      const now = ctx.clock.now();
+      const now = at;
 
       const insertDraw = ctx.store.db.prepare(
         `INSERT INTO retainer_draws (id, workspace_id, retainer_id, period_key, kind, time_entry_id, minutes,
@@ -689,14 +691,14 @@ interface PeriodPlan {
  *  - otherwise (default) it is billed, as today.
  * The positive rollover is capped at `rollover_max_minutes` (US-B04.21; empty: no limit).
  */
-export function planPeriod(retainer: RetainerRow, key: string, entries: readonly EligibleTimeRow[], carryIn: number): PeriodPlan {
+export function planPeriod(ctx: WorkspaceContext, retainer: RetainerRow, key: string, entries: readonly EligibleTimeRow[], carryIn: number): PeriodPlan {
   const period = retainer.period as RetainerPeriod;
   const ceiling = capModeOf(retainer) === 'ceiling' && retainer.cap_rappen !== null;
   const final = typeof retainer.ends_on === 'string' && retainer.ends_on < periodEndExclusiveOf(period, key);
   const carry = overuseOf(retainer) === 'carry' && !final;
   const coverage = computeCoverage(includedMinutesOf(retainer), carryIn, ceiling ? null : retainer.cap_rappen, entries);
   let budget = ceiling ? Math.max(0, (retainer.cap_rappen as number) - retainer.fee_rappen) : Number.POSITIVE_INFINITY;
-  const day = new Map(entries.map((e) => [e.id, workDay(e)]));
+  const day = new Map(entries.map((e) => [e.id, workDay(ctx, e)]));
   let carried = 0;
   const portions: Portion[] = coverage.splits.map((s) => {
     const p: Portion = {
@@ -787,7 +789,8 @@ export interface RunDueInput {
  * time settled on its own; a Mandat past its agreed end settles its last time and ends (US-B04.20).
  */
 export function runDue(ctx: WorkspaceContext, input: RunDueInput = {}): Result {
-  const asOf = typeof input.asOf === 'string' && input.asOf.length >= 10 ? input.asOf.slice(0, 10) : today(ctx);
+  const at = ctx.clock.now(); // the run's one clock read (critic EBD-3)
+  const asOf = typeof input.asOf === 'string' && input.asOf.length >= 10 ? input.asOf.slice(0, 10) : bookToday(ctx, at);
   const retainers = ctx.store.db
     .prepare("SELECT * FROM retainer WHERE workspace_id = ? AND status = 'active' ORDER BY created_at, id")
     .all(ctx.workspaceId) as RetainerRow[];
@@ -811,7 +814,7 @@ export function runDue(ctx: WorkspaceContext, input: RunDueInput = {}): Result {
         break;
       }
       budget -= 1;
-      const res = generateForPeriod(ctx, retainer, periodKey, asOf);
+      const res = generateForPeriod(ctx, retainer, periodKey, asOf, at);
       if (res.ok) {
         const r = res as unknown as { invoiceId: string | null; existing?: boolean };
         if (r.existing === true) existing.push({ retainerId: retainer.id, periodKey, invoiceId: r.invoiceId });

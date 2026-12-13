@@ -1,3 +1,4 @@
+import { bookThisMonth, bookThisYear, bookToday } from '../../lib/bookDay';
 /**
  * A25's client-side read models: the review coverage list and the three filing exports.
  *
@@ -213,14 +214,12 @@ export function periodValue(granularity: Granularity, month: string, year: strin
 
 /** Today's month as `YYYY-MM`, the sensible default a Treuhänder opens the current books on. */
 export function currentMonth(now: Date = new Date()): string {
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  return `${y}-${m}`;
+  return bookThisMonth(now); // the book's month (engine-book-day EBD-7)
 }
 
 /** Today's year as `YYYY`. */
 export function currentYear(now: Date = new Date()): string {
-  return String(now.getFullYear());
+  return String(bookThisYear(now));
 }
 
 // --- D190: the export range, the MWST period, the journal source filter ------------------------
@@ -279,9 +278,9 @@ export function shapeOfRange(range: DateRange): RangeShape {
   return 'custom';
 }
 
-/** Today as `YYYY-MM-DD`, in the viewer's own calendar (not UTC). */
+/** Today as `YYYY-MM-DD`, on the book's calendar (`time.zone`, not UTC; engine-book-day EBD-7). */
 export function isoToday(now: Date = new Date()): string {
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  return bookToday(now);
 }
 
 /**

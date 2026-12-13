@@ -133,6 +133,19 @@ test('[FINDING R2-M2] a forecast solved on the paying account does not count cus
   const cust = w.call('create_contact', { partyRole: 'customer', name: 'Kunde AG', idempotencyKey: 'c' }).contact.id;
   const doc = w.call('create_document', { type: 'invoice', contactId: cust, currency: 'CHF', dueDate: '2026-08-14', lines: [{ description: 'Beratung', unitPriceMinor: 2_000_000, taxCode: 'UST81' }], idempotencyKey: 'd' });
   assert.equal(w.call('issue_invoice', { invoiceId: doc.document.id, idempotencyKey: 'i' }).ok, true);
+  // D254 item 2 (owner, 27.11.2026): this invoice is issued without a payment part (the profile has no creditor
+  // address), so its paper names no account. Under the default `liquidity.unpinned_receipt_account = unknown` the
+  // receipt is counted on the chosen account and SAID (`account_unknown`), never silently credited to it.
+  const unknown = w.call('liquidity_forecast', { bankAccountIds: [pay.bankAccountId] });
+  assert.equal(unknown.ok, true, JSON.stringify(unknown));
+  assert.deepEqual(
+    unknown.flows.filter((x) => x.kind === 'receivable').map((x) => [x.amountMinor, x.provenance.endsWith('+account_unknown')]),
+    [[2_162_000, true]],
+    'D254: counted and tagged, so the forecast never claims the floor holds on the Zahlungskonto alone',
+  );
+  // The finding's own case, kept: under `current` the receipt lands where an invoice issued today is paid (the
+  // Kontokorrent), so the forecast on the paying account does not count it.
+  assert.equal(w.call('settings_set', { key: 'liquidity.unpinned_receipt_account', value: 'current', reason: 'Testfall', idempotencyKey: 'cur' }).ok, true);
   const f = w.call('liquidity_forecast', { bankAccountIds: [pay.bankAccountId] });
   assert.equal(f.ok, true, JSON.stringify(f));
   const credited = f.flows.filter((x) => x.kind === 'receivable');

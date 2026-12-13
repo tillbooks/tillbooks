@@ -20,8 +20,13 @@ const must = (res, what) => {
 };
 const dayIso = (d) => `${d}T08:00:00.000Z`;
 
-/** Every party string of the seeded book: the debtor's and the creditor's identity and both accounts. */
-const PARTY = /Atelier Feldmann|Seestrasse|Luzern|6003|buchhaltung@feldmann\.example|CHE-123\.456\.789|Treuhand Muster|Bahnhofstrasse|CH4431999123000889012/;
+/**
+ * Every party string of the seeded book: the debtor's and the creditor's identity and both accounts. The postal
+ * code is a bare four-digit number, so it matches as a whole token only (\b6003\b): the pseudonym `Muster <6 hex>`
+ * can carry the digits 6003 inside its random suffix (gate 10.12.2026), which is not a surviving real value. The
+ * other alternatives hold letters outside 0-9a-f or are long enough that a 6-hex suffix cannot reproduce them.
+ */
+const PARTY = /Atelier Feldmann|Seestrasse|Luzern|\b6003\b|buchhaltung@feldmann\.example|CHE-123\.456\.789|Treuhand Muster|Bahnhofstrasse|CH4431999123000889012/;
 
 function seeded() {
   let now = dayIso('2026-09-20');

@@ -44,6 +44,7 @@ import { PayrollReports, yearOf, type Year } from './PayrollReports';
 import { PayrollSettlements } from './PayrollSettlements';
 import { PayrollProfile } from './PayrollProfile';
 import { PayrollNetPay, asRun, useCanPayroll, type Run } from './PayrollNetPay';
+import { bookThisMonth, bookThisMonthNumber, bookThisYear, bookToday } from '../../lib/bookDay';
 
 const newKey = () => crypto.randomUUID();
 // The confirm's role, passed as a value the way LandedCosts does (the modal-role guard reads literals).
@@ -247,7 +248,7 @@ export const PayrollPage = forwardRef<PayrollPageHandle, { view: PayrollView; on
     const [reverseError, setReverseError] = useState<Err | null>(null);
     const [reversedNote, setReversedNote] = useState(false);
     const askReason = useAskReason();
-    const thisYear = new Date().getFullYear();
+    const thisYear = bookThisYear();
     const [yearC, setYearC] = useState(thisYear);
 
     const load = useCallback(async () => {
@@ -631,8 +632,8 @@ function YearFigures({ year, years, onYear, data, rows, canPayroll }: {
   const inYear = rows.filter((r) => r.wageMonth.startsWith(`${year}-`));
   const cost = data === null ? null : data.months.reduce((s, m) => s + m.wageCostRappen, 0);
   const paid = inYear.reduce((s, r) => s + (r.run === null ? 0 : r.run.fileTotalMinor), 0);
-  const now = new Date();
-  const last = year < now.getFullYear() ? 12 : year === now.getFullYear() ? now.getMonth() + 1 : 0;
+  const thisYear = bookThisYear();
+  const last = year < thisYear ? 12 : year === thisYear ? bookThisMonthNumber() : 0;
   let notBooked = 0;
   for (let m = 1; m <= last; m++) {
     const key = `${year}-${String(m).padStart(2, '0')}`;
@@ -687,7 +688,7 @@ function MonthSplit({ rows, year, loading, failed, onRetry, detail, canPost, onI
   }
   const firstBooked = slots.find((s) => s.row !== null);
   const [chosen, setChosen] = useState<string | null>(null);
-  const current = slots.find((s) => s.key === chosen) ?? firstBooked ?? slots.find((s) => s.month === new Date().toISOString().slice(0, 7)) ?? slots[slots.length - 1]!;
+  const current = slots.find((s) => s.key === chosen) ?? firstBooked ?? slots.find((s) => s.month === bookThisMonth()) ?? slots[slots.length - 1]!;
 
   if (failed) return <ErrorBanner context="read" message={t('payroll.err.load')} onRetry={onRetry} />;
 
@@ -778,7 +779,7 @@ function WageImport({ month, onClose, onPosted }: { month: string | null; onClos
     const up = await client.call('wage_file_upload', { workspaceId, contentBase64: await fileToBase64(file), filename: file.name, idempotencyKey: newKey() });
     if (isErr(up.body)) { setBusy(false); setError(up.body); return; }
     const fileRef = String((up.body as Record<string, unknown>).fileRef);
-    const date = entryDate === '' ? new Date().toISOString().slice(0, 10) : entryDate;
+    const date = entryDate === '' ? bookToday() : entryDate;
     const pv = await client.call('wage_journal_post', {
       workspaceId, fileRef, entryDate: date, runKind,
       ...(runKind !== 'regular' && runKindReason.trim() !== '' ? { runKindReason } : {}),

@@ -1,0 +1,168 @@
+---
+title: "Connect your bank (EBICS)"
+description: "TILL fetches your camt.053 day-end statements from your bank over EBICS 3.0, on a schedule you set. It downloads statements and never sends a payment."
+---
+
+TILL can fetch your account statements from the bank by itself. It speaks EBICS 3.0, the standard
+Swiss banks offer their business customers for this. The connection only downloads: day-end statements
+(camt.053) arrive in the Bank inbox, and you book them as you do today. TILL cannot send a payment over
+it.
+
+Verified on Zürcher Kantonalbank's test platform and in daily production use with one Swiss bank.
+Other Swiss banks with EBICS 3.0 follow the same SIX standard and should work; we have not tested them.
+
+## What you need
+
+- An EBICS contract with your bank. Banks sell it to business customers under their own product name
+  (at ZKB it is Datalink). Ask what it costs, because some banks charge for it.
+- On that contract, EBICS 3.0 (version H005) with certificates, and the day-end statement as camt.053
+  version 08 in a ZIP file. EBICS names that service `EOP`, scope `CH`. TILL asks for this one service
+  and no other.
+- Four values from the bank: host URL, host ID, partner ID and user ID.
+- The bank account registered in TILL, under Bank accounts, with its IBAN. It has to be your real
+  book, because a demo or sandbox book refuses a bank connection.
+- TILL running as a server: the Mac app, `till up`, or the server image. A scheduled fetch needs one of
+  these.
+- The right to manage payments in the book.
+
+## Connect, step by step
+
+1. Open **Bank accounts**. Under **Bank channel**, choose **Connect a channel**.
+2. Enter the four values and pick the accounts this contract covers. For a bank in TILL's directory
+   the host URL and host ID are filled in. Confirm.
+3. TILL makes three key pairs on your computer, sends the bank your public keys (the EBICS orders INI
+   and HIA) and files the INI letter under Documents.
+4. Print the INI letter, sign it and post it to the bank. It carries the fingerprints of your public
+   keys, and that is how the bank knows the keys it received are yours.
+5. Wait for the bank. Activation takes a few days. Until then the channel reads **Waiting on the
+   bank**, and TILL asks the bank once a day whether you are active.
+6. Choose **Fetch and compare the bank keys**. TILL shows the fingerprints of the bank's keys. Compare
+   every pair with the hash values your bank publishes (a sheet on its website, or one it sends you).
+   Tick **These values match** and confirm. From then on TILL accepts only answers signed with these
+   keys.
+7. On **Bank**, choose **Fetch from the bank**. The statements arrive as open lines.
+
+If you imported statements by hand before, the fetched ones continue them. TILL imports a statement
+only when it follows the newest one in your books or fills a hole in them, so no day counts twice. A
+statement that does not fit waits, and TILL says which one is missing.
+
+## Fetch on a schedule
+
+Once the connection is active, TILL fetches every day at 07:00 Swiss time. You do not have to switch
+that on. Under **Bank channel**, **Automatic fetch** changes the time or turns the daily fetch off. It
+runs while TILL runs. If TILL was closed at that time, it fetches as soon as it starts. If the bank
+does not answer, TILL tries again an hour later, at most three times a day.
+
+Once TILL fetches your statements, do not download them in e-banking as "all data not yet retrieved".
+The bank then counts those days as delivered, and they will be missing in TILL.
+
+## Through your agent
+
+An agent can do every step that does not need your signature or your eyes.
+
+| Tool | What it does |
+|---|---|
+| `bank_channel_directory` | What a Swiss bank needs for EBICS, as far as TILL knows it. |
+| `bank_channel_connect` | Opens or advances the connection. It is a Vorschlag: nothing is sent until you approve it. |
+| `bank_channel_status` | The state of the connection, the INI letter, the newest statement, the last fetch. |
+| `bank_sync` | Fetches the statements now. |
+| `set_bank_sync_schedule` | Turns the daily fetch on or off and sets its time. |
+| `bank_channel_disconnect` | Retires the connection and destroys its keys, or blocks it locally. |
+
+Like every write an agent makes, these follow your permission dial (see
+[Permissions](/mcp/permissions#the-dial)).
+
+Two things stay yours. You sign and post the INI letter. You also compare the bank's key fingerprints
+with the published values: an agent can fetch them, but confirming them is a person's click.
+
+## Where your keys are
+
+The keys are in one encrypted file on your computer, `~/.till/ebics/keystore.v1` (on the server image,
+`/data/ebics/keystore.v1`). The private keys never leave it. They are not in the database or in a
+backup, and no tool returns them.
+
+TILL makes the passphrase for that file itself, and nobody types it. On a Mac it is kept in your login
+Keychain, as "TILL bank connection (EBICS keystore)". Elsewhere it is kept in a file beside the
+keystore that only your user can read.
+
+That second arrangement has a limit you should know. With the passphrase beside the keystore, the
+encryption protects a copy of the keystore file taken on its own. Whoever can read both files can open
+the keys. If you run a server, keep the passphrase in your own secret store and hand it to TILL (see
+the settings below).
+
+The key that would sign a payment order is discarded as soon as it has signed its own certificate, and
+it is never written to disk. With what is stored, TILL can prove who it is to the bank and decrypt
+your statements. It cannot authorise a payment.
+
+The keys are not part of a TILL backup. If you lose the keystore or move to another computer, retire
+the connection and connect again, with new keys and a new INI letter. Your contract with the bank stays
+as it is.
+
+## What TILL checks on every answer
+
+- The connection to the bank is encrypted (TLS) and the bank's certificate is checked. TILL refuses to
+  talk to a bank with that check switched off.
+- Every answer must carry the bank's signature, made with the keys you confirmed. An answer without
+  it, with a wrong one, or one TILL has seen before is refused: nothing is saved and the bank gets no
+  receipt.
+- If the bank's keys change, fetching stops until you have compared and confirmed the new ones.
+- TILL tells the bank it received a statement only after the statement is safely stored in TILL.
+
+## Settings
+
+The daily fetch and its time are settings of the bank channel (see above). The rest are set where you
+start TILL, as environment variables:
+
+| Variable | What it does |
+|---|---|
+| `TILL_EBICS_RUNTIME` | `off` removes the bank connection from this TILL: no keys are opened and no connection to a bank can be made. Leave it unset to keep the connection available. |
+| `TILL_EBICS_KEYSTORE_PATH` | Another place for the keystore file. |
+| `TILL_EBICS_KEYSTORE_UNLOCK` | Where the passphrase is kept: `device` (the default: Keychain on a Mac, the file elsewhere), `keychain`, `file`, or `env` (TILL keeps none and you supply it). |
+| `TILL_EBICS_KEYSTORE_PASSPHRASE` | Your own passphrase, from your own secret store. It wins over the one TILL keeps. |
+
+## When something does not work
+
+| What you see | What it means and what to do |
+|---|---|
+| The bank refuses INI and HIA with 091002. | The partner ID or user ID is wrong, EBICS 3.0 (H005) is not enabled on your contract, or the user is already initialised. Only the bank can tell which. |
+| "TILL cannot open the key file on this device." | TILL did not get the passphrase for the keystore. Your keys are usually fine: work through [If TILL cannot open the key file](#if-till-cannot-open-the-key-file) below before you change anything. |
+| "The bank's keys have changed." | Compare the new fingerprints with what the bank publishes now. If they do not match, do not confirm, and call the bank. |
+| A statement waits and names a gap. | A day is missing between your books and what the bank delivered. Download that day in e-banking and import it by hand. The waiting statement follows. |
+| Nothing was fetched overnight. | The daily fetch runs only while TILL runs. Open TILL and it fetches at once. |
+
+## If TILL cannot open the key file
+
+This message means TILL did not get the passphrase for the keystore. It does not mean the keys are
+gone. Do not retire the connection and do not move the keystore until you have checked these, in
+this order:
+
+1. **You hand TILL the passphrase yourself** (`TILL_EBICS_KEYSTORE_UNLOCK=env`, or your own module in
+   `TILL_EBICS_RUNTIME`). Then `TILL_EBICS_KEYSTORE_PASSPHRASE` did not reach TILL. Set it where you
+   start TILL and start TILL again.
+2. **A Mac that runs TILL with nobody logged in** (over SSH, as a background service, after a reboot).
+   The login Keychain is closed until someone logs in. Log in once on that Mac. TILL then finds the
+   passphrase on its own, without a restart. This holds when TILL runs as your own user. A service
+   installed for the whole system cannot reach your Keychain: run TILL as your user instead, or hand
+   it the passphrase as in step 1.
+3. **The passphrase is kept in a file** (the default outside macOS). The user TILL runs as must be
+   able to read `keystore.v1.pass`, the file beside the keystore. A changed owner or a restored
+   backup can take that away. Fix the owner or the permission and restart TILL. If the file is empty
+   or missing and a file named `keystore.v1.pass.leftover-...` lies beside it (TILL was stopped in
+   the instant it stored the passphrase), that file holds the passphrase: rename it to
+   `keystore.v1.pass`.
+4. **None of these applies.** Restart TILL once.
+
+If the message is still there, the passphrase itself is gone: the Keychain entry or the passphrase
+file was deleted, or the keystore came from another computer without it. Then the keys cannot be
+recovered. Quit TILL, move the keystore file away, start TILL, retire the connection and connect
+again. The bank has to reset your EBICS user first, because it still holds the old keys.
+
+## What this does not do
+
+- TILL sends no payment over EBICS. A payment is still a pain.001 file that you upload and release in
+  your e-banking.
+- It fetches day-end statements. It does not fetch intraday data or camt.054 detail notifications.
+- **Block** stops TILL from using the connection. It does not block the EBICS user at the bank: that
+  is a phone call to the bank.
+- We make no promise for banks we have not tested. If your bank answers differently, TILL refuses in
+  words and fetches nothing. Tell us what you saw.

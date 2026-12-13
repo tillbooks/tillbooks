@@ -45,7 +45,8 @@
         "ziffer": "No.",
         "label": "Description",
         "turnover": "Turnover CHF",
-        "tax": "Tax CHF"
+        "tax": "Tax CHF",
+        "bookings": "Bookings"
       },
       "section": {
         "turnover": "I. Turnover",
@@ -185,6 +186,149 @@
           "done5": "The period is filed and locked.",
           "done6": "The period is filed and locked, and the VAT accounts are settled."
         }
+      },
+      "drillOnlyMissing": "only without receipt",
+      "drillCount": "{shown} of {count}",
+      "drillMore": "Load more ({count})",
+      "openEntry": "Open entry",
+      "periodList": "VAT periods",
+      "view": "VAT return view",
+      "receipt": {
+        "title": "Receipt",
+        "keys": "Arrow keys: next entry, Esc: close",
+        "files": "Receipts",
+        "attach": "Attach a receipt",
+        "pos": "{index} of {total}",
+        "prev": "Previous booking (arrow up)",
+        "next": "Next booking (arrow down)",
+        "soll": "Debit",
+        "haben": "Credit",
+        "taxCode": "VAT code",
+        "noTaxCode": "no VAT"
+      },
+      "checks": {
+        "title": "Checks",
+        "konten": {
+          "word": "Accounts",
+          "ok": "The VAT accounts agree with the return",
+          "found": "The VAT accounts differ from the return"
+        },
+        "belege": {
+          "word": "Receipts",
+          "ok": "Every entry has a receipt",
+          "found": "{count} entries without a receipt"
+        },
+        "bank": {
+          "word": "Bank",
+          "ok": "No open bank lines in the period",
+          "found": "{count} open bank lines in the period",
+          "go": "Go to Bank"
+        }
+      },
+      "due": {
+        "date": "due {date}",
+        "extended": "extended to {date}",
+        "extendedShort": "extended",
+        "interest": "Default interest runs from the statutory due date, {date}.",
+        "until": "extended to",
+        "error": {
+          "extension_not_later": "The date must be after the statutory due date.",
+          "period_filed": "The period is filed.",
+          "failed": "The extension could not be saved."
+        },
+        "extendLabel": "Extension {period}",
+        "undo": "Undo",
+        "statutory": "Statutory {date}",
+        "extendedHint": "Extended; default interest runs from the statutory due date, {date}.",
+        "savedUntil": "Extended until {date}",
+        "removed": "Extension removed, due {date}"
+      },
+      "drillTable": "Entries of the line",
+      "drillNone": "No entry without a receipt on this line",
+      "drillSum": "Total {count} entries: {amount}, tax {tax}",
+      "drillSumBase": "Total {count} entries: {amount}",
+      "drillSumMissing": "{count} of {total} bookings, only without a receipt",
+      "drillCol": {
+        "date": "Date",
+        "ref": "Voucher no.",
+        "text": "Text",
+        "party": "Counterparty",
+        "amount": "Amount",
+        "tax": "Tax",
+        "receipt": "Receipt"
+      },
+      "estv": {
+        "caption": "VAT return laid out like the ESTV form",
+        "rate": "Rate",
+        "turnover": "Turnover CHF",
+        "tax": "Tax CHF"
+      },
+      "short": {
+        "200": "Total consideration",
+        "205": "Opted services",
+        "220": "Exempt from tax",
+        "221": "Services abroad",
+        "225": "Notification procedure",
+        "230": "Excluded services",
+        "235": "Reductions of consideration",
+        "280": "Other",
+        "289": "Total deductions",
+        "299": "Taxable turnover",
+        "303": "Standard",
+        "313": "Reduced",
+        "343": "Accommodation",
+        "383": "Acquisition tax",
+        "399": "Total tax due",
+        "400": "Input tax, materials and services",
+        "405": "Input tax, investments and overheads",
+        "410": "Subsequent input tax deduction",
+        "415": "Input tax corrections",
+        "420": "Input tax reductions",
+        "479": "Total input tax",
+        "500": "Amount payable",
+        "510": "Credit",
+        "900": "Subsidies and levies",
+        "910": "Donations, dividends, damages"
+      },
+      "zMissing": "{count} bookings without a receipt",
+      "zMissingOne": "1 booking without a receipt",
+      "chip": {
+        "group": "Open points",
+        "miss": {
+          "word": "without receipt",
+          "tip": "{count} of {total} bookings of the period without a receipt"
+        },
+        "bank": {
+          "word": "bank lines open",
+          "wordOne": "bank line open",
+          "tip": "{count} bank lines of the period not booked",
+          "tipOne": "1 bank line of the period not booked"
+        },
+        "diff": {
+          "word": "difference",
+          "tip": "Ziffer 399 and the VAT account differ by {amount}"
+        },
+        "feed": {
+          "word": "feed deviations",
+          "wordOne": "feed deviation",
+          "tip": "{count} events in the settlement feed differ from the books",
+          "tipOne": "1 event in the settlement feed differs from the books"
+        },
+        "round": {
+          "word": "rounding",
+          "tip": "The ESTV recomputes a tax from rate and turnover that differs from your bookings by {amount}"
+        }
+      },
+      "side": {
+        "diff": "Difference {period}",
+        "round": "Rounding {period}",
+        "roundEstv": "The ESTV recomputes from rate and turnover",
+        "roundBooks": "Your bookings give",
+        "roundDiff": "Difference",
+        "roundOpen": "Open Ziffer 303",
+        "diffRows": "Bookings behind the difference",
+        "diffNone": "not attributed",
+        "diffMore": "{count} more"
       }
     },
     "settlement": {
@@ -236,7 +380,10 @@
         "needs_vat_config": "VAT is not set up for this workspace.",
         "permission_denied": "You lack the right to post.",
         "fallback": "The settlement could not be read or posted. Nothing was changed."
-      }
+      },
+      "stepLabel": "Step 6: settle the VAT accounts",
+      "stepHint": "Moves the balances on 2200, 1170 and 1171 to 2201 at the period end; the filed return does not change.",
+      "stepHintSaldo": "Moves the balance on 2200 to 2201 at the period end and books the difference to the flat-rate tax on 3809; the filed return does not change."
     },
     "feed": {
       "title": "Settlement feed",

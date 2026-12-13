@@ -31,6 +31,7 @@ import { Select, type SelectGroup } from '../Select';
 import { SignedAmount } from '../SignedAmount';
 import { Tooltip } from '../Tooltip';
 import './Buchungszeile.css';
+import { bookThisYear } from '../../lib/bookDay';
 
 const StarGlyph = VOCABULARY.rule.glyph;
 const CopyGlyph = VOCABULARY.copy.glyph;
@@ -200,9 +201,25 @@ interface BzListContext {
   baseCurrency: string;
   /** The list is a phone's (narrower than 720px): two lines a row, the rare acts and Ablehnen in the ⋯ menu. */
   narrow: boolean;
+  /** D271 (`bank.receipt_column`): the list carries the receipt column (a cell between the amount and the actions). */
+  receipt?: boolean;
 }
 
 const BzContext = createContext<BzListContext>({ look: BZ_LOOK_DEFAULT, baseCurrency: 'CHF', narrow: false });
+
+/**
+ * D271 (`bank.receipt_column`, default `on`): does a list of bank lines show the receipt column? A host asks for it
+ * (`receipt` on `BzGrid` and `BzLookScope`); the person's setting may turn it off.
+ */
+export function useReceiptColumn(asked: boolean): boolean {
+  const [pref] = usePref<string>('bank.receipt_column');
+  return asked && pref !== 'off';
+}
+
+/** Is the receipt column on in the list this line sits in? */
+export function useBzReceipt(): boolean {
+  return useContext(BzContext).receipt === true;
+}
 
 /** The list's width under the phone breakpoint (the same 720px the stylesheet's container query uses). */
 export const BZ_NARROW_PX = 720;
@@ -283,7 +300,7 @@ export function bzListDate(date: string | null | undefined, style: BzLook['listD
     return m === null ? null : `${m[3]}-${m[2]}-${m[1]}`;
   })();
   if (iso === null) return date;
-  if (style === 'full' || Number(iso.slice(0, 4)) !== today.getFullYear()) return formatDate(iso);
+  if (style === 'full' || Number(iso.slice(0, 4)) !== bookThisYear(today)) return formatDate(iso);
   const format = formatPrefsNow().dateFormat;
   if (format === 'iso') return `${iso.slice(5, 7)}-${iso.slice(8, 10)}`;
   if (format === 'us') return `${iso.slice(5, 7)}/${iso.slice(8, 10)}`;
@@ -317,6 +334,8 @@ export interface BzGridProps {
   className?: string;
   /** Attributes for the grid itself (a key handler, a test handle). */
   gridProps?: HTMLAttributes<HTMLDivElement>;
+  /** D271: a list of bank lines asks for the receipt column (shown unless `bank.receipt_column = off`). */
+  receipt?: boolean;
   children: ReactNode;
 }
 
@@ -326,15 +345,16 @@ export interface BzGridProps {
  * amounts and the actions line up. The outer box is the size container the phone and narrow-card rules query (a
  * container may never sit inside the subgrid chain: containment ends a subgrid).
  */
-export function BzGrid({ box = false, selecting = false, actsWidth = 92, actsKey, baseCurrency = 'CHF', label, role = 'list', className, gridProps, spareDefault, children }: BzGridProps) {
+export function BzGrid({ box = false, selecting = false, actsWidth = 92, actsKey, baseCurrency = 'CHF', label, role = 'list', className, gridProps, spareDefault, receipt: receiptAsked = false, children }: BzGridProps) {
   const own = useBzLook();
+  const receipt = useReceiptColumn(receiptAsked);
   const [, , spareMeta] = usePref<string>('lines.spare_space');
   const look: BzLook = spareDefault !== undefined && spareMeta.isDefault ? { ...own, spare: spareDefault } : own;
   const boxRef = useRef<HTMLDivElement | null>(null);
   const narrow = useNarrowBox(boxRef);
   const fit = useActsFit(boxRef, look.room === 'spare', actsKey);
   return (
-    <BzContext.Provider value={{ look, baseCurrency, narrow }}>
+    <BzContext.Provider value={{ look, baseCurrency, narrow, receipt }}>
       <div className="bz-list" ref={boxRef} style={{ ['--bz-acts' as string]: `${fit > 0 ? fit : actsWidth}px` }}>
         <div
           {...gridProps}
@@ -348,6 +368,7 @@ export function BzGrid({ box = false, selecting = false, actsWidth = 92, actsKey
           data-bz-cut={look.cutFirst}
           data-bz-room={look.room}
           data-bz-select={box && (selecting || look.phoneSelect === 'always') ? 'on' : undefined}
+          data-bz-receipt={receipt ? 'on' : undefined}
           {...(role !== null ? { role } : {})}
           aria-label={label}
         >
@@ -362,9 +383,10 @@ export function BzGrid({ box = false, selecting = false, actsWidth = 92, actsKey
  * The person's look for lines outside a `BzGrid` that copy its columns (the Übersicht card's further rows, whose
  * region is size-contained and so may not be a subgrid).
  */
-export function BzLookScope({ baseCurrency = 'CHF', narrow = false, children }: { baseCurrency?: string; narrow?: boolean; children: ReactNode }) {
+export function BzLookScope({ baseCurrency = 'CHF', narrow = false, receipt: receiptAsked = false, children }: { baseCurrency?: string; narrow?: boolean; receipt?: boolean; children: ReactNode }) {
   const look = useBzLook();
-  return <BzContext.Provider value={{ look, baseCurrency, narrow }}>{children}</BzContext.Provider>;
+  const receipt = useReceiptColumn(receiptAsked);
+  return <BzContext.Provider value={{ look, baseCurrency, narrow, receipt }}>{children}</BzContext.Provider>;
 }
 
 /**
@@ -407,7 +429,25 @@ export function BzHead({ box, sticky = false }: { box?: ReactNode; sticky?: bool
       <span className="bz-c bz-c--text">{t('lines.col.text')}</span>
       <span className="bz-c bz-c--books">{t('lines.col.books')}</span>
       <span className="bz-c bz-c--amount bz-c--amounthead">{look.currency === 'head_or_foreign' ? `${t('lines.col.amount')} ${baseCurrency}` : t('lines.col.amount')}</span>
+      <BzReceiptHead />
     </div>
+  );
+}
+
+/** D271: the receipt column's head, the paperclip with its word on hover; nothing while the list has no such column. */
+export function BzReceiptHead() {
+  const t = useT();
+  const on = useContext(BzContext).receipt === true;
+  if (!on) return null;
+  const Clip = VOCABULARY.attach.glyph;
+  return (
+    <span className="bz-c bz-c--rc" data-receipt-head="">
+      <Tooltip content={t('lines.receipt.head')}>
+        <span className="bz-rc-head" role="img" aria-label={t('lines.receipt.head')} tabIndex={-1}>
+          <Clip size={14} aria-hidden="true" />
+        </span>
+      </Tooltip>
+    </span>
   );
 }
 
@@ -456,6 +496,11 @@ export interface BzLineProps {
   box?: ReactNode;
   /** The actions column: Ablehnen, the star, the commit, Mehr (the host's nodes). */
   acts: ReactNode;
+  /**
+   * D271: the receipt column's mark (`ReceiptMark`), drawn only while the list carries the column
+   * (`bank.receipt_column`); a line with no mark keeps its empty cell so the columns line up.
+   */
+  receipt?: ReactNode;
   /** The open row line: the booking text's field and the rule dropdown, in the cells they replace. */
   textField?: ReactNode;
   ruleField?: ReactNode;
@@ -553,6 +598,7 @@ export function BzLine({
   plus = true,
   box,
   acts,
+  receipt,
   textField,
   ruleField,
   facts,
@@ -576,7 +622,7 @@ export function BzLine({
   stable = false,
   detailsPlace = 'left',
 }: BzLineProps) {
-  const { look, baseCurrency } = useContext(BzContext);
+  const { look, baseCurrency, receipt: receiptColumn = false } = useContext(BzContext);
   const t = useT();
   const withBox = box !== undefined;
   const shownText = textWithoutParty(text, party);
@@ -688,6 +734,13 @@ export function BzLine({
               ) : (
                 <BooksCell books={books} staleWord={staleWord ? (stale as string) : null} pilot={stable} />
               )}
+            </span>
+          )}
+          {/* D271: the receipt column. Inside the meta, so a phone's line 2 reads what it books, the text, then the
+              paperclip; on a desktop the meta is no box and the cell sits on the list's own `rc` track. */}
+          {receiptColumn && (
+            <span className="bz-c bz-c--rc" data-bz-control="">
+              {receipt}
             </span>
           )}
         </span>

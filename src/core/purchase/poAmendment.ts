@@ -42,6 +42,7 @@ import {
   headerSnapshotOf,
   lineSnapshotsOf,
 } from './poVersion.js';
+import { bookToday } from '../time/day.js';
 
 const WRITE_CAP = 'manage_master_data';
 const READ_CAP = 'read_master_data';
@@ -454,7 +455,7 @@ export function poAmendmentPreview(ctx: WorkspaceContext, input: { amendmentId?:
   let fxRate: string | null = (amendment as PoAmendmentRow & { fx_rate?: string | null }).fx_rate ?? null;
   if (amendment.status !== 'applied' && po !== undefined) {
     if (fxRule === 'today' || po.fx_rate === null) {
-      const fx = resolveFxRate(ctx, { currency: po.currency, date: ctx.clock.now().slice(0, 10) });
+      const fx = resolveFxRate(ctx, { currency: po.currency, date: bookToday(ctx) });
       fxRate = fx.ok && fx.resolved.rateScaled !== RATE_ONE ? fx.resolved.rate : null;
     } else {
       fxRate = po.fx_rate;
@@ -532,7 +533,7 @@ export function poAmendmentApply(ctx: WorkspaceContext, input: AmendmentActionIn
     let rateScaled: bigint;
     let rateText: string | null;
     if (fxRule === 'today' || po.fx_rate === null) {
-      const fx = resolveFxRate(ctx, { currency: po.currency, date: ctx.clock.now().slice(0, 10) });
+      const fx = resolveFxRate(ctx, { currency: po.currency, date: bookToday(ctx) });
       if (!fx.ok) return fx;
       rateScaled = fx.resolved.rateScaled;
       rateText = fx.resolved.rateScaled === RATE_ONE ? null : fx.resolved.rate;

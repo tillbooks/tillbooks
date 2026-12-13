@@ -63,6 +63,7 @@
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result, Err } from '../result.js';
+import { bookToday } from '../time/day.js';
 
 /**
  * The §H-ENUM list of methods a workspace can ELECT: the Art. 45 Abs. 3 choice between the two ESTV
@@ -172,7 +173,7 @@ export function setFxMethod(ctx: WorkspaceContext, input: SetFxMethodInput): Res
           : 'the electable bases are the Art. 45 Abs. 3 choice (daily | monthly_avg) and the Abs. 4 group rate',
     });
   }
-  const taxPeriod = input.taxPeriod ?? taxPeriodOf(ctx.clock.now().slice(0, 10));
+  const taxPeriod = input.taxPeriod ?? taxPeriodOf(bookToday(ctx));
   if (typeof taxPeriod !== 'string' || !TAX_PERIOD_RE.test(taxPeriod)) {
     return err('invalid_input', {
       field: 'taxPeriod',
@@ -255,7 +256,7 @@ export function getFxMethod(ctx: WorkspaceContext, input: GetFxMethodInput = {})
     }
     taxPeriod = input.taxPeriod;
   } else {
-    taxPeriod = taxPeriodOf(ctx.clock.now().slice(0, 10));
+    taxPeriod = taxPeriodOf(bookToday(ctx));
   }
 
   const governing = electedFxMethod(ctx, `${taxPeriod}-12-31`);

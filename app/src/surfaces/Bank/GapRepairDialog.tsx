@@ -44,6 +44,7 @@ import { CsvMappingStep, bytesToBase64, fileBytesOf, sniffBytes, useCsvPreview, 
 import { ProofMark, problemSentence, readFillView, stretchName, type CsvFillPartView } from './CsvFillStep';
 import { formatDate } from '../../i18n';
 import { optionalReason, useAskReason } from '../../lib/useAskReason';
+import { bookToday } from '../../lib/bookDay';
 
 export interface GapRepairDialogProps {
   workspaceId: string;
@@ -146,7 +147,7 @@ export function GapRepairDialog({ workspaceId, bankAccountId, gapId, onClose, on
   const { blocking } = useMappingBlocking(preview, mapping, parsed);
 
   const read = useCallback(async (): Promise<Context | null> => {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = bookToday();
     const res = await client.call('dashboard_tile', { workspaceId, tile: 'bank_inbox', from: today, to: today });
     if (isErr(res.body)) return null;
     return contextOf(res.body, bankAccountId, gapId);

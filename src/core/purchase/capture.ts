@@ -60,6 +60,7 @@ import type { IntakeSeat } from './intakeSeat.js';
 import { engineFieldRefusal } from './captureFieldGuard.js';
 import { applyHoldPlan, holdPlan, type HoldPlan } from '../banking/belegHold.js';
 import { assignmentOnCaptureCommitted, assignmentOnCaptureDiscarded, assignmentOnFiguresChanged } from '../banking/belegAssignmentStore.js';
+import { bookToday } from '../time/day.js';
 
 // --- Rows ---------------------------------------------------------------------------------------
 
@@ -759,7 +760,7 @@ export function captureCommit(ctx: WorkspaceContext, input: CaptureCommitInput):
           hint: 'the document shows no invoice date: name it (target.billDate or a correction of invoice_date)',
         }));
       }
-      const billDate = statedDate ?? ctx.clock.now().slice(0, 10);
+      const billDate = statedDate ?? bookToday(ctx);
       const supplyDate = target.supplyDate ?? (typeof field('supply_date') === 'string' ? (field('supply_date') as string) : undefined);
       const taxCode = target.taxCode !== undefined ? target.taxCode : typeof field('tax_code') === 'string' ? (field('tax_code') as string) : undefined;
       // D237 (kr-use-capture-vat, Fehler): the paper shows VAT (a rate above 0 or a VAT amount) and the commit
@@ -920,7 +921,7 @@ export function captureCommit(ctx: WorkspaceContext, input: CaptureCommitInput):
       // foreign receipt books its base amount at the rate, never its minor units relabelled as base; an
       // unresolvable rate is E02's own refusal and rolls the whole commit back.
       const currency = commitCurrency(ctx, capture.id, amount, field('currency'));
-      const expenseDate = target.expenseDate ?? (typeof field('invoice_date') === 'string' ? (field('invoice_date') as string) : ctx.clock.now().slice(0, 10));
+      const expenseDate = target.expenseDate ?? (typeof field('invoice_date') === 'string' ? (field('invoice_date') as string) : bookToday(ctx));
       const lineClaimId = claimId;
       const lineMinor = amount.minor;
       // The capture owns the document it uploaded: it files it against the claim first (moving a link a

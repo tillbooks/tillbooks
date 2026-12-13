@@ -52,6 +52,7 @@ import { standingProceedsDocument, proceedsSettledRefusal } from './proceedsLink
 import type { ProceedsCheckMode } from './proceedsLink.js';
 import { getSetting } from '../settings/settings.js';
 import { reverseDisposalAbgrenzungWithin } from '../accruals/index.js';
+import { bookToday } from '../time/day.js';
 
 /** The four event types this verb takes back. Depreciation has its own run reverse (H04). */
 // D241 an-ch-extra: an extra depreciation or an impairment is taken back the same way.
@@ -431,7 +432,7 @@ export function assetTransactionReverse(ctx: WorkspaceContext, input: AssetTrans
     proceedsRefusal(ctx, typed, overridden, getSetting<ProceedsCheckMode>(ctx, 'assets.proceeds_check'));
   if (refused !== null) return refused;
 
-  const date = ctx.clock.now().slice(0, 10);
+  const date = bookToday(ctx);
   // §H-PERIOD: pre-checked BEFORE the tx, a structured refusal with nothing written.
   const periodOpen = ctx.periods.assertOpen(date);
   if (!periodOpen.ok) return periodOpen;

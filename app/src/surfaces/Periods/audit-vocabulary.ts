@@ -91,6 +91,9 @@ export const AUDIT_ENTITY_KINDS = [
   // and `reverse` when its Storno does. Its own object kind and not `entry`, because it names the
   // settled PERIOD a human confirmed, not the journal entry the settlement produced.
   'vat_settlement',
+  // A07 r-due-extend (12.12.2026): an ESTV extension of a period's filing date recorded (`update`) or taken away
+  // (`archive`), with its reason in the row. Its own object kind: it names the period's deadline, not a posting.
+  'vat_due_extension',
   'bank_account',
   'saldo_declaration_election',
   'workspace_member',
@@ -379,6 +382,8 @@ export const AUDIT_ENTITY_KINDS = [
   'po',
   'supplier_prepayment',
   'vendor_credit',
+  // D264: a personal API token stamps `mint` and `revoke`.
+  'api_token',
 ] as const;
 
 /** Every action the audit log can name. */
@@ -680,6 +685,9 @@ export const AUDIT_ACTIONS = [
   'update_reference',
   'write_off',
   'link_line',
+  // D264: a personal API token is minted, not `create`d: the secret exists once, in the answer, and the
+  // row keeps only its hash. Its end reuses `revoke`.
+  'mint',
 ] as const;
 
 export type AuditEntityKind = (typeof AUDIT_ENTITY_KINDS)[number];

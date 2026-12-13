@@ -31,13 +31,13 @@
   /* Z1 B (the default): every column as wide as its longest entry, the free space at the row's end. */
   grid-template-columns:
     [status] 16px [date] max-content [party] auto [text] auto [books] minmax(0, max-content)
-    [cur] max-content [amount] max-content [acts] var(--bz-acts) [spare] minmax(0, 1fr) [end];
+    [cur] max-content [amount] max-content var(--bz-rc-track, ) [acts] var(--bz-acts) [spare] minmax(0, 1fr) [end];
 }
 
 .bz-grid--box {
   grid-template-columns:
     [box] 16px [status] 16px [date] max-content [party] auto [text] auto [books] minmax(0, max-content)
-    [cur] max-content [amount] max-content [acts] var(--bz-acts) [spare] minmax(0, 1fr) [end];
+    [cur] max-content [amount] max-content var(--bz-rc-track, ) [acts] var(--bz-acts) [spare] minmax(0, 1fr) [end];
 }
 
 /* Z1 A (`lines.spare_space = before_amount`): the free space before the amount, so amounts and actions keep the
@@ -45,13 +45,13 @@
 .bz-grid[data-bz-spare='before_amount'] {
   grid-template-columns:
     [status] 16px [date] max-content [party] auto [text] auto [books] minmax(0, max-content)
-    [spare] minmax(0, 1fr) [cur] max-content [amount] max-content [acts] var(--bz-acts) [end];
+    [spare] minmax(0, 1fr) [cur] max-content [amount] max-content var(--bz-rc-track, ) [acts] var(--bz-acts) [end];
 }
 
 .bz-grid--box[data-bz-spare='before_amount'] {
   grid-template-columns:
     [box] 16px [status] 16px [date] max-content [party] auto [text] auto [books] minmax(0, max-content)
-    [spare] minmax(0, 1fr) [cur] max-content [amount] max-content [acts] var(--bz-acts) [end];
+    [spare] minmax(0, 1fr) [cur] max-content [amount] max-content var(--bz-rc-track, ) [acts] var(--bz-acts) [end];
 }
 
 /* UI pilot (owner, 21.11.2026, round 3; `lines.spare_space = text`, Pendenzen's own default): the free space goes to the
@@ -62,13 +62,13 @@
 .bz-grid[data-bz-spare='text'] {
   grid-template-columns:
     [status] 16px [date] max-content [party] minmax(6.5rem, auto) [text] minmax(0, 1fr) [books] fit-content(22.5rem)
-    [cur] max-content [amount] max-content [acts] var(--bz-acts) [spare end];
+    [cur] max-content [amount] max-content var(--bz-rc-track, ) [acts] var(--bz-acts) [spare end];
 }
 
 .bz-grid--box[data-bz-spare='text'] {
   grid-template-columns:
     [box] 16px [status] 16px [date] max-content [party] minmax(6.5rem, auto) [text] minmax(0, 1fr) [books] fit-content(22.5rem)
-    [cur] max-content [amount] max-content [acts] var(--bz-acts) [spare end];
+    [cur] max-content [amount] max-content var(--bz-rc-track, ) [acts] var(--bz-acts) [spare end];
 }
 
 .bz-grid[data-bz-spare='text'] .bz-text {
@@ -86,13 +86,13 @@
   .bz-grid[data-bz-spare='text'][data-bz-cut='account'] {
     grid-template-columns:
       [status] 16px [date] max-content [party] auto [text] auto [books] minmax(8rem, 1fr)
-      [cur] max-content [amount] max-content [acts] var(--bz-acts) [spare end];
+      [cur] max-content [amount] max-content var(--bz-rc-track, ) [acts] var(--bz-acts) [spare end];
   }
 
   .bz-grid--box[data-bz-spare='text'][data-bz-cut='account'] {
     grid-template-columns:
       [box] 16px [status] 16px [date] max-content [party] auto [text] auto [books] minmax(8rem, 1fr)
-      [cur] max-content [amount] max-content [acts] var(--bz-acts) [spare end];
+      [cur] max-content [amount] max-content var(--bz-rc-track, ) [acts] var(--bz-acts) [spare end];
   }
 }
 
@@ -124,13 +124,13 @@
 .bz-grid[data-bz-cols='ratio'] {
   grid-template-columns:
     [status] 16px [date] 52px [party] minmax(0, 1fr) [text] minmax(0, 1.3fr) [books] minmax(0, 1.25fr)
-    [cur] max-content [amount] 112px [acts] var(--bz-acts) [spare end];
+    [cur] max-content [amount] 112px var(--bz-rc-track, ) [acts] var(--bz-acts) [spare end];
 }
 
 .bz-grid--box[data-bz-cols='ratio'] {
   grid-template-columns:
     [box] 16px [status] 16px [date] 52px [party] minmax(0, 1fr) [text] minmax(0, 1.3fr) [books] minmax(0, 1.25fr)
-    [cur] max-content [amount] 112px [acts] var(--bz-acts) [spare end];
+    [cur] max-content [amount] 112px var(--bz-rc-track, ) [acts] var(--bz-acts) [spare end];
 }
 
 /* Every child of the grid spans it; a row, its parts and a host's wrappers are subgrids of it. */
@@ -225,6 +225,91 @@
   gap: 4px;
 }
 
+/* D271 (`bank.receipt_column`, owner's pick B of 12.12.2026): the receipt column, a narrow track between the amount and
+   the actions, only on a list that carries it (`data-bz-receipt`). A track list cannot be switched by a selector
+   alone, so the grid templates name it through one variable that is empty unless the column is on. */
+.bz-grid[data-bz-receipt='on'] {
+  --bz-rc-track: [rc] max-content;
+}
+
+.bz-c--rc {
+  grid-column: rc;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  position: relative;
+}
+
+/* The two marks, one ink, no warning colour: a solid paperclip with its number (Belege belong to the line) and a
+   dashed one with no number (none attached yet). Words on hover only. */
+.bz-rc {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  min-height: 24px;
+  padding: 0 var(--t-space-1);
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: transparent;
+  color: var(--t-text-dim);
+  font: inherit;
+  font-size: var(--t-font-sm);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.bz-rc:hover,
+.bz-rc[aria-expanded='true'] {
+  background: color-mix(in srgb, var(--t-text) 5%, transparent);
+  color: var(--t-text);
+}
+
+.bz-rc--has {
+  color: var(--t-text);
+}
+
+.bz-rc--none svg {
+  stroke-dasharray: 2.2 2.2;
+}
+
+.bz-head > .bz-c--rc {
+  color: var(--t-text-dim);
+  padding-left: var(--t-space-1);
+}
+
+/* The receipts' preview under the mark: a card in the overlay layer, kept in view by `useKeepInView`. */
+.bz-rc-peek {
+  position: absolute;
+  top: calc(100% + var(--t-space-1));
+  right: 0;
+  z-index: var(--t-z-popover);
+  display: grid;
+  gap: var(--t-space-1);
+  width: min(22rem, calc(100vw - 2 * var(--t-space-2)));
+  padding: var(--t-space-2);
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-overlay);
+  color: var(--t-text);
+  cursor: default;
+  white-space: normal;
+  text-align: left;
+}
+
+.bz-rc-peek__head {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+  font-weight: 500;
+}
+
+.bz-rc-peek__act {
+  justify-self: start;
+}
+
 /* --- the head ---------------------------------------------------------------------------------------- */
 
 .bz-head {
@@ -257,7 +342,8 @@
 }
 
 .bz-head .bz-c--amounthead {
-  grid-column: cur / acts;
+  /* The code and the figure (two tracks), never the receipt column after them (D271). */
+  grid-column: cur / span 2;
   white-space: nowrap;
 }
 
@@ -1225,6 +1311,17 @@
 
   .bz-meta .bz-c--text::before {
     content: '\00a0\00b7\00a0';
+  }
+
+  /* D271: line 2 reads what it books, the text, then the receipt mark, which never shrinks. */
+  .bz-meta .bz-c--rc {
+    order: 3;
+    flex: 0 0 auto;
+    margin-left: var(--t-space-1);
+  }
+
+  .bz--open .bz-meta > .bz-c--rc {
+    display: none;
   }
 
   /* The actions under the amount, right-aligned, over the date's, the code's and the amount's tracks: they never

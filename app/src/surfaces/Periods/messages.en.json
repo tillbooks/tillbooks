@@ -253,7 +253,8 @@
       "refund": "Refunded",
       "update_reference": "Reference changed",
       "write_off": "Written off",
-      "link_line": "Line linked"
+      "link_line": "Line linked",
+      "mint": "Token minted"
     },
     "ownerWord": "“{quote}”",
     "entityKind": {
@@ -265,6 +266,7 @@
       "fx_method_election": "Conversion method",
       "fx_revaluation": "FX revaluation",
       "vat_settlement": "VAT settlement",
+      "vat_due_extension": "VAT filing extension",
       "checklist_run": "Checklist",
       "bank_account": "Bank account",
       "saldo_declaration_election": "Saldo declaration basis",
@@ -373,7 +375,8 @@
       "bill_series": "Bill series",
       "po": "Purchase order",
       "supplier_prepayment": "Supplier prepayment",
-      "vendor_credit": "Supplier credit note"
+      "vendor_credit": "Supplier credit note",
+      "api_token": "Personal API token"
     },
     "emptyHint": "TILL records every posting, every lock and every change to your master data here. You do not have to enter any of it yourself."
   },

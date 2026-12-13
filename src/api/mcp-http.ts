@@ -38,7 +38,7 @@ import { buildMcpServer, httpToolProfile, resolveProtocolMode, type McpProtocolM
 import { rejectNonLocal } from './local-guard.js';
 import {
   checkStudioKey,
-  resolveServedActor,
+  resolveServedRequest,
   resolveSessionActor,
   STUDIO_ACTOR,
   STUDIO_CLIENT_NAME,
@@ -46,7 +46,7 @@ import {
   type ServedIdentity,
   type StudioKeyCheck,
 } from './session.js';
-import { extractSubject, type ServedModeConfig } from './served-mode.js';
+import type { ServedModeConfig } from './served-mode.js';
 import type { ApiDeps } from './registry.js';
 
 // Re-exported so a caller mounting the HTTP face has the session vocabulary (D13) in one import.
@@ -290,19 +290,21 @@ export function createMcpHttpHandler(deps: ApiDeps, opts: McpHttpOptions = {}): 
    */
   function servedIdentityFor(req: IncomingMessage, res: ServerResponse): ServedIdentity | 'refused' | null {
     if (servedMode === undefined || !servedMode.enabled) return null;
-    const subject = extractSubject(req.headers, servedMode);
-    if (subject === null) {
-      res.writeHead(401, { 'content-type': 'application/json' });
+    // D264: a personal API token or the proxy-attested subject, resolved on EVERY request.
+    const identity = resolveServedRequest(deps.store, req.headers, servedMode);
+    if ('refused' in identity) {
+      res.writeHead(identity.status, { 'content-type': 'application/json' });
       res.end(
         JSON.stringify({
           ok: false,
-          error: 'missing_subject',
-          message: 'Served mode is on: every /mcp request must carry the proxy-attested subject header.',
+          error: identity.error,
+          ...(identity.reason !== undefined ? { reason: identity.reason } : {}),
+          message: identity.message,
         }),
       );
       return 'refused';
     }
-    return resolveServedActor(deps.store, subject);
+    return identity;
   }
 
   return {

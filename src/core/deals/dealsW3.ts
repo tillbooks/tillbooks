@@ -235,14 +235,15 @@ export interface DealCsvRow {
   currency: string;
   weightedMinor: number;
   expectedCloseOn: string | null;
-  closedAt: string | null;
+  /** The book's day of the close (the caller cuts it through the chokepoint). */
+  closedOn: string | null;
 }
 
 /** The deal CSV: semicolon-separated, every cell through the shared formula guard `csvCell` (never a CSV without it). */
 export function dealsCsv(rows: readonly DealCsvRow[], baseCurrency: string): string {
   const money = (minor: number) => (minor / 100).toFixed(2);
   const header = ['Titel', 'Kontakt', 'Phase', 'Status', 'Wert', 'Währung', `Gewichtet (${baseCurrency})`, 'Erwarteter Abschluss', 'Abgeschlossen am'];
-  const lines = rows.map((r) => [r.title, r.contactName, r.stageName, r.status, money(r.valueMinor), r.currency, money(r.weightedMinor), r.expectedCloseOn ?? '', r.closedAt?.slice(0, 10) ?? '']);
+  const lines = rows.map((r) => [r.title, r.contactName, r.stageName, r.status, money(r.valueMinor), r.currency, money(r.weightedMinor), r.expectedCloseOn ?? '', r.closedOn ?? '']);
   return [header, ...lines].map((cells) => cells.map((c) => csvCell(c)).join(';')).join('\r\n');
 }
 

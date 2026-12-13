@@ -274,3 +274,37 @@ describe('captionsPerLeg, foldVatParts, inputTaxCodeFor (D261 fix 2)', () => {
     expect(inputTaxCodeFor(codes, '1170', 0, 10_000)).toBeNull();
   });
 });
+
+describe('throughSteps: a part is matched to its own event (`eventId`), never to another of the same amount', () => {
+  // Two sales of the same amount and VAT with different texts, the legs in the other order than the events.
+  const legs: TargetLeg[] = [
+    { accountId: 'a3400', amountMinor: 21_600, taxCode: 'UST81', taxAmountMinor: 1_619, eventId: 'ev_b' },
+    { accountId: 'a3400', amountMinor: 21_600, taxCode: 'UST81', taxAmountMinor: 1_619, eventId: 'ev_a' },
+    { accountId: 'a2210', amountMinor: -10_480 },
+  ];
+  const events = [
+    { eventId: 'ev_a', kind: 'sale', amountMinor: 21_600, vatMinor: 1_619, description: 'Kurs Aquarell' },
+    { eventId: 'ev_b', kind: 'sale', amountMinor: 21_600, vatMinor: 1_619, description: 'Kurs Linolschnitt' },
+    { eventId: 'ev_t', kind: 'third_party_payout', amountMinor: -10_480, vatMinor: null },
+  ];
+  const notes = (ls: TargetLeg[], es: typeof events) =>
+    throughSteps({ legs: ls, bankId: 'a1020', viaId: 'a1091', lineMinor: 32_720, events: es })
+      .flatMap((s) => s.parts)
+      .filter((p) => p.index !== null)
+      .sort((x, y) => (x.index ?? 0) - (y.index ?? 0))
+      .map((p) => p.note);
+
+  it('each leg takes the event it names, whatever the order', () => {
+    expect(notes(legs, events)).toEqual(['Kurs Linolschnitt', 'Kurs Aquarell', null]);
+  });
+
+  it('a leg naming an event the composition does not carry gets no event, never one of the same amount', () => {
+    const outside = [{ ...legs[0]!, eventId: 'ev_open_elsewhere' }, legs[1]!];
+    expect(notes(outside, events)).toEqual([null, 'Kurs Aquarell']);
+  });
+
+  it('a leg without an eventId (an older draft) still falls back to the amount, after the named legs took theirs', () => {
+    const mixed = [{ ...legs[0]!, eventId: undefined }, legs[1]!];
+    expect(notes(mixed, events)).toEqual(['Kurs Linolschnitt', 'Kurs Aquarell']);
+  });
+});

@@ -90,6 +90,7 @@ import type { PoRow } from '../purchase/poShared.js';
 import { reverseLandedCostsOfReceipt } from './landed_cost.js'; // D236 LC hook
 // D236 W3PO hook: a blanket is never received; a drop-ship line moves no stock; a purchase unit books stock units.
 import { poKindOf, dropshipLineOf, deliverDropship, stockQtyOf } from '../purchase/poW3.js';
+import { bookYearOf } from '../time/day.js';
 
 const WRITE_CAP = 'manage_master_data';
 const READ_CAP = 'read_master_data';
@@ -583,8 +584,8 @@ function overQuantityRefusal(qty: number, ceiling: number | null, cfg: ReceiptCo
 // --- numbering and the append-only event trail -------------------------------------------------
 
 /** A gap-free per-year series, the I00 / A10 numbering shape: GR-YYYY-NNNN. */
-function nextNumber(ctx: WorkspaceContext): string {
-  const year = ctx.clock.now().slice(0, 4);
+function nextNumber(ctx: WorkspaceContext, now: string): string {
+  const year = bookYearOf(ctx, now);
   const prefix = `GR-${year}-`;
   const row = ctx.store.db
     .prepare('SELECT number FROM goods_receipt_doc WHERE workspace_id = ? AND number LIKE ? ORDER BY number DESC LIMIT 1')
@@ -752,6 +753,15 @@ function optionalText(v: unknown, field: string): { value: string | null } | { r
  * never be posted is a trap, not a convenience.
  */
 export function goodsReceiptCreate(ctx: WorkspaceContext, input: GoodsReceiptCreateInput): Result {
+  return goodsReceiptCreateAt(ctx, input, undefined);
+}
+
+/**
+ * `goodsReceiptCreate` at a composite's own instant (engine-book-day: one clock read per act). `receipt_record`
+ * reads the clock once for its default receipt day and passes that instant, so the GR number year cannot fall on
+ * the other side of local midnight. Not reachable from a verb's input: no caller can choose the instant.
+ */
+export function goodsReceiptCreateAt(ctx: WorkspaceContext, input: GoodsReceiptCreateInput, at: string | undefined): Result {
   const capable = ctx.capabilities.assert(WRITE_CAP);
   if (!capable.ok) return capable;
   const keyErr = requireKey(input.idempotencyKey);
@@ -828,7 +838,7 @@ export function goodsReceiptCreate(ctx: WorkspaceContext, input: GoodsReceiptCre
     if ('refusal' in tracking) return tracking.refusal;
 
     const id = ctx.ids.next('grdoc');
-    const now = ctx.clock.now();
+    const now = at ?? ctx.clock.now();
     ctx.store.db
       .prepare(
         `INSERT INTO goods_receipt_doc
@@ -840,7 +850,7 @@ export function goodsReceiptCreate(ctx: WorkspaceContext, input: GoodsReceiptCre
       .run(
         id,
         ctx.workspaceId,
-        nextNumber(ctx),
+        nextNumber(ctx, now),
         po.id,
         po.supplier_contact_id,
         receivedAt,

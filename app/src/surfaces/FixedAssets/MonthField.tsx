@@ -7,6 +7,7 @@ import { useMemo } from 'react';
 
 import { useI18n } from '../../i18n';
 import { Select } from '../../components/Select';
+import { bookThisYear } from '../../lib/bookDay';
 
 export interface MonthFieldProps {
   /** The month as `YYYY-MM`, or '' for none. */
@@ -31,14 +32,15 @@ export function monthRange(fromYear: number, toYear: number): string[] {
 
 export function MonthField({ value, onChange, id, ariaLabel, placeholder, disabled, className }: MonthFieldProps) {
   const { locale } = useI18n();
+  // The book's year is read at render (the zone seam re-cut), never frozen inside the memo.
+  const year = bookThisYear();
   const options = useMemo(() => {
-    const year = new Date().getUTCFullYear();
     const fmt = new Intl.DateTimeFormat(locale === 'en' ? 'en-GB' : 'de-CH', { month: 'long', year: 'numeric', timeZone: 'UTC' });
     const months = monthRange(year - 10, year + 2);
     // A stored month outside the window still shows as itself.
     if (value !== '' && !months.includes(value)) months.unshift(value);
     return months.map((m) => ({ value: m, label: fmt.format(new Date(`${m}-01T00:00:00Z`)) }));
-  }, [locale, value]);
+  }, [locale, value, year]);
   return (
     <Select
       value={value}

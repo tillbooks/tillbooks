@@ -34,6 +34,7 @@ import { Tooltip, TooltipPortalContext } from '../components/Tooltip';
 import { IconButton } from '../components/IconButton';
 import { VOCABULARY } from '../components/icons';
 import { CapabilitiesProvider } from '../lib/CapabilitiesProvider';
+import { BookZoneGate } from '../lib/BookZoneGate';
 import { DemoBanner } from '../surfaces/Onboarding';
 import { SearchPalette } from '../surfaces/Search';
 import { NavIcon } from './nav-icons';
@@ -940,7 +941,12 @@ function FrameBody() {
             {/* F-02: a cold load with no remembered selection opens the newest existing books, and a
                 ledger with none opens on the /first-run door; the surface renders once that is known. */}
             <WorkspaceResolver>
-              <Outlet />
+              {/* engine-book-day (EBD-7, critic r2 R2-3): no routed surface renders before the ACTIVE workspace's
+                  `time.zone` is known, and a switch remounts it under the new zone, so every default day a
+                  surface computes at mount is the book's day. */}
+              <BookZoneGate>
+                <Outlet />
+              </BookZoneGate>
             </WorkspaceResolver>
           </IdentityGate>
           {/* G16: the command palette, one mount for the whole app, opened from the trigger or Cmd/Ctrl+K.

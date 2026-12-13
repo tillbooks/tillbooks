@@ -636,6 +636,35 @@
       "reset": "Back to the defaults",
       "all": "All settings",
       "label": "View of the bank bookings"
+    },
+    "receipt": {
+      "head": "Receipts",
+      "attached": {
+        "one": "1 receipt attached. Click: view",
+        "other": "{count} receipts attached. Click: view"
+      },
+      "coming": {
+        "one": "1 receipt, attached when you confirm. Click: view",
+        "other": "{count} receipts, attached when you confirm. Click: view"
+      },
+      "candidate": {
+        "one": "No receipt attached, 1 match found. Click: check",
+        "other": "No receipt attached, {count} matches found. Click: check"
+      },
+      "missing": "No receipt. Click: attach",
+      "peekAttached": {
+        "one": "1 receipt attached",
+        "other": "{count} receipts attached"
+      },
+      "peekComing": {
+        "one": "1 receipt, attached when you confirm",
+        "other": "{count} receipts, attached when you confirm"
+      },
+      "peekCandidate": {
+        "one": "No receipt attached, 1 match found",
+        "other": "No receipt attached, {count} matches found"
+      },
+      "assign": "Attach"
     }
   }
 }

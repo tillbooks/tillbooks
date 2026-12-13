@@ -105,6 +105,11 @@ const ALLOWLIST = [
     reason:
       'a one-TRIGGER probe (D253 items 8 to 10): the contact erasure lifts the named update guards of pos_sale, pos_receipt, pos_receipt_email and creditor_bank_profile_change around its writes and recreates each from its own SQL in the same transaction; it lists no table.',
   },
+  {
+    file: 'src/api/healthz.ts',
+    query: 'SELECT COUNT(*) AS n FROM sqlite_master',
+    reason: 'the /healthz readability probe (D263): one read proves the open book answers; it lists nothing and its count is never used.',
+  },
 ];
 
 /** Every `.ts` file under src/, absolute. */

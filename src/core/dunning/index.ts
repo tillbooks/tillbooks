@@ -29,6 +29,10 @@ export {
 } from './run.js';
 export type { ProposeDunningRunInput, DiscardDunningRunInput, IssueDunningRunInput, DunningFeeReverseInput, SendDunningRunInput } from './run.js';
 
+// D254 item 5: a letter sent by post is recorded as sent, with the day it went out.
+export { markDunningLetterPosted, postingsOfRun, MARK_DUNNING_LETTER_POSTED } from './posted.js';
+export type { MarkDunningLetterPostedInput } from './posted.js';
+
 export { renderDunningPdf, letterTitle } from './pdf.js';
 export type { RenderDunningPdfInput } from './pdf.js';
 

@@ -78,6 +78,7 @@ import { PageViewMenu } from '../../components/PageViewMenu';
 import { chosenList, ListColumnChips } from '../../components/PrefChips';
 import { GR_LIST_COLUMNS, GR_LIST_COLUMNS_DEFAULT } from '../../../../src/core/customization/prefDefs/purchasing.js';
 import './GoodsReceipt.css';
+import { bookToday } from '../../lib/bookDay';
 
 // The post and reverse confirms are consequential: an alertdialog, passed to the shared Modal (which hosts it on a
 // `div`) through a constant, as the modal-role guard asks of a role handed to a component.
@@ -138,7 +139,7 @@ const BILLING_KIND: Record<string, StatusKind> = {
 };
 
 const newKey = (): string => crypto.randomUUID();
-const today = (): string => new Date().toISOString().slice(0, 10);
+const today = (): string => bookToday();
 
 interface ReceiptRow {
   id: string;

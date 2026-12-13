@@ -47,6 +47,7 @@ import {
   settlementStatusFor,
 } from './enums.js';
 import type { VendorBillSettlementStatus, VendorBillStatus } from './enums.js';
+import { bookToday } from '../time/day.js';
 
 /** The reconciliation target (§3, fixed): Kontenrahmen KMU 2000 Kreditoren, from the one role map. */
 const PAYABLE_ACCOUNT = ROLE_ACCOUNT_NUMBER.payable;
@@ -454,7 +455,7 @@ function mapBill(
 export function vendorBillEcho(ctx: WorkspaceContext, id: string): VendorBillView | null {
   const row = readVendorBillRow(ctx, id);
   if (row === undefined) return null;
-  const asOf = ctx.clock.now().slice(0, 10);
+  const asOf = bookToday(ctx);
   const boundaries = agingBoundariesOf(ctx);
   return mapBill(ctx, row, asOf, boundaries, bucketKeys(boundaries));
 }
@@ -591,7 +592,7 @@ export function listVendorBills(
       `SELECT * FROM vendor_bill WHERE ${clauses.join(' AND ')} ORDER BY bill_date DESC, rowid DESC`,
     )
     .all(...params) as VendorBillRow[];
-  const asOf = ctx.clock.now().slice(0, 10);
+  const asOf = bookToday(ctx);
   const boundaries = agingBoundariesOf(ctx);
   const keys = bucketKeys(boundaries);
 
@@ -734,7 +735,7 @@ export function getVendorBill(ctx: WorkspaceContext, input: { vendorBillId: stri
   if (guard) return guard;
   const row = readVendorBillRow(ctx, input.vendorBillId);
   if (row === undefined) return err('not_found', { vendorBillId: input.vendorBillId });
-  const asOf = ctx.clock.now().slice(0, 10);
+  const asOf = bookToday(ctx);
   const boundaries = agingBoundariesOf(ctx);
   const bill = mapBill(ctx, row, asOf, boundaries, bucketKeys(boundaries));
 

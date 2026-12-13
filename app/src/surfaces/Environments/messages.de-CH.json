@@ -106,6 +106,7 @@
       "swap_refused": "Die neue Version konnte nicht sicher eingesetzt werden. Die bisherige Umgebung ist unverändert.",
       "target_in_use": "«{name}» ist gerade geöffnet. Ist sie die aktive Umgebung, wechsle zuerst zu einer anderen Umgebung; sonst beende das Programm, das sie nutzt, und versuche es nochmals. Es wurde nichts geändert.",
       "target_data_missing": "Das Hauptbuch von «{name}» fehlt. Baue die Umgebung mit «Zurücksetzen» oder einer vollständigen Kopie neu auf und kopiere danach den Mandanten.",
+      "target_backup_failed": "Das Hauptbuch von «{name}» stammt von einer älteren TILL-Version, und TILL konnte vorher keine Sicherungskopie davon in {folder} speichern: {cause}. Es wurde nichts geändert. Gib Speicherplatz frei oder mach den Ordner beschreibbar und kopiere danach erneut.",
       "copy_gate_failed": "Die Kopie hat die Schlussprüfung nicht bestanden und wurde verworfen. Das Ziel ist unverändert.",
       "masked_copy_unavailable": "Maskierte Kopien sind ausgeschaltet, weil sie noch echte Daten enthalten können. Sie kommen mit dem Neubau der Maskierung zurück. Kopiere roh oder schalte sie in den Einstellungen ein. Es wurde nichts geändert.",
       "raw_copy_needs_person": "Eine rohe Kopie enthält die echten Bücher 1:1. Nur eine Person kann sie machen, nicht der Agent. Es wurde nichts geändert.",

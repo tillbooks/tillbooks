@@ -28,7 +28,8 @@ import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { runTx, readPo, poNotFound } from './poShared.js';
-import { goodsReceiptCreate, goodsReceiptUpsertLines, goodsReceiptPost } from '../procurement/receipt.js';
+import { goodsReceiptCreateAt, goodsReceiptUpsertLines, goodsReceiptPost } from '../procurement/receipt.js';
+import { bookToday } from '../time/day.js';
 
 export interface ReceiptLineInput {
   poLineId?: string;
@@ -74,17 +75,19 @@ export function receiptRecord(ctx: WorkspaceContext, input: ReceiptRecordInput):
     const requested = Array.isArray(input.lines) ? input.lines : [];
     if (requested.length === 0) return err('invalid_input', { field: 'lines' });
 
-    const receivedAt = typeof input.receivedAt === 'string' && input.receivedAt.length > 0 ? input.receivedAt : ctx.clock.now().slice(0, 10);
+    // One clock read for the act (engine-book-day): the default receipt day and the GR number year come from it.
+    const at = ctx.clock.now();
+    const receivedAt = typeof input.receivedAt === 'string' && input.receivedAt.length > 0 ? input.receivedAt : bookToday(ctx, at);
     // K1: the I02 steps run under receipt_record's own inner scope, so a caller who spends a derived key
     // (`<key>#create`, `#lines`, `#post`) on the public verb first is never replayed in their place.
-    const created = ctx.store.innerWrite('receipt_record', () => goodsReceiptCreate(ctx, {
+    const created = ctx.store.innerWrite('receipt_record', () => goodsReceiptCreateAt(ctx, {
       poId: po.id,
       receivedAt,
       defaultLocationId: input.locationId as string,
       note: input.note ?? null,
       supplierDeliveryNote: input.supplierDeliveryNote ?? null,
       idempotencyKey: `${callKey}#create`,
-    }));
+    }, at));
     if (!created.ok) return created;
     const grId = (created as unknown as { goodsReceipt: { id: string } }).goodsReceipt.id;
 

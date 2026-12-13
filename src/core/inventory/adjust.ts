@@ -40,6 +40,7 @@ import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { inventoryMove } from './movement.js';
 import { readReason, hasActiveReason, isReasonCategory } from './reason.js';
+import { bookToday } from '../time/day.js';
 
 // --- adjustment row shape ----------------------------------------------------------------------
 
@@ -148,7 +149,7 @@ function noteError(reason: ResolvedReason, note: string | undefined): Result | u
 }
 
 function today(ctx: WorkspaceContext): string {
-  return ctx.clock.now().slice(0, 10);
+  return bookToday(ctx);
 }
 
 /**

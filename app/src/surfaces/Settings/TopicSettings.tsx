@@ -38,6 +38,7 @@ import { PrefRow } from '../MySettings/MySettings';
 import { RateCards } from '../Time/RateCards';
 import { NUMBER_START_PREFIX, useNumberRanges } from './NumberRanges';
 import { PaymentDials } from './PaymentDials';
+import { ApiTokens } from './ApiTokens';
 import { CONTROL, NoMatch, PageRow, Row, copyText, markWords, useNarrow, useSettingWrites, type Write } from './SettingsParts';
 import { SettingsNavProvider, useHasSettingsNav, useSettingsNav } from './SettingsNav';
 import { ChangedChip, NavSearch, SettingsList } from './SettingsRail';
@@ -87,6 +88,8 @@ function areaBlocks(catalog: SettingsCatalog, areaId: string, locale: Locale, pa
   }
   // US-A21.6 and US-A14.12: the QR auto-apply dial and the write-off threshold, settings of their own verbs.
   if (area.id === 'bank') out.push(block('__payment_dials', '', { node: <PaymentDials /> }));
+  // D264: the person's own API tokens, served instances only (the block renders nothing locally).
+  if (area.id === 'agent') out.push(block('__api_tokens', '', { node: <ApiTokens /> }));
   // UI pass 25.11.2026: the Tarife live with the Verkauf settings.
   if (area.id === 'verkauf') out.push(block('__time_rates', '', { node: <RateCards /> }));
   if (area.pages.length > 0) {

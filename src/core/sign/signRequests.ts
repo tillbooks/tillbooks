@@ -33,6 +33,7 @@ import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { newFileVersion } from '../files/files.js';
+import { momentMs } from '../time/day.js';
 import { applySavedView } from '../customization/views.js';
 import {
   isLegalSignTransition,
@@ -168,17 +169,21 @@ function isValidInstant(value: string): boolean {
   return !Number.isNaN(parsed);
 }
 
-/** Epoch ms of an ISO day (midnight UTC) or instant. Callers have validated with `isValidInstant`. */
-function msOf(value: string): number {
-  return value.length === 10 ? Date.parse(`${value}T00:00:00Z`) : Date.parse(value);
+/**
+ * Epoch ms of a deadline written as a day or an instant (critic r2 R2-1): a bare day is the START of that book day,
+ * not UTC midnight (`momentMs`); under `time.zone = UTC` the old `Date.parse(day + 'T00:00:00Z')`, exactly. Callers
+ * have validated with `isValidInstant`.
+ */
+function msOf(ctx: WorkspaceContext, value: string): number {
+  return momentMs(ctx, value);
 }
 
 /** Is this open row past its deadline at `nowMs`? */
-function isOverdue(row: SignRequestRow, nowMs: number): boolean {
+function isOverdue(ctx: WorkspaceContext, row: SignRequestRow, nowMs: number): boolean {
   return (
     (OPEN_SIGN_STATUSES as readonly string[]).includes(row.status) &&
     row.expires_at !== null &&
-    msOf(row.expires_at) <= nowMs
+    msOf(ctx, row.expires_at) <= nowMs
   );
 }
 
@@ -189,7 +194,7 @@ function isOverdue(row: SignRequestRow, nowMs: number): boolean {
  */
 function effectiveStatus(ctx: WorkspaceContext, row: SignRequestRow): SignRequestStatus {
   const nowMs = Date.parse(ctx.clock.now());
-  if (isOverdue(row, nowMs)) return 'expired';
+  if (isOverdue(ctx, row, nowMs)) return 'expired';
   return row.status as SignRequestStatus;
 }
 
@@ -206,7 +211,7 @@ function sweepOverdue(ctx: WorkspaceContext, id?: string): void {
   const overdue = ctx.store.db
     .prepare(`SELECT id, expires_at FROM sign_request WHERE ${clauses.join(' AND ')}`)
     .all(...params) as { id: string; expires_at: string }[];
-  const due = overdue.filter((r) => msOf(r.expires_at) <= nowMs);
+  const due = overdue.filter((r) => msOf(ctx, r.expires_at) <= nowMs);
   if (due.length === 0) return;
   ctx.store.tx(() => {
     const update = ctx.store.db.prepare(
@@ -294,7 +299,7 @@ export function createSignRequest(ctx: WorkspaceContext, input: CreateSignReques
     if (typeof input.expiresAt !== 'string' || !isValidInstant(input.expiresAt)) {
       return err('invalid_input', { field: 'expiresAt' });
     }
-    if (msOf(input.expiresAt) <= Date.parse(now)) {
+    if (msOf(ctx, input.expiresAt) <= Date.parse(now)) {
       return err('expiry_in_past', { expiresAt: input.expiresAt, now });
     }
   }
@@ -310,7 +315,7 @@ export function createSignRequest(ctx: WorkspaceContext, input: CreateSignReques
     )
     .all(ctx.workspaceId, file.id, signer.id) as SignRequestRow[];
   const nowMs = Date.parse(now);
-  const stillOpen = open.find((r) => !isOverdue(r, nowMs));
+  const stillOpen = open.find((r) => !isOverdue(ctx, r, nowMs));
   if (stillOpen !== undefined) {
     return err('request_already_open', { signRequestId: stillOpen.id, status: stillOpen.status });
   }

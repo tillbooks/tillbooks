@@ -40,6 +40,7 @@ import {
   requiresStandardCost,
 } from './valuation.js';
 import type { ItemSnapshot, MovementLine, ValuationMethod, ValuationResult } from './valuation.js';
+import { bookToday } from '../time/day.js';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -339,7 +340,7 @@ export function inventoryValuationMethods(ctx: WorkspaceContext): Result {
   if (!capable.ok) return capable;
 
   const enabled = enabledMethods(ctx);
-  const today = ctx.clock.now().slice(0, 10);
+  const today = bookToday(ctx);
   const ws = assignmentAt(ctx, 'workspace', null, today);
   const defaultMethod = (ws === undefined ? undefined : normaliseMethod(ws.method)) ?? BUILTIN_DEFAULT_METHOD;
 
@@ -631,7 +632,7 @@ export function inventoryValuationMethodSetEnabled(ctx: WorkspaceContext, input:
 
   const current = enabledMethods(ctx);
   if (!input.enabled) {
-    const today = ctx.clock.now().slice(0, 10);
+    const today = bookToday(ctx);
     const ws = assignmentAt(ctx, 'workspace', null, today);
     const defaultMethod = (ws === undefined ? undefined : normaliseMethod(ws.method)) ?? BUILTIN_DEFAULT_METHOD;
     if (method === defaultMethod) return err('method_is_default', { method });

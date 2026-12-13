@@ -77,7 +77,7 @@ export function configActions(h: ConfigActionHelpers): ActionDef[] {
     ctxAction(
       'config_export',
       'read',
-      'Export this workspace\'s setup as one configuration package (G23, format till.config): every stored portable setting (a value equal to the default is a pin), the form layouts and the live custom field definitions, plus the installed plugins as information. Never a record value or a secret; settings that describe this computer or act on this book (the Belegnummer keys) stay out. Canonical JSON (sorted keys), so the same setup gives the same package and packageSha256. skipped names stored values that no longer fit. meta { id, label } is optional.',
+      'Export this workspace\'s setup as one configuration package (G23, format till.config): every stored portable setting (a value equal to the default is a pin), the form layouts and the live custom field definitions, plus the installed plugins as information. Never a record value or a secret; settings that describe this computer or act on this book (the Belegnummer keys) stay out. Canonical JSON (sorted keys), so the same setup gives the same package and packageSha256. skipped names every stored value left out: one that no longer fits its setting, or one still stored under a retired setting name (why retired). meta { id, label } is optional.',
       ctxSchema({ meta: OBJ }),
       (ctx, input) => configExport(ctx, input),
     ),

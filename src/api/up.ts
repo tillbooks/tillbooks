@@ -33,9 +33,9 @@ import { spawn } from 'node:child_process';
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
 
 import { makeApiDeps } from './mcp.js';
+import { PreUpgradeBackupError } from '../core/store/pre-upgrade-backup.js';
 import { resolveEbicsRuntime, type HostEbicsPorts } from './host-runtime.js';
-import { resolveSettlementFeedPort } from './settlement-feed-host.js';
-import { resolveShopChannelPort } from './shop-channel-host.js';
+import { resolveOutboundHostPorts } from './outbound-host-ports.js';
 import { startShopDailySweep, sweepShopAtStart } from '../core/shop/retention.js';
 import { createBankActivationOffload, createBankSyncOffload, isSharableDbPath } from './bank-sync-offload.js';
 import { reclaimDeadSyncLeases } from '../core/banking/ebics/index.js';
@@ -115,6 +115,7 @@ const CONTENT_TYPES: Record<string, string> = {
   '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -205,6 +206,13 @@ export interface OpenerPorts {
 
 /** A browser that is still starting reads the handoff file late; half a minute covers a cold start. */
 export const HANDOFF_TTL_MS = 30_000;
+/** How often `till up` looks at the upgrade hold file (D263 unit 3). */
+const HOLD_POLL_MS = 1000;
+/** How often a held `till up` repeats that it is held. */
+const HELD_LOG_EVERY_MS = 60_000;
+const HELD_LOG_LINE =
+  'till up: the book is HELD by an upgrade: reads work, writes are refused. The way out is `till-server upgrade` finishing, or `till-server rollback`.';
+
 /** The prefix of a handoff directory, so a later open can sweep one an exited process left behind. */
 export const HANDOFF_DIR_PREFIX = 'till-open-';
 
@@ -595,26 +603,43 @@ export async function startUp(opts: UpOptions = {}): Promise<UpResult> {
   }
   let dbPath = unavailable === null ? opts.dbPath : MEMORY_DB;
   try {
-    opened = makeApiDeps(dbPath, hostPorts, { settlementFeed: resolveSettlementFeedPort(), shopChannel: resolveShopChannelPort() });
+    opened = makeApiDeps(dbPath, hostPorts, resolveOutboundHostPorts());
   } catch (e) {
-    if (opts.adoptedBook === undefined || unavailable !== null) {
+    // A refused copy before an upgrade is not an unopenable book: the book is fine and untouched, and
+    // the message says what to do. It is never turned into the "not reachable" page.
+    if (opts.adoptedBook === undefined || unavailable !== null || e instanceof PreUpgradeBackupError) {
       releaseLock(supportDir, process.pid);
       throw e;
     }
     unavailable = { path: opts.adoptedBook.path, reason: 'unopenable' };
     dbPath = MEMORY_DB;
     log(`till up: the adopted book could not be opened (${e instanceof Error ? e.message.split('\n')[0] : String(e)}); TILL shows what to do.`);
-    opened = makeApiDeps(dbPath, hostPorts, { settlementFeed: resolveSettlementFeedPort(), shopChannel: resolveShopChannelPort() });
+    opened = makeApiDeps(dbPath, hostPorts, resolveOutboundHostPorts());
   }
   if (unavailable !== null) log(`till up: the adopted book is not reachable (${unavailable.reason}): ${unavailable.path}. Nothing is written until it is chosen again or forgotten.`);
   const { store } = opened;
   // D142 critic F2: a process killed mid-sync left its lease; the single-instance lock above proves no
   // other till up runs, so a lease whose holder process is gone is taken over now, not in 15 minutes.
-  reclaimDeadSyncLeases(store, isPidAlive);
-  // P00 (critic F7, F8): the shop's retention and orphan-credential sweep, once per start, for every workspace.
-  sweepShopAtStart(store, { clock: opened.deps.clock, shopChannel: opened.deps.shopChannel, log });
-  // Critic R2 m2: and once a day while the server runs.
-  const stopShopSweep = startShopDailySweep(store, { clock: opened.deps.clock, shopChannel: opened.deps.shopChannel, log });
+  //
+  // THE UPGRADE HOLD (D263 unit 3, `core/store/hold.ts`): every piece of start work below writes, so a
+  // process that starts on a HELD book defers all of it until the hold is released (the watch below).
+  // Started held, it serves reads and refuses writes; nothing it would do at start runs twice, because
+  // nothing ran.
+  let stopShopSweep: () => void = () => undefined;
+  const startWork = (): void => {
+    reclaimDeadSyncLeases(store, isPidAlive);
+    // P00 (critic F7, F8): the shop's retention and orphan-credential sweep, once per start, for every workspace.
+    sweepShopAtStart(store, { clock: opened.deps.clock, shopChannel: opened.deps.shopChannel, log });
+    // Critic R2 m2: and once a day while the server runs.
+    stopShopSweep = startShopDailySweep(store, { clock: opened.deps.clock, shopChannel: opened.deps.shopChannel, log });
+  };
+  let startWorkDone = false;
+  if (!store.isHeld()) {
+    startWork();
+    startWorkDone = true;
+  } else {
+    log(HELD_LOG_LINE);
+  }
   // D142: `bank_sync` runs in a worker thread on its own connection to the same book, so the Studio
   // keeps answering while the bank wire waits. An in-memory book cannot be shared with a thread; there
   // the verb runs in process, exactly as before.
@@ -686,7 +711,13 @@ export async function startUp(opts: UpOptions = {}): Promise<UpResult> {
   // O00 (D199): the install's support folder, where the What's new marker lives.
   const fileDeps: ApiDeps = { ...grantedDeps, supportDir };
   // The What's new baseline is decided once, at the first start that meets this feature (whatsNew.ts).
-  if (unavailable === null) seedSeen(supportDir, TILL_PACKAGE_VERSION, bookHasEntries(fileDeps));
+  // Held (D263 unit 3): seeded on the release, so a version that is rolled back never marks its
+  // notes as seen.
+  const seedNow = (): void => {
+    if (unavailable === null) seedSeen(supportDir, TILL_PACKAGE_VERSION, bookHasEntries(fileDeps));
+  };
+  let seedPending = !startWorkDone;
+  if (!seedPending) seedNow();
   const studioKeys = openStudioKeyStore(supportDir, { persist: local });
   // D166 layer 2: the paired browsers, whose session tokens seat the person like the key does.
   const studioDevices = openStudioDeviceRegistry(supportDir, {
@@ -784,7 +815,52 @@ export async function startUp(opts: UpOptions = {}): Promise<UpResult> {
 
   // No cadence runs against the stand-in in-memory book of an unavailable adopted one (D166 point 8).
   const scheduler = createScheduler(fileDeps, { intervalMs: opts.tickMs ?? resolveTickMs() });
-  if (unavailable === null) scheduler.start();
+  if (unavailable === null && startWorkDone) scheduler.start();
+
+  // The hold watch: once a second, only when a hold file is configured. On the release it runs the
+  // deferred start work once and starts the scheduler (its start-time bank catch-up included); while
+  // held it says so every minute, because a hold nobody releases is a book nobody can write to.
+  let heldSince = startWorkDone ? 0 : Date.now();
+  let lastHeldLog = Date.now();
+  let lastStartTry = 0;
+  let schedulerStarted = startWorkDone;
+  const holdWatch = store.honoursHold()
+    ? setInterval(() => {
+        const held = store.isHeld();
+        if (held) {
+          if (heldSince === 0) heldSince = Date.now();
+          if (Date.now() - lastHeldLog >= HELD_LOG_EVERY_MS) {
+            lastHeldLog = Date.now();
+            log(HELD_LOG_LINE);
+          }
+          return;
+        }
+        if (heldSince !== 0) {
+          heldSince = 0;
+          log('till up: the hold is released; writes are open.');
+        }
+        // The scheduler and the What's new seed start on the first release whatever the start sweeps
+        // do; a sweep that threw is retried once a minute until it runs whole (critic r2).
+        if (!schedulerStarted) {
+          schedulerStarted = true;
+          if (seedPending) {
+            seedPending = false;
+            seedNow();
+          }
+          if (unavailable === null) scheduler.start();
+        }
+        if (!startWorkDone && Date.now() - lastStartTry >= (lastStartTry === 0 ? 0 : HELD_LOG_EVERY_MS)) {
+          lastStartTry = Date.now();
+          try {
+            startWork();
+            startWorkDone = true;
+          } catch (e) {
+            log(`till up: start work after the release failed, retrying in a minute: ${e instanceof Error ? e.message : String(e)}`);
+          }
+        }
+      }, HOLD_POLL_MS)
+    : undefined;
+  holdWatch?.unref?.();
 
   // The link the person opens the Studio through: a ONE-TIME ticket, never the key (D166). The key
   // itself stays in the owner-only file; no link, log line or HTTP response carries it.
@@ -805,6 +881,7 @@ export async function startUp(opts: UpOptions = {}): Promise<UpResult> {
     async close() {
       if (closed) return;
       closed = true;
+      if (holdWatch !== undefined) clearInterval(holdWatch);
       scheduler.stop();
       stopShopSweep();
       await router.closeAll();

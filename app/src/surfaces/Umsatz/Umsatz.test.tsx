@@ -17,7 +17,7 @@ import { I18nProvider } from '../../i18n';
 import { CapabilitiesContext, ALLOW_ALL, type Capabilities } from '../../lib/capabilities';
 import { recordedOk } from '../../lib/test-support';
 import { WorkspaceProvider } from '../../app/workspace';
-import { UmsatzPage, shiftPeriod, reviewedPart, periodOptions, toBookOf, type Review, type ReviewRow, type Derivation } from './Umsatz';
+import { UmsatzPage, shiftPeriod, reviewedPart, periodOptions, toBookOf, periodFromSearch, type Review, type ReviewRow, type Derivation } from './Umsatz';
 import { compareLine, type TurnoverSummary } from './Figures';
 import { payoutRulesOf, sourcesOf } from './Rules';
 import listAccountsFixture from '../Accounts/list-accounts.fixture.json';
@@ -577,6 +577,13 @@ describe('Umsatz (A42)', () => {
   it('a11y: the populated surface has no axe violations', async () => {
     const { container } = renderPage({ settlement_review: reviewRoute() });
     await screen.findByText('lena.beispiel@kurswerk.example');
+    // The review is only the first of three reads: the figures (turnover_summary) and each period's state
+    // (settlement_periods) arrive after it and mount the KPI tiles and their Tooltips. Left to land on their own they
+    // can commit during `axe`, outside the act window, and every Tooltip's layout effect then logs an act(...) warning
+    // (flaked once under load, 09.12.2026). Wait for what each read paints, so both commit inside this wait.
+    const kpis = await screen.findByRole('list', { name: 'Kennzahlen' });
+    await within(kpis).findByText(/1.?250\.00/);
+    await screen.findByText(/zu buchen/);
     expect(await axe(container)).toHaveNoViolations();
   });
 
@@ -586,5 +593,14 @@ describe('Umsatz (A42)', () => {
     const saleRow = (await screen.findByText('lena.beispiel@kurswerk.example')).closest('tr') as HTMLElement;
     await user.click(within(saleRow).getByRole('button', { name: 'Herleitung' }));
     expect(await axe(document.body)).toHaveNoViolations();
+  });
+});
+
+describe('Umsatz: the period from the URL (the MWST feed chip lands with its quarter)', () => {
+  it('reads ?from=&to= as a quarter when it is one, a custom range otherwise, and ignores anything else', () => {
+    expect(periodFromSearch('?from=2026-04-01&to=2026-06-30')).toEqual({ from: '2026-04-01', to: '2026-06-30', unit: 'quarter' });
+    expect(periodFromSearch('?from=2026-01-01&to=2026-06-30')).toEqual({ from: '2026-01-01', to: '2026-06-30', unit: 'custom' });
+    expect(periodFromSearch('?from=2026-06-30&to=2026-04-01')).toBeNull();
+    expect(periodFromSearch('?tab=regeln')).toBeNull();
   });
 });

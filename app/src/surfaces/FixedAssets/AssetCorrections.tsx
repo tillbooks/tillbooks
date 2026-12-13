@@ -31,6 +31,7 @@ import { ErrorBanner } from '../../components/states';
 import { ConsequenceLine } from '../../components/ConsequenceLine';
 import { optionalReason, useAskReason } from '../../lib/useAskReason';
 import type { Asset } from './AssetRegister';
+import { bookThisMonth, bookToday } from '../../lib/bookDay';
 
 const money = (rappen: number): string => formatMoney(rappen, 'CHF');
 const newKey = () => crypto.randomUUID();
@@ -68,7 +69,7 @@ export function nextMonth(period: string): string {
 }
 
 /** The first period a change may take effect from: the month after the last charged one, else this month. */
-export function firstOpenPeriod(lastDepreciationPeriod: string | null | undefined, today: string = new Date().toISOString().slice(0, 7)): string {
+export function firstOpenPeriod(lastDepreciationPeriod: string | null | undefined, today: string = bookThisMonth()): string {
   if (typeof lastDepreciationPeriod === 'string' && /^\d{4}-\d{2}$/.test(lastDepreciationPeriod)) {
     const next = nextMonth(lastDepreciationPeriod);
     return next > today ? next : today;
@@ -310,7 +311,7 @@ export function SplitDrawer({ asset, workspaceId, canPost, onClose, onDone }: Dr
   const t = useT();
   const client = useClient();
   const askReason = useAskReason();
-  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState(() => bookToday());
   const [costMajor, setCostMajor] = useState('');
   const [name, setName] = useState(() => t('assets.split.partName', { name: asset.name }));
   const [reason, setReason] = useState('');
@@ -470,7 +471,7 @@ export function ExtraDepreciationDrawer({ asset, workspaceId, canPost, onClose, 
   const t = useT();
   const client = useClient();
   const [kind, setKind] = useState<ExtraKind>('extra');
-  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState(() => bookToday());
   const [amountMajor, setAmountMajor] = useState('');
   const [reason, setReason] = useState('');
   const [error, setError] = useState<Err | null>(null);

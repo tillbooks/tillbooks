@@ -160,18 +160,25 @@ drag TILL to Applications, open it, and the Studio window appears.
 
 ### Publishing (owner-gated, not done by the build)
 
-The release asset keeps the STABLE name `TILL-macos.dmg`, so the site can link
-`https://github.com/tillbooks/tillbooks/releases/latest/download/TILL-macos.dmg` and never changes.
-Publishing to the public `tillbooks/tillbooks` repo is the owner's step:
+The release is one step of the version checklist: `node ops/release.mjs plan <version>`, the GITHUB
+steps. They build this dmg from the release TAG with a fresh `npm ci` (never symlinked
+`node_modules`), build `tillbooks-<version>.mcpb` from the exact npm tarball, and create the release on
+the public `tillbooks/tillbooks` repo with all four files:
 
 ```
-gh release create v<version> packaging/macos/build/TILL-macos.dmg packaging/macos/build/TILL-macos.dmg.sha256 \
-  --repo tillbooks/tillbooks --title "TILL <version>" --notes "macOS (Apple silicon): TILL-macos.dmg, notarised. Intel Macs: npm i -g tillbooks@beta"
+gh release create v<version> TILL-macos.dmg TILL-macos.dmg.sha256 tillbooks-<version>.mcpb \
+  tillbooks-<version>.mcpb.sha256 --repo tillbooks/tillbooks --title "TILL <version>" --prerelease \
+  --target <public main sha> --notes-file <the CHANGELOG section from `node ops/release.mjs notes`>
 ```
 
-For a release that already exists: `gh release upload v<version> packaging/macos/build/TILL-macos.dmg
-packaging/macos/build/TILL-macos.dmg.sha256 --repo tillbooks/tillbooks --clobber`. Only then does the
-site's `MAC_AVAILABLE` flag turn on the download button.
+The asset keeps the STABLE name `TILL-macos.dmg`; the start page links
+`releases/download/v<version>/TILL-macos.dmg`, so a version on npm without this release is a 404
+download. `node ops/release.mjs verify-download <version>` checks every asset and every release link
+on the live start pages and fails unless all answer 200. The website moves to the version only after
+that: the pre-push gate refuses a push that changes `PUBLISHED.version` in `web/src/data/release.mjs`
+while the new version's release links do not answer 200 (`TILL_GATE_DOWNLOAD_CHECK=block|warn|off`,
+default `block`). For a release that already exists:
+`gh release upload v<version> <files> --repo tillbooks/tillbooks --clobber`.
 
 Do not document a right-click "Open anyway" bypass for an unsigned build (spec US-M00.2 error case):
 the answer to "Gatekeeper blocked it" is the signed artifact, not a workaround.

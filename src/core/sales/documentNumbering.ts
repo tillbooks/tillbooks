@@ -40,7 +40,7 @@
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Err, Result } from '../result.js';
-import { TIME_ZONES, dayInZone, workZone } from '../time/day.js';
+import { bookThisYear, bookYearOf, dayInZone, TIME_ZONES, workZone } from '../time/day.js';
 
 /** The four document types A10 numbers (restated from `document.ts`'s `DOCUMENT_TYPES`; asserted equal in tests). */
 export const NUMBERED_DOCUMENT_TYPES = ['invoice', 'quote', 'order', 'credit_note'] as const;
@@ -92,9 +92,26 @@ export function documentDayOf(ctx: WorkspaceContext, instant: string): string {
   return dayInZone(workZone(ctx), instant);
 }
 
-/** The year of "now" in the document zone: the year the next issue numbers in. */
-function currentYear(ctx: WorkspaceContext): string {
-  return documentDayOf(ctx, ctx.clock.now()).slice(0, 4);
+/**
+ * A caller-given instant the sales verbs accept: date, time and an explicit offset (`Z` or `+hh:mm`). Without the
+ * offset Date.parse reads it in the HOST's zone, neither UTC nor the book's, so a verb refuses it
+ * (`instant_without_offset`, the rule A12 applies to `asOf`). A bare `YYYY-MM-DD` is a day, not an instant.
+ */
+export const INSTANT_WITH_OFFSET = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/;
+
+/**
+ * Today on the book's calendar: the chokepoint's `bookToday` (`src/core/time/day.ts`), re-exported for the sales
+ * modules that import it from here. Since engine-book-day (12.12.2026) every act in the engine, orders, Lieferscheine,
+ * stock and the year-end accrual included, dates on this one day.
+ */
+export { bookToday } from '../time/day.js';
+
+/**
+ * The year of `now` in the document zone: the year the next issue numbers in. Takes the act's instant (critic r2
+ * R2-2): a helper that derives a year never reads the clock itself.
+ */
+function currentYear(ctx: WorkspaceContext, now: string): string {
+  return bookThisYear(ctx, now);
 }
 
 function counterOf(ctx: WorkspaceContext, type: NumberedDocumentType, year: string): number | null {
@@ -151,11 +168,10 @@ function numberTaken(ctx: WorkspaceContext, type: NumberedDocumentType, number: 
  * transaction, once per accepted set or reset; a reset stores the default 1. A later zone switch never moves a
  * stored start into another year, because the year is no longer derived from the row's `updated_at`.
  */
-export function recordNumberStart(ctx: WorkspaceContext, key: string): void {
+export function recordNumberStart(ctx: WorkspaceContext, key: string, now: string): void {
   const type = typeOfNumberStartKey(key);
   if (type === null) return;
-  const now = ctx.clock.now();
-  const year = documentDayOf(ctx, now).slice(0, 4);
+  const year = bookYearOf(ctx, now);
   const row = ctx.store.db
     .prepare('SELECT value_json FROM workspace_setting WHERE workspace_id = ? AND key = ?')
     .get(ctx.workspaceId, key) as { value_json: string } | undefined;
@@ -172,10 +188,10 @@ export function recordNumberStart(ctx: WorkspaceContext, key: string): void {
  * Has the stored start of `key` lapsed? True unless a start was recorded for the year the next issue numbers in:
  * a start holds for its own (stored) year only (coordinator decision 02.12.2026, critic r2 S1).
  */
-export function numberStartLapsed(ctx: WorkspaceContext, key: string): boolean {
+export function numberStartLapsed(ctx: WorkspaceContext, key: string, now: string): boolean {
   const type = typeOfNumberStartKey(key);
   if (type === null) return false;
-  return storedStart(ctx, type, currentYear(ctx)) === undefined;
+  return storedStart(ctx, type, currentYear(ctx, now)) === undefined;
 }
 
 /** A stored start value, or 1 when it does not fit the registry bounds (a read never throws). */
@@ -217,11 +233,10 @@ export function numberStartOf(ctx: WorkspaceContext, type: NumberedDocumentType,
  * refused, and a migrated open item's source date (G21, possibly in the future) never holds a switch back: the series
  * the issue path dates is the native one. A switch to the zone in force is no switch.
  */
-export function refuseZoneChangeBackdates(ctx: WorkspaceContext, key: string, value: unknown): Err | null {
+export function refuseZoneChangeBackdates(ctx: WorkspaceContext, key: string, value: unknown, now: string): Err | null {
   if (typeof value !== 'string' || !(TIME_ZONES as readonly string[]).includes(value)) return null;
   const current = workZone(ctx);
   if (value === current) return null;
-  const now = ctx.clock.now();
   const today = dayInZone(value, now);
   if (today >= dayInZone(current, now)) return null; // today stays or moves forward: nothing can be backdated
   const row = ctx.store.db
@@ -281,11 +296,11 @@ export function bookFollowsMigration(ctx: WorkspaceContext): boolean {
  * The settings rule of the four start keys (wired in `settings/settings.ts`). Judges the value a change would
  * leave in force, against this year's series, before anything is written.
  */
-export function refuseNumberStartSetting(ctx: WorkspaceContext, key: string, value: unknown, reason: string): Err | null {
+export function refuseNumberStartSetting(ctx: WorkspaceContext, key: string, value: unknown, reason: string, now: string): Err | null {
   const type = typeOfNumberStartKey(key);
   if (type === null) return null;
   if (typeof value !== 'number' || !Number.isSafeInteger(value)) return null; // the schema already judged it
-  const year = currentYear(ctx); // read once: every judgement below is about this one year
+  const year = currentYear(ctx, now); // the act's instant: every judgement below is about this one year
   const inForce = numberStartOf(ctx, type, year);
   if (value === inForce) return null; // the value in force: a no-op, answered `changed: false`
   const used = highestUsedNumber(ctx, type, year);
@@ -371,7 +386,7 @@ function migratedHint(ctx: WorkspaceContext, type: NumberedDocumentType, year: s
 
 /** `list_number_ranges`: every series of this year, its start, what is used and what comes next. Writes nothing. */
 export function listNumberRanges(ctx: WorkspaceContext): Result<NumberRangesOk> {
-  const year = currentYear(ctx);
+  const year = currentYear(ctx, ctx.clock.now()); // a read: its one clock read
   const ranges = NUMBERED_DOCUMENT_TYPES.map((type): NumberRangeView => {
     const used = highestUsedNumber(ctx, type, year);
     const minimum = used.value + 1;

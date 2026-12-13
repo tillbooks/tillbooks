@@ -4,6 +4,8 @@
  */
 import type { SVGProps } from 'react';
 
+import { BankGlyph as SharedBankGlyph, TextLinesGlyph, VOCABULARY } from '../../components/icons';
+
 type Props = SVGProps<SVGSVGElement> & { size?: number };
 
 function frame({ size = 16, ...rest }: Props) {
@@ -70,4 +72,31 @@ export function LockGlyph(props: Props) {
       <path d="M8 10.5V7.5a4 4 0 0 1 8 0v3" />
     </svg>
   );
+}
+
+/*
+ * Round 4 (D272): the chip and Ziffer glyphs come from the shared icon module (icon-vocabulary guard, rule 1), so
+ * this file draws no new glyph of its own. Each keeps the 16px size of the surface's other glyphs.
+ */
+
+/** The paperclip of a booking without a receipt, in the warn ink with its count beside it (the vocabulary's attach). */
+export function ClipGlyph(props: Props) {
+  const Attach = VOCABULARY.attach.glyph;
+  return <Attach size={16} {...props} />;
+}
+
+/** Open bank lines (a chip in the head card). */
+export function BankGlyph(props: Props) {
+  return <SharedBankGlyph size={16} {...props} />;
+}
+
+/** The Differenz between Ziffer 399 and the MWST account (a chip in the head card; the vocabulary's compare). */
+export function ScaleGlyph(props: Props) {
+  const Compare = VOCABULARY.compare.glyph;
+  return <Compare size={16} {...props} />;
+}
+
+/** The feed deviations (a chip in the head card). */
+export function ListGlyph(props: Props) {
+  return <TextLinesGlyph size={16} {...props} />;
 }

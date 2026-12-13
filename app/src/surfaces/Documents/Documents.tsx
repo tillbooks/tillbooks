@@ -42,6 +42,7 @@ import {
   type DocumentDto,
   type DocumentType,
 } from './model';
+import { bookToday } from '../../lib/bookDay';
 
 interface Contact {
   id: string;
@@ -58,7 +59,7 @@ function asArray<T>(value: unknown): T[] {
 function isOverdue(doc: DocumentDto): boolean {
   if (doc.dueDate === null) return false;
   if (doc.status === 'settled' || doc.status === 'cancelled' || doc.status === 'draft') return false;
-  return doc.dueDate < new Date().toISOString().slice(0, 10);
+  return doc.dueDate < bookToday();
 }
 
 /** The terminal states that carry no money forward; the row reads a step quieter (a lightness cue,

@@ -40,7 +40,7 @@
  * restores its period. Sharing is pre-disabled without `manage_saved_views`, the standing Studio rule:
  * a convenience, not the enforcement, G00's in-engine gate decides.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
@@ -107,9 +107,10 @@ import { usePref, type PrefValue } from '../../lib/prefs';
 import { useArriveLeave, useCountUp } from '../../lib/motion';
 import { Sparkline } from '../../components/charts/LineChart';
 import { Fill } from './Fill';
-import { ViewMenu } from './ViewMenu';
+import { UebersichtGear } from './UebersichtGear';
 import { shortDate, trueMinus } from './listDate';
 import './Uebersicht.css';
+import { bookToday } from '../../lib/bookDay';
 
 /** A fresh key per write, so a retry after a transport failure is a retry and not a second write. */
 const newKey = () => crypto.randomUUID();
@@ -528,7 +529,7 @@ export function Uebersicht() {
   const sheetOpen = sheetAsked || sheetRoute;
   const { can } = useCapabilities();
 
-  const today = useMemo(() => new Date().toISOString().slice(0, 10), []);
+  const today = bookToday(); // read at render: the book's zone seam, never frozen at mount (zone re-cut)
   const [preset, setPreset] = useState<RangePreset>('month');
   const [custom, setCustom] = useState<{ from: string; to: string }>(() => presetRange('month', today));
   const range = preset === 'custom' ? custom : presetRange(preset, today);
@@ -1450,7 +1451,7 @@ export function Uebersicht() {
         />
       ) : null}
       {/* D219: "Ansicht anpassen", the page's own view settings in a menu below the gear, led by "Nach Fragen ordnen". */}
-      <ViewMenu />
+      <UebersichtGear />
       <OverflowMenu
         icon="more"
         quiet

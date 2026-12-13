@@ -1,7 +1,7 @@
 /**
  * The closed icon vocabulary of Ruhig 3 (D154, DESIGN.md "Icon vocabulary").
  *
- * These thirty-six glyphs (D154's twelve, D177's five, D180's five, A41.5's Freigeben, D186's Vergleichen and Verlauf, D187's eight, D197's Ablehnen and the settings row's Auf Standard zurück and Änderungen), and only these, may stand alone on a button. Each means one thing everywhere,
+ * These thirty-nine glyphs (D154's twelve, D177's five, D180's five, A41.5's Freigeben, D186's Vergleichen and Verlauf, D187's eight, D197's Ablehnen, the settings row's Auf Standard zurück and Änderungen, and D272's Vorherige, Nächste and Frist), and only these, may stand alone on a button. Each means one thing everywhere,
  * and its German name is the button's accessible name and the first line of its tooltip, so the same
  * pencil never reads "Bearbeiten" here and "Ändern" there. `IconButton` takes a key of this table and
  * nothing else: a glyph outside it needs a word beside it, and a money commit (Buchen, Ausstellen,
@@ -422,7 +422,35 @@ export interface VocabularyEntry {
   glyph: (props: GlyphProps) => ReactElement;
 }
 
-/** The thirty-six, in the order DESIGN.md lists them. Frozen: a new key is a design-law change. */
+/** The thirty-nine, in the order DESIGN.md lists them. Frozen: a new key is a design-law change. */
+/** Vorherige (D272, the MWST receipt walk): a chevron up, the booking above. */
+function PreviousGlyph(props: GlyphProps) {
+  return (
+    <svg {...glyphBase(props)}>
+      <path d="M7 14l5-5 5 5" />
+    </svg>
+  );
+}
+
+/** Nächste (D272): a chevron down, the booking below. */
+function NextGlyph(props: GlyphProps) {
+  return (
+    <svg {...glyphBase(props)}>
+      <path d="M7 10l5 5 5-5" />
+    </svg>
+  );
+}
+
+/** Frist (D272, the MWST due date): a calendar sheet; its popover holds the extension date. */
+function CalendarGlyph(props: GlyphProps) {
+  return (
+    <svg {...glyphBase(props)}>
+      <rect x="4.5" y="5.5" width="15" height="14" rx="2" />
+      <path d="M4.5 10h15M9 3.5v4M15 3.5v4" />
+    </svg>
+  );
+}
+
 export const VOCABULARY = Object.freeze({
   edit: { name: 'Bearbeiten', glyph: EditGlyph },
   attach: { name: 'Anhängen', glyph: AttachGlyph },
@@ -460,6 +488,9 @@ export const VOCABULARY = Object.freeze({
   reject: { name: 'Ablehnen', glyph: RejectGlyph },
   reset: { name: 'Auf Standard zurück', glyph: ResetGlyph },
   history: { name: 'Änderungen', glyph: HistoryGlyph },
+  previous: { name: 'Vorherige', glyph: PreviousGlyph },
+  next: { name: 'Nächste', glyph: NextGlyph },
+  calendar: { name: 'Frist', glyph: CalendarGlyph },
 } satisfies Record<string, VocabularyEntry>);
 
 /** A key of the closed vocabulary: the only thing `IconButton` accepts as its icon. */

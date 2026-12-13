@@ -21,9 +21,12 @@
  *
  * ## When
  *
- * MWSTG Art. 86 Abs. 1: within 60 days of the period end (`VAT_DUE_DAYS`). A07 exposes no due date, so
- * the statute is applied here (the same 60 days G22's checklist uses). A due date already past is debited
- * on the first clearing day (`flows.ts`).
+ * MWSTG Art. 86 Abs. 1: `vatStatutoryDueDate` (`../vat/dueDate.ts`) under the workspace's `vat.due_rule`
+ * (default `earliest`: the earlier of period end + 60 days and the month end of the second month), the one
+ * source G22's checklist and A07's `vat_periods` read too (r-due-calendar and its critic, 12.12.2026). The STATUTORY date, never an extension a
+ * person recorded on the period: an extension of the filing date does not move the payment's due date, and
+ * the earlier debit is the conservative one. A due date already past is debited on the first clearing day
+ * (`flows.ts`).
  *
  * ## The opening position
  *
@@ -56,10 +59,13 @@
  */
 
 import type { WorkspaceContext } from '../context.js';
-import { addDays } from './calendar.js';
+import { vatDueDateFor } from '../vat/dueRule.js';
 import { computeVatReturn, INPUT_VAT_ACCOUNTS, listVatPeriods, OUTPUT_VAT_ACCOUNT } from '../vat/abrechnung.js';
 
-/** MWSTG Art. 86 Abs. 1: the tax of a settlement period is due within 60 days of its end. */
+/**
+ * MWSTG Art. 86 Abs. 1 names 60 days. Kept as the statute's number for readers that quote it; the date
+ * itself comes from `vatStatutoryDueDate` under the workspace's `vat.due_rule` (default `earliest`).
+ */
 export const VAT_DUE_DAYS = 60;
 
 /**
@@ -76,7 +82,7 @@ export interface VatPeriodObligation {
   label: string;
   periodStart: string;
   periodEnd: string;
-  /** periodEnd + 60 days (MWSTG Art. 86 Abs. 1). */
+  /** `vatStatutoryDueDate(periodEnd, vat.due_rule)` (MWSTG Art. 86 Abs. 1); never an extension. */
   dueDate: string;
   method: 'effektiv' | 'saldo';
   filed: boolean;
@@ -227,7 +233,7 @@ export function vatObligations(ctx: WorkspaceContext, asOf: string, horizonEnd: 
         label: p.label,
         periodStart: p.periodStart,
         periodEnd: p.periodEnd,
-        dueDate: addDays(p.periodEnd, VAT_DUE_DAYS),
+        dueDate: vatDueDateFor(ctx, p.periodEnd),
         method,
         filed: p.filed,
         started,

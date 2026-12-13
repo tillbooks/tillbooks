@@ -16,6 +16,7 @@ import { Field } from '../../components/Field';
 import { Select } from '../../components/Select';
 import { DateField } from '../../components/DateField';
 import { ErrorBanner } from '../../components/states';
+import { bookToday } from '../../lib/bookDay';
 
 export interface DeliverLine {
   id: string;
@@ -89,7 +90,7 @@ export function DeliverDialog({ orderNumber, lines, locations, onDeliver, onClos
   const [badLine, setBadLine] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [parcel, setParcel] = useState({ carrier: '', trackingNumber: '', trackingUrl: '', packages: '', weightKg: '' });
-  const today = new Date().toISOString().slice(0, 10);
+  const today = bookToday();
 
   const submit = async () => {
     setError(null);

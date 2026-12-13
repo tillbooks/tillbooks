@@ -1,3 +1,4 @@
+import { bookToday } from '../../lib/bookDay.ts'; // with its extension: test/purchase/studio-bills-defaults.test.mjs loads this file in node
 /**
  * The A17 read-model types and the pure helpers the Kreditoren surface renders through.
  *
@@ -644,5 +645,5 @@ export function defaultDueDate(billDate: string, termsDays: number | null, works
 
 /** Today, as the engine's date shape. */
 export function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
+  return bookToday();
 }

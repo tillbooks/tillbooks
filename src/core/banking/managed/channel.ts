@@ -36,6 +36,7 @@ import { statutoryRetentionUntil } from '../../files/retention.js';
 import { applySavedView } from '../../customization/views.js';
 import { generatePain001 } from '../pain001.js';
 import { MANAGED_SCOPE } from './enums.js';
+import { bookToday } from '../../time/day.js';
 
 /** Rolls a transaction back by THROW (the tx-commit-on-err trap): a returned `{ok:false}` would commit. */
 class ManagedAbort extends Error {
@@ -280,7 +281,7 @@ function persistFetchedArtifact(ctx: WorkspaceContext, conn: ConnectionRow, file
     fileId = ((uploaded as unknown as { file: { id: string } }).file).id;
     const linked = linkFile(ctx, { fileId, entityId: conn.id, entityKind: 'managed_connection' });
     if (!linked.ok) throw new ManagedAbort(linked);
-    const retention = setFileRetention(ctx, { fileId, retentionUntil: statutoryRetentionUntil(ctx, ctx.clock.now().slice(0, 10)) });
+    const retention = setFileRetention(ctx, { fileId, retentionUntil: statutoryRetentionUntil(ctx, bookToday(ctx)) });
     if (!retention.ok) throw new ManagedAbort(retention);
     return ok({});
   });

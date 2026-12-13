@@ -77,7 +77,7 @@ export function MarkFiledDialog({
       describedById={bodyId}
       footer={
         <>
-          <button type="button" className="btn btn--secondary btn--sm" onClick={onCancel}>
+          <button type="button" className="btn btn--secondary" onClick={onCancel}>
             {t('vat.return.cancel')}
           </button>
           <button

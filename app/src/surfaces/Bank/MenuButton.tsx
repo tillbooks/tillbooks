@@ -14,6 +14,8 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
+import { useKeepInView } from '../../lib/useKeepInView';
+
 import { CaretGlyph, SureGlyph } from './glyphs';
 import '../../components/OverflowMenu.css';
 
@@ -56,6 +58,7 @@ export function MenuButton({ label, icon, items, caption, disabled = false, clas
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const listRef = useRef<HTMLDivElement | null>(null);
   const [place, setPlace] = useState<CSSProperties | null>(null);
+  useKeepInView(listRef, open && (!portal || place !== null), triggerRef);
   const menuId = useId();
   const triggerId = useId();
   const captionId = useId();

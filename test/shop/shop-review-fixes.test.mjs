@@ -296,7 +296,7 @@ test('R2 m2: a server that stays up purges on its daily sweep, and the timer sto
 test('R2 m2: till up and till mcp start the daily sweep and stop it on close', () => {
   for (const f of ['src/api/up.ts', 'src/api/mcp.ts']) {
     const src = readFileSync(new URL(`../../${f}`, import.meta.url), 'utf8');
-    assert.match(src, /const stopShopSweep = startShopDailySweep\(store, /, f);
+    assert.match(src, /stopShopSweep = startShopDailySweep\(store, /, f);
     assert.match(src, /stopShopSweep\(\);/, f);
   }
 });

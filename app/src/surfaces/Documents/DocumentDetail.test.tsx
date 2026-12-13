@@ -406,3 +406,40 @@ describe('DocumentDetail, an issued line is priced at its OWN supply date (criti
     expect(within(summary).getByText('7.7%')).toBeInTheDocument();
   });
 });
+
+describe('DocumentDetail, D270: the uncoded-line warning is bound to its invoice', () => {
+  function renderWithState(state: Record<string, unknown>) {
+    const client = new TillClient(
+      fakeTransport({
+        get_document: doc({ id: 'doc_1', type: 'invoice', status: 'issued', number: 'R-2027-0001', postedEntryId: 'entry_1' }),
+        get_contact: contact,
+        vat_preview: VAT_PREVIEW,
+        list_documents: ok({ documents: [], truncated: false, total: 0, ceiling: 1000 }),
+      }),
+    );
+    return render(
+      <TillClientProvider client={client}>
+        <I18nProvider>
+          <WorkspaceProvider initialId="ws_test">
+            <MemoryRouter initialEntries={[{ pathname: '/documents/doc_1', state }]}>
+              <Routes>
+                <Route path="/documents/*" element={<DocumentsSurface />} />
+              </Routes>
+            </MemoryRouter>
+          </WorkspaceProvider>
+        </I18nProvider>
+      </TillClientProvider>,
+    );
+  }
+
+  it('shows the notice for its own invoice, naming the positions', async () => {
+    renderWithState({ justIssued: true, uncodedLines: { invoiceId: 'doc_1', positions: [2, 4], issueDay: '2027-01-05' } });
+    expect(await screen.findByText(/Position 2, 4 ohne MWST-Code/)).toBeInTheDocument();
+  });
+
+  it('never shows a notice raised for another invoice', async () => {
+    renderWithState({ justIssued: true, uncodedLines: { invoiceId: 'doc_9', positions: [2], issueDay: '2027-01-05' } });
+    expect(await screen.findByRole('heading', { name: /R-2027-0001/ })).toBeInTheDocument();
+    expect(screen.queryByText(/ohne MWST-Code: Der Umsatz fehlt/)).not.toBeInTheDocument();
+  });
+});

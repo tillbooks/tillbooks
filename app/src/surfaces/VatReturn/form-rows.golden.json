@@ -1,7 +1,7 @@
 {
  "healthy": {
   "payable": [
-   "Zu bezahlender BetragCHF 1'596.20"
+   "CHF 1'596.20"
   ],
   "rows": [
    "Ziff. | Bezeichnung | Umsatz CHF | Steuer CHF",
@@ -35,7 +35,7 @@
  },
  "drift": {
   "payable": [
-   "Zu bezahlender BetragCHF 1'596.20"
+   "CHF 1'596.20"
   ],
   "rows": [
    "Ziff. | Bezeichnung | Umsatz CHF | Steuer CHF",
@@ -69,7 +69,7 @@
  },
  "empty": {
   "payable": [
-   "Zu bezahlender BetragCHF 0.00"
+   "CHF 0.00"
   ],
   "rows": [
    "Ziff. | Bezeichnung | Umsatz CHF | Steuer CHF",
@@ -103,7 +103,7 @@
  },
  "filed": {
   "payable": [
-   "Zu bezahlender BetragCHF 1'596.20"
+   "CHF 1'596.20"
   ],
   "rows": [
    "Ziff. | Bezeichnung | Umsatz CHF | Steuer CHF",
@@ -137,7 +137,7 @@
  },
  "saldo": {
   "payable": [
-   "Zu bezahlender BetragCHF 3'088.91"
+   "CHF 3'088.91"
   ],
   "rows": [
    "Ziff. | Bezeichnung | Umsatz CHF | Steuer CHF",

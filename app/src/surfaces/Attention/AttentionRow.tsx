@@ -43,6 +43,7 @@ import { pickAction, reasonSentence, rowConsequence, visibleOptions, type Decisi
 import { REMAINDER_KIND, type Item } from './model';
 import { Field } from '../../components/Field';
 import { useAskReason } from '../../lib/useAskReason';
+import { bookThisYear } from '../../lib/bookDay';
 
 /**
  * D214 point 9 (`attention.todo_actions = row`): the acts that move money keep their word on the row ("Mahnlauf
@@ -152,7 +153,7 @@ export function AttentionRow({
   const chevron = chevronPref === 'on';
   // D216 Z9: the to-do's dates as the lists say them (TT.MM., the year only where it is not this year).
   const [listDatePref] = usePref<string>('appearance.list_date');
-  const thisYear = String(new Date().getFullYear());
+  const thisYear = String(bookThisYear());
   const shortText = (text: string): string => text.replace(/\b(\d{2}\.\d{2}\.)(\d{4})\b/g, (whole, dm: string, y: string) => (y === thisYear ? dm : whole));
   const shortYear = (part: ReactNode): ReactNode => {
     if (listDatePref === 'full') return part;

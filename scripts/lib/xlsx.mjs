@@ -10,8 +10,16 @@
  */
 import { inflateRawSync } from 'node:zlib';
 
-/** Entries are found through the central directory, so entry order in the file does not matter. */
-export function unzip(buf) {
+/**
+ * Entries are found through the central directory, so entry order in the file does not matter.
+ *
+ * `strict` is for a reader that must account for every byte (the private-data scan of a shipped
+ * file): `{ inflateRaw(raw), directory?(bytes) }`. The archive must then be its entries one after
+ * the other, its directory and its end record, with nothing else; an entry named like an earlier
+ * one is kept beside it as `name (2)`; `inflateRaw` opens each deflated entry (the caller's limit
+ * lives there); and `directory` is handed the directory and the end record, comments included.
+ */
+export function unzip(buf, strict = null) {
   const EOCD = 0x06054b50;
   let eocd = -1;
   // The end-of-central-directory record sits last, after a comment of up to 64 KiB.
@@ -24,8 +32,9 @@ export function unzip(buf) {
   if (eocd < 0) throw new Error('not a zip: no end-of-central-directory record');
 
   const count = buf.readUInt16LE(eocd + 10);
-  let p = buf.readUInt32LE(eocd + 16);
-  const files = new Map();
+  const start = buf.readUInt32LE(eocd + 16);
+  let p = start;
+  const entries = [];
 
   for (let i = 0; i < count; i++) {
     if (buf.readUInt32LE(p) !== 0x02014b50) throw new Error('bad central directory entry');
@@ -42,13 +51,40 @@ export function unzip(buf) {
     const lNameLen = buf.readUInt16LE(localOffset + 26);
     const lExtraLen = buf.readUInt16LE(localOffset + 28);
     const dataStart = localOffset + 30 + lNameLen + lExtraLen;
-    const raw = buf.subarray(dataStart, dataStart + compressedSize);
-
-    if (method === 0) files.set(name, Buffer.from(raw));
-    else if (method === 8) files.set(name, inflateRawSync(raw));
-    else throw new Error(`unsupported zip compression method ${method} for ${name}`);
+    entries.push({ name, method, from: localOffset, dataStart, to: dataStart + compressedSize });
 
     p += 46 + nameLen + extraLen + commentLen;
+  }
+
+  if (strict) {
+    // The file is its entries from its first byte on, each followed at once by the next, then the
+    // directory, then the end record and its comment. So no two entries share a byte (none is read
+    // twice) and no byte lies outside them, where nothing would read it.
+    let at = 0;
+    for (const e of [...entries].sort((a, b) => a.from - b.from)) {
+      if (e.from !== at) throw new Error(`zip entry does not follow the one before it: ${e.name}`);
+      if (buf.readUInt16LE(e.from + 6) & 0x01) throw new Error(`zip entry is encrypted: ${e.name}`);
+      at = e.to;
+      // a writer that streams puts the sizes behind the data: 12 bytes, or 16 with their signature
+      if (buf.readUInt16LE(e.from + 6) & 0x08) at += at + 4 <= start && buf.readUInt32LE(at) === 0x08074b50 ? 16 : 12;
+    }
+    if (at !== start || p !== eocd || eocd + 22 + buf.readUInt16LE(eocd + 20) !== buf.length) {
+      throw new Error('zip has bytes outside its entries, its directory and its end record');
+    }
+    strict.directory?.(buf.subarray(start));
+  }
+
+  const files = new Map();
+  for (const e of entries) {
+    const raw = buf.subarray(e.dataStart, e.to);
+    let content;
+    if (e.method === 0) content = Buffer.from(raw);
+    else if (e.method === 8) content = strict ? strict.inflateRaw(raw) : inflateRawSync(raw);
+    else throw new Error(`unsupported zip compression method ${e.method} for ${e.name}`);
+    // strict: an entry named like an earlier one is kept beside it, not in its place
+    let key = e.name;
+    if (strict) for (let n = 2; files.has(key); n++) key = `${e.name} (${n})`;
+    files.set(key, content);
   }
   return files;
 }

@@ -417,6 +417,24 @@ export const NAV_PREFS: readonly PrefDef[] = [
     },
   },
   {
+    // D271 (owner's pick B "Zwei Stapel", 12.12.2026): the Bankzeilen count is the first group's count, the lines
+    // that need you (no account, no proposal; `needs_you`), or every open line (`open`).
+    key: 'nav.bank_count',
+    schema: { type: 'enum', values: ['needs_you', 'open'] },
+    default: 'needs_you',
+    scope: 'person',
+    area: NAV,
+    label: { en: 'Count beside Bank lines', 'de-CH': 'Zahl bei Bankzeilen' },
+    description: {
+      en: 'The menu counts the bank lines without an account or proposal, or every open bank line.',
+      'de-CH': 'Das Menü zählt die Bankzeilen ohne Konto und ohne Vorschlag, oder alle offenen Bankzeilen.',
+    },
+    valueLabels: {
+      needs_you: { en: 'Need you', 'de-CH': 'Brauchen dich' },
+      open: { en: 'All open', 'de-CH': 'Alle offenen' },
+    },
+  },
+  {
     key: 'nav.icon_words',
     schema: { type: 'enum', values: ['on', 'off'] },
     default: 'on',

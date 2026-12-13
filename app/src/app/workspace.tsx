@@ -290,3 +290,18 @@ export function WorkspaceResolver({ children }: { children: ReactNode }) {
   }
   return <>{children}</>;
 }
+
+/**
+ * engine-book-day (the zone seam re-cut, paper critic change 4): re-provide the SAME workspace under a new value object
+ * whenever `epoch` moves, so every surface that reads the workspace re-renders and a day it computes in render follows
+ * the book's new `time.zone`. Mounted only by `BookZoneGate` (`../lib/BookZoneGate.tsx`). The id and the setter are
+ * unchanged, so no effect keyed on them runs again.
+ */
+export function WorkspaceEpoch({ epoch, children }: { epoch: number; children: ReactNode }) {
+  const { workspaceId, setWorkspaceId } = useWorkspace();
+  const value = useMemo<Workspace>(() => {
+    void epoch;
+    return { workspaceId, setWorkspaceId };
+  }, [workspaceId, setWorkspaceId, epoch]);
+  return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;
+}

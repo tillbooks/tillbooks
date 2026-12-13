@@ -96,6 +96,11 @@ function expectFirst(idx: readonly SettingsIndexEntry[], typed: string, target: 
   ).toEqual([]);
 }
 
+// The three sweeps type every label, description and value label of the registry into the search: seconds on a
+// quiet machine, 21 s inside a full gate running beside another one (the background gate of 08.12.2026 went red on
+// the suite's 20 s default for exactly that). They get their own limit; the short tests keep the default.
+const SWEEP_MS = 120_000;
+
 describe('D216 W1, Tier 1: every setting and preference is found by its own words, in both locales', () => {
   for (const locale of LOCALES) {
     const idx = index(locale);
@@ -103,7 +108,7 @@ describe('D216 W1, Tier 1: every setting and preference is found by its own word
 
     it(`${locale}: every label, typed verbatim, returns its entry first`, () => {
       for (const e of idx) if (e.kind === 'setting') expectFirst(idx, e.label, e, 'label');
-    });
+    }, SWEEP_MS);
 
     it(`${locale}: every description, typed verbatim, returns its entry first`, () => {
       for (const s of settingsCatalog.settings) {
@@ -115,7 +120,7 @@ describe('D216 W1, Tier 1: every setting and preference is found by its own word
         const e = idx.find((x) => x.id === d.key && x.scope === 'person') as SettingsIndexEntry;
         expectFirst(idx, textOf(d.description, locale), e, 'description');
       }
-    });
+    }, SWEEP_MS);
 
     it(`${locale}: every value label, typed verbatim, returns an entry that offers it first`, () => {
       for (const s of settingsCatalog.settings) {
@@ -132,7 +137,7 @@ describe('D216 W1, Tier 1: every setting and preference is found by its own word
           if (words(typed) !== '') expectFirst(idx, typed, e, 'value label');
         }
       }
-    });
+    }, SWEEP_MS);
   }
 
   it('the owner\'s cases: "Wo die Details stehen" and "wo die details" find where the bank details sit, first', () => {

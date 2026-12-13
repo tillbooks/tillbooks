@@ -37,6 +37,7 @@ import {
   recordImport,
   type CsvRow,
 } from './purchasingIo.js';
+import { bookDayOf, bookToday, fromDayUtc, throughDayUtc } from '../time/day.js';
 
 export const PO_EXPORT_TABLES = ['orders', 'lines', 'receipts', 'open'] as const;
 export type PoExportTable = (typeof PO_EXPORT_TABLES)[number];
@@ -72,22 +73,22 @@ export function poExport(ctx: WorkspaceContext, input: PoExportInput): Result {
     params.push(input.supplierContactId);
   }
   if (typeof input.from === 'string') {
-    where.push('substr(po.created_at, 1, 10) >= ?');
-    params.push(input.from);
+    where.push('po.created_at >= ?');
+    params.push(fromDayUtc(ctx, input.from));
   }
   if (typeof input.to === 'string') {
-    where.push('substr(po.created_at, 1, 10) <= ?');
-    params.push(input.to);
+    where.push('po.created_at < ?');
+    params.push(throughDayUtc(ctx, input.to));
   }
   const db = ctx.store.db;
-  const today = ctx.clock.now().slice(0, 10);
+  const today = bookToday(ctx);
   let csv: string;
   let rowCount: number;
   if (table === 'orders') {
     const rows = db
       .prepare(
         `SELECT po.number, c.name AS supplier, po.status, po.revision, po.currency, po.total_rappen, po.total_base_rappen,
-                po.expected_on, substr(po.created_at, 1, 10) AS created_on
+                po.expected_on, po.created_at AS created_on
            FROM purchase_order po JOIN contact c ON c.workspace_id = po.workspace_id AND c.id = po.supplier_contact_id
           WHERE ${where.join(' AND ')} ORDER BY po.created_at, po.number`,
       )
@@ -95,7 +96,7 @@ export function poExport(ctx: WorkspaceContext, input: PoExportInput): Result {
     rowCount = rows.length;
     csv = buildCsv(
       ['Bestellung', 'Lieferant', 'Status', 'Version', 'Währung', 'Total', 'Total CHF', 'Liefertermin', 'Erstellt'],
-      rows.map((r) => [r.number, r.supplier, r.status, r.revision, r.currency, formatRappen(r.total_rappen), formatRappen(r.total_base_rappen), r.expected_on, r.created_on]),
+      rows.map((r) => [r.number, r.supplier, r.status, r.revision, r.currency, formatRappen(r.total_rappen), formatRappen(r.total_base_rappen), r.expected_on, bookDayOf(ctx, r.created_on)]),
     );
   } else if (table === 'lines' || table === 'open') {
     const rows = db

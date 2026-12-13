@@ -1,0 +1,18 @@
+{
+  "hpb.xml": {
+    "digest": "FUDhD3FdQxTY2rIZjlDJslWkfKmNYmK23OMZIfuIg+Y=",
+    "signedInfo": "<ds:SignedInfo xmlns=\"urn:org:ebics:H005\" xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\"><ds:CanonicalizationMethod Algorithm=\"http://www.w3.org/TR/2001/REC-xml-c14n-20010315\"></ds:CanonicalizationMethod><ds:SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#rsa-sha256\"></ds:SignatureMethod><ds:Reference URI=\"#xpointer(//*[@authenticate='true'])\"><ds:Transforms><ds:Transform Algorithm=\"http://www.w3.org/TR/2001/REC-xml-c14n-20010315\"></ds:Transform></ds:Transforms><ds:DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"></ds:DigestMethod><ds:DigestValue>FUDhD3FdQxTY2rIZjlDJslWkfKmNYmK23OMZIfuIg+Y=</ds:DigestValue></ds:Reference></ds:SignedInfo>"
+  },
+  "btd-init.xml": {
+    "digest": "tnAyp9zKXUVWEyg2m2K8W5dv8GwECNRapHmgEgx1UAY=",
+    "signedInfo": "<ds:SignedInfo xmlns=\"urn:org:ebics:H005\" xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\"><ds:CanonicalizationMethod Algorithm=\"http://www.w3.org/TR/2001/REC-xml-c14n-20010315\"></ds:CanonicalizationMethod><ds:SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#rsa-sha256\"></ds:SignatureMethod><ds:Reference URI=\"#xpointer(//*[@authenticate='true'])\"><ds:Transforms><ds:Transform Algorithm=\"http://www.w3.org/TR/2001/REC-xml-c14n-20010315\"></ds:Transform></ds:Transforms><ds:DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"></ds:DigestMethod><ds:DigestValue>tnAyp9zKXUVWEyg2m2K8W5dv8GwECNRapHmgEgx1UAY=</ds:DigestValue></ds:Reference></ds:SignedInfo>"
+  },
+  "transfer.xml": {
+    "digest": "IJahqxUu7Bto6XxiZusAUiM6+NjHzRe6rOgQCLXhNJ4=",
+    "signedInfo": "<ds:SignedInfo xmlns=\"urn:org:ebics:H005\" xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\"><ds:CanonicalizationMethod Algorithm=\"http://www.w3.org/TR/2001/REC-xml-c14n-20010315\"></ds:CanonicalizationMethod><ds:SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#rsa-sha256\"></ds:SignatureMethod><ds:Reference URI=\"#xpointer(//*[@authenticate='true'])\"><ds:Transforms><ds:Transform Algorithm=\"http://www.w3.org/TR/2001/REC-xml-c14n-20010315\"></ds:Transform></ds:Transforms><ds:DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"></ds:DigestMethod><ds:DigestValue>IJahqxUu7Bto6XxiZusAUiM6+NjHzRe6rOgQCLXhNJ4=</ds:DigestValue></ds:Reference></ds:SignedInfo>"
+  },
+  "receipt.xml": {
+    "digest": "kw9fQhnY6w+hf+V3K9dkxhhz708FF6JLfIFQTJ2KqrI=",
+    "signedInfo": "<ds:SignedInfo xmlns=\"urn:org:ebics:H005\" xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\"><ds:CanonicalizationMethod Algorithm=\"http://www.w3.org/TR/2001/REC-xml-c14n-20010315\"></ds:CanonicalizationMethod><ds:SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#rsa-sha256\"></ds:SignatureMethod><ds:Reference URI=\"#xpointer(//*[@authenticate='true'])\"><ds:Transforms><ds:Transform Algorithm=\"http://www.w3.org/TR/2001/REC-xml-c14n-20010315\"></ds:Transform></ds:Transforms><ds:DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"></ds:DigestMethod><ds:DigestValue>kw9fQhnY6w+hf+V3K9dkxhhz708FF6JLfIFQTJ2KqrI=</ds:DigestValue></ds:Reference></ds:SignedInfo>"
+  }
+}

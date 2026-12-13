@@ -16,6 +16,16 @@
  * drafted (`skonto_needs_reduced_amount`, D-A40.6): A18 pays a bill's full open amount, so drafting it
  * would pay the Skonto the plan says it saves.
  *
+ * RECEIPTS WHOSE ACCOUNT IS UNKNOWN (D254 item 8, `liquidity.plan_unknown_receipts`). On a plan for chosen accounts a
+ * receipt the books cannot place (`account_unknown`: a customer payment, a Serie or Mandat occurrence, a planned
+ * inflow with no account) may land on another account. Under `exclude` (default) the plan does not rely on it: it is
+ * taken out of the balance the plan schedules against, so the floor, the refusals and the suggested floor behave as if
+ * it were absent; under `include` it is counted, the behaviour before D254. Either way the plan names those receipts,
+ * their count and sum (`unknownReceipts`, on the proposal, on every read and on the `floor_breached_by_schedule`
+ * refusal), so a person sees the money it did or did not count. The receipts left out are carried in the canonical
+ * inputs (the `extra` of the hash) only when there are any, so a plan with none hashes exactly as before D254, and a
+ * change of the setting makes a plan that depended on it stale.
+ *
  * §H-TENANT on every statement.
  */
 
@@ -23,6 +33,7 @@ import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Err, Result } from '../result.js';
 import { requireString } from '../ledger/inputGuards.js';
+import { getSetting } from '../settings/settings.js';
 import { createPaymentBatch, liveBatchOfBill } from '../banking/pain001.js';
 import { classifyReference } from '../payments/reference.js';
 import { getBankAccount } from '../banking/bankAccounts.js';
@@ -59,6 +70,66 @@ export const NOT_DRAFTED_REASONS = [
   'already_batched',
   'no_longer_open',
 ] as const;
+
+export const PLAN_UNKNOWN_RECEIPTS_KEY = 'liquidity.plan_unknown_receipts';
+
+/** D254 item 8. `exclude` (default): the plan does not rely on a receipt of unknown account. `include`: before D254. */
+export type PlanUnknownReceipts = 'exclude' | 'include';
+
+/** Parse the setting's value. Fails toward the safe side: anything but `include` is `exclude`. */
+export function planUnknownReceiptsOf(value: unknown): PlanUnknownReceipts {
+  return value === 'include' ? 'include' : 'exclude';
+}
+
+/** A receipt the plan cannot place on its accounts: an inflow the flows tag `account_unknown`. */
+export function isUnknownReceipt(f: Pick<FlowEvent, 'amountMinor' | 'provenance'>): boolean {
+  return f.amountMinor > 0 && f.provenance.includes('account_unknown');
+}
+
+/** One receipt of unknown account as a plan names it. */
+interface UnknownReceipt {
+  date: string;
+  amountMinor: number;
+  kind: string;
+  ref: string | null;
+  label: string | null;
+}
+
+/** What a plan says about the receipts of unknown account: how many, their sum, and whether it counted them. */
+export interface UnknownReceiptsView {
+  count: number;
+  sumMinor: number;
+  /** True under `include` (the balance the plan schedules against counts them), false under `exclude`. */
+  counted: boolean;
+  receipts: UnknownReceipt[];
+}
+
+function unknownReceiptsView(receipts: readonly UnknownReceipt[], counted: boolean): UnknownReceiptsView {
+  return { count: receipts.length, sumMinor: receipts.reduce((s, r) => s + r.amountMinor, 0), counted, receipts: [...receipts] };
+}
+
+/**
+ * The model the plan schedules against (D254 item 8): under `exclude` the receipts of unknown account are taken out
+ * of the scheduled flows; under `include` the model is the forecast's own. `extra` is what enters the canonical
+ * inputs: the receipts left out, and only when there are any.
+ */
+function planModelOf(ctx: WorkspaceContext, model: FlowModel): {
+  model: FlowModel;
+  mode: PlanUnknownReceipts;
+  unknown: UnknownReceiptsView;
+  extra: Record<string, unknown>;
+} {
+  const mode = planUnknownReceiptsOf(getSetting(ctx, PLAN_UNKNOWN_RECEIPTS_KEY));
+  const hit = model.fixedFlows.filter(isUnknownReceipt);
+  const receipts = hit.map((f) => ({ date: f.date, amountMinor: f.amountMinor, kind: f.kind, ref: f.ref, label: f.label }));
+  if (mode === 'include' || hit.length === 0) return { model, mode, unknown: unknownReceiptsView(receipts, mode === 'include'), extra: {} };
+  return {
+    model: { ...model, fixedFlows: model.fixedFlows.filter((f) => !isUnknownReceipt(f)) },
+    mode,
+    unknown: unknownReceiptsView(receipts, false),
+    extra: { unknownReceiptsExcluded: receipts.map((r) => [r.date, r.amountMinor, r.kind, r.ref]) },
+  };
+}
 
 /** OR 104 Abs. 1: 5 % per year. Abs. 3 lets merchants claim a higher usual bank rate, so it is an input. */
 export const LATE_INTEREST_DEFAULT_BP = 500;
@@ -126,14 +197,35 @@ function readPlan(ctx: WorkspaceContext, planId: string): PlanRow | undefined {
  * amounts debited conservatively and the flows not counted, each with its reason, so the plan itself
  * (MCP, REST and Studio alike) carries them and not only the forecast.
  */
-function provisosOf(row: PlanRow): { conservative: ConservativeLine[]; excluded: ExcludedFlow[] } {
-  let parsed: { conservative?: ConservativeLine[]; excluded?: ExcludedFlow[] } = {};
+function provisosOf(row: PlanRow): { conservative: ConservativeLine[]; excluded: ExcludedFlow[]; unknownReceipts: UnknownReceiptsView } {
+  let parsed: {
+    conservative?: ConservativeLine[];
+    excluded?: ExcludedFlow[];
+    flows?: [string, number, string, string | null, string][];
+    extra?: { unknownReceiptsExcluded?: [string, number, string, string | null][] };
+  } = {};
   try {
     parsed = JSON.parse(row.inputs_json) as typeof parsed;
   } catch {
     parsed = {};
   }
-  return { conservative: parsed.conservative ?? [], excluded: parsed.excluded ?? [] };
+  // D254 item 8, read back from the frozen record: the mode the plan was proposed under (a plan from before D254 has
+  // none: it counted them), and the receipts left out (`exclude`), else the counted flows that carry the tag.
+  let mode: PlanUnknownReceipts = 'include';
+  try {
+    mode = planUnknownReceiptsOf((JSON.parse(row.params_json) as { planUnknownReceipts?: unknown }).planUnknownReceipts ?? 'include');
+  } catch {
+    mode = 'include';
+  }
+  const left = parsed.extra?.unknownReceiptsExcluded;
+  const receipts =
+    left !== undefined && left.length > 0
+      ? left.map(([date, amountMinor, kind, ref]) => ({ date, amountMinor, kind, ref, label: null }))
+      : (parsed.flows ?? [])
+          .filter(([, amountMinor, , , provenance]) => isUnknownReceipt({ amountMinor, provenance }))
+          .map(([date, amountMinor, kind, ref]) => ({ date, amountMinor, kind, ref, label: null }));
+  const unknownReceipts = unknownReceiptsView(receipts, mode === 'include');
+  return { conservative: parsed.conservative ?? [], excluded: parsed.excluded ?? [], unknownReceipts };
 }
 
 function summaryView(row: PlanRow) {
@@ -221,9 +313,14 @@ function isUniqueViolation(e: unknown): boolean {
   return e instanceof Error && /UNIQUE constraint failed/.test(e.message);
 }
 
-/** The per-call inputs beyond the flow parameters that change the answer. */
-function extraInputs(floorMinor: number, lateInterestBp: number, acceptLatePayments: boolean): Record<string, unknown> {
-  return { floorMinor, lateInterestBp, acceptLatePayments };
+/** The per-call inputs beyond the flow parameters that change the answer (D254 item 8: and the receipts left out). */
+function extraInputs(
+  floorMinor: number,
+  lateInterestBp: number,
+  acceptLatePayments: boolean,
+  unknown: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return { floorMinor, lateInterestBp, acceptLatePayments, ...unknown };
 }
 
 /** Solve and persist (US-A40.4). */
@@ -253,8 +350,11 @@ export function proposePaymentPlan(ctx: WorkspaceContext, input: ProposePaymentP
     return current === undefined ? replay : ok({ ...replay, plan: planView(ctx, current) });
   }
 
-  const model = gatherFlows(ctx, params);
-  if ('ok' in model) return model;
+  const gathered = gatherFlows(ctx, params);
+  if ('ok' in gathered) return gathered;
+  // D254 item 8: the balance the plan schedules against, without the receipts of unknown account under `exclude`.
+  const planned = planModelOf(ctx, gathered);
+  const model = planned.model;
   // THE OWNER DECISION (30.09.2026, critic M8): scheduled flows that already breach the floor are not
   // silently answered with "pay nothing before that day". The proposal stops and names the day, the
   // shortfall and the highest floor the schedule keeps; the person lowers the floor or accepts the
@@ -340,6 +440,8 @@ export function proposePaymentPlan(ctx: WorkspaceContext, input: ProposePaymentP
           // The scheduled flows ALONE (no bill paid at all) go under 0: no payment date, late or not, fixes
           // that, so nobody is told that late payments would help (critic R4-L1 wording residual).
           scheduleAloneOverdraws: baseLow.balanceMinor < 0 ? baseLow : null,
+          // D254 item 8: the receipts of unknown account, and whether this answer counted them.
+          unknownReceipts: planned.unknown,
           hint:
             suggested !== null
               ? 'lower floorMinor to suggestedFloorMinor (no bill is then paid late), or propose again with acceptLatePayments: true'
@@ -353,7 +455,7 @@ export function proposePaymentPlan(ctx: WorkspaceContext, input: ProposePaymentP
       solved = rescue;
     }
   }
-  const { json, hash } = canonicalInputs(model, extraInputs(input.floorMinor, lateInterestBp, acceptLate));
+  const { json, hash } = canonicalInputs(model, extraInputs(input.floorMinor, lateInterestBp, acceptLate, planned.extra));
 
   const existing = ctx.store.db
     .prepare("SELECT * FROM payment_plan WHERE workspace_id = ? AND inputs_hash = ? AND status = 'proposed'")
@@ -387,7 +489,14 @@ export function proposePaymentPlan(ctx: WorkspaceContext, input: ProposePaymentP
           model.horizonEnd,
           params.currency,
           input.floorMinor,
-          JSON.stringify({ ...params, lateInterestBp, acceptLatePayments: acceptLate, accountIds: model.accounts.map((a) => a.bankAccountId) }),
+          JSON.stringify({
+            ...params,
+            lateInterestBp,
+            acceptLatePayments: acceptLate,
+            accountIds: model.accounts.map((a) => a.bankAccountId),
+            // D254 item 8: the mode the plan was solved under, so every read names whether it counted them.
+            planUnknownReceipts: planned.mode,
+          }),
           hash,
           json,
           solved.objectiveMinor,
@@ -566,9 +675,12 @@ function planIsFresh(ctx: WorkspaceContext, row: PlanRow): { fresh: true; model:
     ...(stored.bankAccountIds !== null ? { bankAccountIds: stored.bankAccountIds } : {}),
   });
   if ('ok' in params) return { fresh: false, result: params };
-  const model = gatherFlows(ctx, params);
-  if ('ok' in model) return { fresh: false, result: model };
-  const { hash } = canonicalInputs(model, extraInputs(row.floor_minor, stored.lateInterestBp, stored.acceptLatePayments === true));
+  const gathered = gatherFlows(ctx, params);
+  if ('ok' in gathered) return { fresh: false, result: gathered };
+  // D254 item 8: the plan is fresh only on the balance it was solved on, so a change of the setting makes it stale.
+  const planned = planModelOf(ctx, gathered);
+  const model = planned.model;
+  const { hash } = canonicalInputs(model, extraInputs(row.floor_minor, stored.lateInterestBp, stored.acceptLatePayments === true, planned.extra));
   if (hash !== row.inputs_hash) {
     return {
       fresh: false,

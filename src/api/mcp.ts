@@ -25,6 +25,7 @@ import { homedir } from 'node:os';
 import type { Readable, Writable } from 'node:stream';
 
 import { SqliteStore } from '../core/store/sqlite-store.js';
+import { hostBeforeUpgrade } from './pre-upgrade-backup.js';
 import { anyWorkspaceHoldsSetting } from '../core/settings/settings.js';
 import { systemClock } from '../core/clock.js';
 import { systemIdGen } from '../core/ids.js';
@@ -40,18 +41,19 @@ import {
   templateForPrompt,
   type ChecklistRunView,
 } from '../core/checklists/index.js';
-import { ACTIONS, getAction } from './registry.js';
+import { ACTIONS, getAction, wiredContext } from './registry.js';
+import { bookToday } from '../core/time/day.js';
 import type { ActionDef } from './registry.js';
 import type { ConsequenceTag, Reversibility } from './actionKind.js';
 import { CONSEQUENCE_ENTRY_FOR_ACTION } from '../core/agent/dialMap.js';
 import { runGoverned, runGovernedAsync } from './agent-gate.js';
 import { shapeRefusal } from './refusal-shape.js';
+import { bookZoneStamp } from './rest.js';
 import { advertisedRequired, keyIsOptional, refuseKeylessAgentCall } from './idempotency-contract.js';
 import { resolveSessionActor, type ServedIdentity } from './session.js';
 import { makeDiagnosticsPort } from './support-actions.js';
 import { resolveEbicsRuntime, type HostEbicsPorts } from './host-runtime.js';
-import { resolveSettlementFeedPort } from './settlement-feed-host.js';
-import { resolveShopChannelPort } from './shop-channel-host.js';
+import { resolveOutboundHostPorts } from './outbound-host-ports.js';
 import { startShopDailySweep, sweepShopAtStart } from '../core/shop/retention.js';
 import {
   SETTLEMENT_FORMAT_RESOURCE,
@@ -66,10 +68,14 @@ import type { SettlementFeedPort, ShopChannelPort } from '../core/context.js';
 import type { ApiDeps } from './registry.js';
 import { TILL_PACKAGE_VERSION } from '../core/version.js';
 
-/** The MCP `CallToolResult` shape this server emits: a single JSON text block. */
+/** The `_meta` key that carries the book's `time.zone` on an answer for a workspace (`bookZoneStamp` in `./rest.ts`). */
+export const BOOK_ZONE_META_KEY = 'tillbooks/bookZone';
+
+/** The MCP `CallToolResult` shape this server emits: a single JSON text block, and for a seated caller the book's zone. */
 export type ToolCallResult = {
   content: { type: 'text'; text: string }[];
   isError?: boolean;
+  _meta?: { [BOOK_ZONE_META_KEY]: string };
 };
 
 /**
@@ -83,7 +89,7 @@ export function callTool(deps: ApiDeps, name: string, args: Record<string, unkno
   // for the agent seat it records the call in the trace and routes a dial-governed write through
   // `decideAction` (execute / draft / deny). Direct `action.run` callers bypass it by construction.
   const result = shapeRefusal(args ?? {}, action === undefined ? err('unknown_action', { action: name }) : refuseKeylessAgentCall(deps, action, args ?? {}) ?? runGoverned(deps, action, args ?? {}));
-  return toolResult(result);
+  return toolResult(result, bookZoneStamp(deps, args ?? {}));
 }
 
 /**
@@ -91,9 +97,12 @@ export function callTool(deps: ApiDeps, name: string, args: Record<string, unkno
  * JSON text block, in the one refusal shape of `refusal-shape.ts`), and now says `isError: true` too, so a
  * client shows it as a refusal (MCP: tool execution errors are reported in the result with `isError`).
  */
-function toolResult(result: Result): ToolCallResult {
+function toolResult(result: Result, bookZone: string | undefined): ToolCallResult {
   const content: ToolCallResult['content'] = [{ type: 'text', text: JSON.stringify(result) }];
-  return result.ok ? { content } : { content, isError: true };
+  // The book's zone seam: the text block stays the verb's Result byte for byte; only the envelope gains the key, on an
+  // ok answer and a refusal alike, computed after the verb ran (`bookZoneStamp`) for a caller seated on the book.
+  const meta = bookZone === undefined ? {} : { _meta: { [BOOK_ZONE_META_KEY]: bookZone } };
+  return result.ok ? { content, ...meta } : { content, isError: true, ...meta };
 }
 
 /**
@@ -104,7 +113,7 @@ function toolResult(result: Result): ToolCallResult {
 export async function callToolAsync(deps: ApiDeps, name: string, args: Record<string, unknown>): Promise<ToolCallResult> {
   const action = getAction(name);
   const result = shapeRefusal(args ?? {}, action === undefined ? err('unknown_action', { action: name }) : refuseKeylessAgentCall(deps, action, args ?? {}) ?? await runGovernedAsync(deps, action, args ?? {}));
-  return toolResult(result);
+  return toolResult(result, bookZoneStamp(deps, args ?? {}));
 }
 
 /**
@@ -138,7 +147,10 @@ export function renderPromptOverActions(
   const fiscalYearStart =
     (deps.store.db.prepare('SELECT fiscal_year_start FROM workspace WHERE id = ?').get(workspaceId) as { fiscal_year_start: string | null } | undefined)
       ?.fiscal_year_start ?? '01-01';
-  const picked = pickChecklistPeriod((year) => govern('vat_periods', { year }), deps.clock.now().slice(0, 10), args.period, template.periodKind, fiscalYearStart);
+  // Critic EBD-2: today is the book's day (`time.zone`), the day `checklist_start` resolves its period on, so the
+  // prompt and the verb name the same last ended month, MWST-Periode or year after local midnight.
+  const today = bookToday(wiredContext(deps, workspaceId));
+  const picked = pickChecklistPeriod((year) => govern('vat_periods', { year }), today, args.period, template.periodKind, fiscalYearStart);
   if (!picked.ok) return { description, text: renderChecklistPromptRefusal(template.periodKind === 'vat_period' ? 'vat_periods' : 'period', picked) };
   const listed = govern('checklist_list', { templateId: template.templateId });
   if (!listed.ok) return { description, text: renderChecklistPromptRefusal('checklist_list', listed) };
@@ -800,11 +812,18 @@ export function buildMcpServer(
 export function makeApiDeps(
   dbPath?: string,
   hostPorts: HostEbicsPorts = {},
-  // D198: the settlement feed's Keychain and fetch, when the host wired one (`resolveSettlementFeedPort`).
-  // P00 S1: the shop channel's Keychain and calls, likewise (`resolveShopChannelPort`).
+  // D198: the settlement feed's Keychain and fetch, and P00 S1: the shop channel's Keychain and calls,
+  // when the host wired them. A host takes both from `resolveOutboundHostPorts` (E07: with their notes).
   extra: { settlementFeed?: SettlementFeedPort | undefined; shopChannel?: ShopChannelPort | undefined } = {},
 ): { deps: ApiDeps; store: SqliteStore } {
-  const store = new SqliteStore({ location: dbPath ?? ':memory:' });
+  // The copy before a database upgrade (`./pre-upgrade-backup.ts`). This is the one place every host
+  // opens the real book, and the store calls `beforeUpgrade` at the last moment the old book is still
+  // the old book. It throws when a copy was due and could not be written (the default choice); the
+  // open is then refused and the book is not upgraded.
+  const store = new SqliteStore({
+    location: dbPath ?? ':memory:',
+    beforeUpgrade: hostBeforeUpgrade(),
+  });
   // G08 §4: the host is the ONLY thing that wires `DiagnosticsPort`, and until it did, `guarded()`'s
   // `deps.diagnostics?.record(...)` was permanently undefined. The port itself records nothing while
   // the user's `capture` preference is off, which is the opt-in, so wiring it here is not a default
@@ -847,7 +866,7 @@ export async function startMcpServer(
   // D108: attach the private live bank wire when the operator configured one; otherwise the EBICS
   // network steps degrade honestly. Resolved once at startup and shared by every session's deps.
   const hostPorts = await resolveEbicsRuntime();
-  const opened = makeApiDeps(opts.dbPath, hostPorts, { settlementFeed: resolveSettlementFeedPort(), shopChannel: resolveShopChannelPort() });
+  const opened = makeApiDeps(opts.dbPath, hostPorts, resolveOutboundHostPorts());
   const { store } = opened;
   // P00 (critic F7, F8): the shop's retention and orphan-credential sweep, once per start, for every workspace.
   sweepShopAtStart(store, { clock: opened.deps.clock, shopChannel: opened.deps.shopChannel });

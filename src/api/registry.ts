@@ -14,12 +14,13 @@
 
 import { advertisedRequired, keyIsOptional, refuseKeylessAgentCall } from './idempotency-contract.js';
 import { installPreviewDigests } from './preview-digest.js';
-import type { OkFields, Result } from '../core/result.js';
-import { ok, err } from '../core/result.js';
+import { ok, err, type OkFields, type Result } from '../core/result.js';
+import { inBookAct } from '../core/time/day.js';
 import type { SqliteStore } from '../core/store/sqlite-store.js';
 import type { AdoptedBookUnavailable } from './db-path.js';
 import { isBusyError } from '../core/store/sqlite-store.js';
 import { SchemaNewerThanRuntimeError, SCHEMA_NEWER_THAN_RUNTIME, refusalFields } from '../core/store/generation.js';
+import { BOOK_HELD, BookHeldError } from '../core/store/hold.js';
 import { claimIdempotencyArgs, declareVerbFreeText, type ClaimSite, type FreeTextPolicy } from '../core/store/idempotencyArgs.js';
 import { verbArgsIdentity, freeTextPolicy } from '../core/agent/argsIdentity.js';
 import { ACCOUNT_REF, normalizeAccountRefs, schemaHasAccountRefs } from './input-boundary.js';
@@ -39,6 +40,7 @@ import type {
 } from '../core/context.js';
 import type { DiagnosticsPort } from '../core/ports.js';
 import { makeContext } from '../core/context.js';
+import { inWorkspaceScope } from '../core/egress/connections.js';
 import { postEntryFromTemplate, prevalidatePostEntryFromTemplate } from '../core/banking/bankTemplates.js';
 import { withAttach, type LocalFileGrant, type DraftAttachPrep } from '../core/files/index.js';
 import { ReceiptGuardAbort, withReceiptOverride } from '../core/files/receiptGuard.js';
@@ -101,6 +103,8 @@ import {
   listVatPeriods,
   markVatPeriodFiled,
   saldoEligibility,
+  extendVatDueDate,
+  vatPeriodChecks,
 } from '../core/vat/index.js';
 import { fxActions } from './fx-actions.js';
 import { accrualActions, vatSettlementActions } from './accrual-actions.js';
@@ -692,6 +696,12 @@ function guarded<T extends OkFields>(name: string, run: () => Result<T>, deps?: 
     // must act on (update TILL), not a fault, so it keeps its code and its version pair. An error of
     // another kind thrown on a book that has moved on (a statement meeting the newer schema) is the
     // same condition, and is named as such.
+    // The upgrade hold (D263 unit 3, `core/store/hold.ts`): the store refused the write and rolled its
+    // transaction back, so nothing of it landed, whatever `total_changes` says (it never goes down).
+    // A condition to wait out, not a fault.
+    if (e instanceof BookHeldError) {
+      return err(BOOK_HELD, { action: name, retryable: true, partial: false });
+    }
     const moved = e instanceof SchemaNewerThanRuntimeError ? e : checkAfter ? bookMovedOn(deps) : undefined;
     if (moved !== undefined) {
       return err(SCHEMA_NEWER_THAN_RUNTIME, { action: name, ...refusalFields(moved, partial) });
@@ -957,8 +967,13 @@ function ctxAction<N extends string, T extends OkFields = OkFields>(
   // without putting an api concern on `WorkspaceContext`, where seventy-six unrelated verbs would
   // then carry it. TypeScript lets a narrower function satisfy a wider signature, so nothing else
   // in this file, or in any of the six action-group modules, changed.
-  call: (ctx: WorkspaceContext, input: ActionInput, deps: ApiDeps) => Result<T>,
+  verb: (ctx: WorkspaceContext, input: ActionInput, deps: ApiDeps) => Result<T>,
 ): ActionDef<N, T> {
+  // E07: the verb runs as the work of its workspace, so a request it starts on a connection a person
+  // set up (settlement source, Shopify store, bank) is noted for that workspace and no other
+  // (`core/egress/connections.ts`). Here, at the one door, it covers every verb and every nesting.
+  const call = (ctx: WorkspaceContext, input: ActionInput, deps: ApiDeps): Result<T> =>
+    inWorkspaceScope(ctx.workspaceId, () => verb(ctx, input, deps));
   const fields = kindFields(name, declaredKind);
   const kind = fields.kind;
   // N01 US-N01.1: whether this verb's schema marks an account reference at all, decided once.
@@ -968,8 +983,8 @@ function ctxAction<N extends string, T extends OkFields = OkFields>(
     ...fields,
     summary,
     inputSchema,
-    run: (deps, rawInput) =>
-      guarded(name, () => {
+    run: (given, rawInput) => inBookAct(given.clock, (clock) => { const deps: ApiDeps = { ...given, clock }; // one act, one book day
+      return guarded(name, () => {
         let input = rawInput;
         const mismatch = typeMismatch(inputSchema, input);
         if (mismatch !== undefined) return err('invalid_input', { field: mismatch });
@@ -1052,7 +1067,7 @@ function ctxAction<N extends string, T extends OkFields = OkFields>(
           if (e instanceof ReceiptGuardAbort) return e.result as Result<T>;
           throw e;
         }
-      }, deps, true),
+      }, deps, true); }),
   };
   AROUND_COMMIT_DISPATCH.add(def);
   return def;
@@ -1181,13 +1196,15 @@ function emitAutomationEvents(
  * through the permission system that 74 specs depend on.
  */
 function invokerFor(deps: ApiDeps): ActionInvoker {
-  return (tool, actionInput, asActor) => {
+  return (tool, actionInput, asActor, at) => {
     const action = getAction(tool);
     if (action === undefined) return err('unknown_action_tool', { tool });
     // Belt and braces: `createAutomationRule` already refused a read verb at save time, but a rule
     // stored before a verb changed kind would otherwise reach a read through the write path.
     if (action.kind !== 'write') return err('action_not_writable', { tool });
-    return action.run({ ...deps, actor: asActor }, actionInput);
+    // A composite that names its instant runs the inner verb on it (critic r2 R2-2: one clock read per act).
+    const clock = at === undefined ? deps.clock : { now: () => at };
+    return action.run({ ...deps, actor: asActor, clock }, actionInput);
   };
 }
 
@@ -1255,8 +1272,8 @@ function depsAction<N extends string, T extends OkFields = OkFields>(
     ...fields,
     summary,
     inputSchema,
-    run: (deps, input) =>
-      guarded(name, () => {
+    run: (given, input) => inBookAct(given.clock, (clock) => { const deps: ApiDeps = { ...given, clock }; // one act, one book day
+      return guarded(name, () => {
         const mismatch = typeMismatch(inputSchema, input);
         if (mismatch !== undefined) return err('invalid_input', { field: mismatch });
         // M3, as in `ctxAction`: a pre-workspace WRITE never lands in a book a newer TILL migrated.
@@ -1274,7 +1291,7 @@ function depsAction<N extends string, T extends OkFields = OkFields>(
             // marked as a dispatch and left to its engine's own memo.
             claimIdempotencyArgs(deps.store, { verb: name, workspaceId: null, input }, () => verbArgsIdentity(name, input), () => 'exclude', () => call(deps, input))
           : call(deps, input);
-      }, deps, kind === 'write'),
+      }, deps, kind === 'write'); }),
   };
   return def;
 }
@@ -2048,7 +2065,7 @@ export const ACTIONS: readonly ActionDef[] = [
       },
       ['periodStart', 'periodEnd'],
     ),
-    (ctx, input) => computeVatReturn(ctx, as(input)),
+    (ctx, input) => computeVatReturn(ctx, { periodStart: (input as { periodStart: string }).periodStart, periodEnd: (input as { periodEnd: string }).periodEnd }),
   ),
   // The export, and the reason A07 has a primary action at all. It PRODUCES A FILE and transmits
   // nothing: `computeVatReturn`'s figures serialised as eCH-0217 v2.0.0 for a person to upload to
@@ -2085,7 +2102,7 @@ export const ACTIONS: readonly ActionDef[] = [
   ctxAction(
     'vat_periods',
     'read',
-    'List the statutory reporting periods of a year (quarterly under effektiv, semi-annual under Saldo) and whether each is filed. In a year the method switched under MWSTV Art. 81 Abs. 2 each method lists its periods inside its own era, and the part of a period the switch cut is listed under stubs (computed by dates, not sealed).',
+    'List the statutory reporting periods of a year (quarterly under effektiv, semi-annual under Saldo) and whether each is filed. In a year the method switched under MWSTV Art. 81 Abs. 2 each method lists its periods inside its own era, and the part of a period the switch cut is listed under stubs (computed by dates, not sealed). Each period carries statutoryDueDate (the filing AND payment date by the workspace setting vat.due_rule), filingDueDate (the filing date in force: a later recorded ESTV extension, else the statutory date; the payment is never extended), interestFrom (default interest runs from the statutory date, Art. 87 MWSTG), extension and dueState; all derived when read, so a change of vat.due_rule applies to every open period at once.',
     ctxSchema({ year: { type: 'string', pattern: '^\\d{4}$', description: 'Calendar year, YYYY, from 1995 (the MWST era).' } }),
     (ctx, input) => listVatPeriods(ctx, as(input)),
   ),
@@ -2105,6 +2122,64 @@ export const ACTIONS: readonly ActionDef[] = [
       ['period', 'idempotencyKey'],
     ),
     (ctx, input) => markVatPeriodFiled(ctx, as(input)),
+  ),
+  // r-due-extend (owner's pick, 12.12.2026): the ESTV grants an extension of the filing date; this RECORDS it
+  // per period with an optional reason (D204), append-only and audited. It moves no filed
+  // figure and no statutory date: `vat_periods` keeps the statutory date beside it, and default interest
+  // runs from that date. Denied to automation rules (NOT_AUTOMATABLE leg b), dial family vat-file.
+  ctxAction(
+    'vat_due_extend',
+    'write:reversible:statutory',
+    'Record, change or remove an ESTV extension of one MWST period\'s filing date, with an optional reason (D204: never required; the ESTV decision, its date or reference). Append-only: every set, change and removal is a new row and an audit entry, nothing is edited. The extension covers the FILING only: the payment stays due on the statutory date (vatStatutoryDueDate under the workspace setting vat.due_rule, default earliest: the earlier of period end + 60 days and the month end of the second month) and default interest runs from it (Art. 87 MWSTG); vat_periods answers both. Refuses a date not after the statutory date (extension_not_later), a date that is not a real calendar day (invalid_input), a filed period (period_filed), removing when none is set (no_extension), and a key reused for a different request (idempotency_key_conflict). Answers statutoryDueDate, filingDueDate, interestFrom, extension and history. Transmits nothing: the extension itself is requested in the ESTV-Portal.',
+    ctxSchema(
+      {
+        period: {
+          type: 'string',
+          pattern: '^\\d{4}-(Q[1-4]|H[12])$',
+          description: 'Period label as vat_periods lists it: YYYY-Qn (effektiv) or YYYY-Hn (Saldo).',
+        },
+        extendedUntil: {
+          type: 'string',
+          format: 'date',
+          pattern: '^\\d{4}-\\d{2}-\\d{2}$',
+          description: 'The extended filing date the ESTV granted, ISO YYYY-MM-DD, after the statutory date. Omit with remove.',
+        },
+        remove: { type: 'boolean', description: 'true takes the current extension away.' },
+        reason: { type: 'string', description: 'Optional (D204, never required): why, e.g. the ESTV decision, its date or reference. At most 200 characters.' },
+        idempotencyKey: STR,
+      },
+      ['period', 'idempotencyKey'],
+    ),
+    (ctx, input) => extendVatDueDate(ctx, as(input)),
+  ),
+  // r-check-belege, r-check-bank, r-all-rows (12.12.2026): the period's open work before filing, and one page of
+  // a Ziffer's bookings with each booking's receipt count. A pure read over the return's own drill-down ids.
+  ctxAction(
+    'vat_period_checks',
+    'read',
+    'The open work of an MWST period before filing: the bookings the return draws on that carry no receipt file (count and entry ids), and the bank lines dated inside the period with no decision yet. With code (a Ziffer of vat_return) it also returns one page of that Ziffer\'s bookings (date, reference, text, receipt count), offset and limit (default 50, at most 200), optionally only those without a receipt. When the period\'s Abstimmung is open (effektiv, Ziffer 399 differs from the 2200 movement) difference lists the bookings behind it (date, reference, text, amountMinor, their sum is differenceMinor less unattributedMinor), at most 200 of total; null otherwise.',
+    ctxSchema(
+      {
+        periodStart: {
+          type: 'string',
+          format: 'date',
+          pattern: '^\\d{4}-\\d{2}-\\d{2}$',
+          description: 'First day of the reported period, ISO YYYY-MM-DD (inclusive).',
+        },
+        periodEnd: {
+          type: 'string',
+          format: 'date',
+          pattern: '^\\d{4}-\\d{2}-\\d{2}$',
+          description: 'Last day of the reported period, ISO YYYY-MM-DD (inclusive).',
+        },
+        code: { type: 'string', description: 'A Ziffer of vat_return (e.g. 303, 400): returns one page of its bookings.' },
+        offset: { type: 'integer', minimum: 0, description: 'The first booking of the page, from 0.' },
+        limit: { type: 'integer', minimum: 1, maximum: 200, description: 'Bookings per page, default 50.' },
+        withoutReceiptOnly: { type: 'boolean', description: 'true pages only the bookings without a receipt.' },
+      },
+      ['periodStart', 'periodEnd'],
+    ),
+    (ctx, input) => vatPeriodChecks(ctx, as(input)),
   ),
 
   // A09, contacts & items (invoicing-lite master data).
@@ -2367,7 +2442,7 @@ export const ACTIONS: readonly ActionDef[] = [
 
   // A24, access control. Same one-line spread, and `depsSchema`/`depsAction` ride along because
   // `accept_invite` is pre-workspace: the accepter is not a member yet.
-  ...permissionActions({ ctxAction, depsAction, ctxSchema, depsSchema, STR }),
+  ...permissionActions({ ctxAction, depsAction, ctxSchema, depsSchema, STR, INT }),
 
   // G00, the customization framework. The four tools A09, A10, A11 and A14 have been naming in their
   // own §5 tables while `PENDING_TOOLS` held the place become real on this line.

@@ -16,6 +16,7 @@ import { OPENING_KEY_PREFIX } from '../ledger/openingBalances.js';
 import { isLiveNow } from '../ledger/reversalChain.js';
 import { KMU_CORE_SEED } from '../accounts/kmuSeed.js';
 import { DUNNING_LEVELS } from '../dunning/config.js';
+import { bookThisYear } from '../time/day.js';
 
 export interface SetupEvidence {
   readonly count?: number;
@@ -273,7 +274,7 @@ export const PROBE_FREE_STEPS: Readonly<Record<string, 'default' | 'question' | 
  */
 export const SETUP_DEFAULT_VALUES: Readonly<Record<string, Probe>> = {
   V6: (ctx) => {
-    const year = ctx.clock.now().slice(0, 4);
+    const year = bookThisYear(ctx);
     const row = ctx.store.db
       .prepare(`SELECT next_value FROM document_number_seq WHERE workspace_id = ? AND type = 'invoice' AND year = ?`)
       .get(ctx.workspaceId, year) as { next_value: number } | undefined;

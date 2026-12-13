@@ -1,3 +1,4 @@
+import { bookDayOf } from '../../lib/bookDay';
 /**
  * The Time surface's data shapes and the two engine-enum mirrors it renders from.
  *
@@ -117,7 +118,7 @@ export function parseEntries(
       travelCostMinor: num(e.travelCostMinor),
       returnReason: str(e.returnReason),
       overrideReason: str(e.overrideReason),
-      workDay: str(e.workDay) ?? (typeof e.startedAt === 'string' ? e.startedAt.slice(0, 10) : ''),
+      workDay: str(e.workDay) ?? (typeof e.startedAt === 'string' ? bookDayOf(e.startedAt) : ''),
       frozenBy: frozenOf(e.frozenBy),
     });
   }

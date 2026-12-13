@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 
 import { isErr } from './client';
-import { mcpTransportOver, parseToolResult, statusFor, type McpToolCaller } from './mcp-transport';
+import { BOOK_ZONE_META_KEY, mcpTransportOver, parseToolResult, statusFor, type McpToolCaller } from './mcp-transport';
 
 /** An MCP caller that answers with whatever content block the test hands it. */
 function caller(reply: (name: string, args: Record<string, unknown>) => unknown): McpToolCaller {
@@ -151,5 +151,26 @@ describe('mcpTransportOver', () => {
     expect(connections).toBe(2);
     await new Promise((resolve) => setTimeout(resolve, 0)); // the close is fire-and-forget
     expect(closed).toBe(1);
+  });
+});
+
+/** The book's zone seam (engine-book-day re-cut): the engine stamps `_meta['tillbooks/bookZone']` on any answer for a seated caller. */
+describe('the book zone stamp over MCP', () => {
+  it('lifts the stamp to RestResponse.bookZone on an ok answer, the body untouched', async () => {
+    const transport = mcpTransportOver(async () =>
+      caller(() => ({ ...block({ ok: true, accounts: [] }), _meta: { [BOOK_ZONE_META_KEY]: 'UTC' } })),
+    );
+    expect(await transport('list_accounts', { workspaceId: 'ws_1' })).toEqual({ status: 200, body: { ok: true, accounts: [] }, bookZone: 'UTC' });
+  });
+
+  it('lifts the stamp from a refusal too, and takes none that is not a zone', async () => {
+    const refusal = mcpTransportOver(async () =>
+      caller(() => ({ ...block({ ok: false, error: 'permission_denied' }), isError: true, _meta: { [BOOK_ZONE_META_KEY]: 'UTC' } })),
+    );
+    const refused = await refusal('settings_get', { workspaceId: 'ws_1' });
+    expect(refused.body).toEqual({ ok: false, error: 'permission_denied' });
+    expect(refused.bookZone).toBe('UTC');
+    const junk = mcpTransportOver(async () => caller(() => ({ ...block({ ok: true }), _meta: { [BOOK_ZONE_META_KEY]: 'Mars/Olympus' } })));
+    expect('bookZone' in (await junk('list_accounts', { workspaceId: 'ws_1' }))).toBe(false);
   });
 });

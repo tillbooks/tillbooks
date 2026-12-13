@@ -119,7 +119,9 @@ switch (command) {
       // A refused open (a book written by a newer TILL, `schema_newer_than_runtime`) is a sentence for
       // the human on stderr and a non-zero exit, the way `up` and `serve` fail below, never a stack
       // trace. stdout stays clean: it is the MCP channel.
-      if (choice.source === 'adopted') console.error(adoptedUnavailableRefusal('till mcp', { path: choice.path, reason: 'unopenable' }));
+      // A refused copy before an upgrade is not an unopenable book: the book is fine, and the message says what to do.
+      const copyRefused = /** @type {{ code?: unknown } | null} */ (e)?.code === 'pre_upgrade_backup_failed';
+      if (choice.source === 'adopted' && !copyRefused) console.error(adoptedUnavailableRefusal('till mcp', { path: choice.path, reason: 'unopenable' }));
       console.error(e instanceof Error ? e.message : String(e));
       process.exit(1);
     }

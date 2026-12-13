@@ -53,10 +53,11 @@ import {
 import type { DunningRefreezeMode, DunningLetterDate } from './config.js';
 import { daysBetween, interestInputs, noteFor } from './interest.js';
 import type { InterestInputs } from './interest.js';
-import { reversedByVerb } from './feeChain.js';
+import { reversedByVerb, verbFeeMirrorKey } from './feeChain.js';
 import { TEMPLATE_LOCALES } from '../customization/documentTemplates.js';
 import type { DunningLevelConfig } from './config.js';
 import { renderDunningPdf, recordCurrentAccountUse, recordReminderAccountAttempt, reminderAccountAtIssue, reissueReminderAccounts } from './pdf.js';
+import { recordDeliveryAfterPosting } from './posted.js';
 import {
   readRun,
   runView,
@@ -75,6 +76,7 @@ import { recordDispatch } from '../customization/dispatch.js';
 // D255 item 1: the content pin reads what an issue fills an item with through this port (a static import of this
 // engine from the pin would make a module cycle); provided below, once, as the module loads.
 import { provideDunningIssueFills } from '../agent/dunningIssueFills.js';
+import { dayInZone, workZone } from '../time/day.js';
 
 /**
  * The journal source only this module writes (`postEntry`'s §H-ENUM carries it). Deliberately
@@ -191,7 +193,7 @@ function issuedLevels(ctx: WorkspaceContext): Map<string, number> {
 /**
  * The ISSUE DATE of each document's HIGHEST issued level: the anchor the K-60 minimum-interval gate
  * measures from. `issued_at` is stamped once, at issue (`ctx.clock.now()`), on the run that carries
- * the level, so its date is the day the PREVIOUS letter actually went out. Same §H-TENANT scope and
+ * the level, so its day (cut in the book's `time.zone`) is the day the PREVIOUS letter actually went out. Same §H-TENANT scope and
  * same `('issued', 'sent')` status set as `issuedLevels`, so the two maps always agree on which
  * level is current; this one adds when it was reached. A run in that status set always has a
  * non-null `issued_at` (issue writes both together), but a null is carried through honestly rather
@@ -213,9 +215,12 @@ function highestIssuedLevelDate(ctx: WorkspaceContext): Map<string, string | nul
       best.set(row.documentId, { level: row.level, issuedAt: row.issuedAt });
     }
   }
+  // The owner's answer after the D254 landing (08.12.2026): the day the previous letter was issued is cut in the
+  // book's own `time.zone` (D172), the zone `asOf` is cut in, so the interval counts local days on both ends.
+  const zone = workZone(ctx);
   const out = new Map<string, string | null>();
   for (const [documentId, v] of best) {
-    out.set(documentId, v.issuedAt === null ? null : v.issuedAt.slice(0, 10));
+    out.set(documentId, v.issuedAt === null ? null : dayInZone(zone, v.issuedAt));
   }
   return out;
 }
@@ -374,7 +379,9 @@ export function proposeDunningRun(ctx: WorkspaceContext, input: ProposeDunningRu
   const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, key, 'propose_dunning_run');
   if (replayed !== undefined) return replayed;
 
-  const today = ctx.clock.now().slice(0, 10);
+  // The owner's answer after the D254 landing (08.12.2026): today is the book's calendar day in its own `time.zone`
+  // (D172), so a run proposed just after local midnight carries the new local day, whatever the UTC date still says.
+  const today = dayInZone(workZone(ctx), ctx.clock.now());
   const asOf = input.asOf ?? today;
   if (asOf > today) return err('invalid_input', { field: 'asOf', reason: 'asOf_in_future' });
 
@@ -744,7 +751,7 @@ export function issueDunningRun(ctx: WorkspaceContext, input: IssueDunningRunInp
         // Once the period is open the two readings diverge on whether money moves, and the engine
         // refuses to pick. Naming the remedy is what makes the refusal actionable: a recovery asked
         // for under its own key is unambiguous and goes through.
-        const periodOpen = ctx.periods.assertOpen(ctx.clock.now().slice(0, 10));
+        const periodOpen = ctx.periods.assertOpen(dayInZone(workZone(ctx), ctx.clock.now()));
         if (!periodOpen.ok) return replayedIssue;
         return err('recovery_needs_its_own_key', {
           runId: run.id,
@@ -780,8 +787,9 @@ export function issueDunningRun(ctx: WorkspaceContext, input: IssueDunningRunInp
   // last moment before a letter exists. The proposal is re-checked against A16 as of TODAY (a
   // settled or fee-only item drops, a shrunken one shrinks) and against the CURRENT escalation
   // state (an item whose level another run has issued in the meantime drops as stale). The
-  // interest note is recomputed on the live principal.
-  const today = ctx.clock.now().slice(0, 10);
+  // interest note is recomputed on the live principal. Today, and so the fee's posting date, is the book's day in its
+  // own `time.zone` (D172; the owner's answer after the D254 landing, 08.12.2026).
+  const today = dayInZone(workZone(ctx), ctx.clock.now());
   const open = listOpenItems(ctx, { asOf: today });
   if (!open.ok) return open;
   const openByDoc = new Map<string, OpenItem>();
@@ -1077,7 +1085,9 @@ function recoverSkippedFee(
   }
   const debtorAccount = receivableAccount(ctx);
   if ('ok' in debtorAccount) return debtorAccount;
-  const today = ctx.clock.now().slice(0, 10);
+  // The recovered fee posts on the book's day in its own `time.zone` (D172; owner, 08.12.2026), the day the period
+  // check of the ambiguous replay in `issueDunningRun` reads too.
+  const today = dayInZone(workZone(ctx), ctx.clock.now());
   const built = buildFeeLines(ctx, attributions, debtorAccount.id, today);
   if (!Array.isArray(built)) return { ...built, runId: run.id };
 
@@ -1161,7 +1171,7 @@ class FeeReverseAbort {
  *    the debtor paid (or it was written off), so reversing the booking alone would leave 1100 in
  *    credit beside the payment. `reverse_payment` first, never silently;
  *  - a locked period on the reversal date -> `period_locked` (D204: a blank reason is absent, never a refusal).
- * THE DATE is today (OR 957a: correct in the open period, `reverse_entry`'s convention); the D69 VAT
+ * THE DATE is today, the book's day in its `time.zone` (OR 957a: correct in the open period, `reverse_entry`'s convention); the D69 VAT
  * trace rides the mirror, so the Umsatzsteuer comes back on the Ziffer it was declared on, and a
  * VAT-filed period is never touched. An EVEN, non-empty chain (a book whose raw Storno was itself
  * reversed raw) means the fee stands again: A02 reverses an entry once, so the mirror is posted
@@ -1226,7 +1236,8 @@ export function reverseDunningFee(ctx: WorkspaceContext, input: DunningFeeRevers
     });
   }
 
-  const date = ctx.clock.now().slice(0, 10);
+  // The mirror posts on the book's day in its own `time.zone` (D172; owner, 08.12.2026), as the issue booked the fee.
+  const date = dayInZone(workZone(ctx), ctx.clock.now());
   // §H-PERIOD: pre-checked BEFORE the tx, a structured refusal with the run untouched.
   const periodOpen = ctx.periods.assertOpen(date);
   if (!periodOpen.ok) return periodOpen;
@@ -1253,7 +1264,7 @@ export function reverseDunningFee(ctx: WorkspaceContext, input: DunningFeeRevers
           date,
           description,
           // One mirror per run and link, whatever key the caller used: the identity is the run's fee.
-          idempotencyKey: JSON.stringify(['dunning_fee_reversal', run.id, chain.last]),
+          idempotencyKey: verbFeeMirrorKey(run.id, chain.last),
         },
         DUNNING_FEE_REVERSAL_OWNER,
       );
@@ -1470,7 +1481,10 @@ export function sendDunningRun(ctx: WorkspaceContext, input: SendDunningRunInput
   if (feeReversalOf(ctx, run) !== null && !reversedByVerb(ctx, run.id)) {
     ctx.store.withoutCommitMark(() => ctx.store.tx(() => refreezeUnsentWithoutFee(ctx, run.id)));
   }
-  const changes = dunningRunChangesSinceIssue(ctx, run, ctx.clock.now().slice(0, 10));
+  // D254 (the owner's answer of 28.11.2026): as of the book's calendar day in its own `time.zone` (D172), the day a
+  // posting of the same letter is checked on, never the UTC day: under Europe/Zurich a payment dated the new local day
+  // holds a letter sent just after local midnight.
+  const changes = dunningRunChangesSinceIssue(ctx, run, dayInZone(workZone(ctx), ctx.clock.now()));
 
   const items = ctx.store.db
     .prepare('SELECT * FROM dunning_item WHERE workspace_id = ? AND run_id = ? ORDER BY debtor_id')
@@ -1615,19 +1629,26 @@ export function sendDunningRun(ctx: WorkspaceContext, input: SendDunningRunInput
       // lands IN THE SAME WRITE as the debtor's `sent_at`, as A11's send records its row with its
       // status (D165 round 2, critic finding 2): two transactions let a death between them leave the
       // letter recorded as sent and its log row never written, since a retry answers `already_sent`.
-      markGroup(ctx, run.id, debtorId, { sentAt: ctx.clock.now() }, () => recordDispatch(ctx, {
-        documentKind: 'dunning_run',
-        dunningRunId: run.id,
-        contactId: debtorId,
-        recipientEmail: email,
-        channel: 'smtp',
-        locale: 'de-CH',
-        subjectResolved: dunningEmailSubject(level),
-        bodyResolved: '',
-        defaulted: true,
-        outcome: 'sent',
-      }));
-      outcomes.push({ debtorId, outcome: 'sent' });
+      // D254 owner answer A: a person may have marked the letter posted while this email was on the wire. The stamp
+      // then skips it (`sent_at` stays the posting's), and the success is kept in the dispatch row and one
+      // `delivered_after_posting` audit row per item, in the same write.
+      let postedFirst = false;
+      markGroup(ctx, run.id, debtorId, { sentAt: ctx.clock.now() }, () => {
+        recordDispatch(ctx, {
+          documentKind: 'dunning_run',
+          dunningRunId: run.id,
+          contactId: debtorId,
+          recipientEmail: email,
+          channel: 'smtp',
+          locale: 'de-CH',
+          subjectResolved: dunningEmailSubject(level),
+          bodyResolved: '',
+          defaulted: true,
+          outcome: 'sent',
+        });
+        postedFirst = recordDeliveryAfterPosting(ctx, run.id, debtorId);
+      });
+      outcomes.push(postedFirst ? { debtorId, outcome: 'sent', detail: 'posted_first' } : { debtorId, outcome: 'sent' });
       transmitted += 1;
     } else {
       // The port contract: {ok:false} means nothing left the building, so the marker clears and a
@@ -1654,8 +1675,9 @@ export function sendDunningRun(ctx: WorkspaceContext, input: SendDunningRunInput
     .get(ctx.workspaceId, run.id) as { n: number };
   const fullySent = remaining.n === 0;
   if (fullySent) {
+    // D254 owner answer A: a run a posting already closed keeps the moment it was closed.
     ctx.store.db
-      .prepare(`UPDATE dunning_run SET status = 'sent', sent_at = ? WHERE workspace_id = ? AND id = ?`)
+      .prepare(`UPDATE dunning_run SET status = 'sent', sent_at = ? WHERE workspace_id = ? AND id = ? AND status = 'issued'`)
       .run(ctx.clock.now(), ctx.workspaceId, run.id);
   }
   const row = readRun(ctx, run.id) as RunRow;
@@ -1711,10 +1733,12 @@ function writeGroup(
       if (taken.n > 0) return false;
     }
     if (state.sentAt !== undefined) {
+      // Never over a letter that has already left (D254 owner answer A: a posting recorded while the email was on the
+      // wire keeps its `sent_at`). Under the write lock, so a posting that commits first always wins.
       ctx.store.db
         .prepare(
           `UPDATE dunning_item SET sent_at = ?, send_error = NULL
-            WHERE workspace_id = ? AND run_id = ? AND debtor_id = ?`,
+            WHERE workspace_id = ? AND run_id = ? AND debtor_id = ? AND sent_at IS NULL`,
         )
         .run(state.sentAt, ctx.workspaceId, runId, debtorId);
     } else {

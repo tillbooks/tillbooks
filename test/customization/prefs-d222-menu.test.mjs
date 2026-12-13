@@ -85,3 +85,18 @@ test('D261: the favourites hover is a person setting, Ruhig by default and the D
   const navLabels = PREF_DEFS.filter((p) => p.area.id === 'nav').map((p) => p.label['de-CH']);
   assert.equal(navLabels.filter((l) => l === 'Favoriten beim Zeigen').length, 1, 'its label is unique in the menu area');
 });
+
+test('D271: the Bankzeilen count is a person setting, the first group (Brauchen dich) by default, every open line as a value', () => {
+  const d = prefDef('nav.bank_count');
+  assert.ok(d !== undefined, 'nav.bank_count is registered');
+  assert.deepEqual(d.schema, { type: 'enum', values: ['needs_you', 'open'] });
+  assert.equal(d.default, 'needs_you');
+  assert.equal(d.scope, 'person');
+  assert.equal(d.area.id, 'nav');
+  assert.equal(d.label['de-CH'], 'Zahl bei Bankzeilen');
+  assert.equal(d.valueLabels?.needs_you?.['de-CH'], 'Brauchen dich');
+  assert.equal(d.valueLabels?.open?.['de-CH'], 'Alle offenen');
+  assert.ok(d.valueLabels?.needs_you?.en && d.valueLabels?.open?.en, 'both values in English');
+  const keys = PREF_DEFS.filter((p) => p.area.id === 'nav').map((p) => p.key);
+  assert.equal(keys.indexOf('nav.bank_count'), keys.indexOf('nav.folded_count') + 1, 'right after the folded count');
+});

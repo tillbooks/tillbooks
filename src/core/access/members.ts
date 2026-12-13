@@ -26,7 +26,7 @@ import type { IdGen } from '../ids.js';
 import { requireString, optionalText } from '../ledger/inputGuards.js';
 import type { Capability } from './capabilities.js';
 import { CAPABILITY_IDS, OWNER_ROLE } from './capabilities.js';
-import { isMemberKind, MEMBER_KINDS, seatingOrder, SERVED_STRANGER_ACTOR, servedMemberActor } from './actors.js';
+import { credentialNow, isMemberKind, isTokenActor, MEMBER_KINDS, seatingOrder, SERVED_STRANGER_ACTOR, servedMemberActor } from './actors.js';
 import type { MemberKind } from './actors.js';
 import { isGovernedSeat, isProvisioned, memberFor, resolveCapabilities } from './capability.js';
 import { isAssignableRole } from './roles.js';
@@ -364,6 +364,8 @@ export interface InviteMemberInput {
 export function inviteMember(ctx: WorkspaceContext, input: InviteMemberInput): Result {
   const allowed = ctx.capabilities.assert('manage_members');
   if (!allowed.ok) return allowed;
+  // D264: who may sit in this workspace is a person's call; a personal API token never makes it.
+  if (isTokenActor(ctx.actor)) return err('person_only', { reason: 'api_token' });
 
   const guard =
     requireString(input.email, 'email') ??
@@ -666,6 +668,8 @@ export interface SetRoleInput {
 export function setRole(ctx: WorkspaceContext, input: SetRoleInput): Result {
   const allowed = ctx.capabilities.assert('manage_members');
   if (!allowed.ok) return allowed;
+  // D264: who may sit in this workspace is a person's call; a personal API token never makes it.
+  if (isTokenActor(ctx.actor)) return err('person_only', { reason: 'api_token' });
 
   const guard = requireString(input.memberId, 'memberId') ?? requireString(input.role, 'role');
   if (guard) return guard;
@@ -714,6 +718,8 @@ export function setRole(ctx: WorkspaceContext, input: SetRoleInput): Result {
 export function revokeMember(ctx: WorkspaceContext, input: { memberId?: string }): Result {
   const allowed = ctx.capabilities.assert('manage_members');
   if (!allowed.ok) return allowed;
+  // D264: who may sit in this workspace is a person's call; a personal API token never makes it.
+  if (isTokenActor(ctx.actor)) return err('person_only', { reason: 'api_token' });
 
   const guard = requireString(input.memberId, 'memberId');
   if (guard) return guard;
@@ -753,6 +759,18 @@ export function revokeMember(ctx: WorkspaceContext, input: { memberId?: string }
           AND email = (SELECT email FROM user WHERE id = ?)`,
     )
     .run(expired, ctx.workspaceId, row.user_id);
+  // D264: the person's API tokens in this workspace die with the membership. The live delegation
+  // already resolved them to nothing, but a later re-invite would have revived them; revoked here,
+  // they stay dead (and their audit rows keep naming them).
+  const tokens = ctx.store.db
+    .prepare('SELECT id FROM api_token WHERE workspace_id = ? AND user_id = ? AND revoked_at IS NULL')
+    .all(ctx.workspaceId, row.user_id) as { id: string }[];
+  for (const tok of tokens) {
+    ctx.store.db
+      .prepare('UPDATE api_token SET revoked_at = ?, revoked_by = ? WHERE workspace_id = ? AND id = ?')
+      .run(credentialNow(), ctx.actor, ctx.workspaceId, tok.id);
+    ctx.audit.record({ entityKind: 'api_token', entityId: tok.id, action: 'revoke', actor: ctx.actor, at: credentialNow() });
+  }
   ctx.audit.record({
     entityKind: 'workspace_member',
     entityId: memberId,
@@ -760,5 +778,5 @@ export function revokeMember(ctx: WorkspaceContext, input: { memberId?: string }
     actor: ctx.actor,
     at: now,
   });
-  return ok({ memberId, revoked: true });
+  return ok({ memberId, revoked: true, ...(tokens.length > 0 ? { tokensRevoked: tokens.length } : {}) });
 }

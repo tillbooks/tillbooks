@@ -6,7 +6,9 @@
   position: fixed;
   right: var(--t-space-3);
   bottom: var(--t-space-3);
-  z-index: var(--t-z-popover);
+  /* A notice sits above the page and below any popup the person opened (12.12.2026: on the phone it lay over the
+     Bank info card and a help panel). */
+  z-index: var(--t-z-notice);
   display: flex;
   align-items: center;
   gap: var(--t-space-2);

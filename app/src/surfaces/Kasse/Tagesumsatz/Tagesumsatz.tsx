@@ -32,6 +32,7 @@ const AddGlyph = VOCABULARY.add.glyph;
 import { RATES, TENDERS, francsToMinor, payloadOf, tenderDifference, type RateRow, type TenderId, type TenderRow } from './model';
 import './Tagesumsatz.css';
 import '../phone.css';
+import { bookToday } from '../../../lib/bookDay';
 
 interface TakingsLine {
   taxCode: string | null;
@@ -68,7 +69,7 @@ interface PreviewDto {
   warnings: string[];
 }
 
-const today = (): string => new Date().toISOString().slice(0, 10);
+const today = (): string => bookToday();
 const newKey = (): string => `takings-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 const rateLabel = (rateBp: number): string => `${(rateBp / 100).toString()} %`;
 

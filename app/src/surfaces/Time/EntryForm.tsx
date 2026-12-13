@@ -18,6 +18,7 @@ import { DateField } from '../../components/DateField';
 import { parseDuration } from '../../../../src/core/time/duration.js';
 import { formatMinutes, type TimeEntry } from './model';
 import { shows, type ShownGroups } from './timeSettings';
+import { bookDayOf } from '../../lib/bookDay';
 
 export interface Ref {
   id: string;
@@ -58,7 +59,7 @@ interface Draft {
 function draftOf(entry: TimeEntry | undefined): Draft {
   return {
     projectId: entry?.projectId ?? '',
-    date: entry?.startedAt.slice(0, 10) ?? '',
+    date: entry === undefined || entry === null ? '' : bookDayOf(entry.startedAt),
     duration: entry?.minutes == null ? '' : formatMinutes(entry.minutes),
     billable: entry?.billable ?? true,
     itemId: entry?.itemId ?? '',
@@ -129,7 +130,7 @@ export function EntryForm({ workspaceId, mode, entry, projects, activities, cont
         return;
       }
       payload.minutes = minutes;
-      if (mode === 'log' || (entry !== undefined && d.date !== entry.startedAt.slice(0, 10))) payload.startedAt = d.date;
+      if (mode === 'log' || (entry !== undefined && d.date !== bookDayOf(entry.startedAt))) payload.startedAt = d.date;
     }
     payload.billable = d.billable;
     if (shows(groups, 'notes')) payload.notes = d.notes === '' ? (mode === 'edit' ? null : undefined) : d.notes;

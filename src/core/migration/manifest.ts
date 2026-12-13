@@ -29,6 +29,7 @@ import {
   guideHasCompanion,
 } from './guides/registry.js';
 import type { ExtractionGuide } from './guides/types.js';
+import { bookToday } from '../time/day.js';
 
 // --- §H-ENUM: the manifest item status, single-sourced here (no CHECK in schema, the §D0 convention) ---
 
@@ -357,7 +358,7 @@ export function getManifest(ctx: WorkspaceContext, input: { planId?: unknown; sa
   const f = viewed.filter as { status?: unknown };
   const shownItems = f.status === undefined ? items : items.filter((it) => it.status === f.status);
   const completeness = computeCompleteness(items);
-  const deadline = deadlineOf(manifest.source_access_until, ctx.clock.now());
+  const deadline = deadlineOf(manifest.source_access_until, bookToday(ctx));
   return ok({
     manifest: {
       manifestId: manifest.id,
@@ -373,11 +374,10 @@ export function getManifest(ctx: WorkspaceContext, input: { planId?: unknown; sa
   });
 }
 
-/** The deletion clock as a date plus signed days remaining (negative when past). Null when unset. */
-export function deadlineOf(sourceAccessUntil: string | null, nowIso: string): { sourceAccessUntil: string; daysRemaining: number } | null {
+/** The deletion clock as a date plus signed days remaining (negative when past), counted from the book's today. */
+export function deadlineOf(sourceAccessUntil: string | null, today: string): { sourceAccessUntil: string; daysRemaining: number } | null {
   if (sourceAccessUntil === null) return null;
-  const today = nowIso.slice(0, 10);
-  const a = Date.parse(`${today}T00:00:00Z`);
+  const a = Date.parse(`${today.slice(0, 10)}T00:00:00Z`);
   const b = Date.parse(`${sourceAccessUntil}T00:00:00Z`);
   const daysRemaining = Math.round((b - a) / 86_400_000);
   return { sourceAccessUntil, daysRemaining };

@@ -26,7 +26,8 @@ import { err } from '../core/result.js';
 import type { Result } from '../core/result.js';
 import type { ActionInput, ApiDeps } from './registry.js';
 import type { EbicsRuntimeRecipe } from './host-runtime.js';
-import type { BankSyncJob, BankSyncReply, BankWorkerKind } from './bank-sync-worker.js';
+import type { BankSyncJob, BankSyncNote, BankSyncReply, BankWorkerKind } from './bank-sync-worker.js';
+import { absorbConnectionNote } from '../core/egress/connections.js';
 import { processSyncLeaseHolder, releaseSyncLeaseOf } from '../core/banking/ebics/index.js';
 
 /** A sync that takes longer than this is abandoned: well above the wire's worst case of a few minutes. */
@@ -62,7 +63,7 @@ export interface BankSyncOffloadOptions {
 
 /** The part of a `Worker` the runner uses. */
 export interface BankSyncWorkerLike {
-  once(event: 'message', listener: (reply: BankSyncReply) => void): unknown;
+  once(event: 'message', listener: (reply: BankSyncReply | BankSyncNote) => void): unknown;
   once(event: 'error', listener: (e: Error) => void): unknown;
   once(event: 'exit', listener: (code: number) => void): unknown;
   terminate(): Promise<number>;
@@ -80,6 +81,11 @@ export function createBankSyncOffload(opts: BankSyncOffloadOptions): BankSyncRun
   const terminateGraceMs = opts.terminateGraceMs ?? DEFAULT_TERMINATE_GRACE_MS;
   return (deps, input) =>
     new Promise<Result>((resolve) => {
+      // The upgrade hold (D263 unit 3): never start a bank conversation the book could not record.
+      if (deps.store.isHeld?.() === true) {
+        resolve(err('held', { action: opts.kind ?? 'bank_sync', retryable: true, partial: false }));
+        return;
+      }
       // Critic F2: this job's lease holder, so an abnormal end clears exactly the lease it took.
       const leaseHolder = `${processSyncLeaseHolder()}:job:${randomUUID()}`;
       const workspaceId = typeof input.workspaceId === 'string' ? input.workspaceId : '';
@@ -156,10 +162,22 @@ export function createBankSyncOffload(opts: BankSyncOffloadOptions): BankSyncRun
       const worker = spawn(new URL('./bank-sync-worker.js', import.meta.url), { workerData: job });
       const timer = setTimeout(() => void abandon({ stage: 'timeout', timeoutMs }, true), timeoutMs);
       timer.unref?.();
-      worker.once('message', (reply: BankSyncReply) => {
-        settle(reply.result);
+      // E07: the worker posts a note per bank request it starts, then its one reply. A note is kept
+      // for the standing egress indicator and the wait goes on; anything else is the reply. The job
+      // runs for ONE workspace, so a note is kept only if it names that workspace or none (a request
+      // outside a verb, shown with its host withheld): a worker cannot write into another one's list.
+      const onMessage = (message: BankSyncReply | BankSyncNote): void => {
+        if (message !== null && typeof message === 'object' && 'connectionNote' in message) {
+          const note = message.connectionNote as { workspaceId?: unknown } | null;
+          const own = note !== null && typeof note === 'object' && (note.workspaceId === null || (workspaceId !== '' && note.workspaceId === workspaceId));
+          if (own) absorbConnectionNote(note);
+          worker.once('message', onMessage);
+          return;
+        }
+        settle(message.result);
         void worker.terminate();
-      });
+      };
+      worker.once('message', onMessage);
       worker.once('error', (e: Error) => void abandon({ stage: 'worker', message: e.message }, true));
       worker.once('exit', (code: number) => void abandon({ stage: 'exit', exitCode: code }, false));
     });

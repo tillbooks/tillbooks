@@ -253,7 +253,8 @@
       "refund": "Zurückerstattet",
       "update_reference": "Referenz geändert",
       "write_off": "Ausgebucht",
-      "link_line": "Zeile verknüpft"
+      "link_line": "Zeile verknüpft",
+      "mint": "Token erstellt"
     },
     "ownerWord": "«{quote}»",
     "entityKind": {
@@ -265,6 +266,7 @@
       "fx_method_election": "Umrechnungsmethode",
       "fx_revaluation": "FX-Neubewertung",
       "vat_settlement": "MWST-Saldierung",
+      "vat_due_extension": "MWST-Fristerstreckung",
       "checklist_run": "Checkliste",
       "bank_account": "Bankkonto",
       "saldo_declaration_election": "Saldo-Deklarationsbasis",
@@ -373,7 +375,8 @@
       "bill_series": "Rechnungsserie",
       "po": "Bestellung",
       "supplier_prepayment": "Lieferantenanzahlung",
-      "vendor_credit": "Lieferantengutschrift"
+      "vendor_credit": "Lieferantengutschrift",
+      "api_token": "Persönliches API-Token"
     },
     "emptyHint": "TILL schreibt hier jede Buchung, jede Sperre und jede Änderung an deinen Stammdaten mit. Du musst nichts davon selbst erfassen."
   },

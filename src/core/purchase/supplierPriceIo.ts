@@ -35,6 +35,7 @@ import {
   priorImport,
   recordImport,
 } from './purchasingIo.js';
+import { bookToday } from '../time/day.js';
 
 const COL = {
   supplier: ['lieferant', 'supplier', 'supplier_contact_id', 'supplierid'],
@@ -95,7 +96,7 @@ function checkRows(ctx: WorkspaceContext, csv: string, fixedSupplier: string | n
   for (const need of ['item', 'price'] as const) {
     if (!hasColumn(parsed.headers, COL[need])) return err('invalid_input', { field: 'csv', reason: 'missing_column', column: need });
   }
-  const today = ctx.clock.now().slice(0, 10);
+  const today = bookToday(ctx);
   const seen = new Set<string>();
   return parsed.rows.map((row): CheckedRow => {
     const refuse = (error: string, field: string): CheckedRow => ({ line: row.line, status: 'refused', error, field });
@@ -214,7 +215,7 @@ export function supplierPriceExport(
     lead_time_days: number | null;
     supplier_sku: string | null;
   }[];
-  const today = ctx.clock.now().slice(0, 10);
+  const today = bookToday(ctx);
   const picked =
     scope === 'history'
       ? rows

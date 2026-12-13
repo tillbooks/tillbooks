@@ -17,6 +17,11 @@
  * ATOMIC (G21): a single row in error refuses the whole batch, every offending row named at once, and
  * nothing is written. A skipped row would break the zero-tolerance tie-out, so there is no skip mode.
  *
+ * LOT AND SERIAL TRACKED STOCK (D268): the model is J01's and nothing is added to it. A tracked row names
+ * its lot and/or serial; a master TILL does not know is created through J01's own `lotCreate` /
+ * `serialCreate` in the same transaction, and the row is still ONE J02 `opening` movement carrying
+ * `lot_id` / `serial_id`. J01 stores no quantity, so the quantity per lot IS the sum of these movements.
+ *
  * IDEMPOTENT ON ROWS: a row whose standing migrated counterpart already carries the same figures is
  * `skip`; the same key with different figures is a `conflict` the operator resolves (keep existing).
  * Every write key is DERIVED from the step and the commit key (K1), so a rolled-back step re-commits
@@ -28,6 +33,9 @@ import type { Result } from '../result.js';
 import { err } from '../result.js';
 import { allowAllCapabilities } from '../ports.js';
 import { inventoryMove } from '../inventory/movement.js';
+import { itemSetTrackingMode, lotCreate, serialCreate, type TrackingMode } from '../inventory/tracking.js';
+import { getSetting } from '../settings/settings.js';
+import { isoDate } from '../payroll/bexioEmployees.js';
 import { ensureDefaultLocation, resolveDefaultLocationId } from '../inventory/defaults.js';
 import { inventoryReconciliationReport } from '../inventory/reconciliation.js';
 import { createAsset } from '../assets/master.js';
@@ -40,6 +48,7 @@ import { recordTieoutEntries } from './tieoutEntries.js';
 import type { ParsedRow } from './adapters/parse.js';
 import { normalizeCrudRow, parseMinor, appliedColumnMap, type AppliedColumnEntry, type CrudRowResult } from './crudCommit.js';
 import type { PlanRow, StepRow } from './plan.js';
+import { bookToday } from '../time/day.js';
 
 export const SUBLEDGER_CLASSES = ['inventory', 'fixed_assets'] as const;
 export type SubledgerClass = (typeof SUBLEDGER_CLASSES)[number];
@@ -56,7 +65,7 @@ export const TIE_OUT: Readonly<Record<SubledgerClass, { kind: 'stock_control' | 
 
 /** The Übernahmestichtag a migrated row is dated and tied out at (G21: the cutover, else today). */
 export function stichtagOf(ctx: WorkspaceContext, plan: Pick<PlanRow, 'cutover_date'>): string {
-  return plan.cutover_date ?? ctx.clock.now().slice(0, 10);
+  return plan.cutover_date ?? bookToday(ctx);
 }
 
 const rowRef = (index: number): string => `row:${index}`;
@@ -66,6 +75,17 @@ export interface SubledgerRefusal {
   readonly reason: string;
   readonly field?: string;
   readonly detail?: unknown;
+}
+
+/** D268: the lot or serial of a tracked row. `id` null: the writer creates the master (J01). */
+interface PlannedLot {
+  readonly number: string;
+  readonly id: string | null;
+  readonly expiryDate: string | null;
+}
+interface PlannedSerial {
+  readonly number: string;
+  readonly id: string | null;
 }
 
 interface StockPlanned {
@@ -79,6 +99,11 @@ interface StockPlanned {
   readonly unitCostMinor: number;
   readonly totalCostMinor: number | null;
   readonly existingId?: string;
+  /** D268: null on an untracked row. */
+  readonly lot: PlannedLot | null;
+  readonly serial: PlannedSerial | null;
+  /** D268: the mode the writer turns on first for an item that is not tracked yet (`migration.stock_tracking_from_file`). */
+  readonly enableTracking: TrackingMode | null;
 }
 
 interface AssetPlanned {
@@ -103,123 +128,381 @@ type Planned = StockPlanned | AssetPlanned;
 export interface SubledgerClassified {
   readonly rows: readonly Planned[];
   readonly refusals: readonly SubledgerRefusal[];
+  /** D268: what a setting decided without refusing (`row:N:lot_expiry_kept`), for the preview's warnings. */
+  readonly notes?: readonly string[];
 }
 
-// --- Stock (J02) --------------------------------------------------------------------------------
+// --- Stock (J02, with J01's lots and serials: D268) ---------------------------------------------
 
 interface StandingStockOpening {
   id: string;
+  location_id: string;
   qty: number;
   unit_cost_minor: number | null;
   total_cost_minor: number | null;
 }
 
-/** The standing (not compensated) migrated opening movements of one item at one location. */
-function standingStockOpenings(ctx: WorkspaceContext, itemId: string, locationId: string): StandingStockOpening[] {
-  return ctx.store.db
-    .prepare(
-      `SELECT m.id, m.qty, m.unit_cost_minor, m.total_cost_minor FROM stock_movement m
-        WHERE m.workspace_id = ? AND m.item_id = ? AND m.location_id = ? AND m.movement_type = 'opening'
-          AND m.ref_kind = ?
+const STANDING_OPENING_SQL = `SELECT m.id, m.location_id, m.qty, m.unit_cost_minor, m.total_cost_minor FROM stock_movement m
+        WHERE m.workspace_id = ? AND m.item_id = ? AND m.movement_type = 'opening' AND m.ref_kind = ?
           AND NOT EXISTS (SELECT 1 FROM stock_movement c WHERE c.workspace_id = m.workspace_id
-                            AND c.ref_kind = 'stock_movement' AND c.ref_id = m.id)
-        ORDER BY m.created_at, m.id`,
-    )
-    .all(ctx.workspaceId, itemId, locationId, MIGRATED_OPENING_SOURCE) as StandingStockOpening[];
+                            AND c.ref_kind = 'stock_movement' AND c.ref_id = m.id)`;
+
+/**
+ * The standing (not compensated) migrated opening movements of one position: an item at a location, on
+ * one lot (null: the untracked position). A lot not created yet has none.
+ */
+function standingStockOpenings(ctx: WorkspaceContext, itemId: string, locationId: string, lotId: string | null): StandingStockOpening[] {
+  return ctx.store.db
+    .prepare(`${STANDING_OPENING_SQL} AND m.location_id = ? AND COALESCE(m.lot_id, '') = ? AND m.serial_id IS NULL ORDER BY m.created_at, m.id`)
+    .all(ctx.workspaceId, itemId, MIGRATED_OPENING_SOURCE, locationId, lotId ?? '') as StandingStockOpening[];
+}
+
+/** The standing migrated openings of ONE serial, wherever it sits (a serial is a unit of one in one place). */
+function standingSerialOpenings(ctx: WorkspaceContext, itemId: string, serialId: string): StandingStockOpening[] {
+  return ctx.store.db
+    .prepare(`${STANDING_OPENING_SQL} AND m.serial_id = ? ORDER BY m.created_at, m.id`)
+    .all(ctx.workspaceId, itemId, MIGRATED_OPENING_SOURCE, serialId) as StandingStockOpening[];
+}
+
+const modeHasLot = (mode: string): boolean => mode === 'lot' || mode === 'lot_and_serial';
+const modeHasSerial = (mode: string): boolean => mode === 'serial' || mode === 'lot_and_serial';
+/** J01's own bound on a lot or serial number (`tracking.ts`). */
+const TRACKING_NUMBER_MAX = 60;
+
+interface StockItem {
+  id: string;
+  track_stock: number;
+  tracking_mode: string;
+}
+
+/** One row after the checks that do not depend on the item's tracking mode. */
+interface StockDraft {
+  readonly ref: string;
+  readonly label: string;
+  readonly item: StockItem;
+  readonly locationId: string | null;
+  readonly quantityText: string | undefined;
+  readonly unit: number | null;
+  readonly value: number | null;
+  readonly lotText: string;
+  readonly serialText: string;
+  readonly expiryText: string;
 }
 
 function classifyStock(ctx: WorkspaceContext, rows: readonly ParsedRow[], map: readonly AppliedColumnEntry[]): SubledgerClassified {
   const planned: StockPlanned[] = [];
   const refusals: SubledgerRefusal[] = [];
-  const seen = new Set<string>();
-  const findBySku = ctx.store.db.prepare('SELECT id, track_stock, tracking_mode FROM item WHERE workspace_id = ? AND lower(item_sku) = lower(?) LIMIT 1');
-  const findByName = ctx.store.db.prepare('SELECT id, track_stock, tracking_mode FROM item WHERE workspace_id = ? AND lower(name) = lower(?) ORDER BY id LIMIT 2');
-  const findLocation = ctx.store.db.prepare(
+  const notes: string[] = [];
+  const db = ctx.store.db;
+  const findBySku = db.prepare('SELECT id, track_stock, tracking_mode FROM item WHERE workspace_id = ? AND lower(item_sku) = lower(?) LIMIT 1');
+  const findByName = db.prepare('SELECT id, track_stock, tracking_mode FROM item WHERE workspace_id = ? AND lower(name) = lower(?) ORDER BY id LIMIT 2');
+  const findLocation = db.prepare(
     'SELECT id FROM stock_location WHERE workspace_id = ? AND archived = 0 AND (lower(code) = lower(?) OR lower(name) = lower(?)) ORDER BY id LIMIT 1',
   );
+  const findLot = db.prepare('SELECT id, status, expiry_date FROM lot WHERE workspace_id = ? AND item_id = ? AND lower(number) = lower(?) LIMIT 1');
+  const findSerial = db.prepare('SELECT id, lot_id, status FROM serial WHERE workspace_id = ? AND item_id = ? AND lower(number) = lower(?) LIMIT 1');
+  const itemOnHand = db.prepare('SELECT COALESCE(SUM(qty), 0) AS n FROM stock_movement WHERE workspace_id = ? AND item_id = ?');
+  const serialOnHand = db.prepare('SELECT COALESCE(SUM(qty), 0) AS n FROM stock_movement WHERE workspace_id = ? AND serial_id = ?');
   const defaultLocation = resolveDefaultLocationId(ctx) ?? null;
+  const trackingFromFile = getSetting<string>(ctx, 'migration.stock_tracking_from_file') === 'enable';
+  const createMasters = getSetting<string>(ctx, 'migration.stock_missing_masters') === 'create';
+  const keepLotExpiry = getSetting<string>(ctx, 'migration.stock_lot_expiry') === 'keep_existing';
+  const refuse = (ref: string, reason: string, field?: string, detail?: unknown): void => {
+    refusals.push({ ref, reason, ...(field !== undefined ? { field } : {}), ...(detail !== undefined ? { detail } : {}) });
+  };
 
+  // PASS 1: the item, the location and the cost of every row. None of it depends on the tracking mode.
+  const drafts: StockDraft[] = [];
   rows.forEach((raw, index) => {
     const ref = rowRef(index);
     const n = normalizeCrudRow('inventory', raw, map);
-    const refuse = (reason: string, field?: string, detail?: unknown): void => {
-      refusals.push({ ref, reason, ...(field !== undefined ? { field } : {}), ...(detail !== undefined ? { detail } : {}) });
-    };
 
     // The item: SKU first, then an unambiguous name.
     const sku = n.sku?.trim() ?? '';
     const name = n.item?.trim() ?? '';
-    let item: { id: string; track_stock: number; tracking_mode: string } | undefined;
-    if (sku !== '') item = findBySku.get(ctx.workspaceId, sku) as typeof item;
+    const label = sku !== '' ? sku : name;
+    let item: StockItem | undefined;
+    if (sku !== '') item = findBySku.get(ctx.workspaceId, sku) as StockItem | undefined;
     if (item === undefined && name !== '') {
-      const hits = findByName.all(ctx.workspaceId, name) as Array<{ id: string; track_stock: number; tracking_mode: string }>;
-      if (hits.length > 1) return refuse('item_ambiguous', 'item', name);
+      const hits = findByName.all(ctx.workspaceId, name) as StockItem[];
+      if (hits.length > 1) return refuse(ref, 'item_ambiguous', 'item', name);
       item = hits[0];
     }
-    if (sku === '' && name === '') return refuse('missing_item', 'item');
+    if (sku === '' && name === '') return refuse(ref, 'missing_item', 'item');
     if (item === undefined) {
-      return refuse('item_unmapped', 'item', {
-        item: sku !== '' ? sku : name,
+      return refuse(ref, 'item_unmapped', 'item', {
+        item: label,
         hint: 'scope the items class and commit it first, or create the item, then check again',
       });
     }
-    if (item.track_stock !== 1) return refuse('item_not_stockable', 'item', sku !== '' ? sku : name);
-    if (item.tracking_mode !== 'none') return refuse('lot_tracked_item', 'item', { item: sku !== '' ? sku : name, trackingMode: item.tracking_mode });
+    if (item.track_stock !== 1) return refuse(ref, 'item_not_stockable', 'item', label);
 
     // The location: code or name; empty is the default location.
     const locText = n.location?.trim() ?? '';
     let locationId: string | null = defaultLocation;
     if (locText !== '') {
       const loc = findLocation.get(ctx.workspaceId, locText, locText) as { id: string } | undefined;
-      if (loc === undefined) return refuse('location_unmapped', 'location', locText);
+      if (loc === undefined) return refuse(ref, 'location_unmapped', 'location', locText);
       locationId = loc.id;
     }
-
-    // The quantity: a positive whole number (J02's own rule).
-    const qtyText = (n.quantity ?? '').replace(/'/g, '').trim();
-    if (!/^\d+$/.test(qtyText) || Number(qtyText) <= 0 || !Number.isSafeInteger(Number(qtyText))) {
-      return refuse('invalid_quantity', 'quantity', n.quantity ?? null);
-    }
-    const qty = Number(qtyText);
 
     // The cost: a unit cost OR a line value, exactly one, parsed to Rappen without rounding (P2).
     const unit = parseMinor(n.unitCostMinor, n.unitCost);
     const value = parseMinor(n.valueMinor, n.value);
-    if (unit === 'invalid') return refuse('invalid_cost', 'unitCost', n.unitCost ?? n.unitCostMinor ?? null);
-    if (value === 'invalid') return refuse('invalid_cost', 'value', n.value ?? n.valueMinor ?? null);
-    if (unit !== null && value !== null) return refuse('cost_and_value', 'unitCost');
-    if (unit === null && value === null) return refuse('invalid_cost', 'unitCost', 'missing');
-    // A value is carried exactly by J02's `totalCostMinor`; the unit cost beside it is its floor.
-    const unitCostMinor = unit !== null ? unit : Math.floor((value as number) / qty);
-    const totalCostMinor = unit !== null ? null : (value as number);
+    if (unit === 'invalid') return refuse(ref, 'invalid_cost', 'unitCost', n.unitCost ?? n.unitCostMinor ?? null);
+    if (value === 'invalid') return refuse(ref, 'invalid_cost', 'value', n.value ?? n.valueMinor ?? null);
+    if (unit !== null && value !== null) return refuse(ref, 'cost_and_value', 'unitCost');
+    if (unit === null && value === null) return refuse(ref, 'invalid_cost', 'unitCost', 'missing');
 
-    const key = `${item.id}\u0000${locationId ?? ''}`;
-    if (seen.has(key)) return refuse('duplicate_in_file', 'item', sku !== '' ? sku : name);
+    drafts.push({
+      ref,
+      label,
+      item,
+      locationId,
+      quantityText: n.quantity,
+      unit,
+      value,
+      lotText: n.lot?.trim() ?? '',
+      serialText: n.serial?.trim() ?? '',
+      expiryText: n.expiry?.trim() ?? '',
+    });
+  });
+
+  // THE MODE EACH ITEM IS TAKEN OVER UNDER (D268). A tracked item keeps its mode. An untracked item whose
+  // rows carry a lot or a serial is turned on from the file when the setting allows it, J01's own rule
+  // holds (no stock on hand) and every row of the item agrees which of the two it carries.
+  const byItem = new Map<string, StockDraft[]>();
+  for (const d of drafts) byItem.set(d.item.id, [...(byItem.get(d.item.id) ?? []), d]);
+  const effective = new Map<string, { mode: string; enable: TrackingMode | null }>();
+  const refusedItems = new Set<string>();
+  for (const [itemId, list] of byItem) {
+    const first = list[0] as StockDraft;
+    if (first.item.tracking_mode !== 'none') {
+      effective.set(itemId, { mode: first.item.tracking_mode, enable: null });
+      continue;
+    }
+    const carrying = list.filter((d) => d.lotText !== '' || d.serialText !== '');
+    if (carrying.length === 0) {
+      effective.set(itemId, { mode: 'none', enable: null });
+      continue;
+    }
+    refusedItems.add(itemId);
+    const field = (d: StockDraft): string => (d.lotText !== '' ? 'lot' : 'serial');
+    if (!trackingFromFile) {
+      for (const d of carrying) {
+        refuse(d.ref, 'item_not_tracked', field(d), { item: d.label, hint: 'set the item to lot or serial tracking first, or leave the lot and serial columns unmapped' });
+      }
+      continue;
+    }
+    if ((itemOnHand.get(ctx.workspaceId, itemId) as { n: number }).n !== 0) {
+      for (const d of carrying) refuse(d.ref, 'item_not_tracked', field(d), { item: d.label, reason: 'tracking_mode_requires_zero_stock' });
+      continue;
+    }
+    const shapes = new Set(list.map((d) => `${d.lotText !== '' ? 'lot' : ''}${d.serialText !== '' ? 'serial' : ''}`));
+    if (shapes.size !== 1) {
+      for (const d of list) refuse(d.ref, 'tracking_inconsistent', 'lot', { item: d.label, hint: 'every row of one item carries a lot, a serial, or both, the same way' });
+      continue;
+    }
+    refusedItems.delete(itemId);
+    const mode: TrackingMode = first.lotText !== '' && first.serialText !== '' ? 'lot_and_serial' : first.lotText !== '' ? 'lot' : 'serial';
+    effective.set(itemId, { mode, enable: mode });
+    // Said in the preview: the file is about to change the item's master data.
+    notes.push(`${first.ref}:tracking_enabled:${mode}`);
+  }
+
+  // PASS 2: the quantity, the lot and the serial under the item's mode, then skip / conflict / create.
+  const seen = new Set<string>();
+  const lotExpiryInFile = new Map<string, string>();
+  for (const d of drafts) {
+    if (refusedItems.has(d.item.id)) continue;
+    const { mode, enable } = effective.get(d.item.id) as { mode: string; enable: TrackingMode | null };
+    const { ref, item } = d;
+    const hasLot = modeHasLot(mode);
+    const hasSerial = modeHasSerial(mode);
+
+    if (hasLot && d.lotText === '') { refuse(ref, 'lot_required', 'lot', { item: d.label, trackingMode: mode }); continue; }
+    if (hasSerial && d.serialText === '') { refuse(ref, 'serial_required', 'serial', { item: d.label, trackingMode: mode }); continue; }
+    if (!hasLot && d.lotText !== '') { refuse(ref, 'tracking_not_applicable', 'lot', { item: d.label, trackingMode: mode }); continue; }
+    if (!hasSerial && d.serialText !== '') { refuse(ref, 'tracking_not_applicable', 'serial', { item: d.label, trackingMode: mode }); continue; }
+    if (d.lotText.length > TRACKING_NUMBER_MAX) { refuse(ref, 'invalid_lot_number', 'lot', { max: TRACKING_NUMBER_MAX }); continue; }
+    if (d.serialText.length > TRACKING_NUMBER_MAX) { refuse(ref, 'invalid_serial_number', 'serial', { max: TRACKING_NUMBER_MAX }); continue; }
+
+    // The quantity: a positive whole number (J02's own rule). A serial is a unit of one (J02 invariant g).
+    const qtyText = (d.quantityText ?? '').replace(/'/g, '').trim();
+    let qty: number;
+    if (hasSerial) {
+      if (qtyText !== '' && qtyText !== '1') { refuse(ref, 'serial_quantity_not_one', 'quantity', d.quantityText ?? null); continue; }
+      qty = 1;
+    } else {
+      if (!/^\d+$/.test(qtyText) || Number(qtyText) <= 0 || !Number.isSafeInteger(Number(qtyText))) {
+        refuse(ref, 'invalid_quantity', 'quantity', d.quantityText ?? null);
+        continue;
+      }
+      qty = Number(qtyText);
+    }
+    // A value is carried exactly by J02's `totalCostMinor`; the unit cost beside it is its floor.
+    const unitCostMinor = d.unit !== null ? d.unit : Math.floor((d.value as number) / qty);
+    const totalCostMinor = d.unit !== null ? null : (d.value as number);
+
+    // One row per position: a serial once in the whole file, a lot once per location.
+    const key = hasSerial
+      ? `${item.id}\u0000serial\u0000${d.serialText.toLowerCase()}`
+      : `${item.id}\u0000${d.locationId ?? ''}\u0000${hasLot ? d.lotText.toLowerCase() : ''}`;
+    if (seen.has(key)) { refuse(ref, 'duplicate_in_file', hasSerial ? 'serial' : hasLot ? 'lot' : 'item', d.label); continue; }
     seen.add(key);
 
-    // Idempotent on rows: a standing migrated opening at the same place decides skip or conflict.
-    const standing = locationId === null ? [] : standingStockOpenings(ctx, item.id, locationId);
-    const base = { ref, itemId: item.id, locationId, qty, unitCostMinor, totalCostMinor };
+    // The lot (J01): a known one is reused, an unknown one is created by the writer.
+    let lot: PlannedLot | null = null;
+    if (hasLot) {
+      let expiryDate: string | null = null;
+      if (d.expiryText !== '') {
+        expiryDate = isoDate(d.expiryText);
+        if (expiryDate === null) { refuse(ref, 'invalid_expiry', 'expiry', d.expiryText); continue; }
+      }
+      const lotKey = `${item.id}\u0000${d.lotText.toLowerCase()}`;
+      const inFile = lotExpiryInFile.get(lotKey);
+      if (expiryDate !== null) {
+        if (inFile !== undefined && inFile !== expiryDate) { refuse(ref, 'lot_expiry_conflict', 'expiry', { lot: d.lotText, first: inFile, here: expiryDate }); continue; }
+        lotExpiryInFile.set(lotKey, expiryDate);
+      }
+      const known = findLot.get(ctx.workspaceId, item.id, d.lotText) as { id: string; status: string; expiry_date: string | null } | undefined;
+      if (known === undefined) {
+        if (!createMasters) { refuse(ref, 'lot_unmapped', 'lot', { lot: d.lotText, hint: 'create the lot first (lot_create), or set migration.stock_missing_masters to create' }); continue; }
+        lot = { number: d.lotText, id: null, expiryDate };
+      } else {
+        if (known.status === 'closed' || known.status === 'archived') { refuse(ref, 'lot_closed', 'lot', { lot: d.lotText, status: known.status }); continue; }
+        const knownExpiry = known.expiry_date === null ? null : known.expiry_date.slice(0, 10);
+        if (expiryDate !== null && knownExpiry !== expiryDate) {
+          if (!keepLotExpiry) { refuse(ref, 'lot_expiry_differs', 'expiry', { lot: d.lotText, existing: knownExpiry, file: expiryDate }); continue; }
+          notes.push(`${ref}:lot_expiry_kept`);
+        }
+        lot = { number: d.lotText, id: known.id, expiryDate: knownExpiry };
+      }
+    }
+
+    // The serial (J01): a unit TILL already holds through another movement is never received twice.
+    let serial: PlannedSerial | null = null;
+    let standing: StandingStockOpening[] = [];
+    if (hasSerial) {
+      const known = findSerial.get(ctx.workspaceId, item.id, d.serialText) as { id: string; lot_id: string | null; status: string } | undefined;
+      if (known === undefined) {
+        if (!createMasters) { refuse(ref, 'serial_unmapped', 'serial', { serial: d.serialText, hint: 'create the serial first (serial_create), or set migration.stock_missing_masters to create' }); continue; }
+        serial = { number: d.serialText, id: null };
+      } else {
+        if (known.status === 'archived' || known.status === 'scrapped') { refuse(ref, 'serial_not_available', 'serial', { serial: d.serialText, status: known.status }); continue; }
+        // The serial master and the movement must name the SAME lot, in both directions (J02: the two
+        // projections never disagree). A lot this file only now creates (`id` null) cannot be the lot of
+        // a serial that already exists, and a serial that carries a lot cannot move without it.
+        const rowLotId = lot === null ? null : lot.id;
+        if ((lot !== null && rowLotId === null) || known.lot_id !== rowLotId) {
+          refuse(ref, 'serial_lot_differs', 'lot', { serial: d.serialText, lot: d.lotText === '' ? null : d.lotText });
+          continue;
+        }
+        standing = standingSerialOpenings(ctx, item.id, known.id);
+        if (standing.length === 0 && (serialOnHand.get(ctx.workspaceId, known.id) as { n: number }).n !== 0) {
+          refuse(ref, 'serial_already_in_stock', 'serial', { serial: d.serialText });
+          continue;
+        }
+        serial = { number: d.serialText, id: known.id };
+      }
+    } else if (d.locationId !== null && (lot === null || lot.id !== null)) {
+      standing = standingStockOpenings(ctx, item.id, d.locationId, lot === null ? null : lot.id);
+    }
+
+    // Idempotent on rows: a standing migrated opening of the same position decides skip or conflict.
+    const base = { ref, itemId: item.id, locationId: d.locationId, qty, unitCostMinor, totalCostMinor, lot, serial, enableTracking: enable };
     const first = standing[0];
     if (first === undefined) {
       planned.push({ ...base, outcome: 'create' });
-      return;
+      continue;
     }
     const same =
       standing.length === 1 &&
+      (!hasSerial || first.location_id === d.locationId) &&
       first.qty === qty &&
       first.unit_cost_minor === unitCostMinor &&
       (first.total_cost_minor ?? null) === totalCostMinor;
     planned.push({ ...base, outcome: same ? 'skip' : 'conflict', reason: same ? 'already_migrated' : 'stock_opening_differs', existingId: first.id });
-  });
-  return { rows: planned, refusals };
+  }
+  // A lot the writer creates takes the date ANY of its rows gave (the row that creates it may carry none).
+  const rowsOut = planned.map((p) =>
+    p.lot !== null && p.lot.id === null
+      ? { ...p, lot: { ...p.lot, expiryDate: lotExpiryInFile.get(`${p.itemId}\u0000${p.lot.number.toLowerCase()}`) ?? null } }
+      : p,
+  );
+  return { rows: rowsOut, refusals, notes };
+}
+
+/**
+ * The masters a batch of stock rows needs, made ONCE per item, lot and serial through J01's own verbs
+ * (D268). Kept per write so two rows of one lot (two locations, or many serials) share the lot they create.
+ */
+interface StockMasters {
+  readonly tracked: Set<string>;
+  readonly lots: Map<string, string>;
 }
 
 /** Write one stock row: ONE J02 `opening` movement. J02 posts nothing. Throws `WriteAbort` on refusal. */
-function writeStockRow(ctx: WorkspaceContext, plan: PlanRow, p: StockPlanned, asOf: string, key: string): string {
-  // The six-leg gate (commit_migration, approval, backup) is the authorisation; J02's own
+function writeStockRow(ctx: WorkspaceContext, plan: PlanRow, p: StockPlanned, asOf: string, key: string, masters: StockMasters): string {
+  // The six-leg gate (commit_migration, approval, backup) is the authorisation; J02's and J01's own
   // `manage_master_data` assert would add a requirement the migration spec does not carry.
   const moveCtx: WorkspaceContext = { ...ctx, capabilities: allowAllCapabilities };
+  const abort = (res: Result): never => {
+    throw new WriteAbort({ ...res, ref: p.ref });
+  };
+
+  // An item the file turns tracking on for (J01 `item_set_tracking_mode`: refused while it holds stock).
+  if (p.enableTracking !== null && !masters.tracked.has(p.itemId)) {
+    const res = itemSetTrackingMode(moveCtx, { itemId: p.itemId, mode: p.enableTracking, idempotencyKey: `${key}:track` });
+    if (!res.ok) abort(res);
+    // Read the ITEM back, never the answer: a replayed memo says ok without having set anything.
+    const now = ctx.store.db
+      .prepare('SELECT tracking_mode FROM item WHERE workspace_id = ? AND id = ?')
+      .get(ctx.workspaceId, p.itemId) as { tracking_mode: string } | undefined;
+    if (now?.tracking_mode !== p.enableTracking) abort(err('idempotency_key_conflict', { itemId: p.itemId, trackingMode: p.enableTracking }));
+    masters.tracked.add(p.itemId);
+  }
+
+  let lotId: string | null = null;
+  if (p.lot !== null) {
+    const lotKey = `${p.itemId}\u0000${p.lot.number.toLowerCase()}`;
+    lotId = p.lot.id ?? masters.lots.get(lotKey) ?? null;
+    if (lotId === null) {
+      const res = lotCreate(moveCtx, { itemId: p.itemId, number: p.lot.number, expiryDate: p.lot.expiryDate, idempotencyKey: `${key}:lot` });
+      if (!res.ok) abort(res);
+      // Trust nothing, our own derived key included: the lot ROW the answer names must be THIS row's
+      // lot, open to stock, in this workspace. A replayed answer is a memo, so the row is what is read.
+      const madeId = (res as unknown as { lot?: { id?: unknown } }).lot?.id;
+      const made = typeof madeId !== 'string' ? undefined : (ctx.store.db
+        .prepare('SELECT id, item_id, number, status FROM lot WHERE workspace_id = ? AND id = ?')
+        .get(ctx.workspaceId, madeId) as { id: string; item_id: string; number: string; status: string } | undefined);
+      if (made === undefined || made.item_id !== p.itemId || made.number.toLowerCase() !== p.lot.number.toLowerCase()
+        || made.status === 'closed' || made.status === 'archived') {
+        abort(err('idempotency_key_conflict', { lot: p.lot.number }));
+      }
+      lotId = (made as { id: string }).id;
+      masters.lots.set(lotKey, lotId);
+    }
+  }
+
+  let serialId: string | null = null;
+  if (p.serial !== null) {
+    serialId = p.serial.id;
+    if (serialId === null) {
+      const res = serialCreate(moveCtx, { itemId: p.itemId, number: p.serial.number, lotId, idempotencyKey: `${key}:serial` });
+      if (!res.ok) abort(res);
+      const madeId = (res as unknown as { serial?: { id?: unknown } }).serial?.id;
+      const made = typeof madeId !== 'string' ? undefined : (ctx.store.db
+        .prepare('SELECT id, item_id, number, lot_id, status FROM serial WHERE workspace_id = ? AND id = ?')
+        .get(ctx.workspaceId, madeId) as { id: string; item_id: string; number: string; lot_id: string | null; status: string } | undefined);
+      if (made === undefined || made.item_id !== p.itemId || made.number.toLowerCase() !== p.serial.number.toLowerCase()
+        || (made.lot_id ?? null) !== lotId || made.status === 'scrapped' || made.status === 'archived') {
+        abort(err('idempotency_key_conflict', { serial: p.serial.number }));
+      }
+      serialId = (made as { id: string }).id;
+    }
+  }
+
   const locationId = p.locationId ?? ensureDefaultLocation(ctx).locationId;
   const res = inventoryMove(moveCtx, {
     itemId: p.itemId,
@@ -229,12 +512,14 @@ function writeStockRow(ctx: WorkspaceContext, plan: PlanRow, p: StockPlanned, as
     unitCostMinor: p.unitCostMinor,
     ...(p.totalCostMinor !== null ? { totalCostMinor: p.totalCostMinor } : {}),
     effectiveDate: asOf,
+    lotId,
+    serialId,
     sourceDocumentType: MIGRATED_OPENING_SOURCE,
     sourceDocumentId: plan.id,
     description: 'Datenübernahme Anfangsbestand',
     idempotencyKey: key,
   });
-  if (!res.ok) throw new WriteAbort({ ...res, ref: p.ref });
+  if (!res.ok) abort(res);
   return (res as unknown as { movement: { id: string } }).movement.id;
 }
 
@@ -396,7 +681,8 @@ function writeRows(ctx: WorkspaceContext, plan: PlanRow, step: Pick<StepRow, 'id
     for (const p of creates as AssetPlanned[]) written.set(p.ref, writeAssetRow(ctx, plan, p, asOf, opening.id, `${keyBase}:${p.ref}`));
     return written;
   }
-  for (const p of creates as StockPlanned[]) written.set(p.ref, writeStockRow(ctx, plan, p, asOf, `${keyBase}:${p.ref}`));
+  const masters: StockMasters = { tracked: new Set(), lots: new Map() };
+  for (const p of creates as StockPlanned[]) written.set(p.ref, writeStockRow(ctx, plan, p, asOf, `${keyBase}:${p.ref}`, masters));
   return written;
 }
 
@@ -579,7 +865,7 @@ export function commitSubledgerStep(
 
 /**
  * Take a committed sub-ledger step back, posting nothing (the GL half is A04's). Stock: one compensating
- * J02 `adjustment` per migrated opening this step wrote, refused `stock_moved_since` while any other
+ * J02 `adjustment` per migrated opening this step wrote (on the same lot and serial; the masters stay), refused `stock_moved_since` while any other
  * movement of that item stands. Assets: one compensating `opening_reversal` per migrated opening and the
  * asset archived, refused `asset_moved_since` while any other event stands on it. All or nothing.
  */
@@ -591,13 +877,13 @@ export function rollbackSubledgerStep(ctx: WorkspaceContext, step: StepRow, roll
       if (step.data_class === 'inventory') {
         const openings = ctx.store.db
           .prepare(
-            `SELECT m.id, m.item_id, m.location_id, m.qty, m.unit_cost_minor, m.moved_at FROM stock_movement m
+            `SELECT m.id, m.item_id, m.location_id, m.lot_id, m.serial_id, m.qty, m.unit_cost_minor, m.moved_at FROM stock_movement m
               WHERE m.workspace_id = ? AND m.movement_type = 'opening' AND m.ref_kind = ? AND m.idempotency_key LIKE ?
                 AND NOT EXISTS (SELECT 1 FROM stock_movement c WHERE c.workspace_id = m.workspace_id
                                   AND c.ref_kind = 'stock_movement' AND c.ref_id = m.id)
               ORDER BY m.created_at, m.id`,
           )
-          .all(ctx.workspaceId, MIGRATED_OPENING_SOURCE, `${prefix}%`) as Array<{ id: string; item_id: string; location_id: string; qty: number; unit_cost_minor: number | null; moved_at: string }>;
+          .all(ctx.workspaceId, MIGRATED_OPENING_SOURCE, `${prefix}%`) as Array<{ id: string; item_id: string; location_id: string; lot_id: string | null; serial_id: string | null; qty: number; unit_cost_minor: number | null; moved_at: string }>;
         const moveCtx: WorkspaceContext = { ...ctx, capabilities: allowAllCapabilities };
         // "Another movement" is anything but this step's own openings and a compensated earlier migration
         // opening pair (which nets to nothing): with none, the negative adjustment at the opening's own
@@ -621,6 +907,9 @@ export function rollbackSubledgerStep(ctx: WorkspaceContext, step: StepRow, roll
             itemId: o.item_id,
             locationId: o.location_id,
             qty: -o.qty,
+            // D268: the compensation leaves on the opening's own lot and serial (J02 demands them of a tracked item).
+            lotId: o.lot_id,
+            serialId: o.serial_id,
             movementType: 'adjustment',
             unitCostMinor: o.unit_cost_minor,
             effectiveDate: o.moved_at,

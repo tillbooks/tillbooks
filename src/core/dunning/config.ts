@@ -30,6 +30,7 @@ import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { requireString } from '../ledger/inputGuards.js';
 import { getSetting } from '../settings/settings.js';
+import { workZone } from '../time/day.js';
 
 /** Art. 104 Abs. 1 OR: the default interest floor, in basis points. */
 export const INTEREST_FLOOR_BP = 500;
@@ -65,8 +66,9 @@ export type DunningInterestFrom = (typeof DUNNING_INTEREST_FROM)[number];
 
 /**
  * Integration critic minor 4c: which first reminder `dunning.interest_from` measures from, the registry setting
- * `dunning.interest_first_reminder`. `issued` (default): any issued first reminder, from its letter date (a letter
- * mailed by post has no `sent_at`). `sent`: only a first reminder that went out, from its `sent_at` (OR 102).
+ * `dunning.interest_first_reminder`. `issued` (default): any issued first reminder, from its letter date. `sent`: only a
+ * first reminder that went out, from its `sent_at` (OR 102); since D254 item 5 a letter a person marked as posted
+ * (`mark_dunning_letter_posted`) went out too, from its posting day.
  */
 export const DUNNING_INTEREST_FIRST_REMINDER = ['issued', 'sent'] as const;
 export type DunningInterestFirstReminder = (typeof DUNNING_INTEREST_FIRST_REMINDER)[number];
@@ -252,6 +254,9 @@ export function getDunningConfig(ctx: WorkspaceContext): Result {
       letterDate: dunningLetterDateOf(ctx),
       interestFrom: dunningInterestFromOf(ctx),
       interestFirstReminder: dunningInterestFirstReminderOf(ctx),
+      // D254 critic r2 minor 5: the book's `time.zone` (D172), so the Studio offers today as this book cuts its days
+      // (the day `mark_dunning_letter_posted` checks a posting day against), never a fixed zone.
+      timeZone: workZone(ctx),
     },
   });
 }

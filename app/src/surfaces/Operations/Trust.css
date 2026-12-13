@@ -101,6 +101,42 @@
    color: var(--t-text-dim);
 }
 
+/* E07: the connections you set up that this TILL has used, one line each. The same plain ink and
+   glyph as the publishing line; the host and the time are data, so they sit in tabular figures. */
+.trust-connections {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-0-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.trust-connection {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--t-space-1);
+  /* Room for the glyph, so a host or a time that wraps on a narrow screen starts under the name, not under the glyph. */
+  padding-inline-start: calc(var(--t-space-2) + var(--t-space-1));
+  color: var(--t-text);
+}
+
+.trust-connection > svg {
+  flex: none;
+  margin-inline-start: calc(-1 * (var(--t-space-2) + var(--t-space-1)));
+}
+
+.trust-connection-host {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.trust-connection-time {
+  color: var(--t-text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
 .trust-passed {
   color: var(--t-text);
 }

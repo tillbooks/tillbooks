@@ -2814,6 +2814,12 @@ textarea.field:disabled {
   white-space: normal;
 }
 
+/* 12.12.2026: a help panel that would lie under a neighbour stands in the overlay layer too (HelpHint.tsx).
+   After `.help-popover`, so its layer wins at equal specificity. */
+.help-popover--lifted {
+  z-index: var(--t-z-listbox);
+}
+
 .help-bottom {
   top: calc(100% + var(--t-space-0-5));
 }

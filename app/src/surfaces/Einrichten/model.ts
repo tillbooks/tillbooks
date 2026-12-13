@@ -4,6 +4,7 @@
  * only picks words by locale and groups the same steps two ways (areas, goals).
  */
 import type { Locale } from '../../i18n';
+import { bookDayOf } from '../../lib/bookDay';
 
 export interface SetupText {
   readonly 'de-CH': string;
@@ -168,7 +169,7 @@ type Translate = (key: string, params?: Record<string, string | number>) => stri
 
 /** An ISO date as a person reads it (DD.MM.YYYY). */
 function dateWords(iso: string): string {
-  return iso.slice(0, 10).split('-').reverse().join('.');
+  return bookDayOf(iso).split('-').reverse().join('.');
 }
 
 /**

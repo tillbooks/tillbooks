@@ -26,7 +26,7 @@ import listAccountsFixture from '../Accounts/list-accounts.fixture.json';
 import { parseVorschlaege } from '../Agent/vorschlagView';
 import { parseItem, type Item as AttentionItem } from '../Attention/model';
 import { SuggestionsCard } from './SuggestionsCard';
-import { ViewMenu } from './ViewMenu';
+import { UebersichtGear } from './UebersichtGear';
 import { groupSums, groupSuggestions, idsToSend, isVatAccountNumber, kindOf, kindOfPendenz, newestFirst, rowsPerGroup, selectable, batchApprovable } from './suggestionGroups';
 
 beforeEach(() => {
@@ -387,7 +387,7 @@ describe('D261 the page gear leads with "Vorschläge zeigen als"', () => {
           <WorkspaceProvider initialId="ws_test">
             <PrefsProvider store={store}>
               <MemoryRouter>
-                <ViewMenu />
+                <UebersichtGear />
               </MemoryRouter>
             </PrefsProvider>
           </WorkspaceProvider>

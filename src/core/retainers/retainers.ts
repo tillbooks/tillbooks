@@ -37,6 +37,7 @@ import {
 import type { RetainerPeriod } from './enums.js';
 import { isPeriodKey, periodEndExclusive, periodHasEnded, periodKeyOf, periodStart } from './periods.js';
 import { settledPeriodKeys } from './coverage.js';
+import { bookToday } from '../time/day.js';
 
 export interface RetainerRow {
   id: string;
@@ -329,7 +330,7 @@ function isIsoDay(value: unknown): value is string {
 
 /** The bare day from the injected clock (never the wall clock). */
 function today(ctx: WorkspaceContext): string {
-  return ctx.clock.now().slice(0, 10);
+  return bookToday(ctx);
 }
 
 /** Load a retainer, tenant-scoped. A foreign or missing id resolves to undefined (the §H-TENANT wall). */

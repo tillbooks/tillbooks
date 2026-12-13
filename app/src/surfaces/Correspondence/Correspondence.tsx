@@ -38,6 +38,7 @@ import { ActionFeedback } from '../../components/ActionFeedback';
 import { DetailDrawer } from '../../components/DetailDrawer';
 import { Status } from '../../components/Status';
 import './Correspondence.css';
+import { bookDayOf } from '../../lib/bookDay';
 
 /**
  * `mail_store_busy` with reason `mail_client_unknown`: the Thunderbird busy check (lsof) could not
@@ -429,7 +430,7 @@ export function Correspondence() {
         thread.lastMessageAt === null ? (
           <span className="mail-muted">&ndash;</span>
         ) : (
-          formatDate(thread.lastMessageAt.slice(0, 10))
+          formatDate(bookDayOf(thread.lastMessageAt))
         ),
     },
     ...(labelField !== null
@@ -557,7 +558,7 @@ export function Correspondence() {
               {t('mail.account.connected', { address: account.address })}{' '}
               {account.lastIndexedAt === null
                 ? t('mail.account.never')
-                : t('mail.account.lastIndexed', { at: formatDate(account.lastIndexedAt.slice(0, 10)) })}
+                : t('mail.account.lastIndexed', { at: formatDate(bookDayOf(account.lastIndexedAt)) })}
             </span>
           ))}
         </p>
@@ -643,7 +644,7 @@ export function Correspondence() {
                     {t(`mail.direction.${message.direction}`)}
                   </span>
                   <span>{message.fromAddress ?? ''}</span>
-                  {message.sentAt !== null && <span>{formatDate(message.sentAt.slice(0, 10))}</span>}
+                  {message.sentAt !== null && <span>{formatDate(bookDayOf(message.sentAt))}</span>}
                 </header>
                 {message.error === 'message_moved' ? (
                   <p className="mail-message-issue">{t('mail.error.message_moved')}</p>

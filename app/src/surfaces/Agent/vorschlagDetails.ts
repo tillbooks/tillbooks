@@ -12,6 +12,7 @@
 import { formatDate, formatMoney, type Locale } from '../../i18n';
 import { formatMonth } from '../../lib/format';
 import { LABELLED_FIELDS, type DraftedAction, type VorschlagFigures } from './model';
+import { bookDayOf } from '../../lib/bookDay';
 
 type T = (key: string, params?: Record<string, string | number>) => string;
 
@@ -432,7 +433,7 @@ export function readbackRows(
     }
   }
   rows.push(...argumentRows(t, locale, action.payload, action.payloadLabels ?? {}, omit, opts.accountNames ?? NO_ACCOUNTS));
-  const date = action.createdAt.length >= 10 ? formatDate(action.createdAt.slice(0, 10)) : action.createdAt;
+  const date = action.createdAt.length >= 10 ? formatDate(bookDayOf(action.createdAt)) : action.createdAt;
   rows.push({ key: '__proposed', label: t('agent.line.proposed'), value: t('agent.line.proposedValue', { date, actor: t('agent.line.agentActor') }) });
   const level = opts.level ?? null;
   if (level !== null) {

@@ -37,6 +37,7 @@ import {
   auditedReason,
   orderHoldRefusal,
 } from './salesOrders.js';
+import { bookToday, bookYearOf } from '../time/day.js';
 import { issuedQty, refreshOrderLines, invoicingPolicy } from './orderInvoiceLink.js';
 import type { SoLineRow, SalesOrderRow } from './salesOrders.js';
 import { recordStockMove } from '../stock/movements.js';
@@ -276,10 +277,12 @@ export function createDeliveryNote(
   if ('ok' in shipping) return shipping;
 
   const run = (): Result => {
-    const year = today(ctx).slice(0, 4);
+    // ONE read (critic r1 sweep on sales-book-day): the number year is the book's year of the row's `created_at`
+    // (engine-book-day: the D03 cluster is on the book's day).
+    const at = ctx.clock.now();
+    const year = bookYearOf(ctx, at);
     const id = ctx.ids.next('dn');
     const number = nextNumber(ctx, 'delivery_note', year);
-    const at = ctx.clock.now();
     ctx.store.db
       .prepare(
         `INSERT INTO delivery_note (id, workspace_id, sales_order_id, number, location_id, status, issued_at, artifact_document_id, actor, created_at)
@@ -326,7 +329,9 @@ export function issueDeliveryNote(
     if (replay !== undefined) return replay;
   }
   // D235 W0 (US-D03.12, ful-date): the ship day, the issue day unless the person names another; never after it.
-  let shippedOn = today(ctx);
+  // ONE read of the issue day (the book's day): the stored `issued_at`, the movements' `moved_at` and the answer.
+  const issueDay = today(ctx);
+  let shippedOn = issueDay;
   if (input.shippedOn !== undefined) {
     if (typeof input.shippedOn !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(input.shippedOn) || !isValidRateDate(input.shippedOn)) {
       return err('invalid_input', { field: 'shippedOn', reason: 'an ISO day, YYYY-MM-DD' });
@@ -394,6 +399,9 @@ export function issueDeliveryNote(
         refKind: 'delivery_note',
         refId: note.id,
         idempotencyKey: `${key}#${dl.id}`,
+        // The movement is dated with the note's issue day, the act's one read (engine-book-day): the note, its
+        // movements, the stocktake freeze and the year-end accrual are all on the book's day (critic r2 R2-S1, r3 R3-A1).
+        movedAt: issueDay,
       });
       if (!move.ok) throw new SalesOrderAbort(move);
       const firstMovement = (move as unknown as { movements: { id: string }[] }).movements[0];
@@ -416,10 +424,10 @@ export function issueDeliveryNote(
     }
     ctx.store.db
       .prepare("UPDATE delivery_note SET status = 'issued', issued_at = ?, shipped_on = ?, actor = ? WHERE workspace_id = ? AND id = ?")
-      .run(today(ctx), shippedOn, input.actor ?? ctx.actor, ctx.workspaceId, note.id);
+      .run(issueDay, shippedOn, input.actor ?? ctx.actor, ctx.workspaceId, note.id);
     const status = applyDerivedStatus(ctx, note.sales_order_id);
     const nv = noteView(ctx, note.id);
-    const ov = orderView(ctx, note.sales_order_id);
+    const ov = orderView(ctx, note.sales_order_id, issueDay);
     return ok({
       ...(nv as unknown as Record<string, unknown>),
       salesOrder: (ov as unknown as { salesOrder: unknown }).salesOrder,
@@ -573,6 +581,10 @@ export function reverseDeliveryNote(
   const overrode = countedHit !== undefined && !settingAllows && override;
 
   const run = (): Result => {
+    // ONE read (critic r1 sweep on sales-book-day): `reversed_at`, the override audit, the answer's day and the return
+    // movements' day (engine-book-day), all cut from this instant on the book's day.
+    const reversedAt = ctx.clock.now();
+    const reverseDay = bookToday(ctx, reversedAt);
     const movements: { dnLineId: string; stockMovementId: string }[] = [];
     for (const dl of dnLines) {
       const soLine = orderLines.get(dl.so_line_id) as SoLineRow;
@@ -586,6 +598,8 @@ export function reverseDeliveryNote(
           refKind: 'delivery_note',
           refId: note.id,
           idempotencyKey: `${key ?? note.id}#reverse#${dl.id}`,
+          // The return is dated with `reversed_at`'s book day, the act's one read (critic r3 R3-A4).
+          movedAt: reverseDay,
         },
         {
           cancelsMovementId: dl.stock_movement_id as string,
@@ -604,7 +618,7 @@ export function reverseDeliveryNote(
     }
     ctx.store.db
       .prepare("UPDATE delivery_note SET status = 'reversed', reversed_reason = ?, reversed_at = ?, reversed_by = ? WHERE workspace_id = ? AND id = ?")
-      .run(reason, ctx.clock.now(), ctx.actor, ctx.workspaceId, note.id);
+      .run(reason, reversedAt, ctx.actor, ctx.workspaceId, note.id);
     // Re-take each line's backorder against the stock now back on the shelf, then re-derive through the chokepoint.
     for (const soLineId of back.keys()) {
       const line = ctx.store.db.prepare('SELECT * FROM so_line WHERE workspace_id = ? AND id = ?').get(ctx.workspaceId, soLineId) as SoLineRow;
@@ -615,10 +629,10 @@ export function reverseDeliveryNote(
     refreshOrderLines(ctx, [...back.keys()]);
     applyDerivedStatus(ctx, note.sales_order_id);
     if (overrode) {
-      ctx.audit.record({ entityKind: 'delivery_note', entityId: note.id, action: 'override_counted_since_issue', actor: ctx.actor, at: ctx.clock.now() });
+      ctx.audit.record({ entityKind: 'delivery_note', entityId: note.id, action: 'override_counted_since_issue', actor: ctx.actor, at: reversedAt });
     }
     const nv = noteView(ctx, note.id);
-    const ov = orderView(ctx, note.sales_order_id);
+    const ov = orderView(ctx, note.sales_order_id, reverseDay);
     return ok({
       ...(nv as unknown as Record<string, unknown>),
       salesOrder: (ov as unknown as { salesOrder: unknown }).salesOrder,

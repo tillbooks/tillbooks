@@ -79,7 +79,14 @@
       "held": "Angehalten",
       "heldWhy": "Warum angehalten",
       "heldBody": "Die Rechnung weicht über der Toleranz von ihrer Bestellung ab. Übersteuere den Abgleich oder korrigiere die Rechnung, dann lässt sie sich bezahlen.",
-      "mark": { "matched": "Abgeglichen", "in_tolerance": "Innerhalb der Toleranz", "partial": "Teilweise abgeglichen", "overridden": "Übersteuert", "variance": "Abweichung zur Bestellung", "nothing_received": "Nichts erhalten" }
+      "mark": {
+        "matched": "Abgeglichen",
+        "in_tolerance": "Innerhalb der Toleranz",
+        "partial": "Teilweise abgeglichen",
+        "overridden": "Übersteuert",
+        "variance": "Abweichung zur Bestellung",
+        "nothing_received": "Nichts erhalten"
+      }
     },
     "referenceKind": {
       "qrr": "QR-Referenz",
@@ -195,6 +202,18 @@
         "other": "{n} Tage"
       },
       "baseBreach": "Schon ohne Zahlungen fällt der Kontostand am {date} auf {amount}, unter den Mindestbestand. Vorher wird nichts bezahlt.",
+      "unknownReceipts": {
+        "counted": {
+          "one": "1 Eingang ohne bekanntes Konto ({amount}) ist eingerechnet.",
+          "other": "{n} Eingänge ohne bekanntes Konto ({amount}) sind eingerechnet."
+        },
+        "notCounted": {
+          "one": "1 Eingang ohne bekanntes Konto ({amount}) ist nicht eingerechnet.",
+          "other": "{n} Eingänge ohne bekanntes Konto ({amount}) sind nicht eingerechnet."
+        },
+        "list": "Eingänge ohne bekanntes Konto",
+        "detail": "{kind}: {label}"
+      },
       "nothingToSchedule": "Keine offene Rechnung ist im Zeitraum zu planen.",
       "draft": "Zahlungsläufe entwerfen",
       "drafting": "Wird entworfen…",

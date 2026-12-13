@@ -32,6 +32,7 @@ import { Combobox, type ComboboxOption } from '../../components/AccountCombobox'
 import { IconButton } from '../../components/IconButton';
 import { Status } from '../../components/Status';
 import { WarnTriangleGlyph } from '../../components/icons';
+import { displayName } from '../../lib/displayName';
 import { EmptyState, ErrorBanner, PermissionDenied, refusalText } from '../../components/states';
 import { newKey, parseEmployee, parseMembers, rowsOf, type Employee, type HrCommand, type Member } from './model';
 
@@ -182,23 +183,24 @@ export function EmployeesTab({ command = null, onCommandDone, onChanged, only }:
     {
       key: 'name',
       header: t('hr.employee.name'),
+      fill: true,
       render: (e) => (
-        <span className="hr-title">
-          {`${e.firstName} ${e.lastName}`.trim()}
+        <span className="hr-title" data-ph="a" title={`${e.firstName} ${e.lastName}`.trim()}>
+          <span className="hr-ellip">{`${e.firstName} ${e.lastName}`.trim()}</span>
           {e.archived && <Status kind="inactive" label={t('hr.employee.archived')} />}
         </span>
       ),
     },
-    { key: 'pct', header: t('hr.employee.pct'), numeric: true, render: (e) => `${e.employmentPct} %` },
+    { key: 'pct', header: t('hr.employee.pct'), numeric: true, render: (e) => <span data-ph="c">{`${e.employmentPct} %`}</span> },
     { key: 'startsOn', header: t('hr.employee.startsOn'), render: (e) => <span className="t-num">{e.startsOn === '' ? '' : formatDate(e.startsOn)}</span> },
-    { key: 'approver', header: t('hr.employee.approver'), render: (e) => (e.approverActor === null ? '' : (memberName.get(e.approverActor) ?? e.approverActor)) },
+    { key: 'approver', header: t('hr.employee.approver'), render: (e) => (e.approverActor === null ? '' : (memberName.get(e.approverActor) ?? displayName(e.approverActor, [], t).label)) },
     {
       key: 'owed',
       header: t('hr.employee.owed'),
       numeric: true,
       render: (e) => {
         const owed = owedOf(e);
-        return owed === null || owed === 0 || balance === null ? <span className="hr-mute">–</span> : formatMoney(owed, balance.currency);
+        return owed === null || owed === 0 || balance === null ? <span className="hr-mute" data-ph="b">–</span> : <span data-ph="b">{formatMoney(owed, balance.currency)}</span>;
       },
     },
     {
@@ -207,7 +209,7 @@ export function EmployeesTab({ command = null, onCommandDone, onChanged, only }:
       headerHidden: true,
       render: (e) =>
         e.contactId === null ? (
-          <span className="hr-glyph hr-glyph--warn" role="img" aria-label={t('hr.employee.contactMissing')} title={t('hr.employee.contactMissing')}>
+          <span className="hr-glyph hr-glyph--warn" data-ph="d" role="img" aria-label={t('hr.employee.contactMissing')} title={t('hr.employee.contactMissing')}>
             <WarnTriangleGlyph size={16} />
           </span>
         ) : (
@@ -248,7 +250,7 @@ export function EmployeesTab({ command = null, onCommandDone, onChanged, only }:
   }
 
   return (
-    <div className="hr-panel">
+    <div className="hr-panel hr-ph">
       {/* D187 (Hinzufügen A): a short add is one row above the table, fields side by side, opened by the head's +. */}
       {canManage && adding && (
         <form
@@ -407,7 +409,7 @@ function EmployeeEditor({ employee, contactOptions, members, canSensitive, onSav
             {t('spesen.reverseDialog.cancel')}
           </button>
         )}
-        <button type="submit" className="btn btn--primary">
+        <button type="submit" className="btn btn--secondary">
           {t('hr.employee.save')}
         </button>
       </div>

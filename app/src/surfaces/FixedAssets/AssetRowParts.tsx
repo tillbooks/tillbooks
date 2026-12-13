@@ -20,6 +20,7 @@ import { DataTable, type DataTableColumn } from '../../components/DataTable';
 import { Skeleton } from '../../components/states';
 import { Status } from '../../components/Status';
 import { parseLogs, type MaintenanceLog } from './AssetMaintenance';
+import { bookThisMonth } from '../../lib/bookDay';
 
 const money = (rappen: number): string => formatMoney(rappen, 'CHF');
 /** A Plan figure: the house format without the code, the currency stands once (STOP 3 round 2, new 1). */
@@ -48,8 +49,7 @@ interface ScheduleLine {
 
 /** The current month as `YYYY-MM`, where the projection starts. */
 function currentPeriod(): string {
-  const d = new Date();
-  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+  return bookThisMonth();
 }
 
 /** One line per year: the engine's last line of that year (its accumulated and book value), and the final line. */

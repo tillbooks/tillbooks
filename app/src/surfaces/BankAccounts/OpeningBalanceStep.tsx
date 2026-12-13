@@ -129,6 +129,7 @@ import {
   type OpeningAccountState,
   type OpeningPreview,
 } from './model';
+import { bookDayOf } from '../../lib/bookDay';
 
 export interface OpeningBalanceStepProps {
   account: BankAccount;
@@ -175,7 +176,7 @@ export function OpeningBalanceStep({
   const workspaceId = useWorkspaceId();
 
   const [amount, setAmount] = useState('');
-  const [date, setDate] = useState(account.createdAt.slice(0, 10));
+  const [date, setDate] = useState(bookDayOf(account.createdAt));
   const [rate, setRate] = useState('');
   /**
    * What `get_exchange_rate` answered, INCLUDING the rate itself, which is what makes the hint below

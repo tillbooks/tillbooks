@@ -59,3 +59,38 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* `layout="above"` (the Pendenzen and Bank gear, D218 and D224, and the Übersicht's, D219): one column, each
+   choice's words above its control in the dim ink. */
+.overflow-menu-list--portal.page-view__panel--above {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.page-view__panel--above .page-view__choice {
+  display: grid;
+  gap: var(--t-space-0-5);
+}
+
+.page-view__panel--above .page-view__label {
+  color: var(--t-text-dim);
+  white-space: normal;
+}
+
+/* Side-by-side round 1 of the pilot, items 2 and 10: each control as wide as its choices (never stretched), wrapping
+   onto a second line inside a narrow window instead of overlapping its words. */
+.page-view__panel--above:not(.page-view__panel--fill) .page-view__choice .segmented {
+  display: flex;
+  flex-wrap: wrap;
+  height: auto;
+}
+
+.page-view__panel--above .page-view__all {
+  gap: 6px;
+}
+
+/* `fill` (the Übersicht): each control as wide as the menu. */
+.page-view__panel--fill .page-view__choice .segmented {
+  justify-self: stretch;
+}

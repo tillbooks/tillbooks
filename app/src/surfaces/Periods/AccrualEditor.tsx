@@ -718,7 +718,7 @@ export function AccrualEditor({ workspaceId, periodEnd, canPost }: AccrualEditor
           trapActive={confirm === null}
           footer={
             <>
-              <button type="button" className="btn btn--secondary btn--sm" onClick={() => setDrawer(null)}>
+              <button type="button" className="btn btn--secondary" onClick={() => setDrawer(null)}>
                 {t('accruals.cancel')}
               </button>
               <button type="button" className="btn btn--primary" disabled={!allowed || busy} onClick={() => void saveDraft()}>
@@ -872,7 +872,7 @@ export function AccrualEditor({ workspaceId, periodEnd, canPost }: AccrualEditor
           closeLabel={t('accruals.close')}
           footer={
             <>
-              <button type="button" className="btn btn--secondary btn--sm" onClick={() => setConfirm(null)}>
+              <button type="button" className="btn btn--secondary" onClick={() => setConfirm(null)}>
                 {t('accruals.cancel')}
               </button>
               <button type="button" className="btn btn--danger" onClick={() => void runConfirm()}>
@@ -939,7 +939,7 @@ export function AccrualEditor({ workspaceId, periodEnd, canPost }: AccrualEditor
           closeLabel={t('accruals.close')}
           footer={
             <>
-              <button type="button" className="btn btn--secondary btn--sm" onClick={() => setRelease(null)}>
+              <button type="button" className="btn btn--secondary" onClick={() => setRelease(null)}>
                 {t('accruals.cancel')}
               </button>
               <button type="button" className="btn btn--danger" disabled={busy} onClick={() => void runRelease()}>

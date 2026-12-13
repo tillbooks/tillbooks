@@ -8,6 +8,7 @@
  */
 
 import { LEGACY_OF, fallbackLabel, formSections, type FormRowSpec } from './form-lines';
+import { bookToday } from '../../lib/bookDay';
 
 // --- the return ------------------------------------------------------------------------------
 
@@ -431,12 +432,42 @@ function parseBridge(raw: unknown): Bridge | null {
 
 // --- the periods -----------------------------------------------------------------------------
 
+/** A recorded ESTV extension of the period's due date (`vat_due_extend`, r-due-extend). */
+export interface VatDueExtensionView {
+  extendedUntil: string;
+  reason: string;
+  by: string;
+  at: string;
+}
+
+export type VatDueState = 'overdue' | 'due_soon' | 'extended' | null;
+
 export interface VatPeriod {
   label: string;
   periodStart: string;
   periodEnd: string;
   months: string[];
   filed: boolean;
+  /** The statutory date by the workspace's `vat.due_rule` (default `earliest`); null only on an engine older than the field. */
+  statutoryDueDate: string | null;
+  /** The FILING date in force: a later recorded extension, else the statutory date (the payment is never extended). */
+  filingDueDate: string | null;
+  dueState: VatDueState;
+  extension: VatDueExtensionView | null;
+  /** Default interest runs from here (Art. 87 MWSTG): always the statutory date. */
+  interestFrom: string | null;
+}
+
+function extensionOf(raw: unknown): VatDueExtensionView | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const e = raw as Record<string, unknown>;
+  const extendedUntil = str(e.extendedUntil);
+  if (extendedUntil === null) return null;
+  return { extendedUntil, reason: str(e.reason) ?? '', by: str(e.by) ?? '', at: str(e.at) ?? '' };
+}
+
+function dueStateOf(raw: unknown): VatDueState {
+  return raw === 'overdue' || raw === 'due_soon' || raw === 'extended' ? raw : null;
 }
 
 export interface VatPeriodsView {
@@ -463,6 +494,11 @@ export function parseVatPeriods(body: unknown): VatPeriodsView | null {
       periodEnd,
       months: Array.isArray(p.months) ? p.months.filter((m): m is string => typeof m === 'string') : [],
       filed: p.filed === true,
+      statutoryDueDate: str(p.statutoryDueDate),
+      filingDueDate: str(p.filingDueDate) ?? str(p.statutoryDueDate),
+      dueState: dueStateOf(p.dueState),
+      extension: extensionOf(p.extension),
+      interestFrom: str(p.interestFrom),
     });
   }
   return { method: str(b.method) ?? '', year: str(b.year) ?? '', periods };
@@ -533,11 +569,9 @@ export function journeyPosition(facts: JourneyFacts): JourneyPosition {
   return { step: 3, total };
 }
 
-/** Today as an ISO day, in the operator's own timezone rather than UTC. */
+/** Today as an ISO day, on the book's calendar (`time.zone`), never UTC (engine-book-day EBD-7). */
 export function todayIso(): string {
-  const now = new Date();
-  const local = new Date(now.getTime() - now.getTimezoneOffset() * 60_000);
-  return local.toISOString().slice(0, 10);
+  return bookToday();
 }
 
 /** `2026-Q2` reads as `Q2/2026`, which is how a Swiss filer says it. */
@@ -743,4 +777,124 @@ export function exportRefusalOf(body: unknown, status: number): ExportRefusal {
   }
   if (RECOMPUTE_CODES.has(code)) return { band: 'recompute', ...base };
   return { ...blank, code };
+}
+
+/** One booking of a Ziffer drill page (`vat_period_checks`, r-all-rows, r-beleg-clip). */
+export interface VatDrillRow {
+  id: string;
+  date: string;
+  ref: string | null;
+  description: string | null;
+  receiptCount: number;
+  /** By the Bank list's rule: no file and the statement is not the voucher. */
+  needsReceipt: boolean;
+  counterparty: string | null;
+  /** The booking's own share of the Ziffer (Betrag, Steuer); null where the line carries no share per booking. */
+  baseMinor: number | null;
+  taxMinor: number | null;
+}
+
+/** The period's checks and, when a Ziffer is asked, one page of its bookings. */
+export interface VatPeriodChecksView {
+  bookings: number;
+  withoutReceipt: { count: number; entryIds: string[] };
+  openBankLines: number;
+  drill: { code: string; total: number; offset: number; limit: number; rows: VatDrillRow[]; sum: { baseMinor: number; taxMinor: number | null } } | null;
+  /** The bookings behind «Abstimmung offen» (round 4): each one's share of the difference, null when it matches. */
+  difference: VatDifferenceView | null;
+  /** Each Ziffer's drill set: a turnover Ziffer lists only the bookings with a share in it (round 4). */
+  ziffern: Record<string, string[]>;
+}
+
+export interface VatDifferenceRow {
+  id: string;
+  date: string;
+  ref: string | null;
+  description: string | null;
+  amountMinor: number;
+}
+
+export interface VatDifferenceView {
+  differenceMinor: number;
+  total: number;
+  rows: VatDifferenceRow[];
+  /** The rest no booking carries; its own row «nicht zugeordnet» when not zero. */
+  unattributedMinor: number;
+}
+
+function parseDifference(raw: unknown): VatDifferenceView | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const d = raw as Record<string, unknown>;
+  const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+  const rows: VatDifferenceRow[] = [];
+  for (const r of Array.isArray(d.rows) ? d.rows : []) {
+    if (typeof r !== 'object' || r === null) continue;
+    const o = r as Record<string, unknown>;
+    const id = str(o.id);
+    if (id === null) continue;
+    rows.push({ id, date: str(o.date) ?? '', ref: str(o.ref), description: str(o.description), amountMinor: num(o.amountMinor) });
+  }
+  return { differenceMinor: num(d.differenceMinor), total: num(d.total), rows, unattributedMinor: num(d.unattributedMinor) };
+}
+
+export function parseVatPeriodChecks(body: unknown): VatPeriodChecksView | null {
+  if (typeof body !== 'object' || body === null) return null;
+  const b = body as Record<string, unknown>;
+  const wr = (b.withoutReceipt ?? {}) as Record<string, unknown>;
+  const ob = (b.openBankLines ?? {}) as Record<string, unknown>;
+  const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+  let drill: VatPeriodChecksView['drill'] = null;
+  if (typeof b.drill === 'object' && b.drill !== null) {
+    const d = b.drill as Record<string, unknown>;
+    const rows: VatDrillRow[] = [];
+    for (const raw of Array.isArray(d.rows) ? d.rows : []) {
+      if (typeof raw !== 'object' || raw === null) continue;
+      const r = raw as Record<string, unknown>;
+      const id = str(r.id);
+      if (id === null) continue;
+      const receiptCount = num(r.receiptCount);
+      rows.push({
+        id,
+        date: str(r.date) ?? '',
+        ref: str(r.ref),
+        description: str(r.description),
+        receiptCount,
+        needsReceipt: typeof r.needsReceipt === 'boolean' ? r.needsReceipt : receiptCount === 0,
+        counterparty: str(r.counterparty),
+        baseMinor: typeof r.baseMinor === 'number' ? r.baseMinor : null,
+        taxMinor: typeof r.taxMinor === 'number' ? r.taxMinor : null,
+      });
+    }
+    const sumRaw = (d.sum ?? {}) as Record<string, unknown>;
+    drill = {
+      code: str(d.code) ?? '',
+      total: num(d.total),
+      offset: num(d.offset),
+      limit: num(d.limit),
+      rows,
+      // An explicit null: the Ziffer has no Steuer box (200 to 299), so the Studio shows no tax figure for it.
+      sum: { baseMinor: num(sumRaw.baseMinor), taxMinor: sumRaw.taxMinor === null ? null : num(sumRaw.taxMinor) },
+    };
+  }
+  return {
+    bookings: num(b.bookings),
+    withoutReceipt: {
+      count: num(wr.count),
+      entryIds: Array.isArray(wr.entryIds) ? wr.entryIds.filter((x): x is string => typeof x === 'string') : [],
+    },
+    openBankLines: num(ob.count),
+    drill,
+    difference: parseDifference(b.difference),
+    ziffern: parseZiffern(b.ziffern),
+  };
+}
+
+/** `vat_period_checks.ziffern`: code to the ids its drill lists; anything malformed is dropped. */
+function parseZiffern(raw: unknown): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [code, ids] of Object.entries(raw as Record<string, unknown>)) {
+    if (Array.isArray(ids)) out[code] = ids.filter((x): x is string => typeof x === 'string');
+  }
+  return out;
 }

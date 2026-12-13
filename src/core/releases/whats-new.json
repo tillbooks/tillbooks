@@ -2,6 +2,63 @@
   "$comment": "What's new (spec O00, D199): shown once in the Studio after an update and on tillbooks.ch/changelog. One entry per released version, newest first; the first entry may be the one \"unreleased\" entry (no date) for develop builds, renamed to the version when it is released. Each entry holds 2 to 4 items: kind (new, improved or fixed), icon (a name from RELEASE_ICONS in notes.ts), a title of at most 40 characters with no final period, a body of ONE sentence of at most 110 characters ending in a period, both in en and de-CH (du, real umlauts, ss never the sharp s), no em dashes, through the humanizer. Optional go: a Studio route such as /journal. node ops/release.mjs bump refuses a version without an entry, and test/releases/whats-new.test.mjs fails when the running version has none.",
   "releases": [
     {
+      "version": "1.0.0-beta.9",
+      "date": "2026-12-13",
+      "items": [
+        {
+          "kind": "new",
+          "icon": "vat",
+          "title": {
+            "en": "The MWST return starts at the form",
+            "de-CH": "MWST-Abrechnung beginnt beim Formular"
+          },
+          "body": {
+            "en": "Open a Ziffer to see its bookings; each problem is a chip that takes you to where you fix it.",
+            "de-CH": "Öffne eine Ziffer und sieh ihre Buchungen; jedes Problem führt dich dorthin, wo du es behebst."
+          },
+          "go": "/mwst"
+        },
+        {
+          "kind": "improved",
+          "icon": "bank",
+          "title": {
+            "en": "Open bank lines in two stacks",
+            "de-CH": "Offene Bankzeilen in zwei Stapeln"
+          },
+          "body": {
+            "en": "Bank splits open lines into Brauchen dich and Bereit, and a paperclip shows each line's receipts.",
+            "de-CH": "Bank teilt offene Zeilen in Brauchen dich und Bereit, und eine Büroklammer zeigt die Belege."
+          },
+          "go": "/bank"
+        },
+        {
+          "kind": "new",
+          "icon": "bank",
+          "title": {
+            "en": "Fetch statements from your bank",
+            "de-CH": "Auszüge direkt von der Bank holen"
+          },
+          "body": {
+            "en": "With an EBICS contract, TILL fetches your day-end statements; it only downloads and sends no payment.",
+            "de-CH": "Mit einem EBICS-Vertrag holt TILL deine Tagesauszüge; es lädt nur herunter und zahlt nichts aus."
+          },
+          "go": "/bank-accounts"
+        },
+        {
+          "kind": "fixed",
+          "icon": "receipt",
+          "title": {
+            "en": "Invoices check the VAT code at issue",
+            "de-CH": "Rechnungen prüfen den MWST-Code"
+          },
+          "body": {
+            "en": "By default, a line without a VAT code stops the issue once your book is VAT registered.",
+            "de-CH": "Standardmässig stoppt eine Position ohne MWST-Code das Ausstellen, wenn dein Buch MWST-pflichtig ist."
+          }
+        }
+      ]
+    },
+    {
       "version": "1.0.0-beta.8",
       "date": "2026-12-07",
       "items": [

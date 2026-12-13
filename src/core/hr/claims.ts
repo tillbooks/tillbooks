@@ -52,9 +52,10 @@ import { deriveStatutoryOnPost } from '../files/postedFloor.js';
 import { linkFile, refuseReceiptLink } from '../files/files.js';
 import { holdPlan, type HoldPlan } from '../banking/belegHold.js';
 import { getSetting } from '../settings/settings.js';
-import { isGovernedSeat, capabilityFor } from '../access/capability.js';
+import { isGovernedSeat, capabilityFor, samePerson } from '../access/capability.js';
 import { createTask } from '../tasks/tasks.js';
 import { offsetAdvances, plannedOffset, releaseAdvanceOffsets, claimHasLiveOffsets } from './advances.js';
+import { bookToday, bookYearOf, yearBoundsUtc } from '../time/day.js';
 
 /** The receipt threshold (spec §2.3): a line whose base amount exceeds this needs a receipt at submit.
  *  CHF 50.00. A configurable per-workspace `receipt_required_over_rappen` is a documented follow-up;
@@ -540,7 +541,7 @@ function lineRuleWarnings(
   l: ClaimLineInput & { amountBase: number; currency: string; taxCode: string | null; lineId?: string },
 ): string[] {
   const w: string[] = [];
-  const today = ctx.clock.now().slice(0, 10);
+  const today = bookToday(ctx);
   const abs = Math.abs(l.amountBase);
   if (getSetting<string>(ctx, 'spesen.future_check') === 'warn' && l.expenseDate > today) w.push('future_date');
   const maxAge = getSetting<number>(ctx, 'spesen.max_age_days');
@@ -674,12 +675,13 @@ export function submitClaim(ctx: WorkspaceContext, input: ClaimSubmitInput): Res
 function nextClaimNumber(ctx: WorkspaceContext, now: string): string | null {
   const mask = getSetting<string>(ctx, 'spesen.number_mask').trim();
   if (mask === '') return null;
-  const year = now.slice(0, 4);
+  const year = bookYearOf(ctx, now);
+  const bounds = yearBoundsUtc(ctx, year);
   const pad = /\{(N+)\}/.exec(mask)?.[1]?.length ?? 3;
   const prefix = mask.split(/\{N+\}/)[0]?.replace('{YYYY}', year) ?? '';
   const taken = ctx.store.db
-    .prepare("SELECT COUNT(*) AS n FROM expense_claim WHERE workspace_id = ? AND number IS NOT NULL AND substr(submitted_at, 1, 4) = ? AND number LIKE ? ESCAPE '!'")
-    .get(ctx.workspaceId, year, `${prefix.replace(/[!%_]/g, '!$&')}%`) as { n: number };
+    .prepare("SELECT COUNT(*) AS n FROM expense_claim WHERE workspace_id = ? AND number IS NOT NULL AND submitted_at >= ? AND submitted_at < ? AND number LIKE ? ESCAPE '!'")
+    .get(ctx.workspaceId, bounds.from, bounds.to, `${prefix.replace(/[!%_]/g, '!$&')}%`) as { n: number };
   const seq = String(taken.n + 1).padStart(pad, '0');
   return mask.replace('{YYYY}', year).replace(/\{N+\}/, seq);
 }
@@ -826,10 +828,12 @@ export function fourEyes(ctx: WorkspaceContext, claim: ClaimRow, employee: Emplo
   // Critic 25.11 P2: the claimant's login is the one STAMPED at submit as well as the roster's live link,
   // because hr.manage may move the link (an unlinked or relinked claimant must not approve their own claim).
   const stamped = claim.claimant_actor ?? null;
+  // D264: the same PERSON, so a member's own API token counts as the member (`samePerson`).
+  const same = (other: string | null): boolean => samePerson(ctx.store, ctx.workspaceId, other, ctx.actor);
   const self =
-    claim.created_by === ctx.actor ||
-    (stamped !== null && stamped === ctx.actor) ||
-    (employee.actor_ref !== null && employee.actor_ref === ctx.actor) ||
+    same(claim.created_by) ||
+    same(stamped) ||
+    same(employee.actor_ref) ||
     (employee.contact_id !== null && employee.contact_id === ctx.actor);
   if (self) {
     const mode = getSetting<string>(ctx, 'spesen.self_approval');
@@ -924,7 +928,7 @@ export function approveClaim(ctx: WorkspaceContext, input: ClaimApproveInput): R
 
   // sp-rep-posting-date (D240): `approval_day` (default, e3) or `last_expense_day` (a December claim
   // approved in January books in December). The period lock below judges the date actually posted.
-  const today = ctx.clock.now().slice(0, 10);
+  const today = bookToday(ctx);
   const date = getSetting<string>(ctx, 'spesen.posting_date') === 'last_expense_day'
     ? lines.reduce((d, l) => (l.expense_date > d ? l.expense_date : d), lines[0]?.expense_date ?? today)
     : today;
@@ -1248,7 +1252,7 @@ export function reimburseClaim(ctx: WorkspaceContext, input: ClaimReimburseInput
   if (!isPositiveMinor(totalBase)) return err('nothing_to_reimburse', { claimId: claim.id, totalBaseMinor: totalBase, hint: 'every line was paid by the company or belongs to the payroll' });
 
   // D178 E3: a bank line pays on its own booking date; the public verb pays today.
-  const date = fromBank?.date ?? input.paymentDate ?? ctx.clock.now().slice(0, 10);
+  const date = fromBank?.date ?? input.paymentDate ?? bookToday(ctx);
   const periodOpen = ctx.periods.assertOpen(date);
   if (!periodOpen.ok) return periodOpen;
 
@@ -1337,7 +1341,7 @@ function settleToOwnerAccount(ctx: WorkspaceContext, claim: ClaimRow, input: Cla
   if (owner.id === payable.id) return err('invalid_input', { field: 'spesen.owner_account', reason: 'same_as_payable' });
   const totalBase = claim.total_base_minor ?? 0;
   if (!isPositiveMinor(totalBase)) return err('nothing_to_reimburse', { claimId: claim.id, totalBaseMinor: totalBase });
-  const date = input.paymentDate ?? ctx.clock.now().slice(0, 10);
+  const date = input.paymentDate ?? bookToday(ctx);
   const periodOpen = ctx.periods.assertOpen(date);
   if (!periodOpen.ok) return periodOpen;
   const legs: LineInput[] = [{ account: payable.id, debit: totalBase }, { account: owner.id, credit: totalBase }];
@@ -1432,7 +1436,7 @@ export function reverseClaim(ctx: WorkspaceContext, input: ClaimReverseInput): R
   }
   const postedEntryId = claim.posted_entry_id;
 
-  const date = ctx.clock.now().slice(0, 10);
+  const date = bookToday(ctx);
   // §H-PERIOD: pre-checked BEFORE the tx, a structured refusal with the claim untouched.
   const periodOpen = ctx.periods.assertOpen(date);
   if (!periodOpen.ok) return periodOpen;

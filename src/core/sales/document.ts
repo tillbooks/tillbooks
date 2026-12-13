@@ -49,7 +49,7 @@ import type { PeriodWarning } from './lineGuards.js';
 // D00 S1: the one line filler (legacy mode fills nothing here; `fillFromItem: true` is the explicit act).
 import { fillLines, fillLineFromItem, anyLineFills, anyLineFilled } from './lineFill.js';
 import { isMandateInvoice, mandateInvoiceLockedRefusal } from '../retainers/voidDraft.js';
-import { documentDayOf, nextDocumentNumber } from './documentNumbering.js';
+import { bookToday, documentDayOf, INSTANT_WITH_OFFSET, nextDocumentNumber } from './documentNumbering.js';
 import type { LineFillInput, FilledLine } from './lineFill.js';
 
 // --- The two fixed §H-ENUM value lists this spec owns (spec §4) --------------------------------
@@ -770,7 +770,12 @@ function fillDocumentLines(
   scope: { contactId: string | null; currency: string; supplyDate: string | null },
 ): Result {
   if (!Array.isArray(lines)) return ok({ lines });
-  return fillLines(ctx, lines, { verb: 'document', legacyContactId: scope.contactId, ...scope });
+  // Critic r2 on the recurring book's day (09.12.2026): the filler has no day of its own. A draft is dated when it
+  // is issued, on `documentDayOf` (the A10 issue day below), so its fill passes the day it would be issued on now.
+  // Read only when a line fills (critic r1 sweep on sales-book-day): a legacy line is written as given and never
+  // reads the day, so a write with no fill reads no clock. The empty day fails closed (`invalid_date`) if it ever did.
+  const documentDate = anyLineFills(lines) ? bookToday(ctx) : '';
+  return fillLines(ctx, lines, { verb: 'document', legacyContactId: scope.contactId, ...scope, documentDate });
 }
 
 /** A replay of a keyed fill call answers its first result before anything is re-read (the item may have moved). */
@@ -784,13 +789,14 @@ function recordHistory(
   documentId: string,
   from: DocumentStatus | null,
   to: DocumentStatus,
+  at: string = ctx.clock.now(),
 ): void {
   ctx.store.db
     .prepare(
       `INSERT INTO document_status_history (id, document_id, workspace_id, from_status, to_status, actor, at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
     )
-    .run(ctx.ids.next('dhist'), documentId, ctx.workspaceId, from, to, ctx.actor, ctx.clock.now());
+    .run(ctx.ids.next('dhist'), documentId, ctx.workspaceId, from, to, ctx.actor, at);
 }
 
 /**
@@ -1189,10 +1195,34 @@ function issueDueDate(ctx: WorkspaceContext, doc: DocumentRow, issueDate: string
   return dueDateFor(ctx, { contactId: doc.contact_id, documentDate: issueDate });
 }
 
+/**
+ * The issue day an INTERNAL caller hands down so the issue does not read a second clock (sales-book-day, 09.12.2026):
+ * the A12 tick hands the `today` it priced and stamped the due date on. An in-process `Symbol` key, so no JSON, MCP
+ * or REST input can carry it: `issue_invoice` reads it off its input object and passes it as `transitionDocument`'s
+ * third argument, which no verb input reaches.
+ */
+export const ISSUE_DAY: unique symbol = Symbol('till.sales.issueDay');
+
+/** An internal caller's options for one transition (never read from a verb's input). */
+export interface TransitionOptions {
+  /** The book's day the caller already read for this act; the issue dates on it instead of reading the clock. */
+  issueDay?: string;
+  /**
+   * The instant the caller already read for this act (critic r1 sweep on sales-book-day: `quotes_send`, `quotes_accept`).
+   * The transition reads no clock: the issue day is its book day and the status row carries it, so a later reader of
+   * that row (the accepted VAT basis) sees the day the caller judged on. It must carry an offset.
+   */
+  at?: string;
+}
+
 export function transitionDocument(
   ctx: WorkspaceContext,
   input: { documentId: string; to: string; idempotencyKey?: string; overrideReason?: string },
+  options: TransitionOptions = {},
 ): Result {
+  if (options.at !== undefined && !INSTANT_WITH_OFFSET.test(options.at)) {
+    return err('invalid_input', { field: 'at', reason: 'instant_without_offset' });
+  }
   // The transition's idempotency identity is (this document, this key), the reverseEntry pattern:
   // folding the target into the key keeps a key reused on a DIFFERENT document from replaying the
   // first document's result while the second silently stays put. JSON-encoding the pair is an
@@ -1366,8 +1396,18 @@ export function transitionDocument(
       // ONE clock read decides the issue date, the number's year and (through `year`) the start that holds for it
       // (critic r1 blocker). The day is the book's zone day (`time.zone`, Europe/Zurich by
       // default, critic r1: MWSTG Art. 26 Abs. 2), and the poster dates its entry with this same day.
-      const at = ctx.clock.now();
-      const issueDate = documentDayOf(ctx, at);
+      // An internal caller that already read its day (the A12 tick, `quotes_send`) hands it down instead
+      // (`TransitionOptions.issueDay`, sales-book-day): one day per act. It is never later than the clock's book day.
+      const at = options.at ?? ctx.clock.now();
+      const clockDay = documentDayOf(ctx, at);
+      const handed = options.issueDay;
+      if (handed !== undefined && (!/^\d{4}-\d{2}-\d{2}$/.test(handed) || !isValidRateDate(handed))) {
+        throw new TransitionAbort(err('invalid_input', { field: 'issueDay', reason: 'an ISO day, YYYY-MM-DD' }));
+      }
+      if (handed !== undefined && handed > clockDay) {
+        throw new TransitionAbort(err('invalid_input', { field: 'issueDay', reason: 'after_today', issueDay: handed, today: clockDay }));
+      }
+      const issueDate = handed ?? clockDay;
       const year = issueDate.slice(0, 4);
       const dueDate = issueDueDate(ctx, doc, issueDate);
       const number = nextNumber(ctx, doc.type, year);
@@ -1380,7 +1420,7 @@ export function transitionDocument(
           "UPDATE document SET status = 'issued', number = ?, issue_date = ?, due_date = ?, posted_entry_id = ? WHERE workspace_id = ? AND id = ?",
         )
         .run(number, issueDate, dueDate, postedEntryId, ctx.workspaceId, doc.id);
-      recordHistory(ctx, doc.id, doc.status, 'issued');
+      recordHistory(ctx, doc.id, doc.status, 'issued', at);
       // D235 W0: an issued invoice is what `invoiced` means on its order; an issued credit releases the lines it names.
       if (orderOverride !== null) recordOrderOverride(ctx, doc.id, orderOverride, orderDeviations);
       // Critic m2: each charge part exempted from the price guard for its Rappen rounding is audited.
@@ -1415,14 +1455,18 @@ export function transitionDocument(
       if (doc.type === 'credit_note' && doc.credited_document_id !== null) {
         refreshSettledByCredit(ctx, doc.credited_document_id);
       }
-      return ok(documentView(ctx, readDocument(ctx, doc.id) as DocumentRow));
+      // D270 critic F1: a warning the poster raised (an uncoded line issued under `allow`) rides the issue's answer in
+      // the one `warnings[]` shape, inside the memoised result, so an idempotent retry repeats it.
+      const posterWarnings = (issued as { warnings?: unknown }).warnings;
+      const issuedView = ok(documentView(ctx, readDocument(ctx, doc.id) as DocumentRow));
+      return Array.isArray(posterWarnings) && posterWarnings.length > 0 ? { ...issuedView, warnings: [...posterWarnings] } : issuedView;
     }
 
     // Every other legal transition is a plain status advance (send, accept, decline, confirm, ...).
     ctx.store.db
       .prepare('UPDATE document SET status = ? WHERE workspace_id = ? AND id = ?')
       .run(to, ctx.workspaceId, doc.id);
-    recordHistory(ctx, doc.id, doc.status, to);
+    recordHistory(ctx, doc.id, doc.status, to, options.at);
     return ok(documentView(ctx, readDocument(ctx, doc.id) as DocumentRow));
   };
 
@@ -1888,6 +1932,9 @@ export function planDuplicate(
   }
 
   const keepDates = purpose === 'correction';
+  // ONE read of the act's day (critic r1 F2 on sales-book-day): every re-priced line and the carried validity are
+  // judged on this book day, so a duplicate at local midnight never prices one line on 31.12 and the next on 01.01.
+  const day = bookToday(ctx);
   const rows = readLinesScoped(ctx, source.id);
   const lines = rows.map((row) => copyLine(row, 'duplicate', { supplyDate: keepDates }));
   if (purpose === 'repeat' && prices === 'current') {
@@ -1905,7 +1952,8 @@ export function planDuplicate(
           fillFromItem: true,
         },
         index + 1,
-        { verb: 'document', legacyContactId: source.contact_id, contactId: source.contact_id, currency: source.currency, supplyDate: null },
+        // The copy is a new draft: its price day is the day it would be issued on now (A10 `documentDayOf`).
+        { verb: 'document', legacyContactId: source.contact_id, contactId: source.contact_id, currency: source.currency, supplyDate: null, documentDate: day },
       );
       // Critic minor 5: a price stated in another currency than the document's is not this line's
       // price; the copied one stays (a franc figure must never land on a EUR document as euros).
@@ -1930,7 +1978,7 @@ export function planDuplicate(
     const cols = ctx.store.db
       .prepare('SELECT intro, outro, valid_until FROM document WHERE workspace_id = ? AND id = ?')
       .get(ctx.workspaceId, source.id) as { intro: string | null; outro: string | null; valid_until: string | null };
-    const day = ctx.clock.now().slice(0, 10);
+    // The book's day (sales-book-day): a validity that ended yesterday on the book's calendar is not carried over.
     quote = {
       intro: cols.intro,
       outro: cols.outro,

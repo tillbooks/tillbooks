@@ -25,6 +25,7 @@ import { Link } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
+import { bookDayOf } from '../../lib/bookDay';
 import { useWorkspaceId } from '../../app/workspace';
 import { useCapabilities, CAP } from '../../lib/capabilities';
 import { useT, useI18n, formatDate, formatMoney } from '../../i18n';
@@ -1583,7 +1584,7 @@ export function Recurring({ embedded = false, openOnly = false, visibleColumns }
               {(detail.changes ?? []).length > 0 ? (
                 <DataTable
                   columns={[
-                    { key: 'at', header: t('recurring.changes.at'), render: (c: ChangeDto) => formatDate(c.at.slice(0, 10)) },
+                    { key: 'at', header: t('recurring.changes.at'), render: (c: ChangeDto) => formatDate(bookDayOf(c.at)) },
                     { key: 'actor', header: t('recurring.changes.actor'), render: (c: ChangeDto) => c.actor ?? '' },
                     { key: 'what', header: t('recurring.changes.what'), render: (c: ChangeDto) => t(`audit.action.${c.action}`) },
                   ]}

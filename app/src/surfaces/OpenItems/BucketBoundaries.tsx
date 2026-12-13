@@ -63,6 +63,8 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { useKeepInView } from '../../lib/useKeepInView';
+
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { useIdempotencyKey } from '../../lib/idempotency';
@@ -91,6 +93,8 @@ export function BucketBoundaries({ onClose, onSaved }: BucketBoundariesProps) {
   const [saving, setSaving] = useState(false);
 
   const panelRef = useRef<HTMLDivElement | null>(null);
+  // The popover is mounted only while open; it hangs from the `.oi-popover-anchor` wrapper.
+  useKeepInView(panelRef, true);
   const titleRef = useRef<HTMLHeadingElement | null>(null);
 
   // Focus goes back where it came from. `OverflowMenu.selectItem` hands focus to its trigger BEFORE

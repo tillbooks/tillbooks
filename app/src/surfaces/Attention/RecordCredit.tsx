@@ -22,6 +22,7 @@ import { Select } from '../../components/Select';
 import { DateField } from '../../components/DateField';
 import { refusalText } from '../../components/states';
 import { parseAmountToMinor } from '../Payments/amount';
+import { bookToday } from '../../lib/bookDay';
 
 interface BankAccountOption {
   id: string;
@@ -42,7 +43,7 @@ export function RecordCredit({ onRecorded }: { onRecorded: () => void }) {
   const [accounts, setAccounts] = useState<BankAccountOption[]>([]);
   const [bankAccountId, setBankAccountId] = useState('');
   const [amount, setAmount] = useState('');
-  const [valueDate, setValueDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [valueDate, setValueDate] = useState(() => bookToday());
   const [reference, setReference] = useState('');
   const [payerName, setPayerName] = useState('');
   const [error, setError] = useState<Err | null>(null);

@@ -156,6 +156,27 @@ export const SETTINGS: readonly SettingDef[] = [
       'de-CH': 'none (Standard): "Nicht MWST-pflichtig" ist vorausgewählt, und eine unberührte Wahl speichert nichts. effektiv: "MWST-pflichtig, effektive Methode" ist vorausgewählt und wird mit dem ersten Speichern des Profils gespeichert.',
     },
   },
+  // --- A07, the MWST due date (critic of 12.12.2026, class 2) -----------------------------------
+  // MWSTG Art. 71 / 86 say "innert 60 Tagen"; the ESTV's pages give month-end examples (31.05., 28.02.) but
+  // count Verfall for default interest as period end + 60 days. The readings disagree for Q1 to Q3 (month end
+  // later) and Q4 of a common year (60 days later). `earliest` (default) takes the earlier of the two, never
+  // later than either; `estv_calendar` the month end of the second month; `days_60` the literal 60 days (the
+  // engine before 12.12.2026). Weekends and holidays are not shifted. Read at ONE place (`vat/dueRule.ts`).
+  {
+    key: 'vat.due_rule',
+    schema: { type: 'enum', values: ['earliest', 'estv_calendar', 'days_60'] },
+    default: 'earliest',
+    owningCapability: 'manage_vat_config',
+    // It moves statutory dates (the checklist deadlines, the Übersicht, the liquidity debit): the MWST family.
+    dialCapability: 'vat-file',
+    humanOnly: true,
+    area: { id: 'A05', label: { en: 'VAT', 'de-CH': 'MWST' } },
+    label: { en: 'VAT due date rule', 'de-CH': 'Regel für die MWST-Fälligkeit' },
+    description: {
+      en: 'earliest (default): the earlier of period end + 60 days and the last day of the second month after the period. estv_calendar: the last day of the second month (31.05., 31.08., 30.11., 28.02.). days_60: period end + 60 days, as the law words it. A due date on a weekend is not moved. A change applies to every open period at once, open checklist runs included (their MWST dates are derived when read).',
+      'de-CH': 'earliest (Standard): das frühere Datum aus Periodenende + 60 Tage und dem letzten Tag des zweiten Monats nach der Periode. estv_calendar: der letzte Tag des zweiten Monats (31.05., 31.08., 30.11., 28.02.). days_60: Periodenende + 60 Tage, wie das Gesetz es sagt. Ein Datum am Wochenende wird nicht verschoben. Eine Änderung gilt sofort für alle offenen Perioden, auch für offene Checklisten (ihre MWST-Daten werden beim Lesen berechnet).',
+    },
+  },
   // --- A03, the audit trail (D204) ---------------------------------------------------------------
   // D204 point 4 (owner, 15.11.2026): no typed reason is ever mandatory. This decides only whether the
   // Studio OFFERS a reason field: `never` (default) shows none, `optional` offers an optional note that
@@ -676,6 +697,48 @@ export const SETTINGS: readonly SettingDef[] = [
     description: {
       en: 'refuse (default): one row in error refuses the whole payroll master file, every such row named. skip: the rows in error are left out and named, the others are taken over.',
       'de-CH': 'refuse (Standard): eine fehlerhafte Zeile lehnt die ganze Lohnstammdaten-Datei ab, jede solche Zeile benannt. skip: fehlerhafte Zeilen bleiben weg und werden benannt, die anderen werden übernommen.',
+    },
+  },
+  // --- G09 tracked stock in the Datenübernahme (D268) -----------------------------------------------------
+  // None of the three changes a figure: the stock value still ties to A04's opening entry at zero tolerance.
+  // They decide what the takeover does with J01's master data, quantity and master data only, so each is owned by `manage_settings` like J01's own stock settings.
+  {
+    key: 'migration.stock_tracking_from_file',
+    schema: { type: 'enum', values: ['enable', 'refuse'] },
+    default: 'enable',
+    owningCapability: 'manage_settings',
+    dialCapability: 'customize',
+    area: { id: 'G09', label: { en: 'Migration', 'de-CH': 'Datenübernahme' } },
+    label: { en: 'Lot and serial tracking from the stock file', 'de-CH': 'Chargen und Seriennummern aus der Bestandesdatei' },
+    description: {
+      en: 'enable (default): a stock row that carries a lot or a serial number turns tracking on for an item that is not tracked yet and holds no stock. refuse: such a row is refused item_not_tracked until the item is set to lot or serial tracking.',
+      'de-CH': 'enable (Standard): Eine Bestandeszeile mit Charge oder Seriennummer schaltet die Verfolgung für einen Artikel ein, der noch keine hat und keinen Bestand führt. refuse: Eine solche Zeile wird mit item_not_tracked abgelehnt, bis du den Artikel auf Chargen oder Seriennummern stellst.',
+    },
+  },
+  {
+    key: 'migration.stock_missing_masters',
+    schema: { type: 'enum', values: ['create', 'refuse'] },
+    default: 'create',
+    owningCapability: 'manage_settings',
+    dialCapability: 'customize',
+    area: { id: 'G09', label: { en: 'Migration', 'de-CH': 'Datenübernahme' } },
+    label: { en: 'Unknown lots and serial numbers in the stock file', 'de-CH': 'Unbekannte Chargen und Seriennummern in der Bestandesdatei' },
+    description: {
+      en: 'create (default): a lot or serial number the stock file names and TILL does not know is created with the opening stock. refuse: the row is refused lot_unmapped or serial_unmapped; create the lot or serial first.',
+      'de-CH': 'create (Standard): Eine Charge oder Seriennummer, die in der Bestandesdatei steht und die TILL nicht kennt, wird mit dem Anfangsbestand angelegt. refuse: Die Zeile wird mit lot_unmapped oder serial_unmapped abgelehnt; lege die Charge oder Seriennummer zuerst an.',
+    },
+  },
+  {
+    key: 'migration.stock_lot_expiry',
+    schema: { type: 'enum', values: ['refuse', 'keep_existing'] },
+    default: 'refuse',
+    owningCapability: 'manage_settings',
+    dialCapability: 'customize',
+    area: { id: 'G09', label: { en: 'Migration', 'de-CH': 'Datenübernahme' } },
+    label: { en: 'Expiry date that differs from the lot', 'de-CH': 'Verfalldatum weicht von der Charge ab' },
+    description: {
+      en: 'refuse (default): a stock row whose expiry date differs from the date of a lot already in TILL is refused lot_expiry_differs. keep_existing: the date of the lot stands and the row is listed in the preview.',
+      'de-CH': 'refuse (Standard): Eine Bestandeszeile, deren Verfalldatum vom Datum einer Charge in TILL abweicht, wird mit lot_expiry_differs abgelehnt. keep_existing: Das Datum der Charge gilt, und die Zeile steht in der Vorschau.',
     },
   },
   // --- Q04, Lohnstammdaten und Übergabe (D242) ----------------------------------------------------------
@@ -1312,9 +1375,10 @@ export const SETTINGS: readonly SettingDef[] = [
   },
   // Integration critic minor 4c (23.11.2026, D233): WHICH first reminder the Verzugszins counts from.
   // `issued` (default, coordinator decision 23.11.2026 for the owner): any issued first reminder, from its letter
-  // date, because a letter mailed by post never gets a `sent_at`. `sent`: only a first reminder that went out
-  // through TILL, its deadline from the later of its letter date and its dispatch (Art. 102 Abs. 1 OR: the
-  // Mahnung takes effect on receipt), for a book that mails its reminders. A figure on a letter a
+  // date, because a letter mailed by post has left only once a person marks it posted (D254 item 5,
+  // `mark_dunning_letter_posted`). `sent`: only a first reminder that has left, emailed through TILL or marked as sent
+  // by post, its deadline from the later of its letter date and the day it went out (a posted letter's posting day;
+  // Art. 102 Abs. 1 OR: the Mahnung takes effect on receipt), for a book that records how its reminders leave. A figure on a letter a
   // Betreibungsamt may see, so a person's choice (`humanOnly`) under `dun`, like the key above.
   {
     key: 'dunning.interest_first_reminder',
@@ -1326,8 +1390,8 @@ export const SETTINGS: readonly SettingDef[] = [
     area: { id: 'A15', label: { en: 'Dunning', 'de-CH': 'Mahnwesen' } },
     label: { en: 'Default interest needs a sent first reminder', 'de-CH': 'Verzugszins braucht versandte erste Mahnung' },
     description: {
-      en: 'Which first reminder the default interest counts from: any issued one, from its letter date (default, also for letters sent by post), or only one sent through TILL, from the day it was sent.',
-      'de-CH': 'Ab welcher ersten Mahnung der Verzugszins zählt: ab jeder ausgestellten, ab ihrem Briefdatum (Standard, auch für Briefe per Post), oder nur ab einer über TILL versandten, ab ihrem Versandtag.',
+      en: 'Which first reminder the default interest counts from: any issued one, from its letter date (default), or only one that has left, emailed or marked as sent by post, from the day it went out.',
+      'de-CH': 'Ab welcher ersten Mahnung der Verzugszins zählt: ab jeder ausgestellten, ab ihrem Briefdatum (Standard), oder nur ab einer versandten, per E-Mail oder von dir als per Post versandt markiert, ab ihrem Versandtag.',
     },
   },
   // --- A10, the document lifecycle (US-A10.18, slice S5a, D232 decision 14) -----------------------
@@ -3041,6 +3105,52 @@ export const SETTINGS: readonly SettingDef[] = [
   // chat, so THIS setting is the trust root: owned by `manage_agent_dial`, HUMAN-ONLY (the agent can neither
   // switch it nor propose switching it to effect), in force only while its grantor still holds
   // `manage_agent_dial` (`core/agent/decisionGrant.ts`).
+  // D264: personal API tokens. How long a token minted in this workspace may live at most; a mint asks
+  // for 1 to this many days (90 when it names none). Human-only: a longer-lived credential is a
+  // person's call, never an agent's.
+  {
+    key: 'access.api_token_max_days',
+    schema: { type: 'integer', min: 1, max: 3650, unit: 'days' },
+    default: 365,
+    owningCapability: 'manage_members',
+    dialCapability: 'customize',
+    humanOnly: true,
+    area: { id: 'A24', label: { en: 'Access', 'de-CH': 'Zugriff' } },
+    label: { en: 'Longest API token lifetime', 'de-CH': 'Längste Laufzeit eines API-Tokens' },
+    description: {
+      en: 'How many days a personal API token may live at most. Each token is minted for 1 to this many days (90 by default) and stops working when it expires. Only a person can change this.',
+      'de-CH': 'Wie viele Tage ein persönliches API-Token höchstens gilt. Jedes Token gilt 1 bis so viele Tage (Standard 90) und funktioniert danach nicht mehr. Nur eine Person kann das ändern.',
+    },
+  },
+  // D264 (critic m3): minting at all, and the lifetime a mint gets when it names none.
+  {
+    key: 'access.api_tokens',
+    schema: { type: 'boolean' },
+    default: true,
+    owningCapability: 'manage_members',
+    dialCapability: 'customize',
+    humanOnly: true,
+    area: { id: 'A24', label: { en: 'Access', 'de-CH': 'Zugriff' } },
+    label: { en: 'Personal API tokens', 'de-CH': 'Persönliche API-Tokens' },
+    description: {
+      en: 'Whether members may mint personal API tokens for an agent or an MCP client. Off refuses new tokens; tokens already minted keep working until they are revoked or expire.',
+      'de-CH': 'Ob Mitglieder persönliche API-Tokens für einen Agenten oder einen MCP-Client erstellen dürfen. Aus verhindert neue Tokens; bestehende gelten weiter, bis sie widerrufen werden oder ablaufen.',
+    },
+  },
+  {
+    key: 'access.api_token_default_days',
+    schema: { type: 'integer', min: 1, max: 3650, unit: 'days' },
+    default: 90,
+    owningCapability: 'manage_members',
+    dialCapability: 'customize',
+    humanOnly: true,
+    area: { id: 'A24', label: { en: 'Access', 'de-CH': 'Zugriff' } },
+    label: { en: 'Default API token lifetime', 'de-CH': 'Übliche Laufzeit eines API-Tokens' },
+    description: {
+      en: 'How many days a new personal API token lives when its maker picks no lifetime. Never more than the longest lifetime.',
+      'de-CH': 'Wie viele Tage ein neues API-Token gilt, wenn bei der Erstellung keine Laufzeit gewählt wird. Nie mehr als die längste Laufzeit.',
+    },
+  },
   {
     key: 'agent.approve_on_owner_word',
     schema: { type: 'enum', values: ['off', 'on'] },
@@ -3746,6 +3856,26 @@ export const SETTINGS: readonly SettingDef[] = [
     description: {
       en: 'refuse (default): an invoice that cannot carry a Swiss payment part (no IBAN, no address) is not issued. allow: it is issued without a payment part and stays so; send it with a reason, or cancel and re-issue it.',
       'de-CH': 'refuse (Standard): Eine Rechnung, die keinen Zahlteil tragen kann (keine IBAN, keine Adresse), wird nicht ausgestellt. allow: Sie wird ohne Zahlteil ausgestellt und bleibt so; du versendest sie mit einer Begründung oder stornierst sie und stellst sie neu aus.',
+    },
+  },
+  // D270 (owner, 12.12.2026), A11 US-A11.22: an invoice line without a VAT code judged again on the ISSUE day. A draft
+  // written before the VAT registration carries no code (none was needed); issued after it, the line posts with no
+  // code and its turnover is MISSING FROM THE MWST RETURN (Ziffer 200; the return reads coded lines only).
+  // `refuse` (default, for that reason): the issue asks `needs_tax_code` on the issue day and posts nothing. `allow`:
+  // the behaviour before D270, the issue posts and warns (`uncoded_line_not_in_vat_return`). Money path, human only. A new key, so no U3 pin: every book takes the default, which is the fix.
+  {
+    key: 'invoices.issue_without_tax_code',
+    schema: { type: 'enum', values: ['refuse', 'allow'] },
+    default: 'refuse',
+    owningCapability: 'manage_settings',
+    dialCapability: 'issue',
+    humanOnly: true,
+    moneyPath: true,
+    area: { id: 'A11', label: { en: 'Invoices', 'de-CH': 'Rechnungen' } },
+    label: { en: 'Invoice line without a VAT code', 'de-CH': 'Rechnungsposition ohne MWST-Code' },
+    description: {
+      en: 'refuse (default): when your book is registered for VAT on the issue day, an invoice with a line without a VAT code is not issued, even if the draft was written before the registration. allow: it is issued, and that line\'s turnover is missing from your VAT return (Ziffer 200), not just untaxed. That is why refuse is the default.',
+      'de-CH': 'refuse (Standard): Ist dein Buch am Ausstelltag MWST-pflichtig, wird eine Rechnung mit einer Position ohne MWST-Code nicht ausgestellt, auch wenn der Entwurf vor der Registrierung entstand. allow: Die Rechnung wird ausgestellt, und der Umsatz dieser Position fehlt in deiner MWST-Abrechnung (Ziffer 200), er ist nicht bloss unbesteuert. Darum ist refuse der Standard.',
     },
   },
   // A11 US-A11.14: the bank account an invoice of a currency is paid into, as `CHF=<bankAccountId>,EUR=<id>`
@@ -6275,12 +6405,16 @@ export const SETTINGS: readonly SettingDef[] = [
     },
   },
   // ek-ana-liquidity: open order commitments as an outflow in the liquidity plan. `off` (default, today).
+  // D254 item 4: money path and human only, as every forecast key: a forecast drives payment decisions, so a person
+  // sets it and an agent only proposes. The default does not move.
   {
     key: 'purchasing.in_liquidity',
     schema: { type: 'enum', values: ['off', 'open_commitments'] },
     default: 'off',
     owningCapability: 'manage_settings',
     dialCapability: 'customize',
+    humanOnly: true,
+    moneyPath: true,
     area: { id: 'D02', label: { en: 'Purchasing', 'de-CH': 'Einkauf' } },
     label: { en: 'Open orders in the liquidity plan', 'de-CH': 'Offene Bestellungen im Liquiditätsplan' },
     description: {
@@ -6292,6 +6426,8 @@ export const SETTINGS: readonly SettingDef[] = [
   // pin down (an old or migrated invoice with no snapshot, a frozen account archived since). `unknown` (default): counted on
   // the chosen accounts and marked, A40's rule. `current`: today's account. A resolve that refuses and an IBAN that
   // cannot carry the bill are marked under both. The full forecast never reads it. No pin (D251).
+  // D254 items 1 and 2: a frozen account whose IBAN was edited since and an invoice issued without a payment part are
+  // unpinned too.
   {
     key: 'liquidity.unpinned_receipt_account',
     schema: { type: 'enum', values: ['unknown', 'current'] },
@@ -6305,6 +6441,98 @@ export const SETTINGS: readonly SettingDef[] = [
     description: {
       en: 'unknown (default): on a forecast for some accounts, a customer payment whose account the books cannot tell is counted there and marked as account unknown. current: it goes to the account an invoice issued today would name, else it stays marked.',
       'de-CH': 'unknown (Standard): In einer Prognose für einzelne Konten zählt eine Kundenzahlung, deren Konto die Buchhaltung nicht kennt, auf diesen Konten und ist als Konto unbekannt markiert. current: Sie zählt auf dem Konto, das eine heute ausgestellte Rechnung nennen würde, sonst bleibt sie markiert.',
+    },
+  },
+  // D254 item 3 (A40 x D251): on a forecast for chosen accounts, the account a dunned invoice's receipt lands on.
+  // `latest_reminder` (default): the account its latest SENT reminder named (`dunning_item.reminder_account`), else
+  // the invoice's own. `invoice`: the invoice's own account, the behaviour before D254. The full forecast never reads it.
+  {
+    key: 'liquidity.dunned_receipt_account',
+    schema: { type: 'enum', values: ['latest_reminder', 'invoice'] },
+    default: 'latest_reminder',
+    owningCapability: 'manage_settings',
+    dialCapability: 'pay',
+    humanOnly: true,
+    moneyPath: true,
+    area: { id: 'A40', label: { en: 'Payment timing', 'de-CH': 'Zahlungsplanung' } },
+    label: { en: 'Account of a reminded customer payment', 'de-CH': 'Konto einer gemahnten Kundenzahlung' },
+    description: {
+      en: "latest_reminder (default): on a forecast for some accounts, a reminded invoice's payment counts on the account its latest sent reminder named, else on the invoice's own; a reminder account archived or edited since follows liquidity.unpinned_receipt_account. invoice: always on the invoice's own account.",
+      'de-CH': 'latest_reminder (Standard): In einer Prognose für einzelne Konten zählt die Zahlung einer gemahnten Rechnung auf dem Konto, das die letzte versandte Mahnung nannte, sonst auf dem der Rechnung; ein seither archiviertes oder geändertes Konto der Mahnung folgt liquidity.unpinned_receipt_account. invoice: immer auf dem Konto der Rechnung.',
+    },
+  },
+  // D254 item 5 (A40 x A15): which reminder letters count for `liquidity.dunned_receipt_account`. `sent_or_posted`
+  // (default): emailed, or marked posted by a person (`mark_dunning_letter_posted`). `issued`: every issued letter.
+  // `emailed_only`: a letter whose email was delivered only (critic r2 MAJOR: a posted letter the relay then confirmed
+  // counts by that email; one whose email was on the wire follows liquidity.unconfirmed_reminder). The full forecast never
+  // reads it. No pin (D254).
+  {
+    key: 'liquidity.reminder_counts_when',
+    schema: { type: 'enum', values: ['sent_or_posted', 'issued', 'emailed_only'] },
+    default: 'sent_or_posted',
+    owningCapability: 'manage_settings',
+    dialCapability: 'pay',
+    humanOnly: true,
+    moneyPath: true,
+    area: { id: 'A40', label: { en: 'Payment timing', 'de-CH': 'Zahlungsplanung' } },
+    label: { en: 'Which reminders count', 'de-CH': 'Welche Mahnungen zählen' },
+    description: {
+      en: 'sent_or_posted (default): on a forecast for some accounts, a reminder counts once it was emailed or marked as sent by post. issued: every issued reminder counts. emailed_only: only a reminder whose email was delivered counts, also one marked as sent by post.',
+      'de-CH': 'sent_or_posted (Standard): In einer Prognose für einzelne Konten zählt eine Mahnung, sobald sie per E-Mail versandt oder als per Post versandt markiert ist. issued: Jede ausgestellte Mahnung zählt. emailed_only: Nur eine Mahnung, deren E-Mail zugestellt wurde, zählt, auch eine als per Post versandt markierte.',
+    },
+  },
+  // D254 item 6 (A40 x A15): a reminder whose email outcome is unknown (`dispatching`). `unknown` (default): where it
+  // names another account than the receipt lands on without it, counted and tagged account_unknown. `sent`: counted as
+  // sent, as the dunning module treats it. `ignore`: never counted (D254 items 1 to 4). The full forecast never reads it.
+  {
+    key: 'liquidity.unconfirmed_reminder',
+    schema: { type: 'enum', values: ['unknown', 'sent', 'ignore'] },
+    default: 'unknown',
+    owningCapability: 'manage_settings',
+    dialCapability: 'pay',
+    humanOnly: true,
+    moneyPath: true,
+    area: { id: 'A40', label: { en: 'Payment timing', 'de-CH': 'Zahlungsplanung' } },
+    label: { en: 'Reminder with an unknown send outcome', 'de-CH': 'Mahnung mit unklarem Versand' },
+    description: {
+      en: "unknown (default): on a forecast for some accounts, a reminder whose email outcome is unknown and that names another account marks the payment as account unknown. sent: it counts as sent. ignore: it does not count.",
+      'de-CH': 'unknown (Standard): In einer Prognose für einzelne Konten markiert eine Mahnung, deren E-Mail-Versand unklar ist und die ein anderes Konto nennt, die Zahlung als Konto unbekannt. sent: Sie zählt als versandt. ignore: Sie zählt nicht.',
+    },
+  },
+  // D254 item 7 (A40 x A15): which counted reminder is the latest. `sent_at` (default): the one the customer received
+  // last, by the day it was emailed or posted (a D174 re-dated letter by when it went out). `run_date`: the latest run
+  // date (D254 items 1 to 4). The full forecast never reads it.
+  {
+    key: 'liquidity.latest_reminder_by',
+    schema: { type: 'enum', values: ['sent_at', 'run_date'] },
+    default: 'sent_at',
+    owningCapability: 'manage_settings',
+    dialCapability: 'pay',
+    humanOnly: true,
+    moneyPath: true,
+    area: { id: 'A40', label: { en: 'Payment timing', 'de-CH': 'Zahlungsplanung' } },
+    label: { en: 'Latest reminder', 'de-CH': 'Letzte Mahnung' },
+    description: {
+      en: 'sent_at (default): the latest reminder is the one the customer received last, by the day it was emailed or posted. run_date: the one with the latest run date.',
+      'de-CH': 'sent_at (Standard): Die letzte Mahnung ist die, die der Kunde zuletzt erhielt, nach dem Tag des E-Mail- oder Postversands. run_date: die mit dem jüngsten Laufdatum.',
+    },
+  },
+  // D254 item 8 (A40): a payment plan for chosen accounts and the receipts it cannot place (account_unknown).
+  // `exclude` (default): the plan does not rely on them; floors and refusals behave as if they were absent, and the
+  // plan names their count and sum. `include`: they are counted, the behaviour before D254.
+  {
+    key: 'liquidity.plan_unknown_receipts',
+    schema: { type: 'enum', values: ['exclude', 'include'] },
+    default: 'exclude',
+    owningCapability: 'manage_settings',
+    dialCapability: 'pay',
+    humanOnly: true,
+    moneyPath: true,
+    area: { id: 'A40', label: { en: 'Payment timing', 'de-CH': 'Zahlungsplanung' } },
+    label: { en: 'Payments of unknown account in the payment plan', 'de-CH': 'Zahlungen mit unbekanntem Konto im Zahlungsplan' },
+    description: {
+      en: 'exclude (default): a payment plan for some accounts does not count on customer payments whose account is unknown; it shows their number and sum. include: it counts them.',
+      'de-CH': 'exclude (Standard): Ein Zahlungsplan für einzelne Konten rechnet nicht mit Kundenzahlungen, deren Konto unbekannt ist; er zeigt ihre Anzahl und Summe. include: Er rechnet mit ihnen.',
     },
   },
   // ek-io-import: purchase orders from a file (CSV, or the bexio export at the switch). `off` (default).

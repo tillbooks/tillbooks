@@ -395,6 +395,11 @@ export interface DraftLeg {
   taxAmountMinor?: number;
   /** D261: the leg's own words (a Sammelauftrag's creditor and invoice), read for the open line only, never booked. */
   description?: string;
+  /**
+   * A payout breakdown's member leg: the settlement event it books (`BankLineLeg.eventId`), so the open line names the
+   * part by its own event. Display only: `bookTargetOf` never sends it and `targetKey` never reads it.
+   */
+  eventId?: string;
 }
 
 /**
@@ -629,6 +634,7 @@ export function draftTargetOf(
         const fxMinor = num(fx?.amountMinor);
         const taxAmountMinor = num(l.taxAmountMinor);
         const description = str(l.description);
+        const eventId = str(l.eventId);
         legs.push({
           accountId,
           amountMinor,
@@ -636,6 +642,7 @@ export function draftTargetOf(
           ...(fxCurrency !== null && fxMinor !== null ? { fx: { currency: fxCurrency, amountMinor: fxMinor } } : {}),
           ...(taxAmountMinor !== null ? { taxAmountMinor } : {}),
           ...(description !== null && description.trim() !== '' ? { description } : {}),
+          ...(eventId !== null ? { eventId } : {}),
         });
       }
       if (legs.length === 0) return null;

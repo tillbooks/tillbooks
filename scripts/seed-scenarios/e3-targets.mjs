@@ -34,6 +34,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..', '..');
 
 const { SqliteStore } = await import(join(ROOT, 'dist/core/store/sqlite-store.js'));
+const { refuseUpgrade } = await import(join(ROOT, 'dist/core/store/generation.js'));
 const { systemIdGen } = await import(join(ROOT, 'dist/core/ids.js'));
 const { handleRest } = await import(join(ROOT, 'dist/api/rest.js'));
 const { resolveDbPath } = await import(join(ROOT, 'dist/api/db-path.js'));
@@ -55,7 +56,7 @@ if (RESET) {
 
 let NOW = '2026-07-01T09:00:00.000Z';
 const clock = { now: () => NOW };
-const store = new SqliteStore({ location: dbPath, clock });
+const store = new SqliteStore({ location: dbPath, clock, beforeUpgrade: refuseUpgrade('A repo script') });
 // System ids, not a sequence: a second run replays every keyed write, but a preview (which runs a
 // settlement's booking and rolls it back) mints fresh ids, and a restarted sequence would collide.
 const ids = systemIdGen;

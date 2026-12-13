@@ -204,7 +204,9 @@ export const BACKUP_STATUSES: readonly string[] = ['complete', 'failed'];
  * workspaces' identities with it. A restored workspace is unprovisioned; whoever restores re-establishes
  * access. Workspace-scoped `role_def` IS kept (config, not identity) by NOT being on this list.
  */
-const IDENTITY_TABLES: ReadonlySet<string> = new Set(['user', 'workspace_member', 'invite']);
+// D264: `api_token` too. A token is a credential of one person in ONE workspace; a restore re-establishes
+// access, so it never carries a token (nor its hash) into another tenant or an export.
+const IDENTITY_TABLES: ReadonlySet<string> = new Set(['user', 'workspace_member', 'invite', 'api_token']);
 
 /**
  * Operational / machine-local state, excluded from a snapshot:

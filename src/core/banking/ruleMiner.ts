@@ -39,6 +39,7 @@ import type { ProposalContext } from './bankProposals.js';
 import { RESERVED_MINER_KEY_PREFIX, bookedShapeOf, directionOf, invalidViaReason, liveRuleFor, readLiveRule, recipeOfRow, recipeOfShape, shapeRecipe, suggestionTargetUsable } from './bankStandards.js';
 import type { BankStandardDirection, BookedShape, RecipeLeg } from './bankStandards.js';
 import { expectedRuleLegs } from './ruleStats.js';
+import { bookToday } from '../time/day.js';
 
 /** The Vorschlag key prefix of a mined rule (`mine:<counterparty key>:<shape hash>`). */
 export const MINED_RULE_KEY_PREFIX = RESERVED_MINER_KEY_PREFIX;
@@ -58,7 +59,7 @@ function daysBefore(iso: string, days: number): string {
 
 /** Today in the book's clock, and the first day the lookback setting reaches. */
 function lookbackStart(ctx: WorkspaceContext): string {
-  return daysBefore(ctx.clock.now().slice(0, 10), getSetting<number>(ctx, 'rules.miner_lookback_days'));
+  return daysBefore(bookToday(ctx), getSetting<number>(ctx, 'rules.miner_lookback_days'));
 }
 
 /** One bank line with its detail and its live decision, as the backtest and the miner read it. */

@@ -45,6 +45,7 @@ import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { DataTable, type DataTableColumn } from '../../components/DataTable';
 import { Field } from '../../components/Field';
+import { DateField } from '../../components/DateField';
 import { IconButton } from '../../components/IconButton';
 import { Select } from '../../components/Select';
 import { ConsequenceLine } from '../../components/ConsequenceLine';
@@ -55,10 +56,14 @@ import { Status, type StatusKind } from '../../components/Status';
 import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, Skeleton } from '../../components/states';
 import { useIdempotencyKey } from '../../lib/idempotency';
 import { ConfigPanel, type FeeAccountOption } from './ConfigPanel';
+// The book's zone seam (re-cut): the Studio's one zone, read at call time; this surface keeps no copy of its own.
+import { bookToday } from '../../lib/bookDay';
 import {
   parseConfig,
   parseRun,
   parseRuns,
+  parsePostingRefusal,
+  type PostingChange,
   type DunningConfigView,
   type DunningItemChange,
   type DunningLetterDate,
@@ -70,6 +75,7 @@ import {
 } from './model';
 import { optionalReason, useAskReason } from '../../lib/useAskReason';
 import './Dunning.css';
+
 
 /** The discard confirmation is consequential, so it is the alertdialog variant (the DataBackup shape). */
 const ALERT_DIALOG = 'alertdialog' as const;
@@ -442,6 +448,47 @@ export function Dunning() {
     void load();
   };
 
+  // D254 item 5: a letter the person mailed themselves is marked as sent by post, with its day. One key per
+  // question (the run, the debtor, the day, the reason): a re-click after a lost answer is one write.
+  // Owner answer C: a letter whose invoices changed since issue is refused naming the changes; the dialog then stays
+  // open, shows them and asks for the reason that records it anyway.
+  const postKeys = useRef(new Map<string, string>());
+  const markPosted = async (debtorId: string, postedOn: string, reason?: string): Promise<PostingChange[] | null> => {
+    if (workspaceId === null || current === null) return null;
+    const question = JSON.stringify([workspaceId, current.runId, debtorId, postedOn, reason ?? null]);
+    const idempotencyKey = postKeys.current.get(question) ?? crypto.randomUUID();
+    postKeys.current.set(question, idempotencyKey);
+    setBusy('post');
+    setNote(null);
+    const response = await client.call('mark_dunning_letter_posted', {
+      workspaceId,
+      runId: current.runId,
+      debtorId,
+      postedOn,
+      ...(reason === undefined ? {} : { reason }),
+      idempotencyKey,
+    });
+    if (liveWorkspace.current !== workspaceId) return null;
+    setBusy(null);
+    const changed = parsePostingRefusal(response.body);
+    if (changed !== null) return changed;
+    if (isErr(response.body)) {
+      const code = response.body.error;
+      setNote(
+        code === 'already_sent' || code === 'already_posted'
+          ? t('dunning.postedAlready')
+          : code === 'invalid_input'
+            ? t('dunning.postedDateInvalid')
+            : t('dunning.error.action'),
+      );
+      void load();
+      return null;
+    }
+    setNote(t('dunning.postedDone'));
+    void load();
+    return null;
+  };
+
   const downloadLetter = async (debtorId: string, debtorName: string | null) => {
     if (workspaceId === null || current === null) return;
     const response = await client.call('get_dunning_pdf', { workspaceId, runId: current.runId, debtorId });
@@ -603,6 +650,7 @@ export function Dunning() {
               letterDateSetting={config?.letterDate ?? 'run_date'}
               onReverseFee={(reason, override) => void reverseFee(reason, override)}
               onDownload={(debtorId, debtorName) => void downloadLetter(debtorId, debtorName)}
+              onMarkPosted={(debtorId, postedOn, reason) => markPosted(debtorId, postedOn, reason)}
             />
           )}
         </>
@@ -654,7 +702,13 @@ function StatusChip({ status }: { status: string }) {
 
 /** The i18n key suffix for a change cause: 'partially_paid' becomes the camelCase 'partiallyPaid'. */
 function changeKey(reason: DunningItemChange): string {
-  return reason === 'partially_paid' ? 'partiallyPaid' : reason === 'fee_reversed' ? 'feeReversed' : reason;
+  return reason === 'partially_paid'
+    ? 'partiallyPaid'
+    : reason === 'fee_reversed'
+      ? 'feeReversed'
+      : reason === 'letter_refrozen'
+        ? 'letterRefrozen'
+        : reason;
 }
 
 /**
@@ -694,6 +748,7 @@ function CurrentRun({
   onDiscard,
   onReverseFee,
   onDownload,
+  onMarkPosted,
   refreezeSetting,
   letterDateSetting,
 }: {
@@ -708,6 +763,11 @@ function CurrentRun({
   onDiscard: () => void;
   onReverseFee: (reason: string | undefined, override: DunningRefreezeOverride | null) => void;
   onDownload: (debtorId: string, debtorName: string | null) => void;
+  /**
+   * D254 item 5: mark one debtor's letter as sent by post on `postedOn` (ISO), with the reason owner answer C asks for
+   * when an invoice in it changed since issue. Resolves to the changes the engine refused it for, else null.
+   */
+  onMarkPosted: (debtorId: string, postedOn: string, reason?: string) => Promise<PostingChange[] | null>;
   /** D174: the workspace settings in force, so the dialog says what happens and can deviate once. */
   refreezeSetting: DunningRefreezeMode;
   letterDateSetting: DunningLetterDate;
@@ -732,6 +792,20 @@ function CurrentRun({
   const [overrideLetterDate, setOverrideLetterDate] = useState<DunningLetterDate>(letterDateSetting);
   const [overrideReason, setOverrideReason] = useState('');
   const effectiveRefreeze = overriding ? overrideRefreeze : refreezeSetting;
+  // D254 item 5: the letter being marked as sent by post, and the day it went out (today by default).
+  const [posting, setPosting] = useState<{ debtorId: string; debtorName: string | null; letterDate: string } | null>(null);
+  const [postedOn, setPostedOn] = useState<string | null>(null);
+  // Owner answer C: the invoices the engine named as changed since issue, and the person's reason to record it anyway.
+  const [postChanges, setPostChanges] = useState<PostingChange[] | null>(null);
+  const [postReason, setPostReason] = useState('');
+  // The book's zone seam (re-cut): today is read from the one seam at render, never from the config's own copy.
+  const today = bookToday();
+  const closePosting = () => {
+    setPosting(null);
+    setPostChanges(null);
+    setPostReason('');
+  };
+  const numberOf = (documentId: string): string => run.items.find((i) => i.documentId === documentId)?.number ?? documentId;
   // Offered on an issued or sent run whose fee entry stands, to someone who may operate dunning AND
   // post (the engine asserts both). A settled fee is the engine's refusal, said in words on the note.
   const mayReverseFee = issued && run.feeEntryId !== null && run.feeReversalEntryId === null && canDun && canPost;
@@ -907,6 +981,95 @@ function CurrentRun({
         </div>
       </div>
 
+      {/* D254 item 5: the letter went out by post. The act is final (an append-only record), so it asks for the
+          day first and names its consequence, the engine's own sentence. */}
+      <Modal
+        open={posting !== null}
+        onClose={closePosting}
+        title={t('dunning.markPosted')}
+        closeLabel={t('dunning.postedCancel')}
+        footer={
+          <>
+            <button type="button" className="btn btn--secondary" onClick={closePosting}>
+              {t('dunning.postedCancel')}
+            </button>
+            <button
+              type="button"
+              className="btn btn--primary"
+              disabled={
+                busy !== null ||
+                postedOn === null ||
+                posting === null ||
+                postedOn > today ||
+                postedOn < run.runDate ||
+                (postChanges !== null && postReason.trim() === '')
+              }
+              onClick={() => {
+                if (posting === null || postedOn === null) return;
+                const target = posting;
+                const reason = postChanges !== null ? postReason.trim() : undefined;
+                void onMarkPosted(target.debtorId, postedOn, reason).then((changed) => {
+                  if (changed === null) {
+                    closePosting();
+                    return;
+                  }
+                  // Refused: keep the dialog, name what changed and ask for the reason.
+                  setPostChanges(changed);
+                });
+              }}
+            >
+              {t('dunning.postedConfirm')}
+            </button>
+          </>
+        }
+      >
+        {posting !== null && (
+          <div className="form-stack">
+            <Field label={t('dunning.postedOn')}>
+              <DateField
+                value={postedOn}
+                onChange={setPostedOn}
+                ariaLabel={t('dunning.postedOn')}
+                // D254 owner's answer 2 after the landing: the earliest day is the original letter's (the run date), so
+                // a letter mailed before a fee reversal re-dated it can be recorded, with the reason the engine asks.
+                min={run.runDate}
+                max={today}
+                invalid={postedOn !== null && (postedOn > today || postedOn < run.runDate)}
+              />
+            </Field>
+            {postChanges !== null && (
+              <>
+                <div role="alert">
+                  {/* D254 owner's answer 2 after the landing: a letter re-issued without the fee after the chosen day
+                      says so on its own line; the invoice changes keep theirs. */}
+                  {postChanges.some((c) => c.reason === 'letter_refrozen') && <Status kind="warn" label={t('dunning.postedRefrozen')} />}
+                  {(postChanges.length === 0 || postChanges.some((c) => c.reason !== 'letter_refrozen')) && (
+                    <Status
+                      kind="warn"
+                      label={
+                        // D254 critic r3: a refusal whose entries could not be read still says what happened.
+                        postChanges.length === 0
+                          ? t('dunning.postedChangedUnnamed')
+                          : t('dunning.postedChanged', {
+                              changes: postChanges
+                                .filter((c) => c.reason !== 'letter_refrozen')
+                                .map((c) => `${numberOf(c.documentId)} ${t(`dunning.changed.${changeKey(c.reason)}`)}`)
+                                .join(', '),
+                            })
+                      }
+                    />
+                  )}
+                </div>
+                <Field label={t('dunning.postedReason')}>
+                  <input className="field" value={postReason} onChange={(e) => setPostReason(e.target.value)} />
+                </Field>
+              </>
+            )}
+            <ConsequenceLine verb="mark_dunning_letter_posted" />
+          </div>
+        )}
+      </Modal>
+
       <Modal
         open={confirmingDiscard}
         role={ALERT_DIALOG}
@@ -1033,7 +1196,36 @@ function CurrentRun({
               >
                 {t('dunning.downloadLetter', { debtor: group.debtorName ?? t('dunning.unknownDebtor') })}
               </button>
-              {group.sent && <span className="dunning-dim"> {t('dunning.letterSent')}</span>}
+              {/* D254 item 5: a letter the person mailed is marked as sent by post. Offered while the letter has
+                  not left, an email whose outcome is unknown included (owner answer A), to someone who may operate
+                  dunning and send. */}
+              {!group.sent && canDun && canSend && (
+                <IconButton
+                  icon="flag"
+                  small
+                  name={t('dunning.markPosted')}
+                  context={t('dunning.markPostedContext', { debtor: group.debtorName ?? t('dunning.unknownDebtor') })}
+                  disabled={busy !== null}
+                  onClick={() => {
+                    setPostedOn(bookToday());
+                    setPostChanges(null);
+                    setPostReason('');
+                    setPosting({ debtorId: group.debtorId, debtorName: group.debtorName, letterDate: group.letterDate ?? run.runDate });
+                  }}
+                />
+              )}
+              {group.sent && group.postedOn !== null && (
+                <span className="dunning-dim"> {t('dunning.letterPosted', { date: formatDate(group.postedOn) })}</span>
+              )}
+              {/* D254 owner answer A: a letter posted and then also emailed names both. */}
+              {group.postedOn !== null && group.emailedOn !== null && (
+                <span className="dunning-dim"> {t('dunning.letterEmailed', { date: formatDate(group.emailedOn) })}</span>
+              )}
+              {/* D254 critic r3: posted while its email was on the wire, and that email never settled. */}
+              {group.postedOn !== null && group.emailedOn === null && group.emailUnsettled && (
+                <span className="dunning-dim"> {t('dunning.letterEmailUnsettled')}</span>
+              )}
+              {group.sent && group.postedOn === null && <span className="dunning-dim"> {t('dunning.letterSent')}</span>}
               {group.sendError !== null && group.sendError === 'no_email' && (
                 <span className="dunning-dim"> {t('dunning.noEmail')}</span>
               )}

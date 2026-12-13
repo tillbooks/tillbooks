@@ -32,6 +32,7 @@
  */
 
 import type { WorkspaceContext } from '../context.js';
+import { bookToday } from './documentNumbering.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { postEntry, statesConversionBasis } from '../ledger/postEntry.js';
@@ -675,7 +676,8 @@ export function buildCreditNotePosting(ctx: WorkspaceContext, doc: DocumentRow):
   if (debtor === undefined) return err('missing_account', { account: ROLE_ACCOUNT_NUMBER.receivable });
 
   // The issue date A10 hands over (its document-zone day, read once with the number): entry and document agree.
-  const entryDate = doc.issue_date ?? ctx.clock.now().slice(0, 10);
+  // ... the book's day of the clock only for a direct caller that passes none (sales-book-day: never the UTC day).
+  const entryDate = doc.issue_date ?? bookToday(ctx);
   const workspaceBase = baseCurrencyOf(ctx);
   const foreign = statesConversionBasis({ currency: doc.currency, baseCurrency: workspaceBase });
 

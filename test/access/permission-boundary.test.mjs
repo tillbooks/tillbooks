@@ -747,6 +747,10 @@ test('A24: a NON-MEMBER of a provisioned workspace reads nothing, which is the D
   //                     asserts membership first in the engine (`notOwnSeat`, as prefs does): a non-member is
   //                     refused `permission_denied` with role null, which the loop below holds, before any
   //                     route reads a setting, the dial or the member list.
+  //   list_api_tokens   D264: a person's OWN tokens, so membership is the whole rule (the prefs argument):
+  //                     the engine refuses a non-member and every governed seat itself
+  //                     (`core/access/tokens.ts`), and `all:true`, every member's tokens, asserts
+  //                     `manage_members` there. No token secret is ever in the answer.
   const exempt = reads
     .filter((a) => isUngated(CAPABILITY_FOR_ACTION[a.name]))
     .map((a) => a.name)
@@ -760,6 +764,7 @@ test('A24: a NON-MEMBER of a provisioned workspace reads nothing, which is the D
       'dashboard_overview',
       'dashboard_tile',
       'explain_permission',
+      'list_api_tokens',
       'notifications_list',
       'notifications_list_preferences',
       'prefs_get',

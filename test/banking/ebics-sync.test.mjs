@@ -18,6 +18,7 @@ import { createBankAccount } from '../../dist/core/banking/index.js';
 import { importCamt } from '../../dist/core/banking/camtReconcile.js';
 import { connectBankChannel, syncBankChannel, getBankChannelStatus } from '../../dist/core/banking/ebics/index.js';
 import { makeContext } from '../../dist/core/context.js';
+import { createWorkspace } from '../../dist/core/setup/index.js';
 
 const HOST = { url: 'https://ebics.example/ebicsweb', hostId: 'SYNTHHST', partnerId: 'PARTNER55', userId: 'USER0055' };
 
@@ -186,6 +187,43 @@ test('a download whose TransactionID the order log already holds is untrusted_re
   const txRows = w.t.store.db.prepare("SELECT order_ref FROM ebics_order_log WHERE workspace_id = ? AND related_kind = 'ebics_container'").all(w.t.workspaceId);
   assert.equal(txRows.length, 1);
   assert.match(txRows[0].order_ref, /^btd-[0-9A-F]{32}$/);
+});
+
+test("§H-TENANT on the replay refusal (W11): a TransactionID in ANOTHER workspace's order log does not refuse this workspace's download", () => {
+  const w = world(10);
+  // A second workspace in the same book file. Its order log holds the same connection id (ids coincide
+  // when a workspace was copied) and, by the time this workspace's answer arrives, the same TransactionID.
+  const other = createWorkspace(w.t.deps, { name: 'Andere Muster GmbH' }).workspaceId;
+  assert.notEqual(other, w.t.workspaceId);
+  const genuine = w.bank.port.download;
+  let foreign = null;
+  w.bank.port.download = (req) => {
+    const answer = genuine(req);
+    if (answer.ok && foreign === null) {
+      foreign = `btd-${answer.transactionId}`;
+      w.t.store.db
+        .prepare(
+          `INSERT INTO ebics_order_log (id, workspace_id, connection_id, order_ref, direction, order_type, related_kind, status, occurred_at)
+           VALUES ('ebord_foreign', ?, ?, ?, 'download', 'BTD', 'ebics_container', 'received', '2026-10-01T00:00:00.000Z')`,
+        )
+        .run(other, w.connectionId, foreign);
+    }
+    return answer;
+  };
+  w.bank.offer(container([w.statements[1].xml]));
+  const r = must(press(w), "the other workspace's row is not this workspace's history");
+  assert.equal(r.download.outcome, 'downloaded');
+  assert.equal(statementsOf(w), 2, 'the statement was imported');
+  assert.deepEqual(w.bank.receipts.map((x) => x.receiptCode), [0], 'and receipted');
+  // Control: the same TransactionID in THIS workspace's log is a replay (the refusal is real, and scoped).
+  const own = w.t.store.db
+    .prepare("SELECT COUNT(*) AS n FROM ebics_order_log WHERE workspace_id = ? AND connection_id = ? AND order_ref = ?")
+    .get(w.t.workspaceId, w.connectionId, foreign).n;
+  assert.ok(own >= 1, 'this workspace recorded the TransactionID under its own id');
+  w.bank.nextDownload('replay-last');
+  const replay = press(w);
+  assert.equal(replay.error, 'untrusted_response');
+  assert.equal(replay.download.detail, 'replayed_transaction');
 });
 
 test('the §4.3 table: each BTD answer maps to its outcome, the raw code carried, no state change on a refusal', () => {

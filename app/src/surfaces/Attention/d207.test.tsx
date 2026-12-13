@@ -252,8 +252,11 @@ describe('D210 critic r1 LOW: the way into Bank without the right to decide', ()
     await screen.findByText('Beispiel Hosting AG');
     const line = document.querySelector('.pl') as HTMLElement;
     fireEvent.click(line.querySelector('button.pl-main') as HTMLElement);
+    // The open line and its account list mount after the click, and the list only once its accounts have loaded:
+    // under load a bare `getByRole` straight after the click ran before it existed (flaked once, 09.12.2026).
+    await waitFor(() => expect(line.querySelector('.pl-open')).not.toBeNull());
     const open = line.querySelector('.pl-open') as HTMLElement;
-    const combo = within(open).getByRole('combobox', { name: 'Konto' });
+    const combo = await within(open).findByRole('combobox', { name: 'Konto' });
     expect(combo.hasAttribute('disabled') || combo.getAttribute('aria-disabled') === 'true').toBe(true);
     fireEvent.click(within(open).getByRole('button', { name: 'Öffnen' }));
     await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/bank?line=btx_a1'));

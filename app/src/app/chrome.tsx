@@ -7,12 +7,17 @@
  * (`AgentPendingProvider`, `NotificationsProvider`) default to "no data", so until A35 / G06 wire a
  * real reader the slot is silent, which is the honest state and not a gap.
  */
-import { Component, createContext, useContext, type ReactNode } from 'react';
+import { Component, createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 
 import { useT } from '../i18n';
 import { useFeedback } from '../components/FeedbackProvider';
 import { useAttentionSummary } from '../surfaces/Attention/attentionSummary';
 import { usePref } from '../lib/prefs';
+import { useClient } from '../lib/client-context';
+import { isErr } from '../lib/client';
+import { useWorkspaceId } from './workspace';
+import { BANK_NEEDS_YOU_QUEUE } from '../surfaces/Bank/bankGroups';
+import { parseInbox } from '../surfaces/Bank/model';
 
 /* ------------------------------------------------------------------ the per-slot error boundary */
 
@@ -139,10 +144,54 @@ function shownCount(n: number): string {
 export function useRouteCount(path: string): AttentionBadgeState {
   const state = useAttentionSummary();
   const [counts] = usePref<string>('nav.counts');
+  const bank = useBankCount(path === BANK_ROUTE && counts !== 'none' && counts !== 'pending_only');
   if (counts === 'none' || counts === 'pending_only') return { kind: 'none' };
   if (state.status !== 'ok') return { kind: 'none' };
+  // D271: the Bankzeilen count is the Bank page's first group (or every open line), never the page's notes added.
+  if (path === BANK_ROUTE) return bank === null || bank.count === 0 ? { kind: 'none' } : { kind: 'count', shown: shownCount(bank.count) };
   const hit = state.data.routes.find((r) => r.route === path);
   return hit === undefined ? { kind: 'none' } : { kind: 'count', shown: shownCount(hit.count) };
+}
+
+/** The Bankzeilen page. */
+export const BANK_ROUTE = '/bank';
+
+/**
+ * D271 (`nav.bank_count`): what the Bankzeilen count counts and its words on hover. `needs_you` (the default): the
+ * engine's `bank_lines_waiting` queue, the lines with no account and no proposal, which is literally the Bank page's
+ * first group «Brauchen dich» (`bankNeedsYou`, one definition). `open`: every open bank line (the engine's open total).
+ */
+export function useBankCount(active: boolean): { count: number; words: string } | null {
+  const t = useT();
+  const state = useAttentionSummary();
+  const [mode] = usePref<string>('nav.bank_count');
+  const open = useBankOpenTotal(active && mode === 'open', state.status === 'ok' ? state.data : null);
+  if (!active || state.status !== 'ok') return null;
+  if (mode === 'open') return open === null ? null : { count: open, words: t(`nav.bankCount.open.${open === 1 ? 'one' : 'other'}`, { count: open }) };
+  const queue = state.data.queues?.find((q) => q.queueId === BANK_NEEDS_YOU_QUEUE);
+  // An older engine without `queues[]`: the page's route count, as before.
+  const count = queue?.count ?? (state.data.queues === undefined ? (state.data.routes.find((r) => r.route === BANK_ROUTE)?.count ?? 0) : 0);
+  return { count, words: t(`nav.bankCount.needsYou.${count === 1 ? 'one' : 'other'}`, { count }) };
+}
+
+/** The engine's count of open bank lines, read again whenever the shared summary is (`refresh`). */
+function useBankOpenTotal(enabled: boolean, refresh: unknown): number | null {
+  const client = useClient();
+  const workspaceId = useWorkspaceId();
+  const [total, setTotal] = useState<{ ws: string; n: number } | null>(null);
+  useEffect(() => {
+    if (!enabled || workspaceId === null) return undefined;
+    let live = true;
+    void client.call('list_bank_inbox', { workspaceId, status: 'open', limit: 1 }).then(({ body }) => {
+      if (!live || isErr(body)) return;
+      const parsed = parseInbox(body);
+      if (parsed !== null) setTotal({ ws: workspaceId, n: parsed.total });
+    });
+    return () => {
+      live = false;
+    };
+  }, [client, workspaceId, enabled, refresh]);
+  return enabled && total !== null && total.ws === workspaceId ? total.n : null;
 }
 
 /** D222: what waits on a folded group's pages: the engine's per-route counts of the group's own paths, added. No

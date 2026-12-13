@@ -11,6 +11,13 @@
  *
  * The row cannot settle an item: its only option is the link into the run, where the item's own
  * action lives (a verb, a sign-off dialog, a deep link to the owning surface).
+ *
+ * r-home-row (owner's pick, 12.12.2026): an item of a `vat_period` run also carries the period's facts the
+ * Übersicht's one MWST row shows, read once per run: the due date's state and the statutory date
+ * (`vat_periods`' rule, `vatStatutoryDueDate`), the payable amount (`amountMinor`, from `vat_return`), the open
+ * bank lines and the bookings without a receipt (`vat_period_checks`' reads). A recorded ESTV extension
+ * (`vat_due_extend`) moves the filing and payment items' date to the extended one, so the row stops calling
+ * the period overdue; the statutory date stays in the row's params for the interest hint.
  */
 
 import type { WorkspaceContext } from '../context.js';
@@ -18,6 +25,13 @@ import type { AttentionItem, QueueProvider } from '../attention/types.js';
 import { addDays } from './deadlines.js';
 import { deriveRun, openRunRows, type ChecklistItemView, type ChecklistRunView } from './runs.js';
 import { getSetting, settingDef } from '../settings/index.js';
+import { bookToday } from '../time/day.js';
+import { baseCurrencyOf } from '../fx/rates.js';
+import { computeVatReturn } from '../vat/abrechnung.js';
+import { vatDueState, vatFilingDueDate } from '../vat/dueDate.js';
+import { vatDueDateFor } from '../vat/dueRule.js';
+import { currentExtensions, entriesNeedingReceipt, openBankLinesIn } from '../vat/dueExtension.js';
+import type { VatDueExtension } from '../vat/dueExtension.js';
 
 /** The workspace setting that holds the look-ahead window (D172, the settings registry's seed entry). */
 export const CHECKLIST_DUE_WINDOW_SETTING = 'checklists.attention_window_days';
@@ -47,23 +61,75 @@ const CHECKLIST_SUBTITLE_FALLBACK_KEY = 'attention.item.checklistItem.subtitle';
 interface DueItem {
   readonly run: ChecklistRunView;
   readonly item: ChecklistItemView;
+  /**
+   * The item's date as `deriveRun` answers it: for the MWST filing and payment rules derived at read time
+   * (`liveVatDueDates` in `runs.ts`, the one reader), otherwise the stored date.
+   */
+  readonly dueAt: string;
   readonly overdue: boolean;
 }
 
+/** The checklist kind whose items carry the MWST facts (G22's `vat_period` template). */
+const VAT_PERIOD_KIND = 'vat_period';
+
 function dueItems(ctx: WorkspaceContext): DueItem[] {
-  const today = ctx.clock.now().slice(0, 10);
+  const today = bookToday(ctx);
   const horizon = addDays(today, getSetting<number>(ctx, CHECKLIST_DUE_WINDOW_SETTING));
   const out: DueItem[] = [];
   for (const row of openRunRows(ctx)) {
     const run = deriveRun(ctx, row);
     if (run.status !== 'open') continue;
     for (const item of run.items) {
-      if (item.status !== 'open' || item.dueAt === null || item.dueAt > horizon) continue;
-      out.push({ run, item, overdue: item.dueAt < today });
+      if (item.status !== 'open' || item.dueAt === null) continue;
+      const dueAt = item.dueAt;
+      if (dueAt > horizon) continue;
+      out.push({ run, item, dueAt, overdue: dueAt < today });
     }
   }
-  out.sort((a, b) => (a.item.dueAt ?? '').localeCompare(b.item.dueAt ?? '') || a.item.position - b.item.position);
+  out.sort((a, b) => a.dueAt.localeCompare(b.dueAt) || a.item.position - b.item.position);
   return out;
+}
+
+/** The facts of one MWST period the Übersicht row shows (r-home-row), keyed into the item's params. */
+interface VatRowFacts {
+  readonly params: Readonly<Record<string, string | number>>;
+  readonly amountMinor: number | null;
+}
+
+function vatRowFacts(ctx: WorkspaceContext, run: ChecklistRunView, extensions: ReadonlyMap<string, VatDueExtension>): VatRowFacts {
+  const statutoryDueDate = vatDueDateFor(ctx, run.periodEnd);
+  // The same read-time derivation as the run's items (`liveVatDueDates`) and `vat_periods`: an extension counts
+  // only while it lies after the statutory date under the CURRENT rule.
+  const filing = vatFilingDueDate(statutoryDueDate, extensions.get(run.periodLabel)?.extendedUntil ?? null);
+  const extendedUntil = filing === statutoryDueDate ? null : filing;
+  const dueState = vatDueState({
+    statutoryDueDate,
+    extendedUntil,
+    filed: false,
+    asOf: bookToday(ctx),
+    windowDays: getSetting<number>(ctx, CHECKLIST_DUE_WINDOW_SETTING),
+  });
+  const ret = computeVatReturn(ctx, { periodStart: run.periodStart, periodEnd: run.periodEnd });
+  let amountMinor: number | null = null;
+  let withoutReceipt = 0;
+  if (ret.ok) {
+    const body = ret as unknown as { payableMinor: number; creditMinor: number; lines: { entryIds: string[] }[] };
+    amountMinor = body.payableMinor - body.creditMinor;
+    const ids = [...new Set(body.lines.flatMap((l) => l.entryIds))];
+    withoutReceipt = entriesNeedingReceipt(ctx, ids).length;
+  }
+  return {
+    params: {
+      vatDueState: dueState ?? 'none',
+      vatStatutoryDueDate: statutoryDueDate,
+      // The statutory date is always the row's date; an extension shows BESIDE it (class 1).
+      vatDueDate: statutoryDueDate,
+      vatExtendedUntil: extendedUntil ?? '',
+      vatOpenBankLines: openBankLinesIn(ctx, run.periodStart, run.periodEnd),
+      vatWithoutReceipt: withoutReceipt,
+    },
+    amountMinor,
+  };
 }
 
 export const checklistItemsDueProvider: QueueProvider = {
@@ -79,23 +145,36 @@ export const checklistItemsDueProvider: QueueProvider = {
     return dueItems(ctx).length;
   },
   list(ctx: WorkspaceContext, opts: { limit: number }): AttentionItem[] {
+    const extensions = currentExtensions(ctx);
+    const facts = new Map<string, VatRowFacts>();
+    const factsOf = (run: ChecklistRunView): VatRowFacts | null => {
+      if (run.kind !== VAT_PERIOD_KIND) return null;
+      let f = facts.get(run.runId);
+      if (f === undefined) {
+        f = vatRowFacts(ctx, run, extensions);
+        facts.set(run.runId, f);
+      }
+      return f;
+    };
     return dueItems(ctx)
       .slice(0, opts.limit)
-      .map(({ run, item, overdue }) => {
+      .map(({ run, item, dueAt, overdue }) => {
         const deepLink = { route: '/checklisten', params: { run: run.runId } };
+        const vat = factsOf(run);
         return {
           queueId: 'checklist_items_due',
           entityKind: CHECKLIST_ITEM_ENTITY_KIND,
           entityId: item.runItemId,
           titleKey: 'attention.item.checklistItem.title',
-          titleParams: { period: run.periodLabel, title: item.title },
+          titleParams: { period: run.periodLabel, title: item.title, ...(vat?.params ?? {}) },
           subtitleKey: CHECKLIST_SUBTITLE_KEY_BY_OWNER[item.ownerKind] ?? CHECKLIST_SUBTITLE_FALLBACK_KEY,
           // D261: the run's kind (`vat_period`, ...) beside its label, so the Übersicht card puts a MWST-Periode step in
           // its MWST group whatever the template is called. A subtitle reads only {template}; the kind is never shown.
           subtitleParams: { template: run.templateLabel, checklistKind: run.kind },
           since: run.createdAt,
-          dueAt: item.dueAt ?? run.periodEnd,
+          dueAt,
           urgency: overdue ? 'overdue' : 'due',
+          ...(vat !== null && vat !== undefined && vat.amountMinor !== null ? { amountMinor: vat.amountMinor, currency: baseCurrencyOf(ctx) } : {}),
           deepLink,
           decisionOptions: [
             { id: 'open', verb: null, labelKey: 'attention.act.openChecklist', role: 'link', input: {}, deepLink },

@@ -760,25 +760,8 @@
   flex: 0 0 auto;
 }
 
-/* The ★'s disclosure: the overlay ground, one hairline, one shadow, opening from the star's right edge. */
-.bank-standard-pop {
-  position: absolute;
-  top: calc(100% + var(--t-space-0-5));
-  right: 0;
-  z-index: var(--t-z-popover);
-  display: flex;
-  flex-direction: column;
-  gap: var(--t-space-1);
-  width: 280px;
-  padding: var(--t-space-1) var(--t-space-2);
-  background: var(--t-bg-elev);
-  border: 1px solid var(--t-border);
-  border-radius: var(--t-radius-md);
-  box-shadow: var(--t-shadow-overlay);
-  white-space: normal;
-  cursor: default;
-}
-
+/* The ★'s disclosure card is gone (the rule form is inline in the detail panel); its title, body and
+   actions rules stay for that form. */
 .bank-standard-pop__title {
   margin: 0;
   color: var(--t-text);
@@ -1853,12 +1836,6 @@
   font-size: var(--t-font-sm);
   line-height: var(--t-lh-sm);
   white-space: normal;
-}
-
-/* The ☆ form: the ★ disclosure's ground, wide enough for a field and a radio list. */
-.bank-standard-pop--form {
-  width: 360px;
-  max-width: calc(100vw - 2 * var(--t-space-2));
 }
 
 .bank-rule-form {
@@ -4113,4 +4090,170 @@ textarea.field.bank-panel__text-input {
   .bank-ledger--pendenzen.bz-grid {
     --bz-phone-acts: 104px;
   }
+}
+
+/* D271 (owner's pick B "Zwei Stapel", `bank.list_model = groups`): the two group heads on «Zu buchen», on the list's
+   own tracks: the tick in the box column, then the mark, the name, the count, the sum at the end and the fold. */
+.bank-group {
+  align-items: center;
+  min-height: 40px;
+  margin-top: var(--t-space-3);
+  position: relative;
+}
+
+.bank-group:first-of-type,
+.bz-head + .bank-group {
+  margin-top: 0;
+}
+
+.bank-group::after {
+  content: '';
+  position: absolute;
+  left: calc(-1 * var(--t-row-hover-bleed));
+  right: calc(-1 * var(--t-row-hover-bleed));
+  bottom: 0;
+  border-bottom: 1px solid var(--t-border);
+  pointer-events: none;
+}
+
+.bank-group > .bz-c--box {
+  /* Two classes: the shared `.bz-sub > *` (one track span for every child) must not win over the tracks. */
+  grid-column: box;
+  grid-row: 1;
+}
+
+.bank-group > .bank-group__title {
+  grid-column: status / -1;
+  grid-row: 1;
+  margin: 0;
+  min-width: 0;
+  font-size: var(--t-font-body);
+  font-weight: 600;
+}
+
+/* The tooltip's wrapper is inline-flex and would shrink the fold button to its content: the sum and the chevron then
+   stood beside the name instead of at the row's end (13.12). */
+.bank-group__title > .tooltip-wrap {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+}
+
+.bank-group__fold {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-2);
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: transparent;
+  color: var(--t-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.bank-group__lead {
+  display: inline-flex;
+  color: var(--t-text-dim);
+}
+
+/* The needs group's mark: the open ring, dashed (a line still without an account). */
+.bank-group__lead--needs svg circle {
+  stroke-dasharray: 2.5 2.5;
+}
+
+.bank-group__name {
+  white-space: nowrap;
+}
+
+.bank-group__n {
+  color: var(--t-text-dim);
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.bank-group__sum {
+  margin-left: auto;
+  display: inline-flex;
+  gap: var(--t-space-2);
+  color: var(--t-text-dim);
+  font-size: var(--t-font-md);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.bank-group__chev {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--t-radius-sm);
+  color: var(--t-text-dim);
+}
+
+.bank-group__fold:hover .bank-group__chev {
+  background: color-mix(in srgb, var(--t-text) 5%, transparent);
+  color: var(--t-text);
+}
+
+.bank-group__chev svg {
+  transition: transform var(--t-motion-hover) var(--t-ease-out);
+}
+
+.bank-group__chev--shut svg {
+  transform: rotate(-90deg);
+}
+
+.bank-group-empty {
+  grid-column: 1 / -1;
+}
+
+.bank-group-empty > .bank-group-empty__words {
+  grid-column: status / -1;
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-2);
+  padding: var(--t-space-3) 0;
+  color: var(--t-text-dim);
+  font-size: var(--t-font-md);
+}
+
+@container bz-list (max-width: 719px) {
+  .bank-group > .bank-group__title {
+    grid-column: 1 / -1;
+  }
+
+  .bank-group__sum {
+    display: none;
+  }
+}
+
+/* D271 phone fix (13.12): a closed row's line 2 is ONE text line (`.bz-meta`, max-height one line). The receipt mark
+   (24px, or the 32px IconButton) made that flex line taller than the line, so the account and text centred lower and
+   the line's cap cut their lower half. On the phone the mark takes the text line's height; its glyph still fits. */
+@container bz-list (max-width: 719px) {
+  .bank-ledger .bz:not(.bz--open) .bz-meta > .bz-c--rc {
+    height: var(--t-lh-md);
+    overflow: visible;
+  }
+
+  .bank-ledger .bz:not(.bz--open) .bz-meta > .bz-c--rc .bz-rc,
+  .bank-ledger .bz:not(.bz--open) .bz-meta > .bz-c--rc .icon-button {
+    height: var(--t-lh-md);
+    min-height: 0;
+    width: auto;
+    min-width: 0;
+    padding-block: 0;
+  }
+}
+
+/* The amount's head (Betrag and its funnel) takes the currency track too, as the plain head does: alone in the figure's
+   track its funnel overhung into the receipt column and sat on the clip (13.12). */
+.bank-ledger .hf-head > .bz-c--amount {
+  grid-column: cur / span 2;
 }

@@ -25,15 +25,17 @@ import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 import { useClient } from './client-context';
 import { isErr, type Err } from './client';
 import { usePref, usePrefsCatalog } from './prefs';
-import { MINE_LABEL, buildPrefsIndex, buildSettingsIndex, type Locale, type SettingsCatalog } from '../../../src/core/search/settingsIndex.js';
+import { HOST_BACKUP_AREA, MINE_LABEL, buildPrefsIndex, buildSettingsIndex, hostBackupEntry, type Locale, type SettingEntryView, type SettingsCatalog } from '../../../src/core/search/settingsIndex.js';
 import type { SettingsIndexEntry } from '../../../src/core/search/matcher.js';
 
 export {
+  HOST_BACKUP_KEY,
   MINE_AREA,
   MINE_LABEL,
   SET_NONE,
   buildPrefsIndex,
   buildSettingsIndex,
+  hostBackupEntry,
   plainDescription,
   textOf,
   valueWords,
@@ -105,6 +107,31 @@ export function resetSettingsCatalogForTests(): void {
   state = { workspaceId: null, catalog: null, error: null, loading: false };
   loader = null;
   loadedAt = 0;
+  hostRow = undefined;
+}
+
+/**
+ * The one row no verb changes (`hostBackupEntry`): what this TILL does before a database upgrade. Read once per
+ * page load from `list_restorable_backups`, because the process was started with it and it cannot change while
+ * that process runs. `null` is an answer too (a served instance refuses the read); a read that threw is asked again.
+ */
+let hostRow: SettingEntryView | null | undefined;
+
+async function readHostRow(client: { call(action: string, input?: Record<string, unknown>): Promise<{ body: unknown }> }): Promise<SettingEntryView | null> {
+  if (hostRow !== undefined) return hostRow;
+  try {
+    const { body } = await client.call('list_restorable_backups', {});
+    hostRow = hostBackupEntry(body);
+    return hostRow;
+  } catch {
+    return null;
+  }
+}
+
+/** The catalog as read, with the fixed row first among the rows of its area (when that area is in the catalog). */
+export function withHostRow(catalog: SettingsCatalog | null, row: SettingEntryView | null): SettingsCatalog | null {
+  if (catalog === null || row === null || !catalog.areas.some((a) => a.id === HOST_BACKUP_AREA)) return catalog;
+  return { ...catalog, settings: [row, ...catalog.settings.filter((s) => s.key !== row.key)] };
 }
 
 export function parseCatalog(body: unknown): SettingsCatalog | null {
@@ -121,14 +148,14 @@ export function useSettingsCatalog(workspaceId: string | null): { catalog: Setti
     async (ws: string) => {
       const mine = (readSeq += 1);
       publish({ ...state, workspaceId: ws, loading: true, ...(state.workspaceId !== ws ? { catalog: null, error: null } : {}) });
-      const { body } = await client.call('settings_list', { workspaceId: ws });
+      const [{ body }, host] = await Promise.all([client.call('settings_list', { workspaceId: ws }), readHostRow(client)]);
       if (state.workspaceId !== ws || mine !== readSeq) return;
       if (isErr(body)) {
         publish({ workspaceId: ws, catalog: state.catalog, error: body, loading: false });
         return;
       }
       loadedAt = Date.now();
-      publish({ workspaceId: ws, catalog: parseCatalog(body), error: null, loading: false });
+      publish({ workspaceId: ws, catalog: withHostRow(parseCatalog(body), host), error: null, loading: false });
     },
     [client],
   );

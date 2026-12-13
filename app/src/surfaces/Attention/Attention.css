@@ -1439,6 +1439,28 @@ div.att-section-head > h2.att-section-title {
     justify-self: end;
   }
 
+  /* A page with no bank line keeps its own desktop tracks (16px / 3fr / 2fr / auto, higher specificity through
+     `:not(:has(.bz-row))`), which outranked the phone's two columns above: the title sat in a narrow 3fr track,
+     indented by the hidden lead's column and gap, while its facts started at the edge. The phone's tracks, again
+     for that page: the title and its facts share one left edge and take the row's free width. */
+  .att-sections.bz-grid:not(:has(.bz-row)) .att-row-line {
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 8px;
+  }
+
+  .att-sections.bz-grid:not(:has(.bz-row)) .att-row-text > .tooltip-wrap,
+  .att-sections.bz-grid:not(:has(.bz-row)) .att-row-text > .att-row-title {
+    grid-column: 1;
+  }
+
+  .att-sections.bz-grid:not(:has(.bz-row)) .att-row-text > .att-row-meta {
+    grid-column: 1;
+  }
+
+  .att-sections.bz-grid:not(:has(.bz-row)) .att-row-end {
+    grid-column: 2;
+  }
+
   /* A to-do without a worded act: its title and facts take the whole width, the ⋯ beside the title only. */
   .att-sections.bz-grid .att-row-line:not(:has(.att-row-action > button)) .att-row-text > .att-row-meta {
     grid-column: 1 / -1;

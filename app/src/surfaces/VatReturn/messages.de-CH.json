@@ -45,7 +45,8 @@
         "ziffer": "Ziff.",
         "label": "Bezeichnung",
         "turnover": "Umsatz CHF",
-        "tax": "Steuer CHF"
+        "tax": "Steuer CHF",
+        "bookings": "Buchungen"
       },
       "section": {
         "turnover": "I. Umsatz",
@@ -185,6 +186,149 @@
           "done5": "Die Periode ist eingereicht und gesperrt.",
           "done6": "Die Periode ist eingereicht, gesperrt und die MWST-Konten sind saldiert."
         }
+      },
+      "drillOnlyMissing": "nur ohne Beleg",
+      "drillCount": "{shown} von {count}",
+      "drillMore": "Weitere laden ({count})",
+      "openEntry": "Buchung öffnen",
+      "periodList": "MWST-Perioden",
+      "view": "Ansicht der MWST-Abrechnung",
+      "receipt": {
+        "title": "Beleg",
+        "keys": "Pfeiltasten: nächste Buchung, Esc: schliessen",
+        "files": "Belege",
+        "attach": "Beleg anhängen",
+        "pos": "{index} von {total}",
+        "prev": "Vorherige Buchung (Pfeil hoch)",
+        "next": "Nächste Buchung (Pfeil runter)",
+        "soll": "Soll",
+        "haben": "Haben",
+        "taxCode": "MWST-Code",
+        "noTaxCode": "ohne MWST"
+      },
+      "checks": {
+        "title": "Prüfungen",
+        "konten": {
+          "word": "Konten",
+          "ok": "MWST-Konten stimmen mit der Abrechnung überein",
+          "found": "MWST-Konten weichen von der Abrechnung ab"
+        },
+        "belege": {
+          "word": "Belege",
+          "ok": "Jede Buchung hat einen Beleg",
+          "found": "{count} Buchungen ohne Beleg"
+        },
+        "bank": {
+          "word": "Bank",
+          "ok": "Keine offenen Bankzeilen in der Periode",
+          "found": "{count} offene Bankzeilen in der Periode",
+          "go": "Zur Bank"
+        }
+      },
+      "due": {
+        "date": "fällig {date}",
+        "extended": "verlängert bis {date}",
+        "extendedShort": "verlängert",
+        "interest": "Verzugszins läuft ab dem gesetzlichen Fälligkeitsdatum, {date}.",
+        "until": "verlängert bis",
+        "error": {
+          "extension_not_later": "Das Datum muss nach dem gesetzlichen Fälligkeitsdatum liegen.",
+          "period_filed": "Die Periode ist eingereicht.",
+          "failed": "Die Fristerstreckung konnte nicht gespeichert werden."
+        },
+        "extendLabel": "Fristerstreckung {period}",
+        "undo": "Rückgängig",
+        "statutory": "Gesetzlich {date}",
+        "extendedHint": "Verlängert; Verzugszins läuft ab dem gesetzlichen Fälligkeitsdatum, {date}.",
+        "savedUntil": "Verlängert bis {date}",
+        "removed": "Verlängerung entfernt, fällig {date}"
+      },
+      "drillTable": "Buchungen der Ziffer",
+      "drillNone": "Keine Buchung ohne Beleg in dieser Ziffer",
+      "drillSum": "Summe {count} Buchungen: {amount}, Steuer {tax}",
+      "drillSumBase": "Summe {count} Buchungen: {amount}",
+      "drillSumMissing": "{count} von {total} Buchungen, nur ohne Beleg",
+      "drillCol": {
+        "date": "Datum",
+        "ref": "Beleg-Nr.",
+        "text": "Text",
+        "party": "Gegenpartei",
+        "amount": "Betrag",
+        "tax": "Steuer",
+        "receipt": "Beleg"
+      },
+      "estv": {
+        "caption": "MWST-Abrechnung wie das ESTV-Formular",
+        "rate": "Satz",
+        "turnover": "Umsatz CHF",
+        "tax": "Steuer CHF"
+      },
+      "short": {
+        "200": "Total Entgelte",
+        "205": "Optierte Leistungen",
+        "220": "Von der Steuer befreit",
+        "221": "Leistungen im Ausland",
+        "225": "Meldeverfahren",
+        "230": "Ausgenommene Leistungen",
+        "235": "Entgeltsminderungen",
+        "280": "Diverses",
+        "289": "Total Abzüge",
+        "299": "Steuerbarer Gesamtumsatz",
+        "303": "Normal",
+        "313": "Reduziert",
+        "343": "Beherbergung",
+        "383": "Bezugsteuer",
+        "399": "Total geschuldete Steuer",
+        "400": "Vorsteuer Material und Dienstleistungen",
+        "405": "Vorsteuer Investitionen und Betriebsaufwand",
+        "410": "Einlageentsteuerung",
+        "415": "Vorsteuerkorrekturen",
+        "420": "Vorsteuerkürzungen",
+        "479": "Total Vorsteuer",
+        "500": "Zu bezahlender Betrag",
+        "510": "Guthaben",
+        "900": "Subventionen und Abgaben",
+        "910": "Spenden, Dividenden, Schadenersatz"
+      },
+      "zMissing": "{count} Buchungen ohne Beleg",
+      "zMissingOne": "1 Buchung ohne Beleg",
+      "chip": {
+        "group": "Offene Punkte",
+        "miss": {
+          "word": "ohne Beleg",
+          "tip": "{count} von {total} Buchungen der Periode ohne Beleg"
+        },
+        "bank": {
+          "word": "Bankzeilen offen",
+          "wordOne": "Bankzeile offen",
+          "tip": "{count} Bankzeilen aus der Periode nicht gebucht",
+          "tipOne": "1 Bankzeile aus der Periode nicht gebucht"
+        },
+        "diff": {
+          "word": "Differenz",
+          "tip": "Ziff. 399 und das MWST-Konto weichen um {amount} ab"
+        },
+        "feed": {
+          "word": "Feed-Abweichungen",
+          "wordOne": "Feed-Abweichung",
+          "tip": "{count} Ereignisse im Abrechnungs-Feed weichen vom Buch ab",
+          "tipOne": "1 Ereignis im Abrechnungs-Feed weicht vom Buch ab"
+        },
+        "round": {
+          "word": "Rundung",
+          "tip": "Die ESTV errechnet aus Satz und Umsatz eine um {amount} andere Steuer als deine Buchungen"
+        }
+      },
+      "side": {
+        "diff": "Differenz {period}",
+        "round": "Rundung {period}",
+        "roundEstv": "Aus Satz und Umsatz errechnet die ESTV",
+        "roundBooks": "Deine Buchungen ergeben",
+        "roundDiff": "Differenz",
+        "roundOpen": "Ziffer 303 öffnen",
+        "diffRows": "Buchungen hinter der Differenz",
+        "diffNone": "nicht zugeordnet",
+        "diffMore": "{count} weitere"
       }
     },
     "settlement": {
@@ -236,7 +380,10 @@
         "needs_vat_config": "MWST ist für diesen Arbeitsbereich nicht eingerichtet.",
         "permission_denied": "Dir fehlt das Recht zu buchen.",
         "fallback": "Die Saldierung konnte nicht gelesen oder gebucht werden. Es wurde nichts verändert."
-      }
+      },
+      "stepLabel": "Schritt 6: MWST-Konten saldieren",
+      "stepHint": "Überträgt die Salden auf 2200, 1170 und 1171 per Periodenende auf 2201; die eingereichte Abrechnung ändert sich nicht.",
+      "stepHintSaldo": "Überträgt den Saldo auf 2200 per Periodenende auf 2201 und bucht die Differenz zur Saldosteuer auf 3809; die eingereichte Abrechnung ändert sich nicht."
     },
     "feed": {
       "title": "Abrechnungs-Feed",

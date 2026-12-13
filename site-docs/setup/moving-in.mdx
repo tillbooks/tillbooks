@@ -23,9 +23,32 @@ Stock arrives as its opening position per item and location.
 | Location | Optional. Empty means the default location. |
 | Quantity | A positive whole number |
 | Unit cost or value | Exactly one of the two |
+| Lot | For an item kept by lot (Charge): the lot number |
+| Serial number | For an item kept by serial number: one row per unit |
+| Expiry date | Optional, for a lot (Verfalldatum) |
 
 The items must already exist in TILL, so commit the items class first. An item that does not track
 stock is refused, and so is an item TILL cannot tell apart from another.
+
+### Lots and serial numbers
+
+- An item kept by lot takes one row per lot and location, with the quantity of that lot there.
+- An item kept by serial number takes one row per serial number. The quantity is 1, and the column may
+  be left out.
+- A lot or serial number TILL does not know yet is created with the opening stock. Set
+  `migration.stock_missing_masters` to `refuse` if they must exist first.
+- If the item is not kept by lot or serial number yet and holds no stock, the file turns that on, and
+  the preview says so. Set `migration.stock_tracking_from_file` to `refuse` to decide per item
+  yourself. Leave the lot and serial columns unmapped to take the stock over without them.
+- If a lot already exists with another expiry date, or with none, the row is refused. Set
+  `migration.stock_lot_expiry` to `keep_existing` to keep what the lot in TILL says.
+- A serial number and its lot must match what TILL already knows. A row that puts a known serial
+  number under another lot, or under a lot it never had, is refused.
+- If you undo the stock step, the lots and serial numbers stay as master data with nothing in stock,
+  and the item stays kept by lot or serial number, so you can run the step again. To go back to an
+  item without them, archive its lots and serial numbers, then switch the item back.
+- A lot that is already past its date comes over with its quantity, because the stock must equal
+  your books. What happens when you issue it is the setting `stock.expired_lot`.
 
 ## The asset register
 
@@ -36,8 +59,8 @@ kumulierte Abschreibung). The asset step needs the opening balance to be posted 
 ## Employees
 
 Employees arrive with their master data: name, start and end date, Pensum, AHV number, personnel
-number, date of birth, nationality, permit, civil status, cantons, weekly hours, holiday weeks, and the
-IBAN their salary is paid to.
+number, date of birth, nationality, permit, civil status, cantons, weekly hours, holiday weeks, the
+holiday days carried over (Ferienübertrag), and the IBAN their salary is paid to.
 
 - The salary IBAN is written only for a person holding the payroll right, and the AHV number and the
   other sensitive fields only for one holding the right to sensitive HR data. Otherwise the field is
@@ -79,10 +102,11 @@ different figures is reported as a conflict and the existing row stays.
 
 ## What does not come over
 
-- **The wage history.** Past payslips and wage journals stay in your payroll provider or your old
-  system. TILL starts with the employees' master data. See [Lohn](/features/lohn).
-- **Lot or serial tracked stock.** An item that tracks lots or serial numbers is refused, and one
-  refused row stops the whole stock step: no row is taken over. Take those items out of the file,
-  commit the rest, and enter their stock by hand.
+- **Pay per person for the year so far.** TILL computes no wage: your payroll provider issues the
+  payslips, the Lohnausweis and the social insurance declarations, and holds each person's figures for
+  the year. What your books need does come over. The wage cost and the open liabilities of the year
+  are in the opening balance. Past payslips and Lohnausweise can be filed per person on the Lohn tab
+  (`payroll.store_slips`). The holiday days carried over come with the employees. See
+  [Lohn](/features/lohn).
 - **Last year's journal** comes over only into a read-only archive beside the live books, if you
   choose to bring the history. It never mixes with this year's reports.

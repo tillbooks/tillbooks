@@ -477,9 +477,14 @@ export const PAYMENT_ACCOUNT_SETTING_KEYS = ['invoices.bank_account_by_currency'
 
 /**
  * D252 item 1: the keys an invoice's issue (and the live render of a `legacy_live` invoice's send) reads: the payment
- * account keys and whether it may go out without a payment part (US-A11.6).
+ * account keys and whether it may go out without a payment part (US-A11.6). D270: and whether a line without a VAT code
+ * is refused on the issue day (US-A11.22), so a drafted issue approved after that key was set to `allow` is void.
  */
-export const INVOICE_ACCOUNT_SETTING_KEYS = [...PAYMENT_ACCOUNT_SETTING_KEYS, 'invoices.issue_without_payment_part'] as const;
+export const INVOICE_ACCOUNT_SETTING_KEYS = [
+  ...PAYMENT_ACCOUNT_SETTING_KEYS,
+  'invoices.issue_without_payment_part',
+  'invoices.issue_without_tax_code',
+] as const;
 
 /**
  * D252 item 1, narrowed by D252 critic F3: the keys a reminder SEND reads at its render: the payment account keys and the

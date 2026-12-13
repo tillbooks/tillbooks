@@ -1,0 +1,57 @@
+---
+title: "Upgrade and roll back a server"
+description: "How till-server moves a self-hosted TILL to a new version, and back, without losing a booking."
+---
+
+A self-hosted TILL runs from `ops/instance/` with Docker Compose. The `till-server` script in that folder
+installs the stack, moves it to a new version and takes it back when the new version fails.
+
+```sh
+./till-server install
+./till-server upgrade tillbooks:<version>
+./till-server status
+./till-server rollback
+```
+
+## What an upgrade does
+
+The new version starts on your live book with a hold in place. While the hold is there, TILL migrates
+the book and then refuses every write. It books nothing, runs no scheduled job and fetches nothing
+from your bank. Caddy stays stopped, so nobody can reach it. The script checks the new version from inside its container. Only
+when those checks pass does it lift the hold, start the backup replication and open the door again.
+
+Before any of this it copies the book to a pre-upgrade backup on the same volume and checks that copy
+with SQLite's integrity check.
+
+## When the new version fails
+
+If the new version does not start, does not migrate or fails a check, the script stops it, copies the
+pre-upgrade backup back over the book, keeps the replaced file as a discarded copy, and starts the old
+version. Since the new version could not write anything, nobody's work is lost. The script exits with
+code 3.
+
+## Rolling back later
+
+Once the hold is lifted, the new version has written real bookings. A rollback from then on throws
+those writes away, so the script asks you to say so:
+
+```sh
+./till-server rollback --discard-writes --reason "invoice numbering broke"
+```
+
+It keeps the discarded book and starts a fresh replica path in your bucket, so the old and the
+restored history never mix.
+
+<Note>
+If you start the stack by hand in the middle of an upgrade, TILL starts held: you can read, but every
+write answers `503 held`, and the log says so every minute. Run `./till-server rollback` to get out.
+</Note>
+
+## Settings
+
+| Variable | Default | What it does |
+|---|---|---|
+| `TILL_UPGRADE_HEALTH_TIMEOUT` | `180` | Seconds the new version gets to pass its checks |
+| `TILL_UPGRADE_KEEP_BACKUPS` | `3` | Pre-upgrade backups kept; discarded copies are never deleted |
+| `TILL_HOLD_FILE` | `/data/.till-hold` in the compose | The hold; unset, there is none |
+| `LITESTREAM_PATH` | `till` | The replica path in the bucket |

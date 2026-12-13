@@ -69,8 +69,8 @@ counts 23). Pin the first.
 >
 > https://tillbooks.ch/en/start/
 
-> By default, your agent waits for your OK before it books anything, moves your money, grants access
-> or deletes your data for good.
+> By default, your agent waits for your OK before it books anything, moves your money or grants
+> access.
 >
 > Source, issues and stars: https://github.com/tillbooks/tillbooks
 
@@ -109,7 +109,7 @@ Paste as one block. 1'476 of LinkedIn's 2'000 characters.
 > Every function is exposed as an MCP tool, so an AI agent can post entries, draft invoices and
 > prepare the MWST return through the same interface a human uses. The Studio is the GUI over the
 > same ledger and shows you what the agent did. By default, your agent waits for your OK before it
-> books anything, moves your money, grants access or deletes your data for good. Payroll stays with your payroll provider, payments are released in your
+> books anything, moves your money or grants access. Payroll stays with your payroll provider, payments are released in your
 > eBanking, and the MWST return is filed in the ESTV ePortal.
 >
 > Swiss from the ground up: QR-Rechnung with the structured-address standard, MWST at 8.1, 3.8 and
@@ -137,7 +137,7 @@ Use this one if the audience is Swiss. 1'591 of 2'000 characters.
 > Jede Funktion ist ein MCP-Tool. Ein KI-Agent bucht, schreibt Rechnungen und bereitet die
 > MWST-Abrechnung vor, über dieselbe Schnittstelle, die auch ein Mensch benutzt. Im Studio siehst du
 > auf demselben Hauptbuch, was der Agent getan hat. Standardmässig wartet dein Agent auf dein OK,
-> bevor er etwas bucht, Geld bewegt, Zugriff gewährt oder deine Daten endgültig löscht. Die Löhne rechnet dein Lohnanbieter ab, Zahlungen gibst du im E-Banking
+> bevor er etwas bucht, Geld bewegt oder Zugriff gewährt. Die Löhne rechnet dein Lohnanbieter ab, Zahlungen gibst du im E-Banking
 > frei, und die MWST-Abrechnung reichst du im ePortal der ESTV ein.
 >
 > Von Anfang an schweizerisch: QR-Rechnung mit strukturierter Adresse, MWST zu 8,1, 3,8 und 2,6 Prozent
@@ -191,8 +191,8 @@ Channel `UCrl73rey084gWCAbLduDmBw`. Edit at `https://studio.youtube.com` under C
 > your own machine, which you can copy, back up and read without asking anyone's permission.
 >
 > Every function is exposed as an MCP tool, so your agent runs it and the Studio shows you what it
-> did. By default, your agent waits for your OK before it books anything, moves your money, grants
-> access or deletes your data for good.
+> did. By default, your agent waits for your OK before it books anything, moves your money or grants
+> access.
 >
 > Swiss from the ground up: QR-Rechnung with structured addresses, MWST at 8.1, 3.8 and 2.6 percent
 > and the Abrechnung, Kontenrahmen KMU, ISO 20022 camt and pain.
@@ -217,10 +217,10 @@ each is false, so they get named rather than merely omitted.
 | Any price for TILL | No paid tier exists | bexio's published prices as a dated fact about bexio, if a comparison is needed |
 | "Free forever" about any future tier | A lifetime pricing promise about a tier that does not exist | "The core is MIT and free" |
 | Append-only described as legally required | It is better practice and the basis for OR Art. 958 Abs. 1, not a statutory mandate | "Append-only, with corrections as reversing entries" |
-| "Nothing happens without your OK", "everything waits for your OK", "alles wartet auf dein OK" | Drafts and contact edits run without asking, and reads never ask | "By default, your agent waits for your OK before it books anything, moves your money, grants access or deletes your data for good" |
+| "Nothing happens without your OK", "everything waits for your OK", "alles wartet auf dein OK" | Drafts and contact edits run without asking, and reads never ask | "By default, your agent waits for your OK before it books anything, moves your money or grants access" |
 | "Anything that can't be undone waits for your OK", "Nothing irreversible happens without your OK", "was sich nicht rückgängig machen lässt, wartet auf dein OK", "alles Unwiderrufliche wartet auf dein OK" | Not our claim (D160): the boundary is what a write touches, not whether it can be undone. A task, a note or a draft runs without asking even when it leaves a trace | The consequence claim above, which names what the dial gates by default |
-| "Waits for your OK before it touches your books", "changes who has access", "bevor er deine Buchhaltung anrührt", "Zugriffe ändert" | Drafts, chart-of-accounts and VAT-code edits touch the books and run free; revoking a portal link or disabling a plugin changes access and runs free | The claim above, which names acts: books anything, moves your money, grants access, deletes your data for good |
-| "Waits for your OK before it sends your data out", "bevor er deine Daten verschickt" | An agent may edit a contact's email without asking, and your own automatic sends then go to that address | The claim above, which names booking, moving money, granting access and deleting for good |
+| "Waits for your OK before it touches your books", "changes who has access", "bevor er deine Buchhaltung anrührt", "Zugriffe ändert" | Drafts, chart-of-accounts and VAT-code edits touch the books and run free; revoking a portal link or disabling a plugin changes access and runs free | The claim above, which names acts: books anything, moves your money, grants access |
+| "Waits for your OK before it sends your data out", "bevor er deine Daten verschickt" | An agent may edit a contact's email without asking, and your own automatic sends then go to that address | The claim above, which names booking, moving money and granting access |
 | "Connects to your bank", "automatic bank sync", "open-source EBICS" (until D8, 02.12.2026) | The module that connects the EBICS client to a bank is not published yet, so the public release cannot reach a bank. From D8 the "after D8" variants apply, and even then "connects to your bank" stays too broad: it downloads statements over your own EBICS contract and sends nothing | "The EBICS client is built and tested with ZKB's test platform"; from D8, "an open-source EBICS 3.0 client that fetches your camt.053 statements over your own EBICS contract" |
 
 Also: no em dashes, sentence case only, and never `effortless`, `seamless`, `supercharge`, `unlock` or

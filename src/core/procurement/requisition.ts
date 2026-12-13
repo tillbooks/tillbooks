@@ -28,8 +28,9 @@ import type { PoUpsertInput, PoSendInput, PoLineInput } from '../purchase/purcha
 import { resolvePoLineTaxCode } from '../purchase/poTaxCode.js';
 import type { PoLineTaxResolution } from '../purchase/poTaxCode.js';
 import { applySavedView } from '../customization/views.js';
-import { isGovernedSeat } from '../access/capability.js';
+import { isGovernedSeat, samePerson } from '../access/capability.js';
 import { getSetting } from '../settings/settings.js';
+import { bookThisYear } from '../time/day.js';
 
 // --- Controlled enums (§H-ENUM) ----------------------------------------------------------------
 
@@ -260,8 +261,8 @@ function runTx(ctx: WorkspaceContext, verb: string, idempotencyKey: string | und
 // --- Numbering ---------------------------------------------------------------------------------
 
 /** A gap-free per-year requisition series (the A10 numbering shape): REQ-YYYY-NNNN. */
-function nextNumber(ctx: WorkspaceContext): string {
-  const year = ctx.clock.now().slice(0, 4);
+function nextNumber(ctx: WorkspaceContext, now: string): string {
+  const year = bookThisYear(ctx, now);
   const prefix = `REQ-${year}-`;
   const row = ctx.store.db
     .prepare("SELECT number FROM requisition WHERE workspace_id = ? AND number LIKE ? ORDER BY number DESC LIMIT 1")
@@ -606,7 +607,7 @@ export function requisitionUpsert(ctx: WorkspaceContext, input: RequisitionUpser
         .run(
           id,
           ctx.workspaceId,
-          nextNumber(ctx),
+          nextNumber(ctx, now), // the act's one clock read (critic EBD-3): the row instant and the number year agree
           requesterId,
           neededBy,
           urgency,
@@ -763,11 +764,13 @@ function cancelOpenTasks(ctx: WorkspaceContext, requisitionId: string): void {
  * submitter out of it.
  */
 function raisedBy(ctx: WorkspaceContext, req: RequisitionRow, actor: string): boolean {
-  if (req.created_by === actor || req.requester_id === actor) return true;
-  const submitted = ctx.store.db
-    .prepare("SELECT 1 AS hit FROM requisition_approval_event WHERE workspace_id = ? AND requisition_id = ? AND decision = 'submitted' AND actor_id = ? LIMIT 1")
-    .get(ctx.workspaceId, req.id, actor);
-  return submitted !== undefined;
+  // D264: the same PERSON, so a member's own API token counts as the member (`samePerson`).
+  const same = (other: string | null): boolean => samePerson(ctx.store, ctx.workspaceId, other, actor);
+  if (same(req.created_by) || same(req.requester_id)) return true;
+  const submitters = ctx.store.db
+    .prepare("SELECT DISTINCT actor_id FROM requisition_approval_event WHERE workspace_id = ? AND requisition_id = ? AND decision = 'submitted'")
+    .all(ctx.workspaceId, req.id) as Array<{ actor_id: string | null }>;
+  return submitters.some((s) => same(s.actor_id));
 }
 
 export function requisitionApprove(ctx: WorkspaceContext, input: RequisitionDecisionInput): Result {

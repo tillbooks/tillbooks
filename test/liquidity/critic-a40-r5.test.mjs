@@ -290,7 +290,7 @@ test('[HOLDS] Ist (effektiv): a period paid before its due date is not debited t
   });
   assert.equal(ob.ok, true, JSON.stringify(ob));
   const fb = b.call('liquidity_forecast', {});
-  assert.deepEqual(vatFlows(fb).map((x) => [x[0], x[1], x[2]]), [[lastExecutionFor('2026-03-01', 1), -800_000, '2025-Q4']]);
+  assert.deepEqual(vatFlows(fb).map((x) => [x[0], x[1], x[2]]), [[lastExecutionFor('2026-02-28', 1), -800_000, '2025-Q4']]);
   assert.equal(fb.conservative.length, 1);
   assert.equal(fb.conservative[0].reason, 'vat_return_refused');
   assert.equal(fb.conservative[0].amountMinor, 800_000);

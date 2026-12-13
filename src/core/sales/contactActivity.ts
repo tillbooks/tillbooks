@@ -16,6 +16,7 @@ import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { readContact, resolveMergeChain } from './contact.js';
+import { momentAfter } from '../time/day.js';
 
 /**
  * `ACTIVITY_KIND`, the §H-ENUM single source of truth (spec §6b, fixed): the OP5 kinds C01 and E03
@@ -76,8 +77,10 @@ export function logActivity(
 
   const now = ctx.clock.now();
   const occurredAt = input.occurredAt ?? now;
-  // Compared as ISO strings, which sort chronologically; a full timestamp and a bare day both work.
-  if (occurredAt > now) return err('occurred_in_future', { occurredAt, now });
+  // A bare day or an instant, against the clock as a moment (critic r2 R2-1): a bare day is in the future only when
+  // its BOOK day has not begun (at 23:30Z on 12.12 a Zurich book's "13.12" is today). Under `time.zone = UTC` this is
+  // the old text comparison `occurredAt > now`, exactly.
+  if (momentAfter(ctx, occurredAt, now)) return err('occurred_in_future', { occurredAt, now });
 
   // A merge tombstone is not a place to hang new history: land the entry on the survivor so the
   // timeline stays consolidated (US-C00.4).

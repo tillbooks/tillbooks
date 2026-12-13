@@ -33,6 +33,7 @@ import { getSetting } from '../settings/settings.js';
 import { isVatRegisteredBook } from '../vat/generatedLineTax.js';
 import { supplierVatProfile } from '../purchase/poTaxCode.js';
 import { resolveContactRef } from '../sales/contact.js';
+import { bookThisYear, bookToday } from '../time/day.js';
 
 /** The records a Veranlagungsverfügung is filed on here (the voucher keeps its own columns). §H-ENUM. */
 export const EVV_ENTITY_KINDS = ['goods_receipt', 'vendor_bill'] as const;
@@ -237,7 +238,7 @@ export function bezugThresholdStatus(ctx: WorkspaceContext, year: number): Bezug
 export function bezugThresholdRead(ctx: WorkspaceContext, input: { year?: number }): Result {
   const capable = ctx.capabilities.assert('read_master_data');
   if (!capable.ok) return capable;
-  const current = Number(ctx.clock.now().slice(0, 4));
+  const current = Number(bookThisYear(ctx));
   const year = input.year === undefined ? current : input.year;
   if (!Number.isInteger(year) || year < 2000 || year > 2100) return err('invalid_input', { field: 'year' });
   return ok({ ...bezugThresholdStatus(ctx, year), check: getSetting<string>(ctx, 'purchasing.bezug_threshold_check') });
@@ -247,7 +248,7 @@ export function bezugThresholdRead(ctx: WorkspaceContext, input: { year?: number
 export function bezugThresholdHits(ctx: WorkspaceContext): BezugThresholdStatus[] {
   if (getSetting<string>(ctx, 'purchasing.bezug_threshold_check') !== 'warn') return [];
   if (isVatRegisteredBook(ctx)) return [];
-  const current = Number(ctx.clock.now().slice(0, 4));
+  const current = Number(bookThisYear(ctx));
   return [current, current - 1].map((y) => bezugThresholdStatus(ctx, y)).filter((s) => s.exceeded);
 }
 
@@ -268,7 +269,7 @@ export interface ImportVatExpected {
  */
 export function importVatExpected(ctx: WorkspaceContext): ImportVatExpected[] {
   if (getSetting<string>(ctx, 'purchasing.import_vat_reminder') !== 'warn') return [];
-  const since = `${Number(ctx.clock.now().slice(0, 4)) - 1}-01-01`;
+  const since = `${Number(bookThisYear(ctx)) - 1}-01-01`;
   const rows = ctx.store.db
     .prepare(
       `SELECT p.id AS id, p.number AS number, p.supplier_contact_id AS supplier, p.incoterm AS incoterm, MIN(g.received_at) AS first_at
@@ -316,7 +317,7 @@ export interface PoOverdue {
  */
 export function poOverdueReported(ctx: WorkspaceContext): PoOverdue[] {
   if (getSetting<boolean>(ctx, 'purchasing.overdue_event') !== true) return [];
-  const today = ctx.clock.now().slice(0, 10);
+  const today = bookToday(ctx);
   const rows = ctx.store.db
     .prepare(
       `SELECT id, number, expected_on FROM purchase_order

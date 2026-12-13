@@ -59,6 +59,7 @@
 import type { WorkspaceContext } from '../context.js';
 import { fiscalYearOf } from '../ledger/periods.js';
 import { entityKindDef } from '../customization/entities.js';
+import { bookDayOf } from '../time/day.js';
 
 /** How a `retention_until` came to be set (§H-ENUM). */
 export const RETENTION_SOURCES = ['manual', 'statutory_auto'] as const;
@@ -373,7 +374,7 @@ export function retentionFloor(ctx: WorkspaceContext, file: RetentionFacts): str
   // posted record contributed survives every later re-link, including one to a draft.
   if (!isPostedAccountingRecord(ctx, file.entity_kind, file.entity_id)) return recorded;
   const anchor =
-    accountingRecordDate(ctx, file.entity_kind, file.entity_id) ?? file.created_at.slice(0, 10);
+    accountingRecordDate(ctx, file.entity_kind, file.entity_id) ?? bookDayOf(ctx, file.created_at);
   return later(recorded, statutoryRetentionUntil(ctx, anchor));
 }
 

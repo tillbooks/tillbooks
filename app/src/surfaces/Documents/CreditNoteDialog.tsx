@@ -65,6 +65,29 @@ export function clearedByDisposalOf(body: unknown): { assetNumber: string; dispo
   return w === undefined ? null : { assetNumber: String(w.assetNumber ?? ''), disposalDate: String(w.disposalDate ?? '') };
 }
 
+/** D270 critic F1: an invoice issued with lines without a VAT code (missing from the MWST return), as route state. */
+export interface UncodedLines {
+  /** The invoice the warning was raised for; the detail shows it on that invoice only. */
+  invoiceId: string;
+  positions: number[];
+  issueDay: string;
+}
+
+/**
+ * D270 critic F1: the engine's `uncoded_line_not_in_vat_return` warning on an issue answer
+ * (`invoices.issue_without_tax_code = allow`), or null. Other warning codes are ignored.
+ */
+export function uncodedLinesOf(body: unknown): UncodedLines | null {
+  const ws = (body as { warnings?: unknown })?.warnings;
+  if (!Array.isArray(ws)) return null;
+  const w = ws.find((x) => (x as { code?: unknown })?.code === 'uncoded_line_not_in_vat_return') as
+    | { invoiceId?: unknown; positions?: unknown; issueDay?: unknown }
+    | undefined;
+  if (w === undefined || typeof w.invoiceId !== 'string') return null;
+  const positions = Array.isArray(w.positions) ? w.positions.map((p) => Number(p)).filter((p) => Number.isInteger(p) && p > 0) : [];
+  return { invoiceId: w.invoiceId, positions, issueDay: String(w.issueDay ?? '') };
+}
+
 export function CreditNoteDialog({
   invoice,
   lines,

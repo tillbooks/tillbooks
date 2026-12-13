@@ -42,6 +42,7 @@ import {
   later,
   statutoryRetentionUntil,
 } from './retention.js';
+import { bookDayOf } from '../time/day.js';
 
 export function deriveStatutoryOnPost(ctx: WorkspaceContext, entityKind: string, entityId: string): number {
   if (!isAccountingEntityKind(entityKind)) return 0;
@@ -54,7 +55,7 @@ export function deriveStatutoryOnPost(ctx: WorkspaceContext, entityKind: string,
   const at = ctx.clock.now();
   let raised = 0;
   for (const row of rows) {
-    const anchor = recordDate ?? row.created_at.slice(0, 10);
+    const anchor = recordDate ?? bookDayOf(ctx, row.created_at);
     const statutoryUntil = later(row.retention_statutory_until, statutoryRetentionUntil(ctx, anchor));
     const retentionUntil = later(row.retention_until, statutoryUntil);
     if (statutoryUntil === row.retention_statutory_until && retentionUntil === row.retention_until) continue;

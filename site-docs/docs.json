@@ -16,7 +16,7 @@
         "groups": [
           {
             "group": "Get started",
-            "pages": ["introduction", "quickstart"]
+            "pages": ["introduction", "quickstart", "upgrade-promise"]
           },
           {
             "group": "Set up and move in",
@@ -27,6 +27,7 @@
             "pages": [
               "features/kasse",
               "features/lohn",
+              "features/bank-ebics",
               "features/supplier-iban",
               "features/shopify",
               "features/config-package",
@@ -58,7 +59,7 @@
           },
           {
             "group": "Self-hosting",
-            "pages": ["self-hosting/under-an-hour", "self-hosting/upgrade-to-beta-7", "self-hosting/served-access", "self-hosting/threat-model", "self-hosting/cost-sheet"]
+            "pages": ["self-hosting/under-an-hour", "self-hosting/upgrade-to-beta-7", "self-hosting/upgrade-and-rollback", "self-hosting/served-access", "self-hosting/single-sign-on", "self-hosting/threat-model", "self-hosting/cost-sheet"]
           }
         ]
       }

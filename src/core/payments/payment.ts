@@ -100,6 +100,7 @@ import { invoiceClearedByDisposal } from '../assets/invoiceClearing.js';
 import { planWriteOff, planRecovery, overrideAccount, overrideAccountIds, WRITE_OFF_VAT_MODES } from './vatCorrection.js';
 import type { CorrectionPiece, WriteOffVatMode } from './vatCorrection.js';
 import type { InvoiceClearedWarning } from '../assets/invoiceClearing.js';
+import { bookToday, workDayOf } from '../time/day.js';
 
 // --- Fixed §H-ENUM value lists this spec owns ---------------------------------------------------
 
@@ -602,7 +603,11 @@ function readTarget(ctx: WorkspaceContext, kind: AllocationTargetKind, id: strin
     // takes the REPORT's own `asOf` for the exact opposite reason (a Treuhänder reviewing a past
     // cut-off needs the picture that was true then): the shared predicate is generic on `asOf`
     // precisely so each caller can supply the semantics its own decision needs.
-    const today = ctx.clock.now().slice(0, 10);
+    // D254 (critic r1 on the time-zone unit, coordinator call 08.12.2026): TODAY is the book's calendar day in its
+    // own `time.zone` (D172), the day `dunning_fee_reverse` dates its mirror on. A UTC today let a fee reversed
+    // just after local midnight (mirror dated the new local day) still read live until UTC midnight, and a payment
+    // against it posted a 1100 credit nothing backs.
+    const today = workDayOf(ctx, ctx.clock.now());
     const live = readLiveDunningFeeItem(ctx, id, today) !== undefined;
     // Three words, three states, because `dunning_fee_not_settleable` has to say WHICH one refused:
     // `not_booked` (a period lock deferred it, C8: a demand with no receivable behind it yet, same
@@ -3368,7 +3373,7 @@ export function reversePayment(ctx: WorkspaceContext, input: ReversePaymentInput
     });
   }
 
-  const date = input.date ?? ctx.clock.now().slice(0, 10);
+  const date = input.date ?? bookToday(ctx);
   const periodOpen = ctx.periods.assertOpen(date);
   if (!periodOpen.ok) return periodOpen;
 

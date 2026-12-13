@@ -39,6 +39,7 @@ import { vatRegisteredOn } from '../vat/needsTaxCode.js';
 import { readVendorBillRow, vendorBillEcho, settledOnVendorBill } from './reads.js';
 import { effectiveBillCoding } from './billCorrections.js';
 import { isVendorBillTaxKind } from './enums.js';
+import { bookToday } from '../time/day.js';
 
 const PURCHASE_SOURCE = 'purchase';
 const PAYABLE_ACCOUNT = '2000';
@@ -576,7 +577,7 @@ export function applyVendorCredit(ctx: WorkspaceContext, input: ApplyVendorCredi
     if (a.amountMinor > creditOpen) return err('invalid_input', { field: `applications[${i}].amountMinor`, reason: 'above the credit\'s open amount', openMinor: creditOpen });
     creditOpen -= a.amountMinor;
   }
-  const date = input.date ?? ctx.clock.now().slice(0, 10);
+  const date = input.date ?? bookToday(ctx);
   if (date < credit.credit_date) return err('invalid_input', { field: 'date', reason: 'before the credit note' });
 
   return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'apply_vendor_credit', () => {
@@ -690,7 +691,7 @@ export function voidVendorCredit(ctx: WorkspaceContext, input: { vendorCreditId:
   if (refundedOf(ctx, credit.id) > 0) {
     return err('already_refunded', { vendorCreditId: credit.id, hint: 'the supplier paid this credit back; reverse that refund entry first' });
   }
-  const date = input.date ?? ctx.clock.now().slice(0, 10);
+  const date = input.date ?? bookToday(ctx);
 
   return guarded(() =>
     ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'void_vendor_credit', () => {

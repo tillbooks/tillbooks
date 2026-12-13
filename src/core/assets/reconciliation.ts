@@ -40,6 +40,7 @@
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
+import { bookToday } from '../time/day.js';
 
 /** An ISO calendar date `YYYY-MM-DD`. */
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -108,7 +109,7 @@ function resolveCutOff(
     }
     return { cutOff: periodEnd(params.period), period: params.period };
   }
-  return { cutOff: ctx.clock.now().slice(0, 10), period: null };
+  return { cutOff: bookToday(ctx), period: null };
 }
 
 function accountMeta(ctx: WorkspaceContext, accountId: string): AccountMeta {

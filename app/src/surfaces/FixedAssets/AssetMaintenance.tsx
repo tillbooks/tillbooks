@@ -39,6 +39,7 @@ import { MaintenanceLogDrawer, type MaintenanceDraft, EMPTY_MAINTENANCE_DRAFT } 
 import { optionalReason, useAskReason } from '../../lib/useAskReason';
 import './FixedAssets.css';
 import { ASSET_SETTINGS_HREF } from './assetSettings';
+import { bookToday } from '../../lib/bookDay';
 
 const AddGlyph = VOCABULARY.add.glyph;
 
@@ -271,7 +272,7 @@ export function AssetMaintenance() {
 
   const openCreate = () => {
     setWriteError(null);
-    setDraft({ ...EMPTY_MAINTENANCE_DRAFT, logDate: new Date().toISOString().slice(0, 10) });
+    setDraft({ ...EMPTY_MAINTENANCE_DRAFT, logDate: bookToday() });
     setDrawer('create');
   };
   const openEdit = (l: MaintenanceLog) => {

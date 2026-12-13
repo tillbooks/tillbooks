@@ -15,7 +15,12 @@
         "2026-06"
       ],
       "filed": false,
-      "method": "saldo"
+      "method": "saldo",
+      "statutoryDueDate": "2026-08-29",
+      "extension": null,
+      "filingDueDate": "2026-08-29",
+      "dueState": null,
+      "interestFrom": "2026-08-29"
     },
     {
       "label": "2026-H2",
@@ -30,7 +35,12 @@
         "2026-12"
       ],
       "filed": false,
-      "method": "saldo"
+      "method": "saldo",
+      "statutoryDueDate": "2027-02-28",
+      "extension": null,
+      "filingDueDate": "2027-02-28",
+      "dueState": null,
+      "interestFrom": "2027-02-28"
     }
   ],
   "stubs": [],

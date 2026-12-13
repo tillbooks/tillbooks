@@ -17,6 +17,7 @@ import { IconButton } from '../../components/IconButton';
 import { ErrorBanner } from '../../components/states';
 import { Tooltip } from '../../components/Tooltip';
 import { VOCABULARY } from '../../components/icons';
+import { bookThisYear } from '../../lib/bookDay';
 
 export interface YearEndProposal {
   salesOrderId: string;
@@ -35,7 +36,7 @@ export interface YearEndProposal {
 
 /** The last closing date before `today`: 31.12. of the previous year. */
 export function defaultClosingDate(today: Date = new Date()): string {
-  return `${today.getFullYear() - 1}-12-31`;
+  return `${bookThisYear(today) - 1}-12-31`;
 }
 
 export function parseProposals(body: unknown): YearEndProposal[] {

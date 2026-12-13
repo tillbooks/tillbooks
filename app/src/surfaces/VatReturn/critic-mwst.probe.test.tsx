@@ -19,6 +19,7 @@ import { I18nProvider } from '../../i18n';
 import { TillClientProvider } from '../../lib/client-context';
 import { TillClient, type Transport, type RestResponse } from '../../lib/client';
 import { WorkspaceProvider, useWorkspace } from '../../app/workspace';
+import { PrefsProvider, PrefsStore } from '../../lib/prefs';
 import { VatReturn } from './VatReturn';
 
 import returnFixture from './vat-return.fixture.json';
@@ -54,14 +55,20 @@ function Switcher() {
 }
 
 function mount(transport: Transport) {
+  // The probes were written against every Ziffer in the list look: state it (the defaults are with_value, estv).
+  const prefs = new PrefsStore(null, null, { useCache: false });
+  prefs.seed('vat.return_form_rows', 'all');
+  prefs.seed('vat.return_form_look', 'list');
   return render(
     <TillClientProvider client={new TillClient(transport)}>
       <I18nProvider>
         <WorkspaceProvider initialId="ws_1">
-          <MemoryRouter initialEntries={['/mwst']}>
-            <Switcher />
-            <VatReturn />
-          </MemoryRouter>
+          <PrefsProvider store={prefs}>
+            <MemoryRouter initialEntries={['/mwst']}>
+              <Switcher />
+              <VatReturn />
+            </MemoryRouter>
+          </PrefsProvider>
         </WorkspaceProvider>
       </I18nProvider>
     </TillClientProvider>,
@@ -134,7 +141,8 @@ describe('F1: a workspace switch', () => {
     await screen.findByRole('button', { name: 'Zeitraum: Q1/2026' });
     await screen.findByRole('rowheader', { name: '303' });
     await userEvent.click(screen.getByRole('button', { name: 'Alle Schritte der Abrechnung' }));
-    await userEvent.click(screen.getByRole('button', { name: 'Abstimmung im Detail' }));
+    // D272: the Abstimmung left the page (it is the Differenz chip's panel); a Ziffer's bookings are the disclosure here.
+    await userEvent.click(screen.getByRole('button', { name: 'Buchungen zu Ziffer 303 anzeigen' }));
     await userEvent.click(screen.getByRole('button', { name: 'eCH-0217-Datei exportieren' }));
     await screen.findByText('Es wurde nichts verändert und keine Datei geschrieben.');
 

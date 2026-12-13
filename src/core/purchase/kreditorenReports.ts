@@ -27,6 +27,7 @@ import { listVendorBills, settledOnVendorBill } from './reads.js';
 import type { VendorBillRow } from './reads.js';
 import { effectiveBillCoding } from './billCorrections.js';
 import { formulaSafe } from '../tabular/formulaSafe.js';
+import { bookToday } from '../time/day.js';
 
 function identityOf(ctx: WorkspaceContext, vendorId: string): string[] {
   return mergeIdentityRows(ctx, resolveContactRef(ctx, vendorId)?.id ?? vendorId);
@@ -124,7 +125,7 @@ export function vendorSpend(ctx: WorkspaceContext, input: { from: string; to: st
 export function vendorStatement(ctx: WorkspaceContext, input: { vendorId: string; asOf?: string }): Result {
   const guard = requireString(input.vendorId, 'vendorId') ?? optionalDate(input.asOf, 'asOf');
   if (guard) return guard;
-  const today = ctx.clock.now().slice(0, 10);
+  const today = bookToday(ctx);
   const asOf = input.asOf ?? today;
   if (asOf > today) return err('invalid_input', { field: 'asOf', reason: 'a statement is of a past or present day' });
   const who = resolveContactRef(ctx, input.vendorId);
@@ -253,7 +254,7 @@ export function exportVendorBills(ctx: WorkspaceContext, input: { from?: string;
     lines = rows.map((r) => [r.id, r.date, r.status, r.currency, r.target_id, r.vendor_reference, nameOf(ctx, r.contact_id).name, r.amount_minor, r.skonto_minor, r.skonto_vat_minor]);
   }
   const csv = [header, ...lines].map((l) => l.map(csvCell).join(',')).join('\n') + '\n';
-  return ok({ what, filename: `kreditoren-${what}-${ctx.clock.now().slice(0, 10)}.csv`, mime: 'text/csv', rows: lines.length, csv });
+  return ok({ what, filename: `kreditoren-${what}-${bookToday(ctx)}.csv`, mime: 'text/csv', rows: lines.length, csv });
 }
 
 // --- the coding suggestion ---------------------------------------------------------------------------------

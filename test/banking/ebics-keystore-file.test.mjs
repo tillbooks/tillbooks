@@ -1,11 +1,13 @@
 // A36: the passphrase-encrypted EBICS keystore FILE (US-A36.2, spec §4.2, §8 row 3). Proves it survives
 // a restart, refuses a wrong passphrase without regenerating (refuse-don't-guess), reports
 // keystore_unavailable on a corrupt file, holds NO plaintext key material or passphrase on disk, offers
-// no export path, certifies every key per §4.2, never holds the A005 private key (OD-2), and refuses a
-// write to a file another process changed (keystore_changed_elsewhere).
+// no export path, certifies every key per §4.2, never holds the A005 private key (OD-2), reads a file
+// another process changed again before using it, and refuses a write in the window between.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync, readdirSync, chmodSync } from 'node:fs';
+import crypto from 'node:crypto';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import {
@@ -194,22 +196,124 @@ test('A36 OD-2: no A005 private key in the decrypted file after generate, INI an
   rmSync(path, { force: true });
 });
 
-test('A36: a write to a keystore file changed elsewhere is refused (keystore_changed_elsewhere) and leaves it byte-identical', () => {
+test('A36: a keystore file another process changed is read again before it is used, so no key made there is lost', () => {
   const path = tmpPath();
   const p1 = fileEbicsKeystore(path, () => 'shared');
   const first = p1.generate({ keyLength: 2048 });
   const p2 = fileEbicsKeystore(path, () => 'shared');
   assert.equal(p2.state(), 'ready');
   // Process 1 writes again: the file is no longer the one process 2 read.
-  p1.generate({ keyLength: 2048 });
-  const before = readFileSync(path);
-  assert.throws(() => p2.generate({ keyLength: 2048 }), /keystore_changed_elsewhere/);
-  assert.throws(() => p2.destroy(first.keyRef), /keystore_changed_elsewhere/, 'a destroy would drop the key process 1 added');
-  assert.ok(p2.publicHashes(first.keyRef), 'the refused destroy kept the key in process 2 as well');
-  assert.deepEqual(readFileSync(path), before, 'the file process 1 wrote is untouched');
-  // Process 1, which wrote it, still writes; no temp file is left behind by any write.
-  p1.generate({ keyLength: 2048 });
+  const second = p1.generate({ keyLength: 2048 });
+  assert.equal(p2.state(), 'ready');
+  assert.ok(p2.publicHashes(second.keyRef), 'process 2 sees the key process 1 made after process 2 opened the file');
+  assert.ok(p2.sign({ keyRef: second.keyRef, purpose: 'authentication', data: Buffer.from('x') }), 'and signs with it');
+  // A write by process 2 builds on the file as it is now: nothing process 1 added is dropped.
+  const third = p2.generate({ keyLength: 2048 });
+  p2.destroy(first.keyRef);
+  const p3 = fileEbicsKeystore(path, () => 'shared');
+  assert.equal(p3.publicHashes(first.keyRef), null, 'the destroyed key is gone');
+  assert.ok(p3.publicHashes(second.keyRef), "process 1's later key survived process 2's writes");
+  assert.ok(p3.publicHashes(third.keyRef));
+  // Process 1 reads the file again too.
+  assert.equal(p1.publicHashes(first.keyRef), null);
+  assert.ok(p1.publicHashes(third.keyRef));
   assert.deepEqual(readdirSync(dirname(path)).filter((f) => f.includes('.tmp-')), []);
+  rmSync(path, { force: true });
+});
+
+test('A36: a file changed elsewhere that the held passphrase no longer opens is LOCKED, never overwritten', () => {
+  const path = tmpPath();
+  const p1 = fileEbicsKeystore(path, () => 'shared');
+  const { keyRef } = p1.generate({ keyLength: 2048 });
+  // Another install's keystore lands on this path (a restored copy, a file from another machine).
+  rmSync(path);
+  const other = fileEbicsKeystore(path, () => 'another-passphrase');
+  other.generate({ keyLength: 2048 });
+  const before = readFileSync(path);
+  assert.equal(p1.state(), 'locked');
+  assert.equal(p1.publicHashes(keyRef), null, 'the keys of the replaced file are not served from memory');
+  assert.equal(p1.sign({ keyRef, purpose: 'authentication', data: Buffer.from('x') }), null);
+  assert.throws(() => p1.generate({ keyLength: 2048 }), /keystore_locked/);
+  assert.deepEqual(readFileSync(path), before, 'the file that is there is untouched');
+  rmSync(path, { force: true });
+});
+
+test('A36: a write to a file that changed WHILE this process made its keys is refused (keystore_changed_elsewhere), byte-identical', () => {
+  const path = tmpPath();
+  const p1 = fileEbicsKeystore(path, () => 'shared');
+  const first = p1.generate({ keyLength: 2048 });
+  const p2 = fileEbicsKeystore(path, () => 'shared');
+  assert.equal(p2.state(), 'ready');
+  let before = null;
+  // The other process writes after process 2 read the file and before process 2 writes: the getter
+  // runs inside process 2's generate, after its read of the file.
+  const input = {
+    get keyLength() {
+      if (before === null) {
+        p1.generate({ keyLength: 2048 });
+        before = readFileSync(path);
+      }
+      return 2048;
+    },
+  };
+  assert.throws(() => p2.generate(input), /keystore_changed_elsewhere/);
+  assert.ok(before, 'the other process wrote during the generate');
+  assert.deepEqual(readFileSync(path), before, 'the file the other process wrote is untouched');
+  assert.deepEqual(readdirSync(dirname(path)).filter((f) => f.includes('.tmp-')), [], 'no temp file is left behind');
+  // The refused key is nowhere, and the next attempt, which reads the file again, succeeds.
+  const again = p2.generate({ keyLength: 2048 });
+  const p3 = fileEbicsKeystore(path, () => 'shared');
+  assert.ok(p3.publicHashes(first.keyRef));
+  assert.ok(p3.publicHashes(again.keyRef));
+  rmSync(path, { force: true });
+});
+
+test('A36: a write by another process WHILE this one seals its file is refused before the swap; the other key stays (critic r2 N2)', () => {
+  const path = tmpPath();
+  const p1 = fileEbicsKeystore(path, () => 'shared');
+  const first = p1.generate({ keyLength: 2048 });
+  const p2 = fileEbicsKeystore(path, () => 'shared');
+  assert.equal(p2.state(), 'ready');
+  // Sealing derives the file key with scrypt, about a tenth of a second. The other process finishes a
+  // write of its own inside that time: the wrapper runs it at the start of process 2's seal.
+  const realScrypt = crypto.scryptSync;
+  let armed = false;
+  let theirs = null;
+  let before = null;
+  crypto.scryptSync = (...args) => {
+    if (armed) {
+      armed = false;
+      theirs = p1.generate({ keyLength: 2048 });
+      before = readFileSync(path);
+    }
+    return realScrypt(...args);
+  };
+  syncBuiltinESMExports();
+  try {
+    // Armed only once process 2 has read the file and made its keys: the getter runs after the read,
+    // and the next scrypt call in process 2 is the seal.
+    const input = {
+      get keyLength() {
+        armed = true;
+        return 2048;
+      },
+    };
+    assert.throws(() => p2.generate(input), /keystore_changed_elsewhere/);
+  } finally {
+    crypto.scryptSync = realScrypt;
+    syncBuiltinESMExports();
+  }
+  assert.ok(theirs, 'the control: the other process wrote during the seal');
+  assert.deepEqual(readFileSync(path), before, 'the file the other process wrote was not replaced');
+  assert.deepEqual(readdirSync(dirname(path)).filter((f) => f.includes('.tmp-')), [], 'no temp file is left behind');
+  const p3 = fileEbicsKeystore(path, () => 'shared');
+  assert.ok(p3.publicHashes(first.keyRef));
+  assert.ok(p3.publicHashes(theirs.keyRef), "the other process's key is on disk");
+  // Process 2 reads the file again and its next attempt lands on top of both.
+  const again = p2.generate({ keyLength: 2048 });
+  const p4 = fileEbicsKeystore(path, () => 'shared');
+  assert.ok(p4.publicHashes(theirs.keyRef));
+  assert.ok(p4.publicHashes(again.keyRef));
   rmSync(path, { force: true });
 });
 

@@ -21,7 +21,8 @@ import { createPortal } from 'react-dom';
 
 import { useT } from '../../i18n';
 import { termFor } from '../../lib/headerQuery';
-import { useBzNarrow } from '../Buchungszeile/Buchungszeile';
+import { useKeepInView } from '../../lib/useKeepInView';
+import { BzReceiptHead, useBzNarrow } from '../Buchungszeile/Buchungszeile';
 import { IconButton } from '../IconButton';
 import { Modal } from '../Modal';
 import { Tooltip } from '../Tooltip';
@@ -189,6 +190,9 @@ function ValueList<R>({ view, column }: { view: HeaderFilterView<R>; column: Hea
 function Popover({ anchor, align, onClose, label, size = 'menu', children }: { anchor: HTMLElement | null; align: 'start' | 'end'; onClose: (refocus: boolean) => void; label: string; size?: 'menu' | 'wide' | 'fit'; children: ReactNode }) {
   const panelRef = useRef<HTMLDivElement | null>(null);
   const [place, setPlace] = useState<CSSProperties | null>(null);
+  const anchorRef = useRef<HTMLElement | null>(null);
+  anchorRef.current = anchor;
+  useKeepInView(panelRef, place !== null, anchorRef);
   useLayoutEffect(() => {
     const at = () => {
       const rect = anchor?.getBoundingClientRect();
@@ -572,6 +576,7 @@ export function HeaderFilterHead<R>({ view, box, sticky = false, hiddenSelected 
             {c.label}
           </span>
         ))}
+        <BzReceiptHead />
       </div>
     );
   }
@@ -582,6 +587,8 @@ export function HeaderFilterHead<R>({ view, box, sticky = false, hiddenSelected 
       {view.columns.map((c) => (
         <HeadCell key={c.key} view={view} column={c} />
       ))}
+      {/* D271: the receipt column's head (the paperclip), only on a list that carries the column. */}
+      <BzReceiptHead />
       <HeadTools view={view} className="bz-c bz-c--acts" hiddenSelected={hiddenSelected} more={more} reserve />
     </div>
   );

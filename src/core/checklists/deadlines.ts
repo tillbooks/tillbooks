@@ -2,10 +2,12 @@
  * G22 due-date resolution: an offset from the period end, a statutory deadline rule, or another
  * item's date (items 1 to 3 inherit item 4's, so a fresh run never opens with three overdue rows).
  *
- * The two MWST rules are 60 days after the Abrechnungsperiode ends: Art. 71 Abs. 1 MWSTG for the
- * filing and Art. 86 Abs. 1 MWSTG for the payment (SR 641.20; verified 2026-09-09 against
- * https://www.estv.admin.ch/de/mwst-bezahlen, which quotes both and links the fedlex anchors
- * https://www.fedlex.admin.ch/eli/cc/2009/615/de#art_71 and #art_86).
+ * The two MWST rules (Art. 71 Abs. 1 MWSTG for the filing, Art. 86 Abs. 1 MWSTG for the payment, SR 641.20)
+ * resolve through ONE function, `vatStatutoryDueDate` (`../vat/dueDate.ts`), under the
+ * workspace's `vat.due_rule` (default `earliest`: the earlier of period end + 60 days and the last day of the second month after the period end). The sources and why the default is
+ * the earlier date are cited in `dueDate.ts`. The rule ids keep their `_60` names: they are persisted on
+ * templates and run items, so renaming them would touch stored rows, and the statute still says "innert 60
+ * Tagen".
  *
  * The fiscal-year rules resolve ONLY on a `year` run, whose period end IS the fiscal year end (spec
  * §10.3): the Umsatzabstimmung at + 180 days and the Berichtigung at + 240 days (Art. 72 Abs. 1 MWSTG
@@ -16,6 +18,8 @@
  */
 
 import type { ChecklistPeriodKind, ChecklistTemplateItem, DeadlineRule } from './types.js';
+import { vatStatutoryDueDate } from '../vat/dueDate.js';
+import type { VatDueRule } from '../vat/dueDate.js';
 
 /**
  * Days after the period end, per statutory rule and period kind; null when the rule does not resolve
@@ -23,11 +27,17 @@ import type { ChecklistPeriodKind, ChecklistTemplateItem, DeadlineRule } from '.
  * sentinel `MONTHS_6` so the table stays the single source of which rule resolves on which kind.
  */
 export const MONTHS_6 = 'months:6' as const;
+/**
+ * The MWST rule, resolved by `vatStatutoryDueDate` (the one source of the VAT due date) under the workspace's
+ * `vat.due_rule` (default `earliest`: the earlier of period end + 60 days and the month end of the second
+ * month). The rule ids `vat_filing_60` / `vat_payment_60` keep their names: they are persisted on templates.
+ */
+export const VAT_DUE = 'vat:statutory' as const;
 export const DEADLINE_DAYS_AFTER_PERIOD_END: Readonly<
-  Record<DeadlineRule, Readonly<Record<ChecklistPeriodKind, number | typeof MONTHS_6 | null>>>
+  Record<DeadlineRule, Readonly<Record<ChecklistPeriodKind, number | typeof MONTHS_6 | typeof VAT_DUE | null>>>
 > = {
-  vat_filing_60: { vat_period: 60, month: null, year: null },
-  vat_payment_60: { vat_period: 60, month: null, year: null },
+  vat_filing_60: { vat_period: VAT_DUE, month: null, year: null },
+  vat_payment_60: { vat_period: VAT_DUE, month: null, year: null },
   umsatzabstimmung_180: { vat_period: null, month: null, year: 180 },
   berichtigung_240: { vat_period: null, month: null, year: 240 },
   gv_6_months: { vat_period: null, month: null, year: MONTHS_6 },
@@ -72,6 +82,7 @@ export function resolveDueDates(
   items: readonly ChecklistTemplateItem[],
   periodEnd: string,
   periodKind: ChecklistPeriodKind = 'vat_period',
+  vatRule?: VatDueRule,
 ): ReadonlyMap<string, string | null> {
   const byId = new Map(items.map((i) => [i.itemId, i]));
   const memo = new Map<string, string | null>();
@@ -81,7 +92,14 @@ export function resolveDueDates(
     let due: string | null = null;
     if (item.deadlineRule !== undefined) {
       const rule = DEADLINE_DAYS_AFTER_PERIOD_END[item.deadlineRule][periodKind];
-      due = rule === null ? null : rule === MONTHS_6 ? addMonths(periodEnd, 6) : addDays(periodEnd, rule);
+      due =
+        rule === null
+          ? null
+          : rule === MONTHS_6
+            ? addMonths(periodEnd, 6)
+            : rule === VAT_DUE
+              ? vatStatutoryDueDate(periodEnd, vatRule)
+              : addDays(periodEnd, rule);
     } else if (item.dueOffsetDays !== undefined) {
       due = addDays(periodEnd, item.dueOffsetDays);
     } else if (item.dueLikeItemId !== undefined && !seen.has(item.dueLikeItemId)) {
@@ -93,4 +111,22 @@ export function resolveDueDates(
   };
   for (const item of items) resolve(item, new Set([item.itemId]));
   return memo;
+}
+
+/**
+ * The statutory rule an item's date comes from: its own `deadlineRule`, else the rule of the sibling it is due
+ * like (`dueLikeItemId`, followed to its end), else undefined. The MWST extension moves the items whose rule is
+ * the FILING rule and nothing else (critic of 12.12.2026, class 1): matched by rule, never by date, because a
+ * run persists its dates at start (`runs.ts`), so a run opened under an older rule carries other dates.
+ */
+export function deadlineRuleOf(items: readonly ChecklistTemplateItem[], itemId: string): DeadlineRule | undefined {
+  const byId = new Map(items.map((i) => [i.itemId, i]));
+  const seen = new Set<string>();
+  let cur = byId.get(itemId);
+  while (cur !== undefined && !seen.has(cur.itemId)) {
+    if (cur.deadlineRule !== undefined) return cur.deadlineRule;
+    seen.add(cur.itemId);
+    cur = cur.dueLikeItemId === undefined ? undefined : byId.get(cur.dueLikeItemId);
+  }
+  return undefined;
 }

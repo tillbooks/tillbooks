@@ -261,7 +261,7 @@ test('[FINDING R3-M1] a year-start opening balance on 2200 (the Q4 tax, due 1.3.
   const f = w.call('liquidity_forecast', {});
   assert.equal(f.ok, true, JSON.stringify(f));
   const vat = f.flows.filter((x) => x.kind === 'vat').map((x) => [x.date, x.amountMinor, x.ref, x.provenance]);
-  // Q4/2025 ends 31.12.2025 and is due 60 days later, 1.3.2026 (a Sunday): the ESTV debit lands by 27.2.
+  // Q4/2025 ends 31.12.2025 and is due on the ESTV's 28.2.2026 (a Saturday): the debit lands by 26.2.
   const byDue = vat.filter(([date, amount]) => date <= '2026-03-02' && amount <= -800_000);
   assert.ok(
     byDue.length === 1,

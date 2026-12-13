@@ -31,6 +31,7 @@ import { revenueEstimate } from '../banking/revenueEstimate.js';
 import type { RevenueEstimateBasis } from '../banking/revenueEstimate.js';
 import { COMPARE_MODES, changeBp, compareWindow, comparedThrough, shiftMonths, addDays } from './compare.js';
 import type { CompareCut, CompareMode, Window } from './compare.js';
+import { bookToday } from '../time/day.js';
 
 /** What one overview call shares between its tiles: today, the person's choices, and a statement memo. */
 export interface KpiEnv {
@@ -55,7 +56,7 @@ export interface StatementFigures {
 
 export function newKpiEnv(ctx: WorkspaceContext, opts: { runwayMonths?: number; estimateBasis?: RevenueEstimateBasis; compareCut?: CompareCut } = {}): KpiEnv {
   return {
-    today: ctx.clock.now().slice(0, 10),
+    today: bookToday(ctx),
     compareCut: opts.compareCut ?? 'same_day',
     runwayMonths: opts.runwayMonths ?? 6,
     estimateBasis: opts.estimateBasis ?? 'rules',

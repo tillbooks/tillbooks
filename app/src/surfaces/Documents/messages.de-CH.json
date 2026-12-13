@@ -152,6 +152,8 @@
       "issuedNotSentAck": "{number} ist ausgestellt, aber noch nicht an {email} versendet.",
       "vatPosted": "MWST auf diesem Beleg: {tax}",
       "clearedByDisposal": "Eine Gutschrift auf eine Rechnung, die der Abgang der Anlage {asset} vom {date} ausgeglichen hat: Sie bleibt auf ihrem Konto, der Gewinn des Abgangs ist vor ihr ausgewiesen.",
+      "uncodedLineNotInVatReturn": "Position {positions} ohne MWST-Code: Der Umsatz fehlt in deiner MWST-Abrechnung (Ziffer 200). Stelle eine Gutschrift aus und die Rechnung mit Code neu.",
+      "uncodedLineSetting": "Position ohne MWST-Code beim Ausstellen",
       "frozenIssued": "Stand bei Ausstellung",
       "frozenIssuedHint": "Name, Adresse, Sprache und Konto, wie die Rechnung ausgestellt wurde. Spätere Änderungen am Kontakt oder an der Bank ändern sie nicht.",
       "frozenToday": "Stand heute",

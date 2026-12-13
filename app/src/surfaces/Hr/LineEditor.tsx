@@ -197,7 +197,7 @@ export function LineEditor({ claimId, currency, categories, taxCodes, projects, 
         <button type="button" className="btn btn--secondary" onClick={onCancel}>
           {t('spesen.reverseDialog.cancel')}
         </button>
-        <button type="submit" className="btn btn--primary" disabled={!complete || busy}>
+        <button type="submit" className="btn btn--secondary" disabled={!complete || busy}>
           {t('spesen.line.save')}
         </button>
       </div>

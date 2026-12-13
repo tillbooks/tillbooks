@@ -47,6 +47,7 @@ import {
   assetAnhangReport,
   assetInsuranceList,
 } from './reports.js';
+import { bookToday } from '../time/day.js';
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -488,7 +489,7 @@ function buildPdf(head: readonly string[], rows: readonly string[]): string {
 function renderPdf(ctx: WorkspaceContext, t: Table, locale: 'de' | 'en'): Buffer {
   const ws = ctx.store.db.prepare('SELECT name FROM workspace WHERE id = ?').get(ctx.workspaceId) as { name?: string } | undefined;
   const { head, rows } = layout(t, locale);
-  const masthead = [t.title[locale], `${ws?.name ?? ''}  ${ctx.clock.now().slice(0, 10)}`];
+  const masthead = [t.title[locale], `${ws?.name ?? ''}  ${bookToday(ctx)}`];
   if (t.note !== undefined) masthead.push(t.note[locale]);
   masthead.push('', head, '-'.repeat(Math.min(LINE_CHARS, Math.max(head.length, 20))));
   return Buffer.from(buildPdf(masthead, rows), 'latin1');
@@ -525,7 +526,7 @@ export function assetReportExport(ctx: WorkspaceContext, input: AssetReportExpor
     artifact: {
       report: input.report,
       format: input.format,
-      filename: `${table.slug}-${ctx.clock.now().slice(0, 10)}.${input.format}`,
+      filename: `${table.slug}-${bookToday(ctx)}.${input.format}`,
       mediaType: input.format === 'csv' ? 'text/csv; charset=utf-8' : 'application/pdf',
       byteLength: buffer.byteLength,
       base64: buffer.toString('base64'),

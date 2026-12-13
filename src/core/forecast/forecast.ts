@@ -31,6 +31,7 @@ import { weightedMinor } from '../deals/deals.js';
 import { lostReasonList } from '../deals/dealsW3.js';
 import type { DealRow } from '../deals/deals.js';
 import { computeIncomeStatement } from '../reports/statements.js';
+import { bookDayOf, bookToday, fromDayUtc, throughDayUtc } from '../time/day.js';
 
 /** The §H-ENUM base grouping set: single source, extended (never redefined) by a `deal` custom field. */
 export const FORECAST_GROUP_BY = ['stage', 'month', 'quarter'] as const;
@@ -59,7 +60,7 @@ function baseCurrency(ctx: WorkspaceContext): string {
 
 /** The bare day (YYYY-MM-DD) of the injected clock; never the wall clock. */
 function today(ctx: WorkspaceContext): string {
-  return ctx.clock.now().slice(0, 10);
+  return bookToday(ctx);
 }
 
 /** 'YYYY-MM' of an ISO day. */
@@ -106,7 +107,7 @@ function weightOf(ctx: WorkspaceContext): (deal: DealRow) => number {
  */
 function dealDayOf(ctx: WorkspaceContext, dateField: string | undefined): Result | ((deal: DealRow) => string | null) {
   if (dateField === undefined || dateField === 'expected_close') return (deal) => deal.expected_close_on;
-  if (dateField === 'closed_at') return (deal) => (deal.closed_at === null || deal.closed_at === undefined ? null : deal.closed_at.slice(0, 10));
+  if (dateField === 'closed_at') return (deal) => (deal.closed_at === null || deal.closed_at === undefined ? null : bookDayOf(ctx, deal.closed_at));
   if (typeof dateField !== 'string') return err('invalid_input', { field: 'dateField' });
   const def = ctx.store.db
     .prepare(`SELECT id FROM custom_field_def WHERE workspace_id = ? AND entity_kind = 'deal' AND key = ? AND archived = 0 AND draft = 0 AND type = 'date'`)
@@ -354,7 +355,7 @@ export function salesKpis(ctx: WorkspaceContext, input: SalesKpisInput): Result 
   for (const deal of closed) {
     const status = deal.status as 'won' | 'lost';
     const closedAt = closedAtOf(ctx, deal.id, status, deal.updated_at, deal.closed_at);
-    const closedDay = closedAt.slice(0, 10);
+    const closedDay = bookDayOf(ctx, closedAt);
     if (closedDay < input.from || closedDay > input.to) continue;
     if (status === 'won') {
       wonCount += 1;
@@ -447,9 +448,9 @@ export function stageConversion(ctx: WorkspaceContext, input: StageConversionInp
   const created = ctx.store.db
     .prepare(
       `SELECT COUNT(*) AS n, SUM(CASE WHEN status = 'won' THEN 1 ELSE 0 END) AS won FROM deal
-        WHERE workspace_id = ? AND pipeline_id = ? AND substr(created_at, 1, 10) >= ? AND substr(created_at, 1, 10) <= ?`,
+        WHERE workspace_id = ? AND pipeline_id = ? AND created_at >= ? AND created_at < ?`,
     )
-    .get(ctx.workspaceId, pipeline.id, input.from, input.to) as { n: number; won: number | null };
+    .get(ctx.workspaceId, pipeline.id, fromDayUtc(ctx, input.from), throughDayUtc(ctx, input.to)) as { n: number; won: number | null };
   const wonCount = created.won ?? 0;
   return ok({
     pipelineId: pipeline.id,
@@ -799,7 +800,7 @@ export function vsActual(ctx: WorkspaceContext, input: VsActualInput): Result {
   let wonNotInvoicedMinor = 0;
   let wonInPeriodCount = 0;
   for (const deal of wonDeals) {
-    const closedDay = closedAtOf(ctx, deal.id, 'won', deal.updated_at, deal.closed_at).slice(0, 10);
+    const closedDay = bookDayOf(ctx, closedAtOf(ctx, deal.id, 'won', deal.updated_at, deal.closed_at));
     if (closedDay < window.start || closedDay > window.end) continue;
     wonInPeriodCount += 1;
     wonInPeriodMinor += deal.value_base_minor;

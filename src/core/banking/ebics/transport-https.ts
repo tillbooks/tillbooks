@@ -4,7 +4,7 @@
  * OSS core, user-owned keys, egress from the user's own device.
  *
  * WHERE THE LINE IS (D108). The socket, the envelopes, the signatures, the response verification and
- * the order-data crypto are RUNTIME: the private `@tillbooks/ebics-wire` module the host loads through
+ * the order-data crypto are RUNTIME: the wire module (`src/ebics-wire`) the host attaches through
  * `TILL_EBICS_RUNTIME` (`src/api/host-runtime.ts`). This module ships everything up to that wire: the
  * order-type mapping, the ONE statement BTF, the ZIP container reader that hands A20 the bytes the bank
  * wrote, and the contract checks the core owes the wire (A36-7 W2). With no wire every network step
@@ -168,7 +168,7 @@ export function readZipContainer(zip: Buffer): ZipReadResult {
 // --- the wire (contract version 2) -------------------------------------------------------------
 
 /**
- * The LIVE bank wire, contract version 2 (the private module's `EbicsWire`): one EBICS order per call,
+ * The LIVE bank wire, contract version 2 (the wire's `EbicsWire`): one EBICS order per call,
  * synchronous. D108: RUNTIME, not OSS core. The host passes the module's wire; omitted here, every
  * network step degrades honestly and no socket is opened.
  */
@@ -238,7 +238,7 @@ export function createEbicsHttpsTransport(options: EbicsHttpsTransportOptions = 
 
     fetchBankKeys(req): EbicsTransportResult<{ bankKeyHashes: EbicsKeyHashes }> {
       // HPB. Parsing the bank's public keys into hashes is the runtime's (`createEbicsTransport` in the
-      // private module, composed in `host-runtime.ts`), so this seam never fabricates a hash.
+      // wire module, composed in `host-runtime.ts`), so this seam never fabricates a hash.
       if (wire === undefined) return DEGRADE;
       const r = shaped(wire({ connection: req.connection, orderType: 'HPB' }));
       if (!r.ok) return failure(r);

@@ -65,6 +65,7 @@ import { PO_LIST_COLUMNS, PO_LIST_COLUMNS_DEFAULT } from '../../../../src/core/c
 import { ChainMarks, OrderPanel, chainMarks } from './OrderPanel';
 import './Purchasing.css';
 import './OrderPanel.css';
+import { bookDayOf } from '../../lib/bookDay';
 
 const newKey = () => crypto.randomUUID();
 
@@ -905,7 +906,7 @@ export function Purchasing({ embedded = false, layout = 'list' }: { embedded?: b
     net: { key: 'net', header: t('po.d236.field.net'), numeric: true, render: (po) => formatMoney(po.netRappen ?? po.totalRappen, po.currency) },
     supplierReference: { key: 'supplierReference', header: t('po.d236.field.supplierReference'), render: (po) => po.supplierReference ?? '' },
     confirmedOn: { key: 'confirmedOn', header: t('po.d.column.confirmedOn'), render: (po) => (po.confirmedOn ? formatDate(po.confirmedOn) : '') },
-    mailedAt: { key: 'mailedAt', header: t('po.d.column.mailedAt'), render: (po) => (po.mailedAt ? formatDate(po.mailedAt.slice(0, 10)) : '') },
+    mailedAt: { key: 'mailedAt', header: t('po.d.column.mailedAt'), render: (po) => (po.mailedAt ? formatDate(bookDayOf(po.mailedAt)) : '') },
   };
   const poColumns: DataTableColumn<PoRow>[] = [
     { key: 'number', header: t('po.field.number'), render: (po) => <span className="po-code">{po.number}</span> },
@@ -1841,7 +1842,7 @@ function PoDetailDrawer(props: DetailProps) {
           <ol className="po-history">
             {props.history.map((h, i) => (
               <li key={`${h.event_at}-${i}`}>
-                <span className="t-num">{formatDate(h.event_at.slice(0, 10))}</span> {h.summary}
+                <span className="t-num">{formatDate(bookDayOf(h.event_at))}</span> {h.summary}
                 {h.actor ? <span className="po-dim"> · {h.actor}</span> : null}
               </li>
             ))}

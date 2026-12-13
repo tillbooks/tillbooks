@@ -36,6 +36,7 @@ import { Link } from 'react-router-dom';
 
 import type { Err } from '../../lib/client';
 import { useT, useI18n, formatDate, formatMoney } from '../../i18n';
+import { bookDayOf } from '../../lib/bookDay';
 import { usePref } from '../../lib/prefs';
 import { useSeatNames } from '../../app/useSeatNames';
 import { Tooltip } from '../../components/Tooltip';
@@ -1154,7 +1155,7 @@ function DecidedPanel(props: DetailsPanelProps) {
         <p className="bank-panel__line bank-panel__warn">{t('bankInbox.decided.difference', { amount: formatMoney(Math.abs(decision.differenceMinor), line.currency) })}</p>
       )}
       <p className="bank-panel__line bank-panel__who">
-        {who !== null && when !== null && <span>{t('bankInbox.decided.by', { who: seatName(who).label, date: formatDate(when.slice(0, 10)) })}</span>}
+        {who !== null && when !== null && <span>{t('bankInbox.decided.by', { who: seatName(who).label, date: formatDate(bookDayOf(when)) })}</span>}
         {entryId !== null && line.state !== 'ignored' && (
           <Link className="link-inline bank-panel__link" to={`/journal?entry=${encodeURIComponent(entryId)}`}>
             {/* D178 point 2: the entry's Belegnummer where the booking shows its entry. */}

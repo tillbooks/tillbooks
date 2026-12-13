@@ -69,6 +69,7 @@ import { usePhone } from './usePhone';
 import type { AssetRowPart } from './AssetRowParts';
 import { ExtraDepreciationDrawer, MethodChangeDrawer, SplitDrawer } from './AssetCorrections';
 import { AssetBillDrafts } from './AssetBillDrafts';
+import { bookToday } from '../../lib/bookDay';
 
 const AddGlyph = VOCABULARY.add.glyph;
 
@@ -741,7 +742,7 @@ function parseDisposalPreview(body: unknown): DisposalPreview | null {
 const correctable = (a: { status: string }): boolean => a.status === 'active' || a.status === 'fully_depreciated';
 
 /** Today as YYYY-MM-DD, the transfer default (a physical move is normally recorded on the day). */
-const today = (): string => new Date().toISOString().slice(0, 10);
+const today = (): string => bookToday();
 
 const EMPTY_TRANSFER: TransferDraft = { toLocationId: '', toResponsibleUserId: '', effectiveDate: '', reason: '' };
 

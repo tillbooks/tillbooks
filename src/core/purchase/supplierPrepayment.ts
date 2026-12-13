@@ -28,6 +28,7 @@ import { ROLE_ACCOUNT_NUMBER } from '../payments/accounts.js';
 import { resolveContactRef, mergeIdentityRows } from '../sales/contact.js';
 import { getSetting } from '../settings/settings.js';
 import { readVendorBillRow, vendorBillEcho, settledOnVendorBill } from './reads.js';
+import { bookToday } from '../time/day.js';
 
 const PURCHASE_SOURCE = 'purchase';
 const PAYABLE_ACCOUNT = '2000';
@@ -270,7 +271,7 @@ export function applySupplierPrepayment(
   const open = row.amount_minor - liveSum(ctx, 'supplier_prepayment_application', row.id) - liveSum(ctx, 'supplier_prepayment_refund', row.id);
   if (input.amountMinor > billOpen) return err('invalid_input', { field: 'amountMinor', reason: 'above the bill\'s open amount', openMinor: billOpen });
   if (input.amountMinor > open) return err('invalid_input', { field: 'amountMinor', reason: 'above the Anzahlung\'s open amount', openMinor: open });
-  const date = input.date ?? ctx.clock.now().slice(0, 10);
+  const date = input.date ?? bookToday(ctx);
   const payable = payableId(ctx);
   if (typeof payable !== 'string') return payable;
 
@@ -369,7 +370,7 @@ export function voidSupplierPrepayment(ctx: WorkspaceContext, input: { supplierP
   if (liveSum(ctx, 'supplier_prepayment_application', row.id) > 0 || liveSum(ctx, 'supplier_prepayment_refund', row.id) > 0) {
     return err('already_settled', { supplierPrepaymentId: row.id, hint: 'reverse the set-off or the refund entry first' });
   }
-  const date = input.date ?? ctx.clock.now().slice(0, 10);
+  const date = input.date ?? bookToday(ctx);
   return guarded(() =>
     ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'void_supplier_prepayment', () => {
       const reversed = reverseOwnedEntry(ctx, { entryId: row.entry_id, date, idempotencyKey: JSON.stringify(['supplier_prepayment_reversal', row.id]) }, SUPPLIER_PREPAYMENT_REVERSAL_OWNER);

@@ -28,8 +28,11 @@ import { ConsequenceLine } from '../../components/ConsequenceLine';
 import { Modal } from '../../components/Modal';
 import { OverflowMenu } from '../../components/OverflowMenu';
 import { Skeleton, refusalText } from '../../components/states';
+import { IconButton } from '../../components/IconButton';
+import { Tooltip } from '../../components/Tooltip';
 import { CheckGlyph, LockGlyph } from './glyphs';
 import { periodTitle } from './model';
+import { bookDayOf } from '../../lib/bookDay';
 
 /** A consequential confirm is an alertdialog; held as a value so the modal-role guard sees no literal. */
 const ALERT_DIALOG = 'alertdialog' as const;
@@ -142,6 +145,12 @@ export interface SettlementProps {
   onOpenEntry: (entryId: string) => void;
   /** The panel reports its posted state upward so the strip's sixth step and the panel agree. */
   onState?: (state: SettlementState | null) => void;
+  /**
+   * `step` (the MWST-Abrechnung screen, round 3 of 12.12.2026, the owner: no Saldierung table on the page):
+   * step 6 only, one click and the same confirm, a one-sentence hover; once done the date and an icon that opens
+   * the booking. `panel` is the A38 panel as it was (booked beside declared). What the act posts is the same.
+   */
+  variant?: 'panel' | 'step';
 }
 
 type PanelState =
@@ -153,7 +162,7 @@ type PanelState =
 /** The refusal codes the panel names by their own sentence; anything else falls back to one line. */
 const NAMED_CODES = new Set(['period_not_filed', 'nothing_to_settle', 'already_posted', 'period_locked', 'missing_account', 'needs_vat_config', 'permission_denied', 'already_reversed', 'already_reversed_key', 'saldo_input_vat_booked']);
 
-export function Settlement({ workspaceId, period, filed, currency, canPost, onOpenEntry, onState }: SettlementProps) {
+export function Settlement({ workspaceId, period, filed, currency, canPost, onOpenEntry, onState, variant = 'panel' }: SettlementProps) {
   const t = useT();
   const client = useClient();
   const bodyId = useId();
@@ -193,7 +202,7 @@ export function Settlement({ workspaceId, period, filed, currency, canPost, onOp
       return;
     }
     setState({ kind: 'ok', model });
-    onState?.({ posted: model.settlement !== null, postedAt: model.settlement?.postedAt.slice(0, 10) ?? null });
+    onState?.({ posted: model.settlement !== null, postedAt: model.settlement === null ? null : bookDayOf(model.settlement.postedAt) });
   }, [client, workspaceId, period, onState]);
 
   useEffect(() => {
@@ -228,7 +237,10 @@ export function Settlement({ workspaceId, period, filed, currency, canPost, onOp
 
   const label = periodTitle(period);
 
+  const step = variant === 'step';
+
   if (state.kind === 'loading') {
+    if (step) return null;
     return (
       <section className="vr-settle panel" aria-labelledby={`${bodyId}-title`}>
         <h2 id={`${bodyId}-title`} className="vr-settle-title">
@@ -243,6 +255,31 @@ export function Settlement({ workspaceId, period, filed, currency, canPost, onOp
     // A workspace with no MWST method has no settlement to speak of; the surface's own refusal panel
     // already says so above, and a second panel repeating it would be noise.
     if (state.code === 'needs_vat_config') return null;
+    // Step 6: a period not filed yet, or nothing to settle, is no finding; every other refusal stays one line.
+    if (step && (state.code === 'period_not_filed' || state.code === 'nothing_to_settle')) return null;
+    if (step) {
+      return (
+        <section className="vr-settle vr-settle--step" aria-label={t('vat.settlement.stepLabel')}>
+          <p className="vr-settle-note" role="note">
+            {state.code === 'saldo_input_vat_booked'
+              ? t('vat.settlement.error.saldo_input_vat_booked', { balance: formatMoney(state.totalMinor ?? 0, currency) })
+              : refusalText(t, state.code, { own: 'vat.settlement.error', known: NAMED_CODES, fallback: 'vat.settlement.error.fallback' })}
+            {state.code === 'missing_account' && (
+              <>
+                {' '}
+                <Link className="link-inline" to="/accounts">{t('vat.settlement.openChart')}</Link>
+              </>
+            )}
+            {state.code === 'saldo_input_vat_booked' && (
+              <>
+                {' '}
+                <Link className="link-inline" to="/journal">{t('vat.settlement.openJournal')}</Link>
+              </>
+            )}
+          </p>
+        </section>
+      );
+    }
     return (
       <section className="vr-settle panel" aria-labelledby={`${bodyId}-title`}>
         <h2 id={`${bodyId}-title`} className="vr-settle-title">
@@ -289,6 +326,107 @@ export function Settlement({ workspaceId, period, filed, currency, canPost, onOp
   ];
   const hasDifference = rows.some((r) => r.diff !== 0);
 
+  const dialog = (
+    <>
+      {confirming !== null && (
+        <Modal
+          open
+          role={ALERT_DIALOG}
+          title={confirming === 'post' ? t('vat.settlement.confirmTitle', { period: label }) : t('vat.settlement.reverseTitle', { period: label })}
+          closeLabel={t('vat.return.confirmClose')}
+          onClose={() => setConfirming(null)}
+          describedById={`${bodyId}-dialog`}
+          footer={
+            <>
+              <button type="button" className="btn btn--secondary" onClick={() => setConfirming(null)}>
+                {t('vat.return.cancel')}
+              </button>
+              <button
+                type="button"
+                className={confirming === 'post' ? 'btn btn--accent' : 'btn btn--danger'}
+                data-money-commit={confirming === 'post' ? 'vat_settlement_post' : undefined}
+                disabled={pending}
+                onClick={() => void write(confirming, model)}
+              >
+                {pending ? t('vat.settlement.pending') : confirming === 'post' ? t('vat.settlement.post') : t('vat.settlement.reverse')}
+              </button>
+            </>
+          }
+        >
+          <p id={`${bodyId}-dialog`} className="vr-dialog-body">
+            {confirming === 'post' ? t('vat.settlement.confirmBody', { date: formatDate(model.periodEnd) }) : t('vat.settlement.reverseBody', { date: formatDate(model.periodEnd) })}
+          </p>
+          {/* C4: the identical sentence the agent's Vorschlag carries. */}
+          <ConsequenceLine verb={confirming === 'post' ? 'vat_settlement_post' : 'vat_settlement_reverse'} />
+          <dl className="vr-dialog-facts">
+            <div>
+              <dt>{t('vat.return.confirmPeriod')}</dt>
+              <dd>
+                {label}, {formatDate(model.periodStart)} {t('vat.return.rangeTo')} {formatDate(model.periodEnd)}
+              </dd>
+            </div>
+            <div>
+              <dt>{t('vat.settlement.row.net')}</dt>
+              <dd className="t-money">{formatMoney(model.netMinor, currency)}</dd>
+            </div>
+            {hasDifference && (
+              <div>
+                <dt>{t('vat.settlement.col.difference')}</dt>
+                <dd className="t-money">{formatMoney(model.differences.netMinor, currency)}</dd>
+              </div>
+            )}
+          </dl>
+          {writeError !== null && (
+            <p className="vr-dialog-error" role="alert">
+              {refusalText(t, writeError.error, { own: 'vat.settlement.error', known: NAMED_CODES, fallback: 'vat.settlement.error.fallback' })}
+              {writeError.error.error === 'period_locked' && writeError.reason === 'year_close' && (
+                <>
+                  {' '}
+                  <Link className="link-inline" to="/periods">{t('vat.settlement.openPeriods')}</Link>
+                </>
+              )}
+            </p>
+          )}
+        </Modal>
+      )}
+    </>
+  );
+
+  if (step) {
+    if (model.nothingToSettle && !posted) return null;
+    return (
+      <section className="vr-settle vr-settle--step" aria-label={t('vat.settlement.stepLabel')}>
+        {posted && model.settlement !== null ? (
+          <div className="vr-settle-posted" data-status="posted">
+            <CheckGlyph className="vr-settle-glyph" size={16} />
+            <span>{t('vat.settlement.postedOn', { date: formatDate(bookDayOf(model.settlement.postedAt)) })}</span>
+            <IconButton
+              icon="open"
+              small
+              name={t('vat.settlement.openEntry')}
+              context={label}
+              onClick={() => onOpenEntry(model.settlement?.entryId ?? '')}
+            />
+            <OverflowMenu
+              label={t('vat.settlement.actionsFor', { period: label })}
+              items={[{ key: 'reverse', label: t('vat.settlement.reverse'), onSelect: () => openConfirm('reverse'), danger: true, disabled: !canPost }]}
+            />
+          </div>
+        ) : (
+          <span className="vr-settle-actions">
+            {!canPost && <LockGlyph className="vr-settle-glyph" size={16} />}
+            <Tooltip content={blockedReason ?? t(saldo ? 'vat.settlement.stepHintSaldo' : 'vat.settlement.stepHint')}>
+              <button type="button" className="btn btn--secondary btn--sm" disabled={!canAct} onClick={() => openConfirm('post')}>
+                {t('vat.settlement.post')}
+              </button>
+            </Tooltip>
+          </span>
+        )}
+        {dialog}
+      </section>
+    );
+  }
+
   return (
     <section className="vr-settle panel" aria-labelledby={`${bodyId}-title`}>
       <div className="vr-settle-head">
@@ -310,7 +448,7 @@ export function Settlement({ workspaceId, period, filed, currency, canPost, onOp
       {posted && model.settlement !== null && (
         <p className="vr-settle-posted" data-status="posted">
           <CheckGlyph className="vr-settle-glyph" size={16} />
-          <span>{t('vat.settlement.postedOn', { date: formatDate(model.settlement.postedAt.slice(0, 10)) })}</span>
+          <span>{t('vat.settlement.postedOn', { date: formatDate(bookDayOf(model.settlement.postedAt)) })}</span>
           <button type="button" className="btn btn--secondary btn--sm" onClick={() => onOpenEntry(model.settlement?.entryId ?? '')}>
             {t('vat.settlement.openEntry')}
           </button>
@@ -380,67 +518,7 @@ export function Settlement({ workspaceId, period, filed, currency, canPost, onOp
         </div>
       )}
 
-      {confirming !== null && (
-        <Modal
-          open
-          role={ALERT_DIALOG}
-          title={confirming === 'post' ? t('vat.settlement.confirmTitle', { period: label }) : t('vat.settlement.reverseTitle', { period: label })}
-          closeLabel={t('vat.return.confirmClose')}
-          onClose={() => setConfirming(null)}
-          describedById={`${bodyId}-dialog`}
-          footer={
-            <>
-              <button type="button" className="btn btn--secondary btn--sm" onClick={() => setConfirming(null)}>
-                {t('vat.return.cancel')}
-              </button>
-              <button
-                type="button"
-                className={confirming === 'post' ? 'btn btn--accent' : 'btn btn--danger'}
-                data-money-commit={confirming === 'post' ? 'vat_settlement_post' : undefined}
-                disabled={pending}
-                onClick={() => void write(confirming, model)}
-              >
-                {pending ? t('vat.settlement.pending') : confirming === 'post' ? t('vat.settlement.post') : t('vat.settlement.reverse')}
-              </button>
-            </>
-          }
-        >
-          <p id={`${bodyId}-dialog`} className="vr-dialog-body">
-            {confirming === 'post' ? t('vat.settlement.confirmBody', { date: formatDate(model.periodEnd) }) : t('vat.settlement.reverseBody', { date: formatDate(model.periodEnd) })}
-          </p>
-          {/* C4: the identical sentence the agent's Vorschlag carries. */}
-          <ConsequenceLine verb={confirming === 'post' ? 'vat_settlement_post' : 'vat_settlement_reverse'} />
-          <dl className="vr-dialog-facts">
-            <div>
-              <dt>{t('vat.return.confirmPeriod')}</dt>
-              <dd>
-                {label}, {formatDate(model.periodStart)} {t('vat.return.rangeTo')} {formatDate(model.periodEnd)}
-              </dd>
-            </div>
-            <div>
-              <dt>{t('vat.settlement.row.net')}</dt>
-              <dd className="t-money">{formatMoney(model.netMinor, currency)}</dd>
-            </div>
-            {hasDifference && (
-              <div>
-                <dt>{t('vat.settlement.col.difference')}</dt>
-                <dd className="t-money">{formatMoney(model.differences.netMinor, currency)}</dd>
-              </div>
-            )}
-          </dl>
-          {writeError !== null && (
-            <p className="vr-dialog-error" role="alert">
-              {refusalText(t, writeError.error, { own: 'vat.settlement.error', known: NAMED_CODES, fallback: 'vat.settlement.error.fallback' })}
-              {writeError.error.error === 'period_locked' && writeError.reason === 'year_close' && (
-                <>
-                  {' '}
-                  <Link className="link-inline" to="/periods">{t('vat.settlement.openPeriods')}</Link>
-                </>
-              )}
-            </p>
-          )}
-        </Modal>
-      )}
+      {dialog}
     </section>
   );
 }

@@ -69,6 +69,7 @@ import { FilterBar } from '../../components/FilterBar';
 import { usePhone } from '../Projects/usePhone';
 import { RETAINER_LIST_COLUMNS } from '../../../../src/core/customization/prefDefs/recurring.js';
 import './Time.css';
+import { bookToday } from '../../lib/bookDay';
 
 interface ProjectRef {
   id: string;
@@ -140,7 +141,7 @@ const NO_FILTERS: Filters = { projectId: '', userId: '', status: '', from: '', t
 
 /** The current period in the unit the workspace submits by (pj-appr-week). */
 function currentPeriod(unit: 'month' | 'week'): string {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = bookToday();
   if (unit === 'month') return today.slice(0, 7);
   const d = new Date(`${today}T12:00:00.000Z`);
   const dow = d.getUTCDay() === 0 ? 7 : d.getUTCDay();
@@ -156,7 +157,7 @@ function currentPeriod(unit: 'month' | 'week'): string {
  */
 function recentPeriods(unit: 'month' | 'week'): string[] {
   const out: string[] = [];
-  const today = new Date(`${new Date().toISOString().slice(0, 10)}T12:00:00.000Z`);
+  const today = new Date(`${bookToday()}T12:00:00.000Z`);
   if (unit === 'month') {
     for (let i = 0; i < 12; i += 1) {
       const d = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - i, 1, 12));
@@ -950,7 +951,7 @@ export function Time() {
           projects={projectRefs}
           canWrite={canWrite}
           saving={saving}
-          initialMonday={mondayOf(new Date().toISOString().slice(0, 10))}
+          initialMonday={mondayOf(bookToday())}
           onLog={(projectId, day, minutes) => void write(`week:${projectId}:${day}`, 'time_log', { userId: me, projectId, startedAt: day, minutes })}
         />
       ) : entries.length === 0 ? (
@@ -1069,7 +1070,7 @@ export function Time() {
       {view === 'week' && capacityShown !== 'off' && weeklyCapacity !== null && weeklyCapacity > 0 && !showSkeleton && (
         <CapacityBar
           minutes={entries
-            .filter((e) => e.userId === me && e.workDay >= mondayOf(new Date().toISOString().slice(0, 10)) && e.workDay < addDays(mondayOf(new Date().toISOString().slice(0, 10)), 7))
+            .filter((e) => e.userId === me && e.workDay >= mondayOf(bookToday()) && e.workDay < addDays(mondayOf(bookToday()), 7))
             .reduce((sum, e) => sum + (e.minutes ?? 0), 0)}
           capacity={weeklyCapacity}
           label={t('time.capacity.label')}

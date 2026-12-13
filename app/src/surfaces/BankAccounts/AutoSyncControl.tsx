@@ -40,6 +40,8 @@ export interface AutoSyncControlProps {
   connectionId: string;
   autoSync: AutoSyncDto | undefined;
   canPay: boolean;
+  /** The channel's bank display name (the panel's `bankName`); null when unknown. */
+  bankName?: string | null;
   onSaved: () => void;
 }
 
@@ -52,7 +54,7 @@ function stamp(instant: string): string {
   return `${formatDate(day)} ${time}`;
 }
 
-export function AutoSyncControl({ workspaceId, connectionId, autoSync, canPay, onSaved }: AutoSyncControlProps) {
+export function AutoSyncControl({ workspaceId, connectionId, autoSync, canPay, bankName, onSaved }: AutoSyncControlProps) {
   const t = useT();
   const client = useClient();
   const id = useId();
@@ -145,10 +147,10 @@ export function AutoSyncControl({ workspaceId, connectionId, autoSync, canPay, o
       {!canPay && <p className="bank-channel-note">{t('channel.auto.denied')}</p>}
       {last !== null && !last.ok && (
         <p className="bank-channel-note">
-          {t('channel.auto.lastFailed', { when: stamp(last.finishedAt), reason: channelRefusal(t, { ok: false, error: last.code, setterKnown: autoSync?.setterKnown, scheduleSetter: autoSync?.scheduleSetter } as Err) })}
+          {t('channel.auto.lastFailed', { when: stamp(last.finishedAt), reason: channelRefusal(t, { ok: false, error: last.code, setterKnown: autoSync?.setterKnown, scheduleSetter: autoSync?.scheduleSetter } as Err, bankName) })}
         </p>
       )}
-      {error !== null && <ErrorBanner error={error} message={channelRefusal(t, error)} />}
+      {error !== null && <ErrorBanner error={error} message={channelRefusal(t, error, bankName)} />}
     </div>
   );
 }

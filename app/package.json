@@ -1,12 +1,12 @@
 {
   "name": "@tillbooks/app",
   "private": true,
-  "version": "1.0.0-beta.8",
+  "version": "1.0.0-beta.9",
   "type": "module",
   "description": "TILL Studio: the human oversight GUI. F1 foundation: shell, client, i18n, five-state primitives.",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build",
+    "build": "node --max-old-space-size=4096 node_modules/typescript/bin/tsc -b && vite build",
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest"
@@ -31,7 +31,7 @@
     "jest-axe": "^11.0.0",
     "jsdom": "^31.0.1",
     "typescript": "^5.7.2",
-    "vite": "^8.4.1",
+    "vite": "^8.4.2",
     "vitest": "^5.1.2"
   }
 }

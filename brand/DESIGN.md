@@ -295,7 +295,7 @@ the body size.
   (`--t-border`), one shadow (`--t-shadow-overlay`), a radius by role (tooltip `--t-radius-sm`,
   popover and menu `--t-radius-md`, dialog and drawer `--t-radius-lg`), and behind a modal one
   scrim, `--t-scrim`. The stacking order is tokens too, and a `z-index` is one of them, `auto` or
-  `0`: `--t-z-raised` 1 < `--t-z-sticky` 2 < `--t-z-popover` 30 < `--t-z-menu` 40 < `--t-z-rail`
+  `0`: `--t-z-raised` 1 < `--t-z-sticky` 2 < `--t-z-notice` 20 < `--t-z-popover` 30 < `--t-z-menu` 40 < `--t-z-rail`
   60 < `--t-z-overlay` 1000 < `--t-z-palette` 1100 < `--t-z-listbox` 3000. The palette and the
   feedback dialog sit above a drawer, because Cmd+K and "Diesen Fehler melden" must work from
   inside one (the palette used to open under the drawer's scrim and take keystrokes invisibly); the
@@ -587,7 +587,8 @@ for the bank line (16.10.2026), the five D180 added for arranging the Übersicht
 A41.5's Freigeben on the bank inbox row (owner, D184 point 7, 07.11.2026), D186's Vergleichen and
 Verlauf for the key figures (owner, 09.11.2026), the eight of the Ruhig sweep (owner, D187,
 09.11.2026), Ablehnen for the agent's Vorschlag (owner, D197, 12.11.2026) and the settings row's Auf
-Standard zurück and Änderungen (owner, the Einstellungen redesign, 18.11.2026). Each means one thing everywhere, and its name is the button's
+Standard zurück and Änderungen (owner, the Einstellungen redesign, 18.11.2026), and Vorherige, Nächste
+and Frist for the MWST screen (owner, D272, 12.12.2026). Each means one thing everywhere, and its name is the button's
 accessible name and the first line of its tooltip.
 
 | Glyph | Name | Means | Where |
@@ -628,6 +629,9 @@ accessible name and the first line of its tooltip.
 | a ring with one diagonal stroke | Ablehnen | Decline the agent's Vorschlag: it closes unexecuted, with an optional reason | The Vorschläge screen and the Pendenzen Vorschlag row, beside Freigeben (D197). One step asks for the reason, because the engine cannot undo a rejection. Never Schliessen's cross or Ignorieren's small cross |
 | a counter-clockwise arrow, no clock face | Auf Standard zurück | Put a setting back to its default | A changed settings row, on hover or focus (Einstellungen redesign, 18.11.2026). Its context names the default ("Standard: System"); the toast offers Rückgängig. Replaces the visible word "Standard" |
 | a clock face | Änderungen | Show who changed a setting, from what to what, and when | Every settings row, on hover or focus (Einstellungen redesign, 18.11.2026). Never Verlauf's rising line, which stays the key figures' twelve-month line |
+| a chevron pointing up | Vorherige | Go to the previous item of a walk | The MWST receipt panel head, beside Nächste (D272). Its context names the arrow key |
+| a chevron pointing down | Nächste | Go to the next item of a walk | The MWST receipt panel head, beside Vorherige (D272). Its context names the arrow key |
+| a calendar | Frist | Open a due date to extend it | Beside the MWST due date (D272). The popover holds one date field |
 
 - **The one control is `IconButton`.** It takes a vocabulary key, a required `context` ("Beleg zu
   dieser Buchung"), and nothing else that changes its meaning. The name is its `aria-label`; the
@@ -637,7 +641,7 @@ accessible name and the first line of its tooltip.
   Escape dismisses it wherever focus is. The tap that ends a long press does not act; a keyboard or
   screen-reader click always does. A touch tap opens no bubble, and only a hover-opened bubble takes
   the pointer, so a leftover bubble never catches the next tap.
-- **Everything else is an icon plus a word.** A glyph outside the thirty-six never stands alone; status
+- **Everything else is an icon plus a word.** A glyph outside the thirty-nine never stands alone; status
   and disclosure glyphs sit beside words or inside a primitive that names itself.
 - **Money commits always keep their word:** Buchen, Ausstellen, Zahlung buchen, Periode sperren, and
   the one main action of a surface (Neue Buchung, Rechnung erfassen). The one exception is Freigeben on the bank
@@ -1136,6 +1140,74 @@ rules above:
 - **"Regel geändert" is one glyph before the date**, its words on hover; never a second line.
 - **One bold figure per card; dark cards keep their edge; text contrast at least 4.5:1** in both themes.
 - **The UI before the owner:** every rendered unit is judged by a non-author against the preview before he sees it.
+
+## The leading object (D271, D272, 12.12.2026)
+
+Four rounds on the MWST-Abrechnung and two on the Bank list ended in these rules. They bind every screen; the
+approved references are `docs/planning/artifacts/mwst-abrechnung-options.html` (round 4) and
+`docs/planning/artifacts/bank-list-status-options.html` (Zwei Stapel).
+
+### The main object leads
+
+- **A page shows its main object first, right under the head** (MWST: the form; Bank: the lines). Nothing that
+  only describes the object (check tables, reconciliations, lists of dates) sits between the head and it.
+- **The main object is the way in.** Every figure on it that has detail is a row that opens, and the detail opens
+  below the row. A page never shows the same detail a second time in another shape.
+- **One component, one look.** A form, a table or a line is drawn once and looks the same wherever a page shows
+  it, at every width. A second, tighter copy beside the first is a defect.
+
+### Problems end where they are fixed
+
+- **A problem is a chip in the head, and only while it exists**: one warn glyph, its count and two words
+  ("6 ohne Beleg"), the full sentence on hover. A check that is fine shows nothing, so a clean page has no chip
+  line. A glyph with a bare number was not read as a problem.
+- **A chip never opens a list to read. It opens the place where the problem is resolved**, with everything needed
+  to resolve it: the booking's facts beside the upload for a missing receipt, the open bank lines of the period on
+  the Bank page, the bookings behind a difference. Stepping to the next problem of the same kind is one click.
+- **No dead ends.** A click on a problem never lands on a view that cannot fix it. Where the fix lives on another
+  page, the page opens filtered to exactly these items and carries a back chevron naming where it came from.
+- **A count that marks a row is the same mark as the chip** (the warn clip with its number on a Ziffer), so the
+  eye follows one sign from the head to the row to the booking.
+
+### Rows, panels and menus
+
+- **Whatever opens is clickable across its whole width**: one hover tint, a focus ring, Enter and Space, a chevron
+  at the end. An icon at the end of a row is never the only target.
+- **A docked panel never hides what it belongs to.** With the panel open the overview stays on screen at 1440,
+  1512 and 1920; the head shrinks to one line that never wraps (marks fall back to glyph and count, the state
+  word yields first). On the phone the panel is a full sheet.
+- **Columns are as wide as their content, the label takes the room, values sit at the edge.** A box floating in
+  the middle of a row with empty space to its right is a defect; so is a label cut beside free space (let it use
+  the empty cells of its own row first, wrap it on the phone).
+- **A menu is as wide as its content**: label and control sit together on one row, no empty track to the right.
+- **One mark, one meaning.** The same glyph with and without a number must not mean two things; a mark that needs
+  explaining gets a clearer shape and its words on hover, never a legend (Bank: the receipt mark).
+
+### Dates and deadlines
+
+- **A date a person may change is changed at the date**: an icon beside it, a popover below with one field, saved
+  on change with an undo toast. No dialog, no Speichern, no reason (see "Nobody types a reason").
+- **A deadline is computed where it is read, from one function.** No screen, checklist or list keeps its own copy
+  of a due date; two copies drifted twice in one day. A rule that changes the date is a workspace setting
+  (`vat.due_rule`), and the date beside it says which date is the statutory one.
+
+### Everywhere, checked by test
+
+- **Buttons in one row share one height** (`app/src/button-row-height-convention.test.ts`).
+- **A popup is always fully on screen**: it opens below its trigger and is moved back inside the pane when it
+  would be cut (`app/src/lib/useKeepInView.ts`, `app/src/popup-in-view-convention.test.ts`).
+- **Stacked blocks share one gap.** Two blocks never touch and text never sits on a box edge; the gap belongs to
+  the stack, not to each block.
+
+### How a design reaches the owner
+
+- **Read this file before every mockup round, not only the first.** Round 2 of the MWST page shipped a mandatory
+  reason field against "Nobody types a reason".
+- **The coordinator looks at every state in a browser before the owner does**, at his window (1512) first, then
+  1440, 1920, phone and dark, and fixes what the eye finds. A script that reports no errors says nothing about a
+  box floating mid-row.
+- **A mockup shows only what the product can do, or the build says where it differs before he sees it.** A button
+  in a mockup is a promise: an accept button that would not post was removed from the Übersicht row.
 
 ## Motion
 

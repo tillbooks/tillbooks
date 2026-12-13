@@ -42,7 +42,8 @@
       "count": "{count} found"
     },
     "lock": {
-      "noRight": "You lack the right for this in this workspace."
+      "noRight": "You lack the right for this in this workspace.",
+      "fixed": "You set this when TILL starts, not here."
     },
     "history": {
       "name": "Changes",
@@ -87,7 +88,30 @@
     "allMine": "All my settings to default",
     "allMineDone": "Your settings are back to default",
     "menuView": "Menu view",
-    "loadFailed": "The settings could not be loaded."
+    "loadFailed": "The settings could not be loaded.",
+    "tokens": {
+      "title": "API tokens",
+      "add": "New token",
+      "addContext": "For an agent or an MCP program",
+      "new": "Name",
+      "labelPlaceholder": "e.g. Claude Desktop",
+      "lifetime": "Valid for",
+      "days": "{days} days",
+      "create": "Create token",
+      "createContext": "Acts with your rights in this company, under the agent dial",
+      "cancelContext": "Cancel",
+      "value": "New token",
+      "copy": "Copy token",
+      "hideContext": "Hide the token, it cannot be shown again",
+      "onceTip": "Shown only now. Copy it into your agent.",
+      "meta": "Created {created}, valid until {expires}, last used {used}",
+      "never": "never",
+      "until": "until {date}",
+      "revoke": "Revoke",
+      "cancel": "Cancel",
+      "confirmTitle": "Revoke token “{label}”?",
+      "confirmBody": "The agent holding this token is refused on its next call. This cannot be undone."
+    }
   },
   "help": {
     "Settings": {

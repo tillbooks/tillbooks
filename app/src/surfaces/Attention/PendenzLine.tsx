@@ -43,6 +43,7 @@ import type { ChartAccount, TaxCode } from '../Bank/model';
 import { isRevenueNumber, type DraftLeg, type LineContext, type RuleInfo, type Source } from './lineContext';
 import type { PayoutOverride } from './payoutOverrides';
 import './PendenzLine.css';
+import { bookDayOf } from '../../lib/bookDay';
 
 const StarGlyph = VOCABULARY.rule.glyph;
 const WarnClip = VOCABULARY.attach.glyph;
@@ -61,7 +62,7 @@ export function SignedPlusAmount({ minor, currency, plus = true }: { minor: numb
 export function sourceWords(t: (key: string, p?: Record<string, string | number>) => string, source: Source): string | null {
   if (source === null) return null;
   if (source.kind === 'agent') return t('attention.line.sourceAgent');
-  const since = /^\d{4}-\d{2}-\d{2}/.test(source.rule.setAt) ? formatDate(source.rule.setAt.slice(0, 10)) : '';
+  const since = /^\d{4}-\d{2}-\d{2}/.test(source.rule.setAt) ? formatDate(bookDayOf(source.rule.setAt)) : '';
   return since === '' ? t('attention.line.sourceRuleNoDate', { name: source.rule.name }) : t('attention.line.sourceRule', { name: source.rule.name, since });
 }
 

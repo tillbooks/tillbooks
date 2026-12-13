@@ -40,6 +40,7 @@ import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, Skeleton, 
 import { usePref } from '../../lib/prefs';
 import { CAP, useCapabilities } from '../../lib/capabilities';
 import './Forecast.css';
+import { addDays, bookThisMonth, bookToday } from '../../lib/bookDay';
 
 interface PipelineRow {
   key: string;
@@ -175,14 +176,13 @@ function parseGroupFields(body: unknown): GroupField[] {
 
 /** ISO day `days` back from now: the KPI window is the trailing twelve months. */
 function isoDaysAgo(days: number): string {
-  return new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
+  return addDays(bookToday(), -days);
 }
 
 /** The previous CLOSED month ('YYYY-MM'): the default vs-actual period. */
 function previousMonth(): string {
-  const now = new Date();
-  const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
-  return d.toISOString().slice(0, 7);
+  const [y, m] = bookThisMonth().split('-').map(Number) as [number, number];
+  return m === 1 ? `${String(y - 1).padStart(4, '0')}-12` : `${String(y).padStart(4, '0')}-${String(m - 1).padStart(2, '0')}`;
 }
 
 const HORIZONS = [3, 6, 12, 24] as const;

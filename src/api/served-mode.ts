@@ -132,3 +132,19 @@ export function extractSubject(headers: IncomingHttpHeaders, config: ServedModeC
   if (subject.includes(',')) return null;
   return subject;
 }
+
+/** D264: the scheme prefix of a personal API token on `Authorization` (`tokens.ts` owns the format). */
+const PAT_BEARER = /^Bearer[ \t]+(tillpat_\S+)$/;
+
+/**
+ * D264: the personal API token a request presents as `Authorization: Bearer tillpat_...`, or null. Read
+ * ONLY in served mode, and only this one prefix: any other bearer is the proxy's business (the static
+ * agent lanes strip theirs before TILL) and is ignored here. A repeated header is not a token.
+ */
+export function extractApiToken(headers: IncomingHttpHeaders, config: ServedModeConfig): string | null {
+  if (!config.enabled) return null;
+  const value = headers.authorization;
+  if (typeof value !== 'string') return null;
+  const match = PAT_BEARER.exec(value.trim());
+  return match === null ? null : (match[1] as string);
+}

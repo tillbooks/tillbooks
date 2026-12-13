@@ -11,6 +11,7 @@ import { beforeEach, expect, onTestFinished } from 'vitest';
 import { toHaveNoViolations } from 'jest-axe';
 import { installConsoleGuard } from './test-console';
 import { memoryStorage } from './lib/test-support';
+import { installTestBookZone } from './test-transport';
 
 expect.extend(toHaveNoViolations);
 
@@ -25,6 +26,10 @@ expect.extend(toHaveNoViolations);
 // tests so one suite cannot seed another. A suite that wants its own handle still calls
 // `installMemoryStorage()` itself: a suite-level `beforeEach` runs after this one and wins.
 beforeEach(() => {
+  // The book's zone, stamped for every test (engine-book-day zone seam): see `installTestBookZone` in
+  // `./test-transport`, the one place a test gets a zone. A seam test opts out with `withoutTestStamp()`.
+  installTestBookZone();
+
   Object.defineProperty(window, 'localStorage', {
     value: memoryStorage(),
     configurable: true,

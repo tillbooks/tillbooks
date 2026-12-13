@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -18,11 +18,13 @@ import {
   ibanIsValid,
   chTestIban,
 } from '../../dist/core/landscape/index.js';
+import Database from 'better-sqlite3';
 import { SqliteStore } from '../../dist/core/store/sqlite-store.js';
 import { createWorkspace } from '../../dist/core/setup/workspace.js';
 import { systemIdGen } from '../../dist/core/ids.js';
 import { requiredCapabilitiesFor } from '../../dist/core/access/index.js';
 import { withMaskedCopiesOn } from './masked-copies-support.mjs';
+import { bookDigest } from '../upgrade/lib/book-sql.mjs';
 
 // --- distinctive source markers (tokens that appear nowhere else, so a scan is meaningful) ---------
 
@@ -425,6 +427,154 @@ test('copy/cross-channel: a source whose schema generation is newer than the tar
     const res = envCopy(deps, { source: 'src', target: 'dst', sanitize: 'raw', confirmed: true });
     assert.equal(res.ok, false);
     assert.equal(res.error, 'source_schema_newer', JSON.stringify(res));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// --- a mandate copy into a target an older TILL wrote saves that target's book first ---------------
+//
+// A mandate copy builds on a byte copy of the TARGET's book and swaps it in, so when that book is at an
+// older generation the swap is its upgrade, and an older TILL refuses the file afterwards. The copy of
+// the target's book is taken right before the swap, into the target environment's own backup folder
+// (the re-cut after critic R3 on the copy before an upgrade: an earlier cut refused here and pointed at
+// a route that upgrades nothing).
+
+/**
+ * A target that holds one copied mandate, with its generation marker set one below this build, in WAL
+ * mode: how a TILL that had the environment's book open leaves it.
+ */
+function olderTargetScenario() {
+  const sc = scenario();
+  const srcWs = srcWorkspaceId(sc.srcPath);
+  const first = envCopy(sc.deps, { source: 'src', target: 'dst', scope: `mandate:${srcWs}`, sanitize: 'pseudonymize', confirmed: true });
+  assert.equal(first.ok, true, JSON.stringify(first));
+  assert.equal('targetCopyBeforeUpgrade' in first, false, 'a target at the current generation needs no copy and reports none');
+  assert.equal(existsSync(join(sc.dir, 'environments', 'dst', 'backups', 'pre-upgrade')), false);
+  const raw = new Database(sc.dstPath);
+  const current = raw.pragma('user_version', { simple: true });
+  raw.pragma(`user_version = ${current - 1}`);
+  assert.equal(raw.pragma('journal_mode = WAL', { simple: true }), 'wal');
+  raw.close();
+  return { ...sc, srcWs, current, older: current - 1, copies: join(sc.dir, 'environments', 'dst', 'backups', 'pre-upgrade') };
+}
+
+/** What a book file holds, read only: its generation and a digest of every row and schema object. */
+function lookAt(path) {
+  const db = new Database(path, { readonly: true });
+  try {
+    return { generation: db.pragma('user_version', { simple: true }), digest: bookDigest(db), workspaces: db.prepare('SELECT COUNT(*) AS n FROM workspace').get().n };
+  } finally {
+    db.close();
+  }
+}
+
+test('copy/older target: a mandate copy saves the target`s book as it was, then upgrades it with the copy', () => {
+  const { dir, deps, dstPath, srcWs, current, older, copies } = olderTargetScenario();
+  try {
+    const before = lookAt(dstPath);
+    assert.equal(before.generation, older);
+    assert.equal(before.workspaces, 1, 'the target holds a mandate, so the saved copy has something to prove');
+
+    const res = envCopy(deps, { source: 'src', target: 'dst', scope: `mandate:${srcWs}`, sanitize: 'pseudonymize', confirmed: true });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(lookAt(dstPath).generation, current, 'the target is at this build`s generation');
+
+    // One copy, in the TARGET environment's own backup folder, and the result says where.
+    const folders = readdirSync(copies);
+    assert.equal(folders.length, 1, folders.join(', '));
+    assert.match(folders[0], new RegExp(`-generation-${older}$`));
+    const saved = join(copies, folders[0], 'till.db');
+    assert.equal(res.targetCopyBeforeUpgrade, saved, 'the result names the saved copy');
+    // The copy is the target as it was before this copy touched it: same generation, same rows.
+    assert.deepEqual(lookAt(saved), before);
+    const note = JSON.parse(readFileSync(join(copies, folders[0], 'note.json'), 'utf8'));
+    assert.equal(note.fromGeneration, older);
+    assert.equal(note.toGeneration, current);
+    assert.equal(realpathSync(note.book), realpathSync(dstPath));
+    assert.equal(existsSync(`${dstPath}.building`), false, 'the build file is gone');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('copy/older target: when the target`s copy cannot be saved, nothing is replaced', () => {
+  const { dir, deps, dstPath, srcWs, older } = olderTargetScenario();
+  try {
+    const before = lookAt(dstPath);
+    // The environment's backup folder cannot be made: a FILE sits where the folder would go.
+    writeFileSync(join(dir, 'environments', 'dst', 'backups'), 'not a folder');
+    const res = envCopy(deps, { source: 'src', target: 'dst', scope: `mandate:${srcWs}`, sanitize: 'pseudonymize', confirmed: true });
+    assert.equal(res.ok, false, JSON.stringify(res));
+    assert.equal(res.error, 'copy_target_backup_failed', JSON.stringify(res));
+    assert.equal(res.target, 'dst');
+    assert.equal(res.folder, join(dir, 'environments', 'dst', 'backups', 'pre-upgrade'), 'the refusal names the folder');
+    assert.match(res.cause, /ENOTDIR|EEXIST|not a directory/i, 'and why the copy could not be written');
+    assert.match(res.message, /This book was not upgraded/);
+    assert.match(res.message, /TILL_PRE_UPGRADE_BACKUP=off/);
+    assert.doesNotMatch(JSON.stringify(res), /switch to the target environment/, 'the false route of the earlier cut is gone');
+    // The target holds what it held, at its older generation, and the build file is gone.
+    assert.deepEqual(lookAt(dstPath), before);
+    assert.equal(before.generation, older);
+    assert.equal(existsSync(`${dstPath}.building`), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('copy/older target: a copy refused for another reason leaves no saved copy behind', () => {
+  const { dir, deps, dstPath, srcWs, copies } = olderTargetScenario();
+  // Another connection holds the target mid-read: the swap refuses it (target_in_use).
+  const before = lookAt(dstPath);
+  const reader = new Database(dstPath, { readonly: true });
+  const it = reader.prepare('SELECT id FROM workspace').iterate();
+  it.next(); // holds an open read transaction
+  try {
+    const res = envCopy(deps, { source: 'src', target: 'dst', scope: `mandate:${srcWs}`, sanitize: 'pseudonymize', confirmed: true });
+    assert.equal(res.ok, false, JSON.stringify(res));
+    assert.equal(res.error, 'copy_swap_refused', JSON.stringify(res));
+    assert.equal(res.reason, 'target_in_use', JSON.stringify(res));
+    assert.equal(existsSync(copies), false, 'no copy was written for a copy that never replaced the target');
+    it.return();
+    reader.close();
+    assert.deepEqual(lookAt(dstPath), before);
+  } finally {
+    if (reader.open) reader.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('copy/older target: TILL_PRE_UPGRADE_BACKUP=off copies with no saved copy, as the person chose', () => {
+  const { dir, deps, dstPath, srcWs, current, copies } = olderTargetScenario();
+  const had = process.env.TILL_PRE_UPGRADE_BACKUP;
+  const stderrWrite = process.stderr.write;
+  const lines = [];
+  try {
+    process.env.TILL_PRE_UPGRADE_BACKUP = 'off';
+    process.stderr.write = (chunk) => (lines.push(String(chunk)), true);
+    const res = envCopy(deps, { source: 'src', target: 'dst', scope: `mandate:${srcWs}`, sanitize: 'pseudonymize', confirmed: true });
+    process.stderr.write = stderrWrite;
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal('targetCopyBeforeUpgrade' in res, false);
+    assert.equal(existsSync(copies), false);
+    assert.equal(lookAt(dstPath).generation, current);
+    assert.ok(lines.some((l) => l.includes('no copy saved first') && l.includes(dstPath)), 'and TILL says so, naming the book');
+  } finally {
+    process.stderr.write = stderrWrite;
+    if (had === undefined) delete process.env.TILL_PRE_UPGRADE_BACKUP;
+    else process.env.TILL_PRE_UPGRADE_BACKUP = had;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('copy/older target: an instance copy replaces the target with a fresh build, so no copy is taken', () => {
+  const { dir, deps, dstPath, current, copies } = olderTargetScenario();
+  try {
+    const whole = envCopy(deps, { source: 'src', target: 'dst', scope: 'instance', sanitize: 'pseudonymize', confirmed: true });
+    assert.equal(whole.ok, true, JSON.stringify(whole));
+    assert.equal('targetCopyBeforeUpgrade' in whole, false);
+    assert.equal(existsSync(copies), false);
+    assert.equal(lookAt(dstPath).generation, current);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -44,7 +44,7 @@ export function ReasonConfirm({ title, body, confirmLabel, danger, verb, onCance
           <button type="button" className="btn btn--secondary" onClick={onCancel}>
             {t('spesen.reverseDialog.cancel')}
           </button>
-          <button type="button" className={danger ? 'btn btn--danger' : 'btn btn--primary'} onClick={() => onConfirm(optionalReason(reason))}>
+          <button type="button" className={danger ? 'btn btn--danger' : 'btn btn--secondary'} onClick={() => onConfirm(optionalReason(reason))}>
             {confirmLabel}
           </button>
         </>

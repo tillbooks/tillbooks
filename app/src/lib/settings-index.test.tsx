@@ -168,7 +168,10 @@ describe('plainDescription: the tooltip never shows an enum id', () => {
 
 describe('the shared catalog reads settings_list again', () => {
   let calls = 0;
-  const transport: Transport = async () => {
+  // Counts the reads of `settings_list` only: the catalog also asks `list_restorable_backups` once per page load
+  // for its one fixed row (`hostBackupEntry`), which is not a read of the settings.
+  const transport: Transport = async (action) => {
+    if (action !== 'settings_list') return { status: 404, body: { ok: false, error: 'unknown_action' } };
     calls += 1;
     return { status: 200, body: realSettingsListBody() };
   };

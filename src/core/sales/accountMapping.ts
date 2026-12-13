@@ -12,6 +12,7 @@
  */
 
 import type { WorkspaceContext } from '../context.js';
+import { bookToday } from './documentNumbering.js';
 import { err } from '../result.js';
 import type { Err } from '../result.js';
 import { isValidIban, isQrIban, normalizeIban } from '../setup/iban.js';
@@ -95,10 +96,12 @@ export function chosenAccountProblem(
 }
 
 /** The `settings_set` rule of the mapping: its shape, then every account it names. */
-export function accountMappingProblem(ctx: WorkspaceContext, value: unknown): Err | null {
+export function accountMappingProblem(ctx: WorkspaceContext, value: unknown, now: string): Err | null {
   const parsed = parseAccountMapping(value);
   if (!(parsed instanceof Map)) return err('invalid_setting_value', { key: ACCOUNT_MAPPING_KEY, value, reason: parsed.problem });
-  const today = ctx.clock.now().slice(0, 10);
+  // The QR-IBAN cutover is judged on the book's day (sales-book-day), never the UTC day of the clock, of the
+  // settings act's own instant (critic r2 R2-2: one clock read per act).
+  const today = bookToday(ctx, now);
   for (const [currency, id] of parsed) {
     const problem = chosenAccountProblem(ctx, id, currency, today, { setting: ACCOUNT_MAPPING_KEY });
     if (problem !== null) return problem;

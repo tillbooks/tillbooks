@@ -21,6 +21,7 @@ import { DateField } from '../../components/DateField';
 import { Modal } from '../../components/Modal';
 import { ConsequenceLine } from '../../components/ConsequenceLine';
 import { EmptyState, ErrorBanner, refusalText } from '../../components/states';
+import { bookToday } from '../../lib/bookDay';
 
 const newKey = () => crypto.randomUUID();
 
@@ -60,7 +61,7 @@ export function chfToRappen(text: string): number | null {
   return Number(whole) * 100 + Number(frac.padEnd(2, '0'));
 }
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => bookToday();
 
 export function PayrollSettlements() {
   const t = useT();

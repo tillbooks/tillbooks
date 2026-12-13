@@ -101,6 +101,13 @@ export interface LineFillScope {
   currency: string;
   /** The document-level Leistungsdatum, the second rung of `at`. */
   supplyDate?: string | null;
+  /**
+   * The day of the document this fill writes into, the last rung of `at` and the legacy price day. REQUIRED: the
+   * filler has no clock of its own (critic r2 on the recurring book's day, 09.12.2026). Each caller passes the value
+   * its own document is dated with (an order its `order_date`, a draft its would-be issue day `documentDayOf`, the
+   * A12 tick its own today), so the price day and the document day are one value, never two reads that disagree.
+   */
+  documentDate: string;
   /** `preview`: fill-mode semantics, no stamp (the A12 template preview). */
   mode?: 'write' | 'preview';
 }
@@ -124,10 +131,6 @@ interface ItemFillRow {
   is_sold?: number | null;
   /** US-D00.10's sales text, read when the column exists. */
   description?: string | null;
-}
-
-function today(ctx: WorkspaceContext): string {
-  return ctx.clock.now().slice(0, 10);
 }
 
 /** `SELECT *` on purpose: the US-D00.10/.14 columns are read when a later slice adds them (U4 additive). */
@@ -258,7 +261,10 @@ function legacyFill(ctx: WorkspaceContext, line: LineFillInput, position: number
   }
 
   const filled: FilledField[] = [];
-  const at = today(ctx);
+  const at = scope.documentDate;
+  // The type makes the day required; a JS caller that omits it is refused here, never priced on a day the
+  // resolver picks for it (its own default would be a second, possibly different day).
+  if (!isValidRateDate(at)) return err('invalid_date', { field: 'documentDate', position, documentDate: String(at) });
   if (scope.verb === 'quote') {
     // C02 `resolveLines` (quotes.ts before S1).
     let unitPriceMinor = line.unitPriceMinor;
@@ -371,7 +377,7 @@ function flagFill(ctx: WorkspaceContext, line: LineFillInput, position: number, 
     if (stockErr) return stockErr;
   }
 
-  const at = line.supplyDate ?? scope.supplyDate ?? today(ctx);
+  const at = line.supplyDate ?? scope.supplyDate ?? scope.documentDate;
   if (!isValidRateDate(at)) return err('invalid_date', { field: 'supplyDate', position, supplyDate: String(at) });
   const fill = getSetting<LineFillSetting>(ctx, 'items.line.fill');
   const registered = vatRegistered(ctx);

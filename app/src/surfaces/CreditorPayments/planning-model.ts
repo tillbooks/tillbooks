@@ -164,11 +164,58 @@ export interface DraftResult {
   notDrafted: { vendorBillId: string; payDate: string; reason: NotDraftedReason }[];
 }
 
+/**
+ * D254 item 8: the receipts a plan for chosen accounts cannot place (`account_unknown`): how many, their sum, and
+ * whether the plan counted them (`liquidity.plan_unknown_receipts`: `exclude` by default, `include`).
+ */
+export interface UnknownReceiptsView {
+  count: number;
+  sumMinor: number;
+  counted: boolean;
+  /** Each receipt, as the engine names it (critic minor 5: the plan view lists them, not only the count and sum). */
+  receipts: UnknownReceipt[];
+}
+
+/** One receipt of unknown account: its day, amount, flow kind and what it is. */
+export interface UnknownReceipt {
+  date: string;
+  amountMinor: number;
+  kind: string;
+  ref: string | null;
+  label: string | null;
+}
+
+function unknownReceiptOf(raw: unknown): UnknownReceipt | null {
+  if (raw === null || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.date !== 'string' || typeof r.amountMinor !== 'number' || typeof r.kind !== 'string') return null;
+  return {
+    date: r.date,
+    amountMinor: r.amountMinor,
+    kind: r.kind,
+    ref: typeof r.ref === 'string' ? r.ref : null,
+    label: typeof r.label === 'string' ? r.label : null,
+  };
+}
+
+/** The engine's `unknownReceipts`, or null when absent or of another shape. A receipt of another shape is dropped. */
+export function unknownReceiptsOf(raw: unknown): UnknownReceiptsView | null {
+  if (raw === null || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.count !== 'number' || typeof r.sumMinor !== 'number' || typeof r.counted !== 'boolean') return null;
+  const receipts = Array.isArray(r.receipts)
+    ? r.receipts.map(unknownReceiptOf).filter((x): x is UnknownReceipt => x !== null)
+    : [];
+  return { count: r.count, sumMinor: r.sumMinor, counted: r.counted, receipts };
+}
+
 export interface PlanView {
   id: string;
   /** What the floor proof leaned on (critic R4-M1): debited conservatively, and not counted. */
   conservative?: ConservativeLine[];
   excluded?: ForecastView['excluded'];
+  /** D254 item 8: the receipts of unknown account, counted or not. */
+  unknownReceipts?: UnknownReceiptsView;
   status: 'proposed' | 'drafted';
   asOf: string;
   horizonEnd: string;

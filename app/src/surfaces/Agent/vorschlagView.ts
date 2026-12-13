@@ -11,6 +11,7 @@
  * Nothing is guessed: an absent fact is an empty cell.
  */
 import { formatDate, formatMoney, type Locale } from '../../i18n';
+import { bookDayOf } from '../../lib/bookDay';
 import { LABELLED_VERBS, parseDrafted, type DraftedAction } from './model';
 import { accountsPhrase, payloadAmount, payloadTitle, periodLabel, type AccountNameMap } from './vorschlagDetails';
 
@@ -399,7 +400,7 @@ export function rowFacts(t: T, locale: Locale, item: VorschlagItem, accounts?: A
   }
   const business = businessDate(item);
   const rawDate = business ?? item.createdAt;
-  const date = typeof rawDate === 'string' && /^\d{4}-\d{2}-\d{2}/.test(rawDate) ? formatDate(rawDate.slice(0, 10)) : null;
+  const date = typeof rawDate === 'string' && /^\d{4}-\d{2}-\d{2}/.test(rawDate) ? formatDate(bookDayOf(rawDate)) : null;
   const subject = subjectOverride ?? subjectOf(t, locale, item);
   return {
     subject,

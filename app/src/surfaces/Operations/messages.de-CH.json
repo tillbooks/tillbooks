@@ -8,6 +8,12 @@
       "unknown": "Nicht geprüft",
       "violated": "Eine Verbindung wurde geöffnet"
     },
+    "connections": {
+      "title": "Von dir eingerichtete Verbindungen, seit dem Start dieses TILL genutzt",
+      "settlement": "Abrechnungsquelle",
+      "shop": "Shopify-Shop",
+      "bank": "Bank"
+    },
     "action": {
       "run": "Jetzt prüfen"
     },
@@ -35,6 +41,7 @@
       "machine": "Wenn dieser Mac kompromittiert ist, gilt nichts davon.",
       "disk": "Verschlüsselung auf der Festplatte ist Aufgabe von FileVault. Schalte es ein.",
       "sockets": "Die ständige Anzeige beobachtet nur Netzwerk-Sockets (TCP, UDP, DNS). Der Selbsttest auf Knopfdruck deckt zusätzlich Subprozesse und höhere Schichten ab (TLS, HTTP, fetch, WebSocket).",
+      "connections": "Eine Verbindung, die du eingerichtet hast (Bank, Abrechnungsquelle, Shopify-Shop), spricht mit dem jeweiligen Dienst. Die laufende Anzeige zählt diesen Verkehr nicht. Hier steht jede Verbindung, die dieses TILL seit dem Start aufgerufen hat, mit Host und Uhrzeit. Ein Aufruf zählt, sobald er startet, auch wenn er scheitert. Ein TILL, das dein Agent selbst startet, führt seine eigene Liste. Liegt ein Token in 1Password, liest ihn das 1Password-Programm, das sich mit 1Password verbinden kann. Das steht nicht in dieser Liste.",
       "lsof": "Schreibt TILL einen Entwurf in ein Thunderbird-Postfach (mbox), startet es das Systemprogramm lsof. Es prüft nur, ob Thunderbird den Entwurfsordner offen hat, und öffnet keine Verbindung. Der Selbsttest lässt genau dieses eine Programm zu und nennt es.",
       "trust_us": "Diese Anzeige ist unsere Software. Die Prüfung mit ausgeschaltetem WLAN ist die, für die du uns nicht glauben musst."
     },

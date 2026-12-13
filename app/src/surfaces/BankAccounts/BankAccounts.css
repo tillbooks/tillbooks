@@ -371,45 +371,6 @@ ul.bank-channel-accounts {
   color: var(--t-text-dim);
 }
 
-.bank-channel-dialog-overlay {
-  position: fixed;
-  inset: 0;
-  background: var(--t-scrim);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: var(--t-z-overlay);
-}
-
-.bank-channel-dialog {
-  padding: var(--t-space-3);
-  max-width: 420px;
-  width: calc(100% - var(--t-space-4));
-  display: flex;
-  flex-direction: column;
-  gap: var(--t-space-2);
-}
-
-.bank-channel-dialog h2 {
-  margin: 0;
-  font-size: var(--t-font-lg);
-  font-weight: 600;
-}
-
-.bank-channel-dialog label {
-  display: flex;
-  flex-direction: column;
-  gap: var(--t-space-0-5);
-  font-size: var(--t-font-md);
-  color: var(--t-text-dim);
-}
-
-.bank-channel-dialog-actions {
-  display: flex;
-  gap: var(--t-space-1);
-  justify-content: flex-end;
-}
-
 /* --- A37 UX pass: the channel panel + its state cards -------------------------------------------
    The channel list (both the EBICS and the managed bLink rail) shipped as browser-default <ul><li>:
    a disc bullet, no card surface, no token spacing. These rules give it the one panel treatment the

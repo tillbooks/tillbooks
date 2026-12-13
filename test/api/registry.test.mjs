@@ -70,6 +70,8 @@ const EXPECTED_NAMES = [
   'vat_export_ech0217',
   'vat_periods',
   'vat_mark_filed',
+  'vat_due_extend',
+  'vat_period_checks',
   // A09
   'create_contact',
   'update_contact',
@@ -214,6 +216,10 @@ const EXPECTED_NAMES = [
   'revoke_member',
   'define_role',
   'archive_role',
+  // D264, personal API tokens.
+  'mint_api_token',
+  'list_api_tokens',
+  'revoke_api_token',
   // G00, the customization framework.
   'define_field',
   'confirm_field',
@@ -502,6 +508,7 @@ const EXPECTED_NAMES = [
   'dunning_fee_reverse',
   'get_dunning_pdf',
   'send_dunning_run',
+  'mark_dunning_letter_posted',
   'list_dunning_runs',
   'get_dunning_run',
   // A12, recurring invoices

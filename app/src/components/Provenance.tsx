@@ -21,6 +21,7 @@ import { displayName, type SeatMember } from '../lib/displayName';
 import { useOptionalWorkspaceId } from '../app/workspace';
 import { AgentMarkGlyph, PointGlyph } from './icons';
 import './Provenance.css';
+import { bookDayOf } from '../lib/bookDay';
 
 /** Who a row came from. `import` is a migrated row; `unknown` is an actor the read did not name. */
 export type ProvenanceOrigin = 'human' | 'agent' | 'import' | 'unknown';
@@ -45,7 +46,7 @@ export interface ProvenanceProps {
 
 /** TT.MM.JJJJ for a real ISO date; the raw value for anything the formatter cannot parse. */
 function shownDate(timestamp: string): string {
-  return /^\d{4}-\d{2}-\d{2}/.test(timestamp) ? formatDate(timestamp.slice(0, 10)) : timestamp;
+  return /^\d{4}-\d{2}-\d{2}/.test(timestamp) ? formatDate(bookDayOf(timestamp)) : timestamp;
 }
 
 /**

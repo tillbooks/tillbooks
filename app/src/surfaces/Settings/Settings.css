@@ -1161,3 +1161,27 @@ a.settings-nav-back:hover {
   }
 }
 
+
+/* D264: Einstellungen › Agent › API-Tokens. One line per token, the form and the one-time value inline. */
+.api-token-row,
+.api-token-form,
+.api-token-fresh {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.api-token-expires {
+  color: var(--t-text-dim);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.api-token-form .field {
+  width: 14rem;
+  max-width: 100%;
+}
+.api-token-value {
+  width: 22rem;
+  max-width: 100%;
+}

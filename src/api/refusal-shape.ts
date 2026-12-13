@@ -29,6 +29,7 @@ import type { Result } from '../core/result.js';
 /** The codes whose same call may succeed later, unchanged. Everything else is not retryable. */
 export const RETRYABLE_REFUSALS: ReadonlySet<string> = new Set([
   'store_busy',
+  'held',
   'sync_in_progress',
   'year_close_in_progress',
   'plugin_timeout',

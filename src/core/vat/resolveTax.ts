@@ -29,6 +29,7 @@ import {
   saldoDeclarationRegimeForPeriod,
   saldoFormLineForPosition,
 } from './saldoGenerations.js';
+import { bookToday } from '../time/day.js';
 
 export type TaxSign = 'credit' | 'debit' | 'both' | 'none';
 
@@ -132,7 +133,7 @@ export function resolveTax(ctx: WorkspaceContext, input: ResolveTaxInput): Resul
   const day =
     typeof input.supplyDate === 'string' && isValidRateDate(input.supplyDate)
       ? input.supplyDate.slice(0, 10)
-      : ctx.clock.now().slice(0, 10);
+      : bookToday(ctx);
   const era = methodOn(ctx, day);
   const method = era.method;
   const timing = era.timing;

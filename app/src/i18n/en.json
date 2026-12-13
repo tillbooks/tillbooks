@@ -243,6 +243,16 @@
     "phoneBar": {
       "label": "Quick access",
       "menu": "Menu"
+    },
+    "bankCount": {
+      "needsYou": {
+        "one": "1 bank line needs you: no account, no proposal",
+        "other": "{count} bank lines need you: no account, no proposal"
+      },
+      "open": {
+        "one": "1 bank line open",
+        "other": "{count} bank lines open"
+      }
     }
   },
   "theme": {
@@ -295,6 +305,11 @@
       "title": "Action failed",
       "retry": "Try again",
       "readTitle": "Could not load"
+    },
+    "bookZone": {
+      "unknown": "This book's time zone did not arrive. Without it TILL opens no page, so no date lands on the wrong day.",
+      "retry": "Load again",
+      "retryContext": "The book's time zone"
     },
     "permission": {
       "title": "No access",
@@ -631,6 +646,7 @@
       "allocate_payment": "Allocate payment",
       "reverse_payment": "Reverse payment",
       "vat_mark_filed": "Mark VAT as filed",
+      "vat_due_extend": "Record a VAT filing extension",
       "checklist_item_complete": "Complete checklist item",
       "define_field": "Create field",
       "install_plugin": "Install plugin",

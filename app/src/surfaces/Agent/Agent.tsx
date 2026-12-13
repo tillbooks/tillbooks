@@ -55,18 +55,19 @@ import {
   type TrustSummary,
 } from './model';
 import './Agent.css';
+import { bookDayOf, bookThisMonth } from '../../lib/bookDay';
 
 type Tab = 'gespraeche' | 'vorschlaege' | 'berechtigungen' | 'verbindung';
 
 function dateOf(iso: string): string {
-  return iso.length >= 10 ? formatDate(iso.slice(0, 10)) : iso;
+  return iso.length >= 10 ? formatDate(bookDayOf(iso)) : iso;
 }
 
 /* --------------------------------------------------------------------------------- Gespräche */
 
 /** The month `YYYY-MM` this instant falls in, and its inclusive date-only bounds (F10 semantics). */
 function currentMonth(): string {
-  return new Date().toISOString().slice(0, 7);
+  return bookThisMonth();
 }
 
 function monthBounds(month: string): { from: string; to: string } {

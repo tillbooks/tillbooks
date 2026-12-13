@@ -16,6 +16,7 @@ import { bookedDifferencesBetween, bookedEntryId, countStatus, leavesDifferenceU
 import type { CountStatus } from './standing.js';
 import { zReportsOf } from './close.js';
 import { chf, swissDay, textPdf } from './pdf.js';
+import { bookThisYear } from '../../time/day.js';
 
 function yearOf(v: unknown): string | null {
   if (v === undefined || v === null) return null;
@@ -101,7 +102,7 @@ export function countOverlaps(ctx: WorkspaceContext, registerId: string | null, 
  * stay listed, marked. `overlaps` is the damage check.
  */
 export function cashDifferences(ctx: WorkspaceContext, input: { year?: unknown; registerId?: unknown }): Result<CashDifferencesOk> {
-  const year = yearOf(input.year) ?? ctx.clock.now().slice(0, 4);
+  const year = yearOf(input.year) ?? bookThisYear(ctx);
   if (input.year !== undefined && yearOf(input.year) === null) return err('invalid_input', { field: 'year' });
   let registerId: string | null = null;
   if (input.registerId !== undefined && input.registerId !== null && input.registerId !== '') {

@@ -24,6 +24,8 @@
  * band composes.
  */
 import { useCallback, useEffect, useId, useRef, useState, type FocusEvent, type ReactNode } from 'react';
+
+import { useKeepInView } from '../../lib/useKeepInView';
 import { Link } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
@@ -38,6 +40,7 @@ import { gapRepairHref, gapsSummary, parseStatementGaps, type StatementGapDto } 
 import { useBankFetch } from '../Bank/useBankFetch';
 import { ATTENTION_CHANGED_EVENT, ATTENTION_REFRESH_MS } from '../Attention/attentionSummary';
 import './BankBand.css';
+import { bookToday } from '../../lib/bookDay';
 
 type T = (key: string, params?: Record<string, string | number>) => string;
 
@@ -274,7 +277,7 @@ export function lampOf(t: T, channel: BankBandChannel, ctx: LampContext): Lamp {
     }
     if (a?.lastOutcome === 'auto_sync_no_actor') {
       return lamp('danger', t('dashboard.bankBand.lamp.checkFault', { bank }), {
-        lines: [channelRefusal(t, { ok: false, error: 'auto_sync_no_actor', setterKnown: channel.autoSync?.setterKnown, scheduleSetter: channel.autoSync?.scheduleSetter } as Err)],
+        lines: [channelRefusal(t, { ok: false, error: 'auto_sync_no_actor', setterKnown: channel.autoSync?.setterKnown, scheduleSetter: channel.autoSync?.scheduleSetter } as Err, channel.bankName)],
         meta,
         steps: stepsAt(current, true),
         links: [members],
@@ -336,7 +339,7 @@ export function lampOf(t: T, channel: BankBandChannel, ctx: LampContext): Lamp {
     return lamp('success', t('dashboard.bankBand.lamp.running', { bank }), { lines: [t('dashboard.bankBand.fetch.running'), t('dashboard.bankBand.fetch.runningHint')] });
   }
   if (ctx.pressError !== null) {
-    return lamp('danger', t('dashboard.bankBand.lamp.fault', { bank }), { lines: [channelRefusal(t, ctx.pressError)], meta: [fetchedLine()], jumps, gaps });
+    return lamp('danger', t('dashboard.bankBand.lamp.fault', { bank }), { lines: [channelRefusal(t, ctx.pressError, channel.bankName)], meta: [fetchedLine()], jumps, gaps });
   }
   // Critic F3 (D142): a locked keystore is never retried; the one act that clears it is a restart.
   if (channel.keystoreState === 'locked') {
@@ -354,7 +357,7 @@ export function lampOf(t: T, channel: BankBandChannel, ctx: LampContext): Lamp {
       setterKnown: auto?.setterKnown,
       scheduleSetter: auto?.scheduleSetter,
     } as Err;
-    const lines = [channelRefusal(t, refusal)];
+    const lines = [channelRefusal(t, refusal, channel.bankName)];
     // A bank that did not answer: the wire's own reason, in words.
     if (last.code === 'channel_unreachable') {
       const why = returnCodeText(t, last.detail);
@@ -445,7 +448,9 @@ const CLOSE_DELAY_MS = 250;
 function BankMark({ lamp, bank, accountName }: { lamp: Lamp; bank: string; accountName: (id: string) => string }) {
   const t = useT();
   const cardId = useId();
+  const cardRef = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
+  useKeepInView(cardRef, open);
   const wrap = useRef<HTMLSpanElement | null>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
   // Escape returns focus to the mark without reopening the card it just closed.
@@ -542,7 +547,7 @@ function BankMark({ lamp, bank, accountName }: { lamp: Lamp; bank: string; accou
         {visual}
         <span className="bank-mark__name">{bank}</span>
       </button>
-      <div id={cardId} className="bank-mark__card" role="group" aria-label={lamp.label} hidden={!open}>
+      <div id={cardId} ref={cardRef} className="bank-mark__card" role="group" aria-label={lamp.label} hidden={!open}>
         <strong className="bank-mark__state">{lamp.label}</strong>
         {lamp.lines.map((line) => (
           <p key={line} className="bank-mark__line">
@@ -611,7 +616,7 @@ export function BankBand() {
     async (quiet = false) => {
       if (workspaceId === null) return;
       if (!quiet) setState({ status: 'loading' });
-      const today = new Date().toISOString().slice(0, 10);
+      const today = bookToday();
       const res = await client.call('dashboard_tile', { workspaceId, tile: 'bank_inbox', from: today, to: today });
       if (!live.current) return;
       if (isErr(res.body)) {
@@ -751,7 +756,9 @@ export function BankBand() {
     { key: 'sure' as const, count: tile.sure, to: '/bank?facet=sure' },
     { key: 'noReceipt' as const, count: tile.noReceipt, to: '/bank?tab=booked&facet=noreceipt' },
   ];
-  const announce = bankFetch.error !== null ? channelRefusal(t, bankFetch.error) : !bankFetch.busy ? ack : null;
+  // The press fetches every active channel: the bank is named only when it is the one.
+  const pressBank = activeIds.length === 1 ? (channels.find((c) => c.connectionId === activeIds[0])?.bankName ?? null) : null;
+  const announce = bankFetch.error !== null ? channelRefusal(t, bankFetch.error, pressBank) : !bankFetch.busy ? ack : null;
 
   return (
     <section className="bank-band" aria-labelledby="bank-band-title">

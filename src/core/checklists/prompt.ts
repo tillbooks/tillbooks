@@ -232,7 +232,18 @@ export function renderChecklistPromptText(input: RenderPromptInput): { text: str
     lines.push('Every item is done, skipped or excluded. Nothing is open.');
   } else {
     lines.push(`Open items, in order (${open.length} of ${run.itemCount}); the next actionable one is ${run.nextItemId ?? 'none'}:`);
-    for (const item of open) lines.push(itemLine(item, run, workspaceId));
+    for (const item of open) {
+      const step = template.items.find((t) => t.itemId === item.itemId)?.agentStep;
+      const filled =
+        step === undefined
+          ? ''
+          : ` Agent step: ${step
+              .replaceAll('{workspaceId}', workspaceId)
+              .replaceAll('{periodStart}', run.periodStart)
+              .replaceAll('{periodEnd}', run.periodEnd)
+              .replaceAll('{period}', run.periodLabel)}`;
+      lines.push(`${itemLine(item, run, workspaceId)}${filled}`);
+    }
   }
   const excluded = run.excludedCount > 0 ? ` Excluded by a choice: ${run.excludedCount}.` : '';
   lines.push(`Done: ${run.doneCount}. Skipped: ${run.skippedCount}.${excluded} Read the full state with checklist_get {workspaceId: "${workspaceId}", runId: "${run.runId}"}.`);

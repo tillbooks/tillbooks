@@ -27,6 +27,7 @@ import type { WorkspaceContext } from '../context.js';
 import { ok, err, type Result } from '../result.js';
 import { computeVatReturn } from './abrechnung.js';
 import { saldoEligibilityOn } from './rateEras.js';
+import { bookToday } from '../time/day.js';
 
 export interface SaldoEligibilityInput {
   /** The calendar year to measure, `YYYY`. Defaults to the PREVIOUS calendar year: a full year is what the annual limits compare against. */
@@ -34,7 +35,7 @@ export interface SaldoEligibilityInput {
 }
 
 export function saldoEligibility(ctx: WorkspaceContext, input?: SaldoEligibilityInput): Result {
-  const today = ctx.clock.now().slice(0, 10);
+  const today = bookToday(ctx);
   const rawYear = input?.year;
   let year: string;
   if (rawYear === undefined || rawYear === null) {

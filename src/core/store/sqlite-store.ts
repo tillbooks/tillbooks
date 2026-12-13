@@ -40,6 +40,7 @@ import {
   bookGenerationOf,
   newerGenerationRefusal,
 } from './generation.js';
+import { BookHeldError, holdFileFromEnv, isHeldAt } from './hold.js';
 // Aliased on its own line so it never collides with a `node:fs` import list the top of this file grows.
 import { existsSync as pathExists } from 'node:fs';
 
@@ -495,6 +496,25 @@ export interface SqliteStoreOptions {
   clock?: Clock;
   /** Milliseconds to wait for another writer's lock. Defaults to `DEFAULT_BUSY_TIMEOUT_MS`. */
   busyTimeoutMs?: number;
+  /**
+   * The upgrade hold file (`./hold.ts`). Undefined: `TILL_HOLD_FILE` from the environment. Null: no
+   * hold, whatever the environment says.
+   */
+  holdFile?: string | null;
+  /**
+   * Called ONCE, before this open changes anything, when the file is a book of an OLDER generation
+   * that this open is about to upgrade (`generation < SCHEMA_GENERATION`, and the file holds a schema).
+   * It runs after the writable connection has read the marker, so a journal a dead writer left has
+   * been rolled back and the generation is the committed one, and before the WAL switch, the schema
+   * pass and the data migrations. A host takes its copy of the old book here
+   * (`api/pre-upgrade-backup.ts`). Throwing refuses the open: the connection is closed and nothing of
+   * this open's upgrade was written. Never called for a new, current or in-memory book.
+   *
+   * Every file-backed open in the shipped code names this option: the host's copy, `refuseUpgrade(who)`
+   * or `upgradeOfThrowawayCopy` (`./generation.ts`). `test/core/store-upgrade-openers.test.mjs` holds
+   * that, because an open that leaves it out upgrades an older book with nobody asked.
+   */
+  beforeUpgrade?: (book: { location: string; generation: number }) => void;
 }
 
 /**
@@ -720,6 +740,11 @@ interface WriteGuard {
    * newer book, rolls the transaction back and throws.
    */
   afterWriteInOpenTransaction(): void;
+  /**
+   * The upgrade hold's second net (`./hold.ts`): refuses a writing statement BEFORE it runs while the
+   * book is held. In a transaction the store did not open, it rolls that transaction back first.
+   */
+  refuseIfHeld(): void;
 }
 
 type AnyStatement = Database.Statement<unknown[], unknown>;
@@ -851,6 +876,7 @@ class GuardedDatabase extends Database {
   guardedWrite<T>(write: () => T): T {
     const guard = this.writeGuard;
     if (guard === undefined) return write();
+    guard.refuseIfHeld();
     if (!this.inTransaction) return guard.tx(write);
     const result = write();
     guard.afterWriteInOpenTransaction();
@@ -900,6 +926,7 @@ export class SqliteStore {
   constructor(options: SqliteStoreOptions = {}) {
     const location = options.location ?? ':memory:';
     this.location = location;
+    this.holdFile = options.holdFile === undefined ? holdFileFromEnv() : options.holdFile;
     this.clock = options.clock ?? systemClock;
     // The timeout is passed EXPLICITLY rather than inherited from the driver's default: with two
     // writers on one file, how long a write waits for a lock is a decision, not an implementation
@@ -943,6 +970,15 @@ export class SqliteStore {
     const brandNew = hasEmptySchema(this.db);
     // `this.db.memory` also covers the driver's anonymous temp database (location ''): nothing to sync.
     if (brandNew && !this.db.memory) fsyncDirectory(dirname(resolve(location)));
+    // THE LAST MOMENT THE OLD BOOK IS STILL THE OLD BOOK (`SqliteStoreOptions.beforeUpgrade`). The
+    // marker was read on THIS connection above, the one that will migrate, so what it says is what
+    // the migration below will meet; deciding it on any earlier look would leave a book that only a
+    // writable open can read (a hot rollback journal) upgraded with nobody told.
+    const beforeUpgrade = options.beforeUpgrade;
+    if (beforeUpgrade !== undefined && !brandNew && !this.db.memory) {
+      const generation = bookGenerationOf(this.db);
+      if (generation < SCHEMA_GENERATION) closingOnFailure(this.db, () => beforeUpgrade({ location, generation }));
+    }
     this.db.pragma('foreign_keys = ON');
     // See the note above: recursive triggers keep REPLACE's implicit delete on the immutability path.
     this.db.pragma('recursive_triggers = ON');
@@ -1002,6 +1038,7 @@ export class SqliteStore {
     (this.db as GuardedDatabase).writeGuard = {
       tx: <T>(write: () => T): T => this.tx(write),
       afterWriteInOpenTransaction: () => this.afterWriteInOpenTransaction(),
+      refuseIfHeld: () => this.refuseIfHeld(),
     };
   }
 
@@ -1026,7 +1063,8 @@ export class SqliteStore {
       this.assertGenerationKnown();
       const marking = this.commitMarks.length > 0;
       const claiming = this.argsClaims.length > 0;
-      const changesBefore = marking || claiming ? this.changeCount() : 0;
+      const holding = this.holdFile !== null;
+      const changesBefore = marking || claiming || holding ? this.changeCount() : 0;
       const unmarkedBefore = this.unmarkedChanges;
       this.ownTransactions += 1;
       try {
@@ -1051,6 +1089,12 @@ export class SqliteStore {
             });
           }
         }
+        // The upgrade hold, fence 1: the LAST step before COMMIT, after the claim and the marks, so a
+        // transaction that wrote only a mark (`commitMarkNow`) is caught as well. Throwing here rolls
+        // the whole transaction back.
+        if (holding && this.changeCount() - changesBefore > 0 && isHeldAt(this.holdFile)) {
+          throw new BookHeldError(this.holdFile as string);
+        }
         return result;
       } finally {
         this.ownTransactions -= 1;
@@ -1067,6 +1111,30 @@ export class SqliteStore {
 
   /** Rows changed inside outermost `withoutCommitMark` scopes since the connection opened. */
   private unmarkedChanges = 0;
+
+  /** The upgrade hold file this store honours, or null (`./hold.ts`). */
+  private readonly holdFile: string | null;
+
+  /** Is the book held by an upgrade right now? Always false when no hold file is set. */
+  isHeld(): boolean {
+    return isHeldAt(this.holdFile);
+  }
+
+  /** Is a hold file configured at all (`TILL_HOLD_FILE`)? */
+  honoursHold(): boolean {
+    return this.holdFile !== null;
+  }
+
+  /**
+   * The chokepoint's second net: a writing statement while held is refused before it runs. In a
+   * transaction the store did not open, that transaction is rolled back here, so a caller that
+   * catches the error has nothing left to commit; in the store's own, the throw rolls it back.
+   */
+  private refuseIfHeld(): void {
+    if (this.holdFile === null || !isHeldAt(this.holdFile)) return;
+    if (this.ownTransactions === 0 && this.db.inTransaction) Database.prototype.exec.call(this.db, 'ROLLBACK');
+    throw new BookHeldError(this.holdFile);
+  }
 
   /** Set only while `commitMarkNow` runs its own transaction. */
   private forceMark = false;

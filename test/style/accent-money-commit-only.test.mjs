@@ -65,19 +65,19 @@ export const PROVEN_POSTING_VERBS = [
   {
     verb: 'issue_invoice',
     why: 'the A10 onIssue delegate posts the balanced VAT entry when the invoice issues',
-    hops: [{ at: 'src/core/sales/invoice.ts:388', fn: 'buildInvoicePosting', calls: 'postEntry' }],
+    hops: [{ at: 'src/core/sales/invoice.ts:468', fn: 'buildInvoicePosting', calls: 'postEntry' }],
   },
   {
     verb: 'issue_credit_note',
     why: 'the A13 onIssue delegate posts the mirror entry when the credit note issues',
-    hops: [{ at: 'src/core/sales/creditNote.ts:1071', fn: 'buildCreditNotePosting', calls: 'postEntry' }],
+    hops: [{ at: 'src/core/sales/creditNote.ts:1073', fn: 'buildCreditNotePosting', calls: 'postEntry' }],
   },
   {
     verb: 'mark_batch_paid',
     why: 'books one outgoing payment per item through A14 recordPayment',
     hops: [
-      { at: 'src/core/banking/pain001.ts:1850', fn: 'markBatchPaid', calls: 'recordPayment' },
-      { at: 'src/core/payments/payment.ts:2720', fn: 'recordPayment', calls: 'postEntry' },
+      { at: 'src/core/banking/pain001.ts:1851', fn: 'markBatchPaid', calls: 'recordPayment' },
+      { at: 'src/core/payments/payment.ts:2725', fn: 'recordPayment', calls: 'postEntry' },
     ],
   },
   {
@@ -96,7 +96,7 @@ export const PROVEN_POSTING_VERBS = [
   {
     verb: 'issue_dunning_run',
     why: 'books the Mahngebühr of each fee-bearing item at issue (and on the C8 recovery)',
-    hops: [{ at: 'src/core/dunning/run.ts:915', fn: 'issueUnit', calls: 'postEntryInternalChecked' }],
+    hops: [{ at: 'src/core/dunning/run.ts:923', fn: 'issueUnit', calls: 'postEntryInternalChecked' }],
   },
   {
     // Q02 (D242): the dial keys it `pay` (it hands out a payment file), and it books the payment itself.
@@ -494,7 +494,7 @@ test('the proof check bites: a moved line, a wrong function and a non-posting la
   const wrongFn = checkProof({ verb: 'x', why: '', hops: [{ at: invoiceHop.at, fn: 'issueInvoice', calls: 'postEntry' }] }, read);
   assert.equal(wrongFn.length, 1, wrongFn.join('\n'));
   assert.match(wrongFn.join('\n'), /sits in buildInvoicePosting, not issueInvoice/);
-  const notPosting = checkProof({ verb: 'x', why: '', hops: [{ at: 'src/core/banking/pain001.ts:1850', fn: 'markBatchPaid', calls: 'recordPayment' }] }, read);
+  const notPosting = checkProof({ verb: 'x', why: '', hops: [{ at: 'src/core/banking/pain001.ts:1851', fn: 'markBatchPaid', calls: 'recordPayment' }] }, read);
   assert.match(notPosting.join('\n'), /the last hop calls recordPayment, not postEntry or reverseEntry/);
 });
 

@@ -204,7 +204,17 @@ describe('D224: the Bank line is the Pendenzen line (bank.line_view = pendenzen,
     const row = await ready('bt_paper');
     const main = row.querySelector('.bz-row') as HTMLElement;
     expect(main).toHaveTextContent('Papeterie Lindenhof');
+    // D271: with the receipt column (the default) the missing Beleg is the column's dashed clip, not a second mark.
+    expect(main.querySelector('[data-receipt="missing"]')).not.toBeNull();
+    expect(main.querySelector('.bz-hint')).toBeNull();
+  });
+
+  it('bank.receipt_column = off keeps the paperclip mark after the name', async () => {
+    renderBank([PAPER, OTHER], { 'bank.receipt_column': 'off' });
+    const row = await ready('bt_paper');
+    const main = row.querySelector('.bz-row') as HTMLElement;
     expect(main.querySelector('.bz-hint')).not.toBeNull();
+    expect(main.querySelector('[data-receipt]')).toBeNull();
   });
 
   it('bank.line_view = ledger keeps the D215/D216 line: no stable row, the legs table', async () => {

@@ -49,6 +49,7 @@ import { getSetting } from '../settings/settings.js';
 // one-way, exactly as `openItems.ts`'s identical import is.
 import { liveDunningFeeItemsAsOf, dunningFeeLabel } from '../dunning/reads.js';
 import { resolveContactRef } from '../sales/contact.js';
+import { workDayOf } from '../time/day.js';
 
 export interface SuggestMatchesInput {
   amountMinor?: number;
@@ -362,7 +363,10 @@ export function suggestPaymentMatches(ctx: WorkspaceContext, input: SuggestMatch
 
   const reference = classifyReference(input.reference);
   const thresholdMinor = writeOffThresholdOf(ctx);
-  const asOf = ctx.clock.now().slice(0, 10);
+  // D254 (critic r1 on the time-zone unit, coordinator call 08.12.2026): the book's calendar day in its own
+  // `time.zone` (D172), never the UTC day. A fee reversed just after local midnight carries a mirror dated the new
+  // local day; judged on the UTC day it was still offered as a candidate until UTC midnight.
+  const asOf = workDayOf(ctx, ctx.clock.now());
   // §H-FX. The currency to compare each open document against: what the payer actually paid in, or
   // failing that the currency this book is kept in. `baseCurrencyOf` rather than an inline copy of
   // its query, so there is one accessor to be right and one place to correct.

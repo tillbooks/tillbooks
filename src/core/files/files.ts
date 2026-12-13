@@ -56,6 +56,7 @@ import {
 // Verkauf S1a (D232): the erased-debtor gate on an archived issued PDF (a leaf module, no cycle).
 import { documentContactOf, erasedRecordRefusal, isContactErased } from '../sales/erasure.js';
 import { deriveStatutoryOnPost } from './postedFloor.js';
+import { bookToday } from '../time/day.js';
 
 /**
  * The largest file this store accepts, in bytes.
@@ -163,7 +164,7 @@ function parseTags(raw: string): string[] {
 }
 
 function today(ctx: WorkspaceContext): string {
-  return ctx.clock.now().slice(0, 10);
+  return bookToday(ctx);
 }
 
 /** §H-TENANT on every read: a file is only ever resolved inside the caller's workspace. */

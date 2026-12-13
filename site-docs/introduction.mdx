@@ -15,8 +15,7 @@ One install can hold several companies.
 Every function is exposed as an MCP tool, so your AI agent works through the same actions as the
 Studio, the app you work in, and the Studio shows you what the agent did. It works with Claude
 Desktop, Cursor and other MCP clients that can start a local stdio server. By default, the agent
-waits for your OK before it books anything, moves your money, grants access or deletes your data
-for good: it drafts, and you approve. For each of those areas you decide whether it may act on its
+waits for your OK before it books anything, moves your money or grants access: it drafts, and you approve. For each of those areas you decide whether it may act on its
 own. Much of what you can change back, such as drafts and contact details, runs without asking, and
 every call the agent makes is recorded. The dial covers agents that connect to TILL. An agent that
 can drive your browser or run commands on your computer can act as you: give your agent TILL, not
@@ -24,7 +23,7 @@ your browser or your shell.
 
 ## Status
 
-TILL is in public beta, version 1.0.0-beta.8. Nomadik GmbH, the company behind TILL, keeps its own
+TILL is in public beta, version 1.0.0-beta.9. Nomadik GmbH, the company behind TILL, keeps its own
 books in it. If you move your books to TILL, keep your old system running until the figures match:
 the parallel run in the migration area compares them to the Rappen. The
 [quickstart](/quickstart) gets you to a running Studio.
@@ -53,11 +52,13 @@ Switzerland, specifically:
 - German (de-CH) and English only. No French or Italian yet.
 - No mobile app, and no Windows app. We do not test on Windows; the documented route there is
   [running TILL inside an agent](/mcp/run-inside-agent).
-- No direct bank connection in this release. The EBICS client is built and has been tested with
-  ZKB's test platform, but the module that connects it to the bank is not published yet (it will
-  be, under MIT).
-  Until then you download camt.053 statements from your eBanking and import them. Payments are
-  always a pain.001 file that you upload and release in your eBanking.
+- The bank connection downloads statements and nothing else. With an EBICS contract from your bank,
+  TILL fetches your camt.053 day-end statements on a schedule you set
+  ([how to connect](/features/bank-ebics)). Verified on Zürcher Kantonalbank's test platform and in
+  daily production use with one Swiss bank. Other Swiss banks with EBICS 3.0 follow the same SIX
+  standard and should work; we have not tested them. Without an EBICS contract you download the
+  statements from your eBanking and import them. Payments are always a pain.001 file that you upload
+  and release in your eBanking.
 - On your own computer, backups run when you start them, not on a schedule. Keep a copy somewhere
   other than the computer the books are on. (The [self-hosting recipe](/self-hosting/under-an-hour)
   replicates the book continuously.)
