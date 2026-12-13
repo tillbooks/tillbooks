@@ -32,6 +32,7 @@ import { parseSource, isParseFailure, type ParsedRow } from './adapters/parse.js
 import { getMap, type MapEntry } from './maps.js';
 import { loadPlan, loadStep, loadSourceFiles, type PlanRow, type StepRow } from './plan.js';
 import { applySavedView } from '../customization/views.js';
+import { bookToday } from '../time/day.js';
 
 // --- §H-ENUM: the closed sets, single-sourced here (no CHECK in archiveSchema.ts, the §D0 rule) ---
 
@@ -754,7 +755,7 @@ export function archivePurge(
 
   return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey as string, 'gl_archive_purge', () => {
     const now = ctx.clock.now();
-    const today = now.slice(0, 10);
+    const today = bookToday(ctx, now);
     const periods = ctx.store.db
       .prepare('SELECT * FROM gl_archive_period WHERE workspace_id = ? AND period >= ? AND period <= ? AND purged_at IS NULL ORDER BY period')
       .all(ctx.workspaceId, input.periodFrom, input.periodTo) as Array<Record<string, unknown>>;

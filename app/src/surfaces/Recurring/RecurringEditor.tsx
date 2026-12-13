@@ -33,6 +33,7 @@ import { Field } from '../../components/Field';
 import { Select } from '../../components/Select';
 import { refusalText } from '../../components/states';
 import { ItemPicker, type PickerItem } from '../Documents/ItemPicker';
+import { bookThisMonthNumber, bookThisYear } from '../../lib/bookDay';
 
 /**
  * The auto-issue confirm is a consequential dialog, so it is the shared `Modal` as an alertdialog
@@ -127,8 +128,10 @@ export function nextFirstOfMonth(today: Date): string {
   // LOCAL getters and a local ISO day (critic F10): between 00:00 and 02:00 CEST on the first of a
   // month the UTC month is still the previous one, and the UTC version made the default TODAY, so
   // the series drafted on save.
-  const next = new Date(today.getFullYear(), today.getMonth() + 1, 1);
-  return `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, '0')}-01`;
+  // engine-book-day EBD-7: the book's month (`time.zone`), not the browser's.
+  const y = bookThisYear(today);
+  const m = bookThisMonthNumber(today);
+  return m === 12 ? `${String(y + 1).padStart(4, '0')}-01-01` : `${String(y).padStart(4, '0')}-${String(m + 1).padStart(2, '0')}-01`;
 }
 
 /** Exact decimal-to-minor parse ("1'234.55" -> 123455). Null for blank or malformed. */

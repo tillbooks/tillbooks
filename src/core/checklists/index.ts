@@ -71,7 +71,7 @@ export {
   testFixturesEnabled,
 } from './canon/index.js';
 export { CHECKLISTS_SCHEMA_SQL } from './schema.js';
-export { DEADLINE_DAYS_AFTER_PERIOD_END, MONTHS_6, addDays, addMonths, dayBefore, endOfMonth, resolveDueDates } from './deadlines.js';
+export { DEADLINE_DAYS_AFTER_PERIOD_END, MONTHS_6, VAT_DUE, addDays, addMonths, dayBefore, endOfMonth, resolveDueDates } from './deadlines.js';
 export {
   resolveChecklistPeriod,
   booksStartOf,

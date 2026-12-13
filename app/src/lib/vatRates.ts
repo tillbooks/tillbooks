@@ -1,3 +1,4 @@
+import { bookToday } from './bookDay';
 /**
  * The rate a MWST code books at on a supply date, for DISPLAY: the Studio's copy of the engine's
  * `effectiveRateBp` (`src/core/vat/applyVat.ts`) over the eras of `src/core/vat/rateEras.ts`.
@@ -56,7 +57,7 @@ export function rateClassOf(rateBp: number): RateClass | null {
  * else keeps its stored rate. 0 means "no rate" (exempt, zero-rated, a code without one).
  */
 export function displayRateBp(kind: string, rateBp: number, date?: string | null): number {
-  const on = typeof date === 'string' && date.length >= 10 ? date.slice(0, 10) : new Date().toISOString().slice(0, 10);
+  const on = typeof date === 'string' && date.length >= 10 ? date.slice(0, 10) : bookToday();
   const era = eraOn(on);
   if (kind === 'input' && rateBp === 0) return (era ?? NEWEST).normalBp;
   const cls = rateClassOf(rateBp);

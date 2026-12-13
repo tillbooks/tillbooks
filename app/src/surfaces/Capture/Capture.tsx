@@ -83,6 +83,7 @@ import { COMMIT_TARGET_CLASS, useCommitAck } from '../../lib/motion';
 import { detectSwissQrText } from './qrDetect';
 import { BelegeingangLine } from './BelegeingangLine';
 import './Capture.css';
+import { bookDayOf } from '../../lib/bookDay';
 
 interface CaptureField {
   id?: string;
@@ -764,7 +765,7 @@ export function Capture() {
       {
         key: 'createdAt',
         header: t('capture.col.received'),
-        render: (row) => <span className="t-num">{formatDate(row.createdAt.slice(0, 10))}</span>,
+        render: (row) => <span className="t-num">{formatDate(bookDayOf(row.createdAt))}</span>,
       },
       {
         key: 'status',
@@ -834,8 +835,8 @@ export function Capture() {
             ? [{ key: 'discard', label: t('capture.action.discard'), onSelect: () => void onDiscard(row.id), danger: true }]
             : []
         }
-        rowActionsLabel={(row) => t('capture.rowActions', { row: formatDate(row.createdAt.slice(0, 10)) })}
-        rowLabel={(row) => `${formatDate(row.createdAt.slice(0, 10))}, ${t(`capture.status.${row.status}`)}`}
+        rowActionsLabel={(row) => t('capture.rowActions', { row: formatDate(bookDayOf(row.createdAt)) })}
+        rowLabel={(row) => `${formatDate(bookDayOf(row.createdAt))}, ${t(`capture.status.${row.status}`)}`}
         // K-24: the record open in the drawer is the current row (the selection pill), not a local
         // class with its own fill.
         isRowCurrent={(row) => row.id === selectedId}

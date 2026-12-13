@@ -133,6 +133,40 @@ test('payroll_master: a header with an AHV column is narrowed to the class; comm
   for (const secret of [AHV_A, AHV_B, IBAN_CH, IBAN_LI]) assert.ok(!trail.includes(secret), `the row trail leaked ${secret}`);
 });
 
+test('payroll_master (D268): the holiday carry-over comes over into the Q04 profile and the holiday balance of the switch year starts from it', () => {
+  const { deps, wid } = ws('pm1c');
+  const csv = `${HEADER},Ferienübertrag\n${rowA()},"7,5"\n${rowB()},-2\n`;
+  const s = seedStep(deps, wid, 'pm1c', csv);
+  const journal = count(deps, wid, 'journal_entry');
+  trial(deps, wid, s, 'pm1c-trial');
+  must(call(deps, 'migration_commit_step', { workspaceId: wid, planId: s.planId, stepId: s.stepId, idempotencyKey: 'pm1c-commit' }), 'commit');
+  assert.equal(count(deps, wid, 'journal_entry'), journal, 'master data posts nothing');
+  const carry = (first) => {
+    const e = deps.store.db.prepare('SELECT id FROM employee WHERE workspace_id = ? AND first_name = ?').get(wid, first);
+    return JSON.parse(deps.store.db.prepare('SELECT data FROM payroll_profile WHERE workspace_id = ? AND employee_id = ?').get(wid, e.id).data).holidayCarryoverDays;
+  };
+  assert.deepEqual([carry('Lina'), carry('Noah')], [7.5, -2], 'half days and days taken in advance are both carried');
+  const balance = must(call(deps, 'holiday_balance', { workspaceId: wid, year: 2026 }), 'holiday_balance');
+  const lina = JSON.stringify(balance).includes('"carryoverDays":7.5');
+  assert.ok(lina, `the balance must start from the carry-over: ${JSON.stringify(balance)}`);
+
+  // A value Q04 does not take (quarter days) refuses the file before any write.
+  const bad = ws('pm1d');
+  const sBad = seedStep(bad.deps, bad.wid, 'pm1d', `${HEADER},Ferienübertrag\n${rowA()},"3,25"\n`);
+  const p = must(call(bad.deps, 'migration_preview_step', { workspaceId: bad.wid, planId: sBad.planId, stepId: sBad.stepId }), 'preview');
+  assert.equal(p.errors.length, 1, JSON.stringify(p));
+  assert.ok(p.errors[0].includes('holidayCarryoverDays'), JSON.stringify(p.errors));
+  assert.equal(count(bad.deps, bad.wid, 'employee'), 0);
+
+  // Only a plain decimal is a number of days: a hex or exponent spelling is unreadable, never 16 or 10.
+  for (const [seed, text] of [['pm1e', '0x10'], ['pm1f', '1e1']]) {
+    const odd = ws(seed);
+    const sOdd = seedStep(odd.deps, odd.wid, seed, `${HEADER},Ferienübertrag\n${rowA()},${text}\n`);
+    const po = must(call(odd.deps, 'migration_preview_step', { workspaceId: odd.wid, planId: sOdd.planId, stepId: sOdd.stepId }), 'preview');
+    assert.ok(po.errors.length === 1 && po.errors[0].includes('holidayCarryoverDays'), `${text}: ${JSON.stringify(po.errors)}`);
+  }
+});
+
 test('payroll_master: re-import over a second plan creates nobody (idempotent on rows), and §H-TENANT keeps another workspace apart', () => {
   const { deps, wid } = ws('pm2');
   const csv = csvOf(rowA(), rowB());

@@ -1563,6 +1563,8 @@ function payoutProposal(ctx: WorkspaceContext, pc: ProposalContext, row: BankTxn
         amountMinor: l.amountMinor,
         ...(l.taxCode !== undefined ? { taxCode: l.taxCode } : {}),
         ...(l.taxAmountMinor !== undefined ? { taxAmountMinor: l.taxAmountMinor } : {}),
+        // Display only (`BankLineLeg.eventId`): the Studio names the part by its own event.
+        ...(l.eventId !== undefined ? { eventId: l.eventId } : {}),
       })),
       settlement: {
         system: plan.system,

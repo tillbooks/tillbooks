@@ -152,6 +152,8 @@
       "issuedNotSentAck": "{number} is issued but not yet sent to {email}.",
       "vatPosted": "VAT on this document: {tax}",
       "clearedByDisposal": "A credit note on an invoice the disposal of fixed asset {asset} on {date} cleared: it stays on its account, and the disposal's gain is stated before it.",
+      "uncodedLineNotInVatReturn": "Line {positions} has no VAT code: its turnover is missing from your VAT return (Ziffer 200). Issue a credit note and the invoice again with a code.",
+      "uncodedLineSetting": "Line without a VAT code at issue",
       "frozenIssued": "As issued",
       "frozenIssuedHint": "Name, address, language and account as the invoice was issued. Later changes to the contact or the bank do not change it.",
       "frozenToday": "As of today",

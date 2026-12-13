@@ -65,6 +65,7 @@ import type { BelegAssignmentReleaseReason } from './belegAssignmentSchema.js';
 import { engineFieldValuesOf, engineFieldsMatch, sameFigures } from './belegFigures.js';
 import { figureTrustMode, figuresBackEngine, newestConfirmation } from './belegTrust.js';
 import { receiptStands } from './belegVerdict.js';
+import { bookToday } from '../time/day.js';
 
 /** The seat the engine writes its assignments as. */
 export const BELEG_ENGINE_ACTOR = 'system';
@@ -175,7 +176,7 @@ export function reconcileEngineAssignments(
       // (b) when it fits exactly ONE receipt-less line of its sender and amount, open or booked "Ohne Beleg",
       // within `belege.undated_lookback_days` (0: never). Otherwise it waits for a person.
       const lookback = getSetting<number>(ctx, UNDATED_LOOKBACK_SETTING);
-      const today = ctx.clock.now().slice(0, 10);
+      const today = bookToday(ctx);
       const shift = (iso: string, n: number): string => new Date(Date.parse(`${iso}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
       const lineRef = ctx.store.db.prepare('SELECT reference_value FROM bank_txn WHERE workspace_id = ? AND id = ?');
       for (const [lineId, belege] of [...desired]) {

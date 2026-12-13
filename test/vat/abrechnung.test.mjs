@@ -40,7 +40,7 @@ import assert from 'node:assert/strict';
 import { postEntry, reverseEntry, saveDraft, ledgerPorts } from '../../dist/core/ledger/index.js';
 import { makeContext } from '../../dist/core/context.js';
 import { buildVatLines, upsertTaxCode } from '../../dist/core/vat/index.js';
-import { computeVatReturn, markVatPeriodFiled, listVatPeriods, formLineLabel } from '../../dist/core/vat/index.js';
+import { computeVatReturn, markVatPeriodFiled, listVatPeriods, formLineLabel, vatPeriodChecks } from '../../dist/core/vat/index.js';
 import { setup } from './support.mjs';
 
 /**
@@ -352,6 +352,111 @@ test('A07: a 2200 movement no Ziffer explains shows up as DRIFT, it does not pas
   assert.equal(drifted.reconciliation.outputVatBookedMinor, 119000, 'but the account did move');
   assert.equal(drifted.reconciliation.driftMinor, -25000);
   assert.equal(drifted.reconciled, false);
+});
+
+test('A07 round 4: a turnover Ziffer\'s drill carries each booking\'s turnover, and its sum is the Ziffer', () => {
+  const { ctx } = setup({ method: 'effektiv', timing: 'soll' });
+  sale(ctx, { net: 1000000, taxCode: 'UST81' });
+  sale(ctx, { net: 500000, taxCode: 'UST26' });
+  const ret = computeVatReturn(ctx, Q2);
+  for (const code of ['200', '299']) {
+    const r = vatPeriodChecks(ctx, { ...Q2, code });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.drill.total, 2);
+    for (const row of r.drill.rows) {
+      assert.notEqual(row.baseMinor, null, `${code}: every booking shows its turnover`);
+      assert.equal(row.taxMinor, null, `${code}: a turnover Ziffer has no tax figure`);
+    }
+    assert.equal(r.drill.sum.taxMinor, null);
+    assert.equal(r.drill.sum.baseMinor, ziff(ret, code).baseMinor, `${code}: the sum line equals the Ziffer`);
+    assert.equal(r.drill.sum.baseMinor, 1500000);
+  }
+  // The figures ride on the internal perEntry read only.
+  assert.equal('entryFigures' in ziff(ret, '200'), false);
+});
+
+test('A07 round 4: 220, 221 and 230 drill only their own bookings; 289 sums them; 299 is 200 less 289 per booking', () => {
+  const { ctx } = setup({ method: 'effektiv', timing: 'soll' });
+  const taxable = sale(ctx, { net: 1000000, taxCode: 'UST81' }).entryId;
+  const zero = sale(ctx, { net: 700000, taxCode: 'EXPORT0' }).entryId;
+  const foreign = sale(ctx, { net: 200000, taxCode: 'AUSLAND0' }).entryId;
+  const exempt = sale(ctx, { net: 300000, taxCode: 'AUSGENOMMEN' }).entryId;
+  const ret = computeVatReturn(ctx, Q2);
+  const drill = (code) => {
+    const r = vatPeriodChecks(ctx, { ...Q2, code });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.drill.sum.baseMinor, ziff(ret, code).baseMinor, `${code}: the sum line equals the Ziffer`);
+    for (const row of r.drill.rows) assert.notEqual(row.baseMinor, null, `${code}: no booking without a share`);
+    assert.deepEqual([...r.ziffern[code]].sort(), r.drill.rows.map((x) => x.id).sort(), `${code}: the count set is the drill set`);
+    return r.drill;
+  };
+  const ids = (d) => d.rows.map((x) => x.id).sort();
+  const by = (d) => Object.fromEntries(d.rows.map((x) => [x.id, x.baseMinor]));
+  const d220 = drill('220');
+  assert.deepEqual(ids(d220), [zero]);
+  assert.equal(d220.total, 1);
+  assert.deepEqual(ids(drill('221')), [foreign]);
+  assert.deepEqual(ids(drill('230')), [exempt]);
+  const d289 = drill('289');
+  assert.deepEqual(ids(d289), [zero, foreign, exempt].sort());
+  assert.equal(d289.sum.baseMinor, 700000 + 200000 + 300000);
+  const d200 = by(drill('200'));
+  const d299 = drill('299');
+  const in289 = by(d289);
+  assert.deepEqual(ids(d299), [taxable], 'a booking all deducted has no share in 299');
+  for (const id of [taxable, zero, foreign, exempt]) {
+    assert.equal(by(d299)[id] ?? 0, d200[id] - (in289[id] ?? 0), `299 = 200 - 289 for ${id}`);
+  }
+  assert.equal(d299.sum.baseMinor, ziff(ret, '200').baseMinor - ziff(ret, '289').baseMinor);
+  // The return's own lines still carry every turnover booking: its payload and hash are unchanged.
+  assert.equal(ziff(ret, '220').entryIds.length, 4);
+});
+
+test('A07 round 4: under saldo the 200 drill carries each gross turnover and sums to the Ziffer', () => {
+  const { ctx } = setup({ method: 'saldo', timing: 'soll', saldoRates: [{ rateBp: 620 }] });
+  sale(ctx, { net: 1000000, taxCode: 'UST81' });
+  sale(ctx, { net: 500000, taxCode: 'UST26' });
+  const ret = computeVatReturn(ctx, Q2);
+  for (const code of ['200', '299']) {
+    const r = vatPeriodChecks(ctx, { ...Q2, code });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.drill.total, 2);
+    assert.equal(r.drill.sum.baseMinor, ziff(ret, code).baseMinor);
+  }
+  assert.equal(ziff(ret, '200').baseMinor, 1594000, 'gross: 10\'810.00 + 5\'130.00');
+});
+
+test('A07 round 4: vat_period_checks names the bookings behind the Differenz, their shares sum to it', () => {
+  const { ctx } = setup({ method: 'effektiv', timing: 'soll' });
+  sale(ctx, { net: 1000000, taxCode: 'UST81' });
+  const clean = vatPeriodChecks(ctx, Q2);
+  assert.equal(clean.ok, true, JSON.stringify(clean));
+  assert.equal(clean.difference, null, 'a reconciled period has no Differenz rows');
+
+  key += 1;
+  const manual = postEntry(ctx, {
+    date: '2026-06-01',
+    source: 'manual',
+    description: 'Korrektur MWST',
+    idempotencyKey: `a07-diffrows-${key}`,
+    lines: [
+      { account: acc(ctx, '6500'), debit: 25000 },
+      { account: acc(ctx, '2200'), credit: 25000 },
+    ],
+  });
+  assert.equal(manual.ok, true, JSON.stringify(manual));
+
+  const r = vatPeriodChecks(ctx, Q2);
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.difference.differenceMinor, -25000);
+  assert.equal(r.difference.total, 1, 'only the booking the form does not carry: the tagged sale has share 0');
+  assert.equal(r.difference.rows[0].id, manual.entryId);
+  assert.equal(r.difference.rows[0].date, '2026-06-01');
+  assert.equal(r.difference.rows[0].description, 'Korrektur MWST');
+  assert.equal(r.difference.rows[0].amountMinor, -25000);
+  assert.equal(r.difference.unattributedMinor, 0);
+  // The attribution rides on the internal perEntry read only: vat_return's payload (and its hash) is unchanged.
+  assert.equal('driftByEntry' in computeVatReturn(ctx, Q2).reconciliation, false);
 });
 
 // --- An entry carrying tax of BOTH signs --------------------------------------------------------

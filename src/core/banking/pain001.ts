@@ -77,9 +77,10 @@ import { REFERENCE_MAX_LEN, compactReference, isBlankName, mintFrozenReference, 
 // D236 Einkauf (match slice, ek-use-pay-gate): the match mark in the run and the hold of purchasing.match_pay_gate.
 import { matchPayGate, matchHoldRefusal } from '../procurement/threeWayMatch.js';
 import { getSetting } from '../settings/settings.js';
-import { isGovernedSeat } from '../access/capability.js';
+import { isGovernedSeat, samePerson } from '../access/capability.js';
 import { nextBankingDay, settlementSystemFor, isBankingDay } from './bankingCalendar.js';
 import { runAsBatchSettlement } from '../payments/batchSettlement.js';
+import { bookToday } from '../time/day.js';
 
 // --- §H-ENUM: payment_batch.status, single point -----------------------------------------------
 
@@ -870,7 +871,7 @@ export function releasePaymentBatch(ctx: WorkspaceContext, input: ReleasePayment
   if (batch.status !== 'draft') return err('invalid_input', { field: 'batchId', reason: 'only a draft run is released', status: batch.status });
   if ((batch.released_at ?? null) !== null) return err('already_released', { batchId: batch.id, releasedBy: batch.released_by ?? null });
   const createdBy = (batch as BatchRow & { created_by?: string | null }).created_by ?? null;
-  if (getSetting<string>(ctx, 'creditor_payments.release_by_other') === 'on' && createdBy === ctx.actor) {
+  if (getSetting<string>(ctx, 'creditor_payments.release_by_other') === 'on' && samePerson(ctx.store, ctx.workspaceId, createdBy, ctx.actor)) {
     return err('release_by_creator', { batchId: batch.id, hint: 'another person releases this run' });
   }
   return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'release_payment_batch', () => {
@@ -1158,7 +1159,7 @@ export function createPaymentBatch(ctx: WorkspaceContext, input: CreatePaymentBa
   // own execution date (the one it names, else its bill's due date when that is later than the run's), each checked
   // like the run's (never past, a closing day moves or refuses). The file then carries one PmtInf per date.
   const perBill = getSetting<string>(ctx, 'creditor_payments.date_per_bill') === 'on';
-  const todayIso = ctx.clock.now().slice(0, 10);
+  const todayIso = bookToday(ctx);
   const itemDatesMoved: { vendorBillId: string; from: string; to: string }[] = [];
   for (const it of selection) {
     if (!perBill) {
@@ -1199,7 +1200,7 @@ export function createPaymentBatch(ctx: WorkspaceContext, input: CreatePaymentBa
 
   // D237 (kr-pay-exec-date, Fehler; decision 11): never in the past; a weekend or a closing day of the
   // run's settlement system (SIC for CHF, TARGET2 for EUR) moves to the next banking day and says so.
-  const today = ctx.clock.now().slice(0, 10);
+  const today = todayIso; // the act's one book day (critic EBD-3 sweep): the per-bill and the run check agree
   if (input.executionDate < today) {
     return err('execution_date_past', { executionDate: input.executionDate, today, hint: 'pick today or a later banking day' });
   }
@@ -1956,7 +1957,7 @@ export function removePaymentBatchItem(ctx: WorkspaceContext, input: RemovePayme
       );
       if (!discarded.ok) throw new BatchAbort(discarded);
       if (rest.length === 0) return ok({ discardedBatchId: batch.id, batchId: null, removedVendorBillId: input.vendorBillId });
-      const today = ctx.clock.now().slice(0, 10);
+      const today = bookToday(ctx);
       const created = ctx.store.innerWrite('remove_payment_batch_item', () =>
         createPaymentBatch(ctx, {
           bankAccountId: batch.bank_account_id,

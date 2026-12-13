@@ -212,4 +212,42 @@ export const BANK_PREFS: readonly PrefDef[] = [
       table: { en: 'Table', 'de-CH': 'Tabelle' },
     },
   },
+  {
+    // D271 (owner's pick B "Zwei Stapel", 12.12.2026; reserved by D224): the tab "Zu buchen" in two groups, the lines
+    // that need you (no account, no proposal) on top and the ready ones below (`groups`); `tabs` keeps the one flat
+    // list in date order of D224. `stream`, `states` and `status_lane` stay reserved: no layout behind them.
+    key: 'bank.list_model',
+    schema: { type: 'enum', values: ['groups', 'tabs'] },
+    default: 'groups',
+    scope: 'person',
+    area: BANK,
+    label: { en: 'Open bank lines', 'de-CH': 'Offene Bankzeilen' },
+    description: {
+      en: 'The open lines in two groups, those that need you above the ready ones, or in one list by date.',
+      'de-CH': 'Die offenen Zeilen in zwei Stapeln, die dich brauchen über den bereiten, oder in einer Liste nach Datum.',
+    },
+    valueLabels: {
+      groups: { en: 'Two groups', 'de-CH': 'Zwei Stapel' },
+      tabs: { en: 'One list', 'de-CH': 'Eine Liste' },
+    },
+  },
+  {
+    // D271: the receipt column on every bank line (Bank, Pendenzen, the Übersicht card): a solid paperclip with the
+    // number of receipts the line has or gets on confirming, a dashed one where none is attached yet, nothing where
+    // none is needed. `off` hides the column.
+    key: 'bank.receipt_column',
+    schema: { type: 'enum', values: ['on', 'off'] },
+    default: 'on',
+    scope: 'person',
+    area: BANK,
+    label: { en: 'Receipts column', 'de-CH': 'Belege-Spalte' },
+    description: {
+      en: 'A narrow column with a paperclip says whether a bank line has its receipts, or the column is hidden.',
+      'de-CH': 'Eine schmale Spalte mit der Büroklammer zeigt, ob eine Bankzeile ihre Belege hat, oder die Spalte fehlt.',
+    },
+    valueLabels: {
+      on: { en: 'Show', 'de-CH': 'Zeigen' },
+      off: { en: 'Hide', 'de-CH': 'Ausblenden' },
+    },
+  },
 ];

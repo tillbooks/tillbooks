@@ -6,7 +6,7 @@
 import { describe, it, expect } from 'vitest';
 
 import { CATALOG, type Locale } from '../../i18n';
-import { KNOWN_RETURN_CODES, returnCodeText } from './channelWording';
+import { KNOWN_RETURN_CODES, bankParams, returnCodeText } from './channelWording';
 
 function tFor(locale: Locale) {
   return (key: string, params?: Record<string, string | number>): string => {
@@ -37,4 +37,21 @@ describe('returnCodeText', () => {
   it('de-CH says it plainly', () => {
     expect(returnCodeText(tFor('de-CH'), { code: '061099' })).toBe('Die Bank meldet Code 061099.');
   });
+});
+
+describe('bankParams fallback', () => {
+  for (const locale of ['de-CH', 'en'] as Locale[]) {
+    it(`${locale}: no bank name (null, undefined, blank) says plain words, never an ID`, () => {
+      const t = tFor(locale);
+      const fallback = bankParams(t, null);
+      expect(bankParams(t, undefined)).toEqual(fallback);
+      expect(bankParams(t, '   ')).toEqual(fallback);
+      expect(fallback.bank).toBe(locale === 'en' ? 'your bank' : 'deine Bank');
+      expect(fallback.bankDat).toBe(locale === 'en' ? 'your bank' : 'deiner Bank');
+      for (const value of Object.values(fallback)) expect(value).not.toMatch(/[A-Z0-9]{6,}/);
+    });
+    it(`${locale}: a known name is used`, () => {
+      expect(bankParams(tFor(locale), ' Testbank ').bank).toBe('Testbank');
+    });
+  }
 });

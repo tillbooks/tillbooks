@@ -79,7 +79,8 @@ async function asAgent(verb, input) {
 
 // The book is read (and, for the stated SQL steps, written) through SqliteStore, a second process on the file.
 const { SqliteStore } = await import(new URL('../dist/core/store/sqlite-store.js', import.meta.url));
-const store = new SqliteStore({ location: dbPath });
+const { refuseUpgrade } = await import(new URL('../dist/core/store/generation.js', import.meta.url));
+const store = new SqliteStore({ location: dbPath, beforeUpgrade: refuseUpgrade('A repo script') });
 const db = store.db;
 const q = (sql, ...a) => db.prepare(sql).get(...a);
 

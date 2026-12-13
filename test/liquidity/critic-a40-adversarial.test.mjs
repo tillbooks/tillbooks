@@ -190,11 +190,11 @@ test('[FINDING F3] default 90-day horizon: the Q3 MWST due 29.11. includes the o
   assert.ok(vatOut >= 81_000, `MWST outflow in the horizon is CHF ${vatOut / 100}, while CHF 810 of Q3 output tax is inside the counted inflow`);
 });
 
-test('[FINDING F3] 180-day horizon (a Studio option): the Q4 MWST due 1.3.2027 is counted or named, never silently absent', () => {
+test('[FINDING F3] 180-day horizon (a Studio option): the Q4 MWST due 28.2.2027 is counted or named, never silently absent', () => {
   const w = withRecurring('2026-09-30T08:00:00.000Z', '2026-10-01');
   const f = w.call('liquidity_forecast', { horizonDays: 180 });
   assert.equal(f.ok, true, JSON.stringify(f));
-  assert.ok(f.horizonEnd >= '2027-03-01', 'fixture: the Q4 due date lies inside the horizon');
+  assert.ok(f.horizonEnd >= '2027-02-28', 'fixture: the Q4 due date lies inside the horizon');
   const q4Invoices = f.flows.filter((x) => x.kind === 'recurring' && /@2026-1[0-2]-/.test(x.ref));
   assert.equal(q4Invoices.length, 3, 'fixture: three Q4 invoices are counted as inflows, VAT included');
   const vatFlow = f.flows.some((x) => x.kind === 'vat' && x.date >= '2027-01-01');

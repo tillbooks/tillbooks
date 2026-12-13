@@ -111,18 +111,20 @@ const createdId = (w: ReturnType<typeof world>) => ((w.calls.find((c) => c.verb 
 
 describe('R5 engine probe (D164)', () => {
   it('CONFIRM DIALOG OPEN ACROSS MIDNIGHT: opened 31.12 23:58, confirmed 01.01 00:02, untouched Datum', async () => {
-    setNow('2023-12-31T23:50:00.000Z');
+    // The book's day (D269): the book is in Europe/Zurich (CET, UTC+1), so the wall times of the title are an hour
+    // ahead of these instants. 23:50Z would already be 00:50 on 01.01 in the book, a Datum of 01.01 at the new rate.
+    setNow('2023-12-31T22:50:00.000Z');
     const w = world();
     // A 7.7% code: its stored rate IS the 2023 era rate, so on 31.12.2023 nothing is ambiguous.
     w.run('vat_code_upsert', { code: 'UST77', kind: 'output', rateBp: 770, formLine: '302', label: 'MWST 7.7%', idempotencyKey: 'tc77' });
     w.run('vat_code_deactivate', { code: 'UST81', idempotencyKey: 'off81' });
     await newInvoice(w);
     await waitFor(() => expect(document.querySelector('.documents-editor-totals')).toHaveTextContent("1'077.00"));
-    setNow('2023-12-31T23:58:00.000Z');
+    setNow('2023-12-31T22:58:00.000Z'); // 23:58 on 31.12 in the book
     await userEvent.click(await screen.findByRole('button', { name: 'Ausstellen' }));
     const dialog = await screen.findByRole('alertdialog');
     const said = within(dialog).getByText(/Eine Buchung über/).textContent ?? '';
-    setNow('2024-01-01T00:02:00.000Z');
+    setNow('2023-12-31T23:02:00.000Z'); // 00:02 on 01.01 in the book
     await userEvent.click(within(dialog).getByRole('button', { name: /^Ausstellen/ }));
     const id = createdId(w);
     await waitFor(() => expect(w.calls.some((c) => c.verb === 'issue_invoice')).toBe(true));

@@ -24,7 +24,7 @@ import { isProjectStatus, isLegalTransition } from './enums.js';
 import type { ProjectStatus } from './enums.js';
 import { mapPhase, budgetMinutesOf, hoursOfMinutes } from './shared.js';
 import type { PhaseRow } from './shared.js';
-import { workDayOf } from '../time/day.js';
+import { bookToday, workDayOf } from '../time/day.js';
 import { getSetting } from '../settings/settings.js';
 import { budgetMinutesFromHours, isUniqueViolation, judgeRecord, recordDefaults, suggestMaskedCode } from './record.js';
 import type { RecordColumns, RecordInput } from './record.js';
@@ -212,7 +212,7 @@ function snapshotBudgetBase(
 ): Result<{ budgetBaseMinor: number | null; fxRate: string | null }> {
   const base = baseCurrencyOf(ctx);
   if (currency === base) return ok({ budgetBaseMinor: null, fxRate: null });
-  const today = ctx.clock.now().slice(0, 10);
+  const today = bookToday(ctx);
   const resolution = resolveFxRate(ctx, { currency, date: today, explicitRate });
   if (!resolution.ok) return resolution;
   return ok({

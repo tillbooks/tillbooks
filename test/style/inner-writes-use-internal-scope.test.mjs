@@ -103,6 +103,12 @@ const DECIDED = {
     "writeRows runs from commitSubledgerStep (reached only from commitRoute, inside innerWrite('migration_commit_step')) or from dryRunTieOut inside discardingChanges, which always rolls back; a replayed asset whose number is not the row's refuses idempotency_key_conflict (writeAssetRow), never adopted",
   'src/core/migration/subledgerOpening.ts|assetMigratedOpening|`${key}:open`':
     'assetMigratedOpening memoises nothing under the key (it is only stored on its row) and opens only the draft asset created a line above, behind the draft-to-active guard and the asset_transaction_one_opening index, so there is no record to replay',
+  'src/core/migration/subledgerOpening.ts|itemSetTrackingMode|`${key}:track`':
+    "writeStockRow runs only from writeRows: commitSubledgerStep (inside innerWrite('migration_commit_step'), so the record is held under the inner scope no public verb can address) or dryRunTieOut inside discardingChanges, which always rolls back, memo included. The answer is never trusted: the item row is read back and a mode other than the one asked refuses idempotency_key_conflict and aborts the whole batch (D268)",
+  'src/core/migration/subledgerOpening.ts|lotCreate|`${key}:lot`':
+    "same entry as the tracking-mode write above (inner scope at commit, discarded in the dry run). The lot ROW the answer names is read back in this workspace: another item, another number, or a closed or archived lot refuses idempotency_key_conflict, never adopted; lot.number is unique per item, so a lot of that number made meanwhile refuses in lotCreate itself (D268)",
+  'src/core/migration/subledgerOpening.ts|serialCreate|`${key}:serial`':
+    "same entry as the tracking-mode write above. The serial ROW the answer names is read back in this workspace: another item, number or lot, or a scrapped or archived serial refuses idempotency_key_conflict; the opening movement that follows refuses serial_already_in_stock for a serial that already holds a unit (D268)",
   'src/core/migration/subledgerOpening.ts|inventoryMove|`migrollback:${step.id}:${rollbackKey}:${o.id}`':
     "a replay needs the same item, location, quantity (the opening's negative), type and source document (ref_kind stock_movement, ref_id this opening), so a squatted movement under this key is itself a compensation of that very opening and counts as one (the opening reads compensated); any other shape refuses idempotency_key_conflict and the rollback transaction refuses whole",
 

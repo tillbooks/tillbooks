@@ -7,6 +7,98 @@ compatibility promise yet, so back up before every upgrade.
 
 ## [Unreleased]
 
+## [1.0.0-beta.9] - 2026-12-13
+
+The MWST-Abrechnung starts at the ESTV form, the Bank list shows its open lines in two stacks with one
+receipt mark per line, and with an EBICS contract from your bank, TILL can fetch your day-end
+statements over EBICS. Every
+day the engine takes from the clock is now the day in your book's time zone. An invoice line without a VAT code is
+judged again on the issue day, and from this version on TILL saves a copy of a book before it upgrades
+the database. No database upgrade: the schema generation stays 32, as in 1.0.0-beta.8. This version
+adds three empty tables when it first opens a book and changes no stored row.
+
+### Added
+
+- The bank connection is part of TILL (D266). With an EBICS contract from your bank, TILL fetches your
+  camt.053 day-end statements, when you ask or every day at a time you set. You install nothing
+  extra, because the EBICS module ships in the package. The keys are made on your computer and kept in one
+  encrypted file. TILL makes the passphrase for that file and keeps it in the macOS Keychain, or in a
+  file beside the keystore on other systems. It only downloads: TILL sends no payment to a bank.
+  Verified on Zürcher Kantonalbank's test platform and in daily production use with one Swiss bank. Other
+  Swiss banks with EBICS 3.0 follow the same SIX standard and should work; we have not tested them.
+  The guide is [Connect your bank (EBICS)](site-docs/features/bank-ebics.mdx). Settings:
+  `TILL_EBICS_RUNTIME=off` removes the bank connection from an install, `TILL_EBICS_KEYSTORE_UNLOCK`
+  picks where the passphrase is kept (`device`, `keychain`, `file`, `env`), and
+  `TILL_EBICS_KEYSTORE_PATH` moves the keystore file.
+- A copy before a database upgrade. When a version of TILL opens a book that an older version wrote
+  and must upgrade it, it first saves a checked copy of the book as it was, under `pre-upgrade/` in
+  the backup folder, and never deletes such a copy. By default, without a copy there is no upgrade:
+  the book stays as it was and TILL says why. Einstellungen show the rule as a read-only row
+  ("Sicherung vor einem Upgrade"). Setting: the environment variable `TILL_PRE_UPGRADE_BACKUP`
+  (`required` by default, `try` to upgrade even when the copy fails, `off`). This release has no
+  database upgrade, so the first copy is taken by a later version.
+- Mark a reminder letter as sent by post (D254). In Mahnwesen, or with `mark_dunning_letter_posted`,
+  an issued letter gets its posting date. On a forecast for some accounts, a reminder counts once it is
+  emailed or posted, and a dunned invoice's receipt counts on the account its latest sent reminder named
+  (else the invoice's own).
+  Settings: `liquidity.reminder_counts_when`, `liquidity.dunned_receipt_account`,
+  `liquidity.unconfirmed_reminder`, `liquidity.latest_reminder_by` and
+  `liquidity.plan_unknown_receipts`.
+- The Datenübernahme takes over stock tracked by lot or serial number (D268). The stock opening file
+  may carry a lot, a serial and an expiry date per row; missing lots and serials are created by
+  default, and the stock still ties out to the opening balance to the Rappen. Settings:
+  `migration.stock_tracking_from_file`, `migration.stock_missing_masters` and
+  `migration.stock_lot_expiry`. The holiday carry-over of employees comes over with `payroll_master`.
+- The Trust panel (Vertrauen) lists each connection you set up (a bank, a settlement source, a Shopify
+  store) that this TILL has called since it started, with the host and the time (E07). The offline
+  indicator says that it does not count this traffic.
+
+### Changed
+
+- The MWST-Abrechnung (D272). The periods sit on the left; a period opens with its state, due date,
+  amount and steps, then the ESTV form. Every Ziffer with bookings is one row that opens its bookings
+  below it, with a receipt mark on each. Problems show as chips only while they exist, and each one
+  ends where it is fixed: «ohne Beleg» walks the bookings that miss a receipt in a docked panel,
+  «Bankzeilen offen» opens Bank on the period, «Feed-Abweichungen» opens the Umsatz review, and
+  «Differenz» lists the bookings behind the difference. The panel shows the whole booking beside its
+  receipt, and a receipt dropped there is attached at once. The Übersicht shows one MWST line per
+  period. View settings (per person): `vat.return_layout`, `vat.return_form_look`,
+  `vat.return_form_labels`, `vat.return_form_rows`, `vat.return_steps` and `vat.return_receipt_open`.
+- The MWST due date is read from one rule, for the checklist, `vat_periods`, the Übersicht and the
+  liquidity forecast alike. Setting `vat.due_rule`: `earliest` (default, the earlier of the last day of
+  the second month after the period and period end plus 60 days), `estv_calendar` or `days_60`. An
+  extension of the filing date is one date field at the due date, with Rückgängig; it moves the filing
+  only, the payment keeps its statutory date. Agents use `vat_due_extend` and `vat_period_checks`, and
+  the MWST-Periode checklist asks an agent to draft Vorschläge for the period's open bank lines.
+- The Bank list in two stacks (D271). «Zu buchen» shows «Brauchen dich» (no account and no
+  proposal yet) above «Bereit» (a Vorschlag, a rule or a line TILL is sure of), each with its count and
+  sum. The menu count beside Bankzeilen is the first stack, and its hover says so. One receipt mark per
+  line, in its own column on Bank, Pendenzen and the Übersicht card: a paperclip with a number for the
+  Belege that belong to the line, a dashed paperclip for a receipt that is missing or for one TILL found
+  that fits; the hover says which. Settings (per person): `bank.list_model` (`groups`, or `tabs` for
+  the list before), `bank.receipt_column` and `nav.bank_count` (`needs_you`, or `open` for all open
+  lines).
+- Every day the engine derives from the clock or from a stored time is the day in the book's time zone
+  (D267, D269), so an invoice dated 31.12 is also taxed on 31.12. Each act reads its day once. The setting
+  is `time.zone` (`Europe/Zurich` by default; `UTC` takes the UTC day for every engine day). Every answer to a
+  member of a book carries its zone: the MCP `_meta` key `tillbooks/bookZone` and the REST header
+  `x-till-book-zone`.
+- Bank and Pendenzen fit a phone: a bank line's second row stays whole, a group head keeps its sum at
+  the row's end, and a Pendenz title takes the row's free width.
+- The bank channel screens name your bank, whichever it is, and a key storage TILL cannot open says so
+  in words instead of offering an Unlock button that did nothing.
+- An install that points `TILL_EBICS_RUNTIME` at its own EBICS module keeps working as before.
+
+### Fixed
+
+- An invoice drafted before the VAT registration could be issued after it with lines that carry no VAT
+  code, and those lines' turnover was missing from the MWST return. When the book is VAT registered on
+  the issue day, the issue now refuses with `needs_tax_code`, naming the lines; nothing is numbered or
+  posted (D270). Setting `invoices.issue_without_tax_code`: `refuse` (default) or `allow`, which issues
+  and warns that the line's turnover is missing from the MWST return.
+- A popup, tooltip or help panel that would be cut by the window or covered by another layer now stays
+  fully in view.
+
 ## [1.0.0-beta.8] - 2026-12-07
 
 Bank and Pendenzen sort and filter through their column heads, the Übersicht groups its Vorschläge by

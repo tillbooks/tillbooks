@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  FIXTURE (SCHEMA-DERIVED): HEVResponse. Lists the protocol versions the bank supports for the HostID.
+  This example advertises BOTH H004 (02.50) and H005 (03.00), the mid-migration reality for many CH
+  contracts (SIX H005 deadline Nov 2026). The wire reads the ProtocolVersion attributes: H005 present =>
+  proceed H005; H005 absent (only H004) => reason 'ebics_h004_only'. SystemReturnCode 000000 = EBICS_OK.
+  Provenance: element tree from the EBICS HEV schema (namespace http://www.ebics.org/H000); values illustrative.
+-->
+<ebicsHEVResponse xmlns="http://www.ebics.org/H000">
+  <SystemReturnCode>
+    <ReturnCode>000000</ReturnCode>
+    <ReportText>[EBICS_OK] OK</ReportText>
+  </SystemReturnCode>
+  <VersionNumber ProtocolVersion="H004">02.50</VersionNumber>
+  <VersionNumber ProtocolVersion="H005">03.00</VersionNumber>
+</ebicsHEVResponse>

@@ -14,6 +14,7 @@ import { useNavigate } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
+import { bookDayOf } from '../../lib/bookDay';
 import { CAP, useCapabilities } from '../../lib/capabilities';
 import { useWorkspaceId } from '../../app/workspace';
 import { useT, useI18n, formatDate, formatMoney } from '../../i18n';
@@ -930,7 +931,7 @@ export function Retainers({ embedded = false, openOnly = false, visibleColumns }
               {(editing.history ?? []).length > 0 ? (
                 <DataTable
                   columns={[
-                    { key: 'at', header: t('retainer.changes.at'), render: (c: RetainerChange) => formatDate(c.at.slice(0, 10)) },
+                    { key: 'at', header: t('retainer.changes.at'), render: (c: RetainerChange) => formatDate(bookDayOf(c.at)) },
                     { key: 'actor', header: t('retainer.changes.actor'), render: (c: RetainerChange) => c.actor ?? '' },
                     { key: 'what', header: t('retainer.changes.what'), render: (c: RetainerChange) => t(`audit.action.${c.action}`) },
                   ]}

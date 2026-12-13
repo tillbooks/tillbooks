@@ -21,6 +21,7 @@ import { Select } from '../../components/Select';
 import { Field } from '../../components/Field';
 import { Status } from '../../components/Status';
 import { EmptyState, ErrorBanner, refusalText } from '../../components/states';
+import { bookThisYear } from '../../lib/bookDay';
 
 const newKey = () => crypto.randomUUID();
 const RUN_KINDS = ['regular', 'bonus', 'thirteenth', 'correction'] as const;
@@ -127,7 +128,7 @@ export function PayrollReports({ onImport }: { onImport?: () => void } = {}) {
   const canRead = useCan('hr.read');
   const canManage = useCan('hr.manage');
 
-  const thisYear = new Date().getFullYear();
+  const thisYear = bookThisYear();
   const [year, setYear] = useState(thisYear);
   const [yearView, setYearView] = useState(false);
   const [data, setData] = useState<Year | null>(null);

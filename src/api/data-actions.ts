@@ -235,7 +235,7 @@ export function dataActions(h: DataActionHelpers): readonly ActionDef[] {
     depsAction(
       'list_restorable_backups',
       'read',
-      'List the .tillbackup bundles in this machine`s backup directory (the support dir`s backups/, or TILL_BACKUP_DIR), newest first, with each one`s creation time, schema generation, entry count and whether this runtime can restore it, plus the generation this runtime expects. Pre-workspace: the restore door on a fresh install reads it. Lists no exports (an export is not a restore source) and verifies nothing (verify_backup does).',
+      'List the .tillbackup bundles in this machine`s backup directory (the support dir`s backups/, or TILL_BACKUP_DIR), newest first, with each one`s creation time, schema generation, entry count and whether this runtime can restore it, plus the generation this runtime expects. Pre-workspace: the restore door on a fresh install reads it. Lists no exports (an export is not a restore source) and verifies nothing (verify_backup does). Also answers beforeUpgrade { mode, variable, folder }: what this TILL does before it upgrades a book an older TILL wrote (required: no copy, no upgrade; try: upgrade even when the copy fails; off: no copy), the environment variable the process was started with that carries the choice (TILL_PRE_UPGRADE_BACKUP), and the folder those copies go to. Read-only: no verb changes it.',
       depsSchema({}, []),
       (deps) => refuseServedMachineRead(deps) ?? listRestorableBackups(fromDeps(deps)),
     ),

@@ -9,10 +9,12 @@
  * WHAT IS AND IS NOT SHIPPED. The stable, public facts are shipped: the bank's names, its BIC (the
  * match key), the marketing name of its EBICS channel, which customer SEGMENTS are offered EBICS as
  * publicly stated, where the signed INI letter is posted, and known protocol quirks. The per-CONTRACT
- * technicals (`hostUrl`, `hostId`) are deliberately `null` in v1: a Swiss bank issues those to the
- * customer on the signed EBICS contract, they are not reliably public, and a fabricated host URL is a
- * wrong prefill that wastes the user's afternoon. They are filled by CONTRIBUTION as each is publicly
- * confirmed, never guessed here. Every fee note is `verified:false` structurally (§4): the GUI renders
+ * technicals (`hostUrl`, `hostId`) are `null` unless the bank itself publishes them: a Swiss bank issues
+ * those to the customer on the signed EBICS contract, and a fabricated host URL is a wrong prefill that
+ * wastes the user's afternoon. Only an entry with a recorded public source carries host data (today ZKB,
+ * from its public sheet "EBICS Verbindungsparameter"); the others are filled by CONTRIBUTION as each is
+ * publicly confirmed, never guessed here. NO key hash is ever stored: the person compares the bank's
+ * keys with what the bank itself publishes, and `keyHashSource` only says WHERE that is. Every fee note is `verified:false` structurally (§4): the GUI renders
  * the unverified badge always, and whether a given bank offers EBICS to a given segment is always
  * "ask your bank". No figure in this file is presented as cleared.
  *
@@ -46,6 +48,8 @@ export interface BankDirectoryEntry {
   readonly hostUrl: string | null;
   /** The per-contract EBICS Host ID, or null (issued by the bank on the signed contract). */
   readonly hostId: string | null;
+  /** Where this bank publishes its EBICS key hashes (a pointer, never a hash), or absent when unknown. */
+  readonly keyHashSource?: { readonly en: string; readonly 'de-CH': string };
   /** The marketing name of the bank's EBICS channel + the honest "contract required" note. */
   readonly ebicsNote: string;
   /** The customer segments EBICS is publicly offered to. */
@@ -90,8 +94,14 @@ export const BANK_DIRECTORY: readonly BankDirectoryEntry[] = [
   {
     bic: 'ZKBKCHZZ80A',
     names: ['ZKB', 'Zürcher Kantonalbank', 'Zuercher Kantonalbank'],
-    hostUrl: null,
-    hostId: null,
+    // Public source: ZKB's sheet "EBICS Verbindungsparameter" (zkb.ch/media/zkb/dokumente/merkblaetter/
+    // ebics_verbindungsparameter.pdf), rows "URL" and "Hostname", read 09.12.2026.
+    hostUrl: 'https://ebicsweb.zkb.ch/ebicsweb',
+    hostId: 'ZKBKCHZZ',
+    keyHashSource: {
+      en: 'ZKB prints its key hashes in its public sheet "EBICS Verbindungsparameter", in the row "H005 mit Zertifikat".',
+      'de-CH': 'Die ZKB druckt ihre Schlüssel-Hashwerte im öffentlichen Blatt «EBICS Verbindungsparameter», in der Zeile «H005 mit Zertifikat».',
+    },
     ebicsNote: 'ZKB offers EBICS to business customers (marketed as ZKB Datalink). An EBICS contract is required.',
     segments: ['business'],
     iniLetterAddress: CONTRACT_INI,
@@ -225,9 +235,19 @@ export function lookupBankDirectoryData(query: string): BankDirectoryEntry[] {
  * which is what the owner typed from the contract. Pure and offline, like the directory.
  */
 export function bankShortName(host: { hostId: string; hostUrl: string }): string {
+  const entry = bankEntryOf(host);
+  return entry !== undefined ? (entry.names[0] ?? host.hostId.trim()) : host.hostId.trim();
+}
+
+/** Where the connection's bank publishes its key hashes (localized pointer), or null when unknown. */
+export function bankKeyHashSource(host: { hostId: string; hostUrl: string }): { en: string; 'de-CH': string } | null {
+  return bankEntryOf(host)?.keyHashSource ?? null;
+}
+
+function bankEntryOf(host: { hostId: string; hostUrl: string }): BankDirectoryEntry | undefined {
   const hostId = host.hostId.trim().toUpperCase();
   const byBic = BANK_DIRECTORY.find((b) => hostId.length >= 4 && hostId.startsWith(b.bic.slice(0, 4).toUpperCase()));
-  if (byBic !== undefined) return byBic.names[0] ?? host.hostId.trim();
+  if (byBic !== undefined) return byBic;
   let labels: string[] = [];
   try {
     labels = new URL(host.hostUrl).hostname.toLowerCase().split('.');
@@ -235,6 +255,5 @@ export function bankShortName(host: { hostId: string; hostUrl: string }): string
     labels = [];
   }
   const byHost = BANK_DIRECTORY.find((b) => b.names.some((n) => labels.includes(fold(n).replace(/\s+/g, ''))));
-  if (byHost !== undefined) return byHost.names[0] ?? host.hostId.trim();
-  return host.hostId.trim();
+  return byHost;
 }

@@ -7,12 +7,17 @@
  * Generic over the keys: a page passes its enum preference keys and the Meine Einstellungen link. The menu is a
  * non-modal disclosure in the overlay layer (the overflow menu's classes, a portal fixed under the trigger,
  * right-aligned): Escape closes it and returns focus to the gear, a press outside closes it.
+ *
+ * The one gear of every page: Pendenzen (D218), Bank (D224) and the Übersicht (D219) moved onto it from their own
+ * copies (08.12.2026, a refactor with no visible change). Their looks stay theirs through `layout`, `fill`, `words`,
+ * `glyphs`, `small` and `fit`; the Übersicht's switch «Nach Fragen ordnen» comes in through `head`.
  */
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 
 import { useI18n } from '../i18n';
+import { useKeepInView } from '../lib/useKeepInView';
 import { usePref, usePrefsStore } from '../lib/prefs';
 import { IconButton } from './IconButton';
 import { Segmented } from './Segmented';
@@ -61,6 +66,15 @@ export function PageViewMenu({
   extra,
   lead,
   reset = true,
+  head,
+  resetAlso = [],
+  layout = 'beside',
+  fill = false,
+  words,
+  glyphs = { reset: true, all: true },
+  small = true,
+  fit = false,
+  hook,
 }: {
   keys: readonly string[];
   /** Where «Alle Einstellungen» leads; omitted (on the settings page itself), the foot has no such link. */
@@ -73,6 +87,24 @@ export function PageViewMenu({
   extra?: (close: () => void) => ReactNode;
   /** A page's own view control that is not one enum (the Artikel column chips), drawn after the choices. */
   lead?: ReactNode;
+  /** One control drawn BEFORE the choices (the Übersicht's switch «Nach Fragen ordnen»); it takes the first focus. */
+  head?: ReactNode;
+  /** Keys «Zurück auf Standard» resets besides `keys`, first (the Übersicht's `overview.layout`, the switch's key). */
+  resetAlso?: readonly string[];
+  /** Each choice's words beside its control (D220, the default) or above it in the dim ink (the D218 and D219 gears). */
+  layout?: 'beside' | 'above';
+  /** With `above`: each control as wide as the menu (the Übersicht) rather than as wide as its choices, wrapping. */
+  fill?: boolean;
+  /** A page's own words for the hidden title, the reset and the link (the trigger's is `name`). */
+  words?: { title?: string; reset?: string; all?: string };
+  /** The glyphs before the foot's words. */
+  glyphs?: { reset?: boolean; all?: boolean };
+  /** The small icon button (every gear but the Übersicht's). */
+  small?: boolean;
+  /** Right-aligned, never wider than the room left of the gear's right edge (Pendenzen side-by-side round 1, item 2). */
+  fit?: boolean;
+  /** An older class prefix the trigger also carries (`<hook>__trigger`), so the page's tests and flows still find it. */
+  hook?: string;
 }) {
   const { t, locale } = useI18n();
   const store = usePrefsStore();
@@ -81,6 +113,7 @@ export function PageViewMenu({
   const wrapRef = useRef<HTMLSpanElement | null>(null);
   const trigger = () => wrapRef.current?.querySelector<HTMLButtonElement>('button') ?? null;
   const panelRef = useRef<HTMLDivElement | null>(null);
+  useKeepInView(panelRef, open && place !== null, wrapRef);
   const panelId = useId();
   const titleId = useId();
 
@@ -119,34 +152,52 @@ export function PageViewMenu({
     const at = () => {
       const rect = trigger()?.getBoundingClientRect();
       if (rect === undefined) return;
+      if (align === 'left') {
+        setPlace({ position: 'fixed', top: rect.bottom + 4, left: Math.max(8, rect.left), right: 'auto' });
+        return;
+      }
+      const right = Math.max(8, window.innerWidth - rect.right);
       setPlace(
-        align === 'left'
-          ? { position: 'fixed', top: rect.bottom + 4, left: Math.max(8, rect.left), right: 'auto' }
-          : { position: 'fixed', top: rect.bottom + 4, right: Math.max(8, window.innerWidth - rect.right), left: 'auto' },
+        fit
+          ? { position: 'fixed', top: rect.bottom + 4, right, left: 'auto', maxWidth: Math.max(200, window.innerWidth - right - 8) }
+          : { position: 'fixed', top: rect.bottom + 4, right, left: 'auto' },
       );
     };
     at();
     window.addEventListener('resize', at);
     return () => window.removeEventListener('resize', at);
-  }, [open, align]);
+  }, [open, align, fit]);
 
+  // The first control takes the focus: the head's switch when there is one, else the first choice's chosen segment.
+  const hasHead = head !== undefined && head !== null;
   useEffect(() => {
-    if (open && place !== null) panelRef.current?.querySelector<HTMLElement>('[role="radio"][tabindex="0"]')?.focus();
-  }, [open, place]);
+    if (!open || place === null) return;
+    const first = hasHead ? '[role="switch"], [role="radio"][tabindex="0"]' : '[role="radio"][tabindex="0"]';
+    panelRef.current?.querySelector<HTMLElement>(first)?.focus();
+  }, [open, place, hasHead]);
 
   const resetAll = () => {
     if (store === null) return;
+    for (const key of resetAlso) void store.reset(key);
     for (const key of keys) void store.reset(key);
   };
+
+  const panelClass = [
+    'overflow-menu-list overflow-menu-list--portal page-view__panel',
+    layout === 'above' ? 'page-view__panel--above' : '',
+    layout === 'above' && fill ? 'page-view__panel--fill' : '',
+  ]
+    .filter((c) => c !== '')
+    .join(' ');
 
   return (
     <span className="page-view" ref={wrapRef}>
       <IconButton
         icon={icon}
-        small
+        small={small}
         name={name ?? t('pageView.open')}
         context=""
-        className="page-view__trigger"
+        className={hook === undefined ? 'page-view__trigger' : `page-view__trigger ${hook}__trigger`}
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
         aria-haspopup="true"
@@ -157,14 +208,15 @@ export function PageViewMenu({
           <div
             ref={panelRef}
             id={panelId}
-            className="overflow-menu-list overflow-menu-list--portal page-view__panel"
+            className={panelClass}
             role="group"
             aria-labelledby={titleId}
             style={place ?? { position: 'fixed', visibility: 'hidden' }}
           >
             <span id={titleId} className="visually-hidden">
-              {t('pageView.open')}
+              {words?.title ?? t('pageView.open')}
             </span>
+            {head}
             {keys.map((k) => (
               <ViewChoice key={k} prefKey={k} locale={locale} />
             ))}
@@ -173,14 +225,14 @@ export function PageViewMenu({
               {extra?.(() => close(false))}
               {reset && (
                 <button type="button" className="btn btn--ghost btn--sm" onClick={resetAll}>
-                  <ResetGlyph size={16} />
-                  {t('pageView.reset')}
+                  {glyphs.reset === true && <ResetGlyph size={16} />}
+                  {words?.reset ?? t('pageView.reset')}
                 </button>
               )}
               {allHref !== undefined && (
                 <Link className="btn btn--ghost btn--sm page-view__all" to={allHref} onClick={() => close(false)}>
-                  <SettingsGlyph size={16} />
-                  {t('pageView.all')}
+                  {glyphs.all === true && <SettingsGlyph size={16} />}
+                  {words?.all ?? t('pageView.all')}
                 </Link>
               )}
             </div>

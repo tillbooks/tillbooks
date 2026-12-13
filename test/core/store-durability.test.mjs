@@ -480,9 +480,13 @@ const DRIVER_MODULES = {
   'src/core/data/portability.ts': 'G04: read-only snapshot reads, and the snapshot destination made durable on its next statement',
   'src/core/landscape/operations.ts': 'N00: a read-only gate over a freshly built environment',
   'src/core/landscape/copy.ts': 'N00: read-only probes and gates over environment files, and the swap quiescing an old target on a connection made durable on its next statement',
+  'src/core/store/pre-upgrade-backup.ts':
+    'the copy before a database upgrade: read-only opens of the book and of the finished copy; the copy itself is written by SQLite (VACUUM INTO) from the read-only connection, never through a writable open',
   'src/api/book-adopt.ts': 'D166 point 8: a read-only probe of a book the person picks, before it is adopted; never a write',
   'scripts/marketing-screenshots.mjs':
     'website screenshots: one read-only query of the throwaway Seeblick demo book in its own temp dir, never a write',
+  'scripts/upgrade/build-release-book.mjs':
+    'the release-book builder: one read-only read of the throwaway book a published release wrote in its own temp dir, and an in-memory rebuild to prove the export; never a write to a file',
   'ops/private-data-scan.mjs':
     'the private-data guard reads the owner\'s live ledger and TILL backups to fingerprint them: read-only opens only, never a write',
 };

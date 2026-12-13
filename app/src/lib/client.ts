@@ -36,6 +36,7 @@ import type { Err, Ok, OkFields, Result } from '../../../src/core/result';
 import { mcpTransport } from './mcp-transport';
 import { guardStudioKey, studioKeyHeaders } from './studio-key';
 import { noticeAdoptedBookRefusal } from './adopted-book';
+import { bookZoneOf, noteBookZone, type BookTimeZone } from './bookDay';
 import type { ActionPayloads } from './payloads';
 
 export type { Err, Ok, OkFields, Result };
@@ -51,7 +52,16 @@ export type { Err, Ok, OkFields, Result };
 export interface RestResponse<T extends OkFields = OkFields> {
   status: number;
   body: Result<T>;
+  /**
+   * The book's zone seam: the `time.zone` the engine states on an answer for the workspace the call named (MCP
+   * `_meta['tillbooks/bookZone']`, the REST twin's `x-till-book-zone` header). `TillClient.call` hands it to
+   * `noteBookZone`; nothing else reads it.
+   */
+  bookZone?: BookTimeZone;
 }
+
+/** The REST twin's header that carries `RestResponse.bookZone` (`BOOK_ZONE_HEADER` in `src/api/rest.ts`). */
+export const BOOK_ZONE_HEADER = 'x-till-book-zone';
 
 /**
  * The seam every transport implements. Given an action and its input, resolve a `RestResponse`.
@@ -96,7 +106,9 @@ export function fetchTransport(baseUrl = ''): Transport {
 
     try {
       const body = (await response.json()) as Result;
-      return { status: response.status, body };
+      // A test double may hand back a bare object with no `headers`: no header, no stamp.
+      const bookZone = bookZoneOf(response.headers?.get?.(BOOK_ZONE_HEADER));
+      return bookZone === undefined ? { status: response.status, body } : { status: response.status, body, bookZone };
     } catch {
       return {
         status: response.status,
@@ -149,6 +161,13 @@ export class TillClient {
     // adopted book is not reachable is announced, and the shell routes to the page that says so.
     return this.transport(action, input).then((response) => {
       noticeAdoptedBookRefusal(response.body);
+      // The book's zone seam (engine-book-day re-cut): the one return path stores the zone the engine stated for the
+      // book THIS call named, on an ok answer and a refusal alike (the engine stamps both for a seated caller), so every
+      // day cutter reads the zone the engine posts in, at most one answer old. Nothing here supplies a zone of its own.
+      const workspaceId = input['workspaceId'];
+      if (response.bookZone !== undefined && typeof workspaceId === 'string' && workspaceId !== '') {
+        noteBookZone(workspaceId, response.bookZone);
+      }
       return response;
     });
   }

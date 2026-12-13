@@ -17,6 +17,7 @@ import { requireString, optionalDate, optionalText } from './inputGuards.js';
 import { ACCRUAL_SOURCE, PROVISION_SOURCE } from '../accruals/lines.js';
 import { tieoutHoldRefusal, releaseTieoutHoldFor } from '../migration/tieoutEntries.js';
 import { isGovernedSeat } from '../access/capability.js';
+import { bookToday } from '../time/day.js';
 
 export interface ReverseEntryInput {
   entryId: string;
@@ -580,7 +581,7 @@ function reverse(ctx: WorkspaceContext, input: ReverseEntryInput, owner: string 
 
   const post = (): ReturnType<typeof postEntry> =>
     postEntry(ctx, {
-      date: input.date ?? ctx.clock.now().slice(0, 10),
+      date: input.date ?? bookToday(ctx),
       source: 'reversal',
       reversesEntryId: input.entryId,
       idempotencyKey: scopedKey,

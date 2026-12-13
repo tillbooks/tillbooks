@@ -25,6 +25,7 @@ import { PROFILE_FIELDS, profileField, fieldProblem, isSensitiveField } from './
 import { referenceAgeFor, parseReferenceAgeOverride, addYearsMonths } from './statutory/referenceAge.js';
 import type { ReferenceAge, Sex } from './statutory/referenceAge.js';
 import { holidayWeeksOn } from './statutory/holidayWeeks.js';
+import { bookToday } from '../time/day.js';
 
 export type ProfileData = Record<string, unknown>;
 
@@ -57,7 +58,7 @@ function holds(ctx: WorkspaceContext, capability: string): boolean {
 }
 
 export function todayOf(ctx: WorkspaceContext): string {
-  return ctx.clock.now().slice(0, 10);
+  return bookToday(ctx);
 }
 
 function isCalendarDate(v: unknown): v is string {

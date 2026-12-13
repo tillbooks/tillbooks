@@ -9,6 +9,11 @@
  *     (glyph + label, the three honest states) fed by `egress_status`, its (i), and "Jetzt prüfen",
  *     which runs `egress_self_test` (a REAL generation under the socket probe) and reports passed /
  *     violated / needs-setup HONESTLY; under it, the data-location value;
+ *   - ONLY ONCE THERE IS ONE, a line per connection a person set up that this TILL has used since it
+ *     started (settlement source, Shopify store, bank): its name, the host and the time, from
+ *     `egress_status.connections`. Those requests run where the socket count cannot see them, so the
+ *     engine notes each where it starts (`src/core/egress/connections.ts`). Plain ink like the
+ *     publishing line: a connection you set up is not a warning, and it is not hidden;
  *   - IN THE (i) CARD, one hover or focus away and always in the DOM: the SCOPE note first (this is
  *     about TILL, not your Mac: the mail app uses the internet, that is how mail arrives), so the
  *     claim is never oversold; the wifi instruction; the LIMITS list in full, iCloud/backup FIRST, so
@@ -21,9 +26,10 @@
 import { useCallback, useEffect, useId, useState } from 'react';
 
 import { useClient } from '../../lib/client-context';
+import { bookDayOf, bookTimeZone } from '../../lib/bookDay';
 import { isErr } from '../../lib/client';
 import { useWorkspaceId } from '../../app/workspace';
-import { useT } from '../../i18n';
+import { formatDate, useT } from '../../i18n';
 import { PermissionDenied } from '../../components/states';
 import { useCapabilities } from '../../lib/capabilities';
 import { EgressIndicator, type EgressIndicatorState } from '../../components/EgressIndicator';
@@ -45,7 +51,55 @@ type SelfTestOutcome =
   | { kind: 'needs_setup'; missing: string[] }
   | { kind: 'incomplete' };
 
-const LIMIT_KEYS = ['os', 'machine', 'disk', 'sockets', 'lsof', 'trust_us'] as const;
+const LIMIT_KEYS = ['os', 'machine', 'disk', 'sockets', 'connections', 'lsof', 'trust_us'] as const;
+
+/** The connections a person can set up, as `egress_status.connections` names them (the engine's closed set). */
+const CONNECTION_KINDS = ['settlement', 'shop', 'bank'] as const;
+type ConnectionKind = (typeof CONNECTION_KINDS)[number];
+
+/** One connection this TILL has used since it started: what `egress_status.connections` holds per row. */
+export interface ConnectionUse {
+  kind: ConnectionKind;
+  host: string | null;
+  lastAt: string;
+}
+
+/**
+ * The rows of `egress_status.connections` this panel can show. A row whose kind the panel does not
+ * know is dropped rather than printed raw; a missing or malformed list is no rows, never a guess.
+ */
+export function connectionsOf(body: unknown): ConnectionUse[] {
+  const list = (body as { connections?: unknown })?.connections;
+  if (!Array.isArray(list)) return [];
+  const rows: ConnectionUse[] = [];
+  for (const raw of list) {
+    const row = raw as { kind?: unknown; host?: unknown; lastAt?: unknown } | null;
+    if (row === null || typeof row !== 'object') continue;
+    if (!(CONNECTION_KINDS as readonly unknown[]).includes(row.kind)) continue;
+    if (typeof row.lastAt !== 'string' || Number.isNaN(Date.parse(row.lastAt))) continue;
+    rows.push({ kind: row.kind as ConnectionKind, host: typeof row.host === 'string' && row.host !== '' ? row.host : null, lastAt: row.lastAt });
+  }
+  return rows;
+}
+
+/**
+ * When a connection was last used: an instant shown as an instant, the day on the book's calendar (D269: cut through
+ * `bookDayOf`, the Studio's one day cutter) in the user's date format, and the wall-clock time in the book's zone.
+ */
+export function usedAt(instant: string): string {
+  const time = new Intl.DateTimeFormat('de-CH', { timeZone: bookTimeZone(), hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(instant));
+  return `${formatDate(bookDayOf(instant))}, ${time}`;
+}
+
+/** An arrow out of the box, drawn (K-22: no text dingbat): the glyph of the two outward lines. */
+function OutwardGlyph() {
+  return (
+    <svg className="trust-publishing-glyph" width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+      <path d="M7 17L17 7" />
+      <path d="M8 7h9v9" />
+    </svg>
+  );
+}
 
 /**
  * Where each prerequisite of the self-test is set up (F-10, J7.6). The keys are the engine's
@@ -98,6 +152,8 @@ export function Trust() {
   const served = (whoami?.identitySource ?? 'local_client') === 'served_subject';
 
   const [indicator, setIndicator] = useState<EgressIndicatorState>('unknown');
+  // The connections a person set up that this TILL has used since it started (none: nothing renders).
+  const [connections, setConnections] = useState<ConnectionUse[]>([]);
   const [denied, setDenied] = useState(false);
   const [running, setRunning] = useState(false);
   const [outcome, setOutcome] = useState<SelfTestOutcome | null>(null);
@@ -122,6 +178,7 @@ export function Trust() {
       return;
     }
     setIndicator(stateOf(response.body));
+    setConnections(connectionsOf(response.body));
   }, [client, workspaceId]);
 
   // M02: fails SILENT to "render nothing" on any error (a member without the posture just sees the
@@ -258,13 +315,27 @@ export function Trust() {
           plain ink, not a status colour (publishing-by-consent is not a warning) and not the accent. */}
       {publishing && (
         <p className="trust-publishing">
-          {/* An arrow out of the box, drawn (K-22: no text dingbat). */}
-          <svg className="trust-publishing-glyph" width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
-            <path d="M7 17L17 7" />
-            <path d="M8 7h9v9" />
-          </svg>
+          <OutwardGlyph />
           {t('sync.trust.publishing')}
         </p>
+      )}
+
+      {/* E07: the connections you set up that this TILL has used since it started, one line each:
+          name, host, time. Present only once there is one. The words that explain the list sit in
+          the (i) card's limits (D152 rule 4); here the list carries them as its accessible name. */}
+      {connections.length > 0 && (
+        <ul className="trust-connections" aria-label={t('egress.connections.title')}>
+          {connections.map((c) => (
+            <li key={`${c.kind}-${c.host ?? ''}`} className="trust-connection">
+              <OutwardGlyph />
+              <span>{t(`egress.connections.${c.kind}`)}</span>
+              {c.host !== null && <span className="trust-connection-host">{c.host}</span>}
+              <time className="trust-connection-time" dateTime={c.lastAt}>
+                {usedAt(c.lastAt)}
+              </time>
+            </li>
+          ))}
+        </ul>
       )}
 
       {outcome?.kind === 'passed' && <p className="trust-passed">{t('egress.setup.passed')}</p>}

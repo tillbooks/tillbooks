@@ -226,6 +226,24 @@ describe('Copy / refresh dialog: the four phases and the error rows', () => {
     expect(await screen.findByText(/Das Hauptbuch von «test» fehlt\. Baue die Umgebung mit «Zurücksetzen»/)).toBeInTheDocument();
   });
 
+  it('says the backup copy of an older target could not be saved, with the folder and the cause (copy_target_backup_failed)', async () => {
+    const refusal = {
+      ok: false,
+      error: 'copy_target_backup_failed',
+      target: 'test',
+      folder: '/books/environments/test/backups/pre-upgrade',
+      cause: 'ENOSPC: no space left on device',
+      message: 'This book was not upgraded',
+    };
+    renderCopy('test', transportFor({ env_copy: at(refusal, 422) }));
+    await userEvent.click(screen.getByRole('button', { name: 'Kopieren und ersetzen' }));
+    expect(
+      await screen.findByText(
+        'Das Hauptbuch von «test» stammt von einer älteren TILL-Version, und TILL konnte vorher keine Sicherungskopie davon in /books/environments/test/backups/pre-upgrade speichern: ENOSPC: no space left on device. Es wurde nichts geändert. Gib Speicherplatz frei oder mach den Ordner beschreibbar und kopiere danach erneut.',
+      ),
+    ).toBeInTheDocument();
+  });
+
   it('says a copy that failed its final check was discarded (copy_gate_failed)', async () => {
     renderCopy('test', transportFor({ env_copy: at({ ok: false, error: 'copy_gate_failed', reason: 'unbalanced_entry' }, 422) }));
     await userEvent.click(screen.getByRole('button', { name: 'Kopieren und ersetzen' }));

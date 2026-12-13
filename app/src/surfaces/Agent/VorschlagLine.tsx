@@ -38,6 +38,7 @@ import { RejectControl } from './RejectControl';
 import { rowFacts, type RowFacts, type VorschlagItem } from './vorschlagView';
 import '../../components/ConsequenceLine.css';
 import './VorschlagLine.css';
+import { bookDayOf } from '../../lib/bookDay';
 
 type T = (key: string, params?: Record<string, string | number>) => string;
 
@@ -253,7 +254,7 @@ export function VorschlagLine({
   if (action.agentReason !== undefined && action.agentReason !== null && action.agentReason.trim() !== '') {
     rows.push({ key: '__why', label: t('agent.line.why'), value: t('agent.line.agentReason', { text: action.agentReason.trim() }) });
   }
-  const date = action.createdAt.length >= 10 ? formatDate(action.createdAt.slice(0, 10)) : action.createdAt;
+  const date = action.createdAt.length >= 10 ? formatDate(bookDayOf(action.createdAt)) : action.createdAt;
   rows.push({ key: '__who', label: t('agent.line.who'), value: t('agent.line.whoValue', { actor: action.actor === 'system' ? 'TILL' : t('agent.line.agentActor'), date }) });
   if (consequence !== null && consequence !== '') rows.push({ key: '__does', label: t('agent.line.does'), value: consequence });
 

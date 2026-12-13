@@ -36,6 +36,7 @@ import { ROLE_ACCOUNT_NUMBER } from '../payments/accounts.js';
 import { readVendorBillRow, vendorBillEcho } from './reads.js';
 import type { VendorBillRow } from './reads.js';
 import { isVendorBillTaxKind } from './enums.js';
+import { bookToday } from '../time/day.js';
 
 const PURCHASE_SOURCE = 'purchase';
 const PAYABLE_ACCOUNT = '2000';
@@ -372,7 +373,7 @@ export function reclassifyVendorBill(ctx: WorkspaceContext, input: ReclassifyVen
   );
   const amount = moving.reduce((n, r) => n + r.netMinor, 0);
   if (amount === 0) return err('nothing_to_move', { vendorBillId: bill.id, accountId: before.expenseAccountId });
-  const date = input.date ?? ctx.clock.now().slice(0, 10);
+  const date = input.date ?? bookToday(ctx);
   const reason = input.reason?.trim() || null;
 
   return guarded(() =>
@@ -480,7 +481,7 @@ export function correctVendorBillVat(ctx: WorkspaceContext, input: CorrectVendor
   }
   const computed = computeLineTax(ctx, { amountMinor: bill.gross_minor, amountIsGross: true, taxCode: priced, supplyDate });
   if (!computed.ok) return computed;
-  const date = input.date ?? ctx.clock.now().slice(0, 10);
+  const date = input.date ?? bookToday(ctx);
   const reason = input.reason?.trim() || null;
 
   return guarded(() =>

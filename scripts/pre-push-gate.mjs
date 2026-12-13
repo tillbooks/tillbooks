@@ -12,6 +12,11 @@
  *   develop, anything else      FAST lane (~1 to 3 min), then the FULL gate in the BACKGROUND
  *   develop, docs only (D245)   FAST lane; the background run moves develop-green on without a full gate
  *                               when nothing but docs changed since the last green commit
+ *   ANY branch, when the push moves the website to a new version (`PUBLISHED.version` in
+ *   `web/src/data/release.mjs`): the DOWNLOAD CHECK first, blocking. That version's GitHub release (the
+ *   Mac download, the agent package) must answer 200, or the start page would offer a 404 (beta.8,
+ *   08.12.2026). Every branch, not only the three: a branch is merged on GitHub, where no hook runs.
+ *   Rules in `scripts/lib/release-download.mjs`.
  *
  * The background gate runs in a fresh detached worktree at the pushed commit (not your working tree),
  * gates the newest develop tip that contains it, records the tree green, moves
@@ -28,6 +33,11 @@
  *   --with-lock <cmd...>          run a command under the gate lock (used by `npm run gate`)
  *   --record <kind>               record the HEAD tree green for <kind> (used by `postgate`)
  *   --background <sha>            the background full gate (spawned by the hook)
+ *
+ * Settings (environment): TILL_GATE_DOCS_INHERIT=0 (every push gets its full gate), TILL_GATE_HEAP_MB (the
+ * Node heap of a full gate in MB, default 4096, 0 = Node's own default), TILL_GATE_DOWNLOAD_CHECK (the
+ * download check: `block` by default, `warn` lets the push through with a warning, `off` skips it), and
+ * the test tunables TILL_TEST_TIMEOUT_MS, TILL_TEST_CONCURRENCY, TILL_TEST_WALL_MS.
  *
  * Bypass (bootstrap, or a deliberate known-red push): git push --no-verify
  */
@@ -49,6 +59,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { depsIntact, provideDeps } from './lib/gate-deps.mjs';
+import { DOWNLOAD_CHECK_SETTING, RELEASE_FILE, downloadCheckMode, siteFlip } from './lib/release-download.mjs';
 import {
   DEVELOP_REF,
   backgroundVerdict,
@@ -56,6 +67,7 @@ import {
   canInheritGreen,
   classifyPath,
   fastPhases,
+  gateHeapEnv,
   gatedUpdates,
   isZeroSha,
   lastVerdict,
@@ -320,7 +332,13 @@ function allNodeTests() {
 function phase(label, cmd, args, options = {}) {
   const started = Date.now();
   console.log(`pre-push: ${label} ...`);
-  const result = spawnSync(cmd, args, { cwd: options.cwd ? resolve(ROOT, options.cwd) : ROOT, stdio: 'inherit', env: { ...cleanEnv(), ...options.env } });
+  // The fast lane's phases get the gate heap too (TILL_GATE_HEAP_MB): on 12.12.2026 the Studio type check of a
+  // develop push died at Node's default heap on an 8 GB machine, the same death the full gate had on 08.12.
+  const result = spawnSync(cmd, args, {
+    cwd: options.cwd ? resolve(ROOT, options.cwd) : ROOT,
+    stdio: 'inherit',
+    env: { ...cleanEnv(), ...gateHeapEnv(process.env), ...options.env },
+  });
   const secs = Math.round((Date.now() - started) / 1000);
   if (result.status !== 0) {
     console.error(`pre-push: ${label} FAILED after ${secs}s`);
@@ -356,6 +374,55 @@ function phaseCaptured(label, cmd, args, options = {}) {
   }
   console.log(`pre-push: ${label} ok (${secs}s)`);
   return { ok: true, output };
+}
+
+/**
+ * The download check (rules: `scripts/lib/release-download.mjs`). When a push moves the version the
+ * website links, that version's GitHub release must answer 200 before the push goes out. It runs
+ * before the lanes and whatever the cache says: a tree that passed yesterday proves nothing about a
+ * release that may not exist today. It judges every pushed branch, not only develop, staging and main:
+ * a feature branch that carries the move reaches develop through a merge on GitHub, where no hook
+ * runs, so the push of that branch is the last local step. Setting: TILL_GATE_DOWNLOAD_CHECK = block
+ * (default) | warn | off.
+ * @param {ReturnType<typeof parsePushLines>} updates every pushed ref that is not a deletion
+ * @param {boolean} runIt false = `gate:plan` without --run: say what would be checked, check nothing
+ * @returns {boolean} false = the push is blocked
+ */
+function downloadFlipOk(updates, runIt) {
+  const mode = downloadCheckMode(process.env);
+  if (mode === 'off') return true;
+  /** @type {Set<string>} */
+  const versions = new Set();
+  let unreadable = false;
+  for (const update of updates) {
+    let base = update.remoteSha;
+    if (isZeroSha(base)) base = tryGit(['merge-base', update.localSha, 'origin/develop']) ?? '';
+    const before = base ? tryGit(['show', `${base}:${RELEASE_FILE}`]) : null;
+    const flip = siteFlip(before, tryGit(['show', `${update.localSha}:${RELEASE_FILE}`]));
+    if (flip.kind === 'flip') versions.add(flip.version);
+    if (flip.kind === 'unreadable') unreadable = true;
+  }
+  const override = `set ${DOWNLOAD_CHECK_SETTING}=warn (or off) for this push to override`;
+  /** @param {string} what */
+  const refuse = (what) => {
+    if (mode === 'warn') {
+      console.log(`pre-push: WARNING ${what} (${DOWNLOAD_CHECK_SETTING}=warn: the push goes on)`);
+      return true;
+    }
+    console.error(`pre-push: ${what} - push blocked.`);
+    console.error(`pre-push: finish the GitHub release first (node ops/release.mjs plan), or ${override}.`);
+    return false;
+  };
+  if (unreadable && !refuse(`${RELEASE_FILE} changed and PUBLISHED.version cannot be read from it, so the download cannot be checked`)) return false;
+  for (const version of versions) {
+    if (!runIt) {
+      console.log(`pre-push: would run first (blocking): the download check, the website moves to ${version}`);
+      continue;
+    }
+    const ok = phase(`download check (the website moves to ${version})`, 'node', ['scripts/check-release-download.mjs', version]);
+    if (!ok && !refuse(`the website would link a download that does not answer 200 (${version})`)) return false;
+  }
+  return true;
 }
 
 /** The fast lane: what a non-engine change to develop can break directly. */
@@ -577,8 +644,10 @@ function status() {
  * @param {ReturnType<typeof gatedUpdates>} updates
  * @param {boolean} runIt
  * @param {boolean} fromHook only a real push queues the background gate
+ * @param {ReturnType<typeof parsePushLines>} [pushed] every pushed ref, the unprotected branches included
  */
-function gate(updates, runIt, fromHook) {
+function gate(updates, runIt, fromHook, pushed = updates) {
+  if (!downloadFlipOk(pushed.filter((u) => !isZeroSha(u.localSha)), runIt)) return 1;
   if (updates.length === 0) return 0;
   warnIfDevelopRed();
 
@@ -652,7 +721,9 @@ function main() {
   if (argv[0] === '--with-lock') {
     const [cmd, ...args] = argv.slice(1);
     if (!cmd) return 2;
-    return withLock(`${cmd} ${args.join(' ')}`, () => spawnSync(cmd, args, { cwd: ROOT, stdio: 'inherit', env: cleanEnv() }).status ?? 1);
+    // Every full gate passes through here, so this is the one place that gives it its heap (TILL_GATE_HEAP_MB).
+    const env = { ...cleanEnv(), ...gateHeapEnv(process.env) };
+    return withLock(`${cmd} ${args.join(' ')}`, () => spawnSync(cmd, args, { cwd: ROOT, stdio: 'inherit', env }).status ?? 1);
   }
   if (argv[0] === '--record') {
     const kind = value('--record') ?? '';
@@ -669,7 +740,8 @@ function main() {
     const ref = value('--ref') ?? 'develop';
     return gate([{ localRef: 'HEAD', localSha: to, remoteRef: `refs/heads/${ref}`, remoteSha: from }], argv.includes('--run'), false);
   }
-  return gate(gatedUpdates(parsePushLines(readFileSync(0, 'utf8'))), true, true);
+  const pushed = parsePushLines(readFileSync(0, 'utf8'));
+  return gate(gatedUpdates(pushed), true, true, pushed);
 }
 
 process.exitCode = main();

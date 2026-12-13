@@ -17,6 +17,7 @@ import { getSetting } from '../../settings/settings.js';
 import { applySavedView } from '../../customization/views.js';
 import { isRegisterRejection, resolveRegister } from '../registers.js';
 import { cashBalanceAt, negativeDays } from './balance.js';
+import { bookToday } from '../../time/day.js';
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -58,7 +59,7 @@ function dayBefore(iso: string): string {
 }
 
 function today(ctx: WorkspaceContext): string {
-  return ctx.clock.now().slice(0, 10);
+  return bookToday(ctx);
 }
 
 /** The FILTER_KEYS a saved view may carry for `cash_book`. */

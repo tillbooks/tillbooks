@@ -34,6 +34,7 @@ import { Status } from '../../components/Status';
 import { SettingGroup, SettingRow } from '../../components/SettingRow';
 import { Select } from '../../components/Select';
 import './WritingStyle.css';
+import { bookDayOf } from '../../lib/bookDay';
 
 /** A fresh key per write, so a retry after a transport failure is a retry and not a second write. */
 const newKey = () => crypto.randomUUID();
@@ -332,7 +333,7 @@ export function WritingStyle() {
       </div>
       <div className="voice-card-row">
         <dt>{t('voice.field.built_at')}</dt>
-        <dd>{formatDate(profile.builtAt.slice(0, 10))}</dd>
+        <dd>{formatDate(bookDayOf(profile.builtAt))}</dd>
       </div>
       <div className="voice-card-row">
         <dt>{t('voice.field.model')}</dt>

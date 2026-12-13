@@ -30,6 +30,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from 'react-dom';
 
 import { ChevronDownGlyph } from './icons';
+import { useKeepInView } from '../lib/useKeepInView';
 import { CheckGlyph } from './states/glyphs';
 
 export interface SelectOption {
@@ -147,6 +148,8 @@ export function Select({
   const [pos, setPos] = useState<PopPosition | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  // Placed from the trigger rect on the way in; the shared clamp is the net for both axes.
+  useKeepInView(listRef, open && pos !== null, triggerRef);
   const typeaheadRef = useRef<{ buffer: string; at: number }>({ buffer: '', at: 0 });
   const reactId = useId();
   // Prefix the generated id so this control's ids (and its portaled option ids) can never equal a

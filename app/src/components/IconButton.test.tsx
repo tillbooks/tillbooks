@@ -176,7 +176,7 @@ describe('IconButton (Ruhig 3, D154)', () => {
     expect(button).toHaveClass('btn', 'btn--ghost', 'btn--icon', 'btn--sm', 'icon-button', 'row-more');
   });
 
-  it('the vocabulary is the twelve of D154 plus the five of D177 the five of D180 and the Freigeben of A41.5 (and the Ablehnen of D197, and the settings row glyphs Auf Standard zurück and Änderungen), and no money commit or destructive act is named as one (Ignorieren excepted by D177 point 5; Freigeben is the D184 point 7 approve)', () => {
+  it('the vocabulary is the twelve of D154 plus the five of D177 the five of D180 and the Freigeben of A41.5 (and the Ablehnen of D197, and the settings row glyphs Auf Standard zurück and Änderungen, and the MWST walk and due-date glyphs Vorherige, Nächste and Frist of D272), and no money commit or destructive act is named as one (Ignorieren excepted by D177 point 5; Freigeben is the D184 point 7 approve)', () => {
     expect(Object.values(VOCABULARY).map((entry) => entry.name)).toEqual([
       'Bearbeiten',
       'Anhängen',
@@ -214,6 +214,9 @@ describe('IconButton (Ruhig 3, D154)', () => {
       'Ablehnen',
       'Auf Standard zurück',
       'Änderungen',
+      'Vorherige',
+      'Nächste',
+      'Frist',
     ]);
     for (const { name } of Object.values(VOCABULARY)) {
       if (name === 'Ignorieren') continue;

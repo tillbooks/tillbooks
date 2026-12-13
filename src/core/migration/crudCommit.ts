@@ -97,7 +97,10 @@ const FIELD_ALIASES: Readonly<Record<string, Readonly<Record<string, readonly st
     unitCostMinor: ['unitcostminor', 'unitcostrappen', 'einstandspreisrappen'],
     unitCost: ['unitcost', 'einstandspreis', 'stückkosten', 'stückpreis', 'einkaufspreis', 'coûtunitaire', 'costounitario'],
     valueMinor: ['valueminor', 'wertrappen'],
-    value: ['value', 'wert', 'lagerwert', 'bestandeswert', 'inventarwert', 'totalvalue', 'valeur', 'valore'],
+    value: ['value', 'wert', 'lagerwert', 'bestandeswert', 'inventarwert', 'totalvalue', 'valeur', 'valore'],    // D268: lot and serial tracked stock (J01's masters). The expiry date is a lot's.
+    lot: ['lot', 'lotnumber', 'lotnummer', 'charge', 'chargennummer', 'chargennr', 'chargenr', 'batch', 'batchnumber', 'los', 'losnummer', 'numérodelot', 'lotto'],
+    serial: ['serial', 'serialnumber', 'seriennummer', 'seriennr', 'serienr', 'sn', 'snr', 'numérodesérie', 'numerodiserie'],
+    expiry: ['expiry', 'expirydate', 'expires', 'verfall', 'verfalldatum', 'verfallsdatum', 'ablaufdatum', 'mhd', 'mindesthaltbarkeit', 'haltbarbis', 'bestbefore', 'datedexpiration', 'scadenza'],
   },
   // Owner 02.12.2026: Lohnstammdaten (`payrollMaster.ts`). The field ids are E02's and Q04's own.
   payroll_master: {
@@ -117,6 +120,8 @@ const FIELD_ALIASES: Readonly<Record<string, Readonly<Record<string, readonly st
     workCanton: ['workcanton', 'arbeitskanton', 'arbeitsortkanton'],
     weeklyHours: ['weeklyhours', 'wochenstunden', 'stundenprowoche'],
     holidayWeeks: ['holidayweeks', 'ferienwochen'],
+    // D268: the holiday days a person brings along into the year of the switch (Q04 `holidayCarryoverDays`).
+    holidayCarryoverDays: ['holidaycarryoverdays', 'holidaycarryover', 'ferienübertrag', 'ferienvortrag', 'ferienguthaben', 'restferien', 'ferientagevorjahr', 'reportdevacances', 'soldevacances'],
     iban: ['iban', 'lohniban', 'salaryiban', 'lohnkonto'],
   },
 };

@@ -15,6 +15,9 @@
 import type { WorkspaceContext } from '../context.js';
 import { dunningInterestFromOf, dunningInterestFirstReminderOf, DEFAULT_DEADLINE_DAYS } from './config.js';
 import type { DunningLevelConfig, DunningInterestFrom, DunningInterestFirstReminder } from './config.js';
+// D254 critic r2 minor 5: the day an email left is cut in the book's own `time.zone` (a leaf: it reads the setting only).
+import { dayInZone, workZone } from '../time/day.js';
+import { verbFeeMirrorDay } from './feeChain.js';
 
 /**
  * D174 (owner Q9): the audit action of an item's re-freeze without the reversed fee under `dunning.letter_date =
@@ -62,7 +65,18 @@ export function interestNoteMinor(principalMinor: number, interestBp: number, da
 /**
  * The date a debtor's letter in this run carries: the run date, or (D174 Q9) the day it was re-issued
  * when that re-freeze was recorded under `dunning.letter_date = today`. §H-TENANT on both sides of the
- * join. The date is the audit row's own (UTC) day, the same clock the reversal's date reads.
+ * join.
+ *
+ * Which day (D254, the owner's answer after the landing and the coordinator's call on critic r1, 08.12.2026):
+ * - re-frozen by `dunning_fee_reverse` (the run's `fee_reverse` audit row; the re-freeze ran in the same transaction
+ *   as the mirror): the DATE OF THAT MIRROR ENTRY. It is immutable, so a letter re-dated before this change keeps the
+ *   day it was printed with and the "zahlbar bis" counted from it (the mirror was then dated on the UTC day, as was the
+ *   audit row), and a new one carries the book's local day, the day the mirror now posts on;
+ * - re-frozen lazily by a send, after a legacy raw Storno (no mirror of its own): the audit row's instant cut in the
+ *   book's `time.zone` (D172).
+ * The two never mix on one run: the verb reverses only a fee that stands and the raw path is refused since D169, so a
+ * run whose fee the verb reversed never had a lazy re-freeze, and the send skips the lazy one once the verb ran. The
+ * verb's mirror is found by its own idempotency identity, so a later link of the chain cannot be taken for it.
  */
 export function letterDateOf(ctx: WorkspaceContext, run: { readonly id: string; readonly run_date: string }, debtorId: string): string {
   const row = ctx.store.db
@@ -73,7 +87,8 @@ export function letterDateOf(ctx: WorkspaceContext, run: { readonly id: string; 
           AND i.run_id = ? AND i.debtor_id = ?`,
     )
     .get(ctx.workspaceId, REFREEZE_WITHOUT_FEE_REDATED_ACTION, run.id, debtorId) as { at: string | null };
-  return row.at === null ? run.run_date : row.at.slice(0, 10);
+  if (row.at === null) return run.run_date;
+  return verbFeeMirrorDay(ctx, run.id) ?? dayInZone(workZone(ctx), row.at);
 }
 
 /**
@@ -87,6 +102,8 @@ export interface FirstReminder {
   debtorId: string;
   deadlineDays: number | null;
   sentAt: string | null;
+  /** D254 item 5: the day a person posted this letter, or null. Its dispatch day, where `sentAt` is when it was recorded. */
+  postedOn: string | null;
 }
 
 export function firstReminders(ctx: WorkspaceContext, which: DunningInterestFirstReminder): Map<string, FirstReminder> {
@@ -95,9 +112,10 @@ export function firstReminders(ctx: WorkspaceContext, which: DunningInterestFirs
   const rows = ctx.store.db
     .prepare(
       `SELECT i.document_id AS documentId, i.run_id AS runId, r.run_date AS runDate, i.debtor_id AS debtorId,
-              i.deadline_days AS deadlineDays, i.sent_at AS sentAt
+              i.deadline_days AS deadlineDays, i.sent_at AS sentAt, p.posted_on AS postedOn
          FROM dunning_item i
          JOIN dunning_run r ON r.id = i.run_id AND r.workspace_id = i.workspace_id
+         LEFT JOIN dunning_posting p ON p.item_id = i.id AND p.workspace_id = i.workspace_id
         WHERE i.workspace_id = ? AND r.status IN ('issued', 'sent') AND i.level = 1 ${sentOnly}
         ORDER BY r.run_date, i.sent_at`,
     )
@@ -116,7 +134,8 @@ export function firstReminders(ctx: WorkspaceContext, which: DunningInterestFirs
  * - `first_reminder_deadline` (default): the deadline the first reminder named, its letter date plus its
  *   frozen window. A first reminder issued before P2 has no frozen window; it reads the level-1 window in
  *   force, so the note never starts earlier than the policy says.
- * - `first_reminder`: the day the first reminder was dispatched (`sent_at`), else its letter date.
+ * - `first_reminder`: the day the first reminder was dispatched (`sent_at`, or the posting day of a letter a person
+ *   posted, D254 item 5), else its letter date.
  *
  * Under `dunning.interest_first_reminder` = `sent` (minor 4c; the default is `issued`) the first reminder is a SENT one and
  * its start day is its dispatch, never earlier than its letter date: the deadline then runs from the later
@@ -138,7 +157,11 @@ export function interestAnchor(
   if (mode === 'due_date') return dueDate === null ? null : dueDate.slice(0, 10);
   if (first === undefined) return null;
   const firstLetterDate = letterDateOf(ctx, { id: first.runId, run_date: first.runDate }, first.debtorId);
-  const sentDay = first.sentAt !== null ? first.sentAt.slice(0, 10) : null;
+  // D254 item 5: a posted letter was dispatched on its posting day, not on the day the posting was recorded. Critic r2
+  // minor 5: an emailed one on the day of its `sent_at` in the book's own `time.zone` (D172), the zone the posting day
+  // is read in too, never the UTC day: under the default Europe/Zurich an email sent just after local midnight is the
+  // new day's, so its interest starts one day later than the UTC cut gave.
+  const sentDay = first.postedOn !== null ? first.postedOn : first.sentAt !== null ? dayInZone(workZone(ctx), first.sentAt) : null;
   if (mode === 'first_reminder') return sentDay ?? firstLetterDate;
   const from = which === 'sent' && sentDay !== null && sentDay > firstLetterDate ? sentDay : firstLetterDate;
   return addDaysIso(from, first.deadlineDays ?? level1DeadlineDays);

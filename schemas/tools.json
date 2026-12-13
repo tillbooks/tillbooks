@@ -1,7 +1,7 @@
 {
   "$comment": "Generated from the MCP server's own tool definitions. Do not edit. Field guide: site-docs/mcp/tools-json.mdx.",
   "name": "tillbooks",
-  "version": "1.0.0-beta.8",
+  "version": "1.0.0-beta.9",
   "mcp": {
     "protocolVersions": [
       "2025-11-25",
@@ -140,7 +140,7 @@
       "consequence": "Changes your item master: prices, VAT codes or accounts that new lines are filled from. Issued documents keep theirs; you can change it back."
     }
   ],
-  "toolCount": 1158,
+  "toolCount": 1164,
   "tools": [
     {
       "name": "accept_invite",
@@ -7341,7 +7341,7 @@
       "kind": "write",
       "essentials": false,
       "description": "Open or advance a bank channel, EBICS 3.0 (H005) by default or the managed bLink rail with channelKind='managed_blink' (A37). Human only: pass confirm=true (P8); never fired by an automation rule. CONSEQUENCE: Opens a channel to your bank: TILL makes the keys and sends the bank its setup, then statements (on the managed rail also payments) flow over it. What the bank got can't be recalled; you can retire or block the channel. Full text: till://verb/bank_channel_connect",
-      "fullDescription": "Open or advance a bank channel, EBICS 3.0 (H005) by default or the managed bLink rail with channelKind='managed_blink' (A37). Human only: pass confirm=true (P8); never fired by an automation rule. EBICS, keyed to the bank contract (host, partnerId, userId), never an account: the routed accounts are checked first (camt054_lines_refused; a sandbox or demo workspace is trial_workspace_refused; one live connection per subscriber in the database, live_connection_exists), then HEV (a host without H005 is unsupported_ebics_version), then three RSA 2048 key pairs with self-signed X.509 certificates are generated locally, the electronic-signature private key is dropped at once, the connection and the INI letter (the certificate hashes to sign and post) are filed, and INI and HIA are sent as two legs. The answer is pending_bank_activation, ini_sent (a lost answer: call again with connectionId to resend only the unconfirmed leg), or a refusal in words: init_refused (wrong partner or user ID, H005 not enabled, or already initialised), certificate_refused, key_exchange_refused. With connectionId: resends unconfirmed legs, runs HPB, and without confirmBankKeys returns the bank's key and certificate hashes for the owner to compare with ZKB's published sheet; with confirmBankKeys=true and expectedBankKeyHashes set to exactly that reviewed set it pins them and activates, only if a fresh HPB equals them (else bank_keys_mismatch, nothing pinned). The same reviewed confirm resumes a bank_keys_changed or locally blocked channel. Under till up TILL checks once a day by itself whether the bank has activated the access (bank_channel_status activation.bankReady, D143); the comparison and the confirm stay the human's. Never returns key material; posts nothing. CONSEQUENCE: Opens a channel to your bank: TILL makes the keys and sends the bank its setup, then statements (on the managed rail also payments) flow over it. What the bank got can't be recalled; you can retire or block the channel.",
+      "fullDescription": "Open or advance a bank channel, EBICS 3.0 (H005) by default or the managed bLink rail with channelKind='managed_blink' (A37). Human only: pass confirm=true (P8); never fired by an automation rule. EBICS, keyed to the bank contract (host, partnerId, userId), never an account: the routed accounts are checked first (camt054_lines_refused; a sandbox or demo workspace is trial_workspace_refused; one live connection per subscriber in the database, live_connection_exists), then HEV (a host without H005 is unsupported_ebics_version), then three RSA 2048 key pairs with self-signed X.509 certificates are generated locally, the electronic-signature private key is dropped at once, the connection and the INI letter (the certificate hashes to sign and post) are filed, and INI and HIA are sent as two legs. The answer is pending_bank_activation, ini_sent (a lost answer: call again with connectionId to resend only the unconfirmed leg), or a refusal in words: init_refused (wrong partner or user ID, H005 not enabled, or already initialised), certificate_refused, key_exchange_refused. With connectionId: resends unconfirmed legs, runs HPB, and without confirmBankKeys returns the bank's key and certificate hashes for the owner to compare with the hash values the bank publishes; with confirmBankKeys=true and expectedBankKeyHashes set to exactly that reviewed set it pins them and activates, only if a fresh HPB equals them (else bank_keys_mismatch, nothing pinned). The same reviewed confirm resumes a bank_keys_changed or locally blocked channel. Under till up TILL checks once a day by itself whether the bank has activated the access (bank_channel_status activation.bankReady, D143); the comparison and the confirm stay the human's. Never returns key material; posts nothing. CONSEQUENCE: Opens a channel to your bank: TILL makes the keys and sends the bank its setup, then statements (on the managed rail also payments) flow over it. What the bank got can't be recalled; you can retire or block the channel.",
       "annotations": {
         "title": "Bank channel connect",
         "destructiveHint": true,
@@ -7492,7 +7492,7 @@
       "kind": "write",
       "essentials": false,
       "description": "Retire or block an EBICS bank channel (P8-gated: pass confirm=true or enable the approval dial). retire is the local, terminal close: the channel flips to retired, its order history stays readable, and its keys are destroyed. CONSEQUENCE: Retiring ends this bank channel and destroys its keys for good; blocking only stops TILL using it. Its order history stays readable, and a retired channel cannot reopen: connecting again makes new keys. Full text: till://verb/bank_channel_disconnect",
-      "fullDescription": "Retire or block an EBICS bank channel (P8-gated: pass confirm=true or enable the approval dial). retire is the local, terminal close: the channel flips to retired, its order history stays readable, and its keys are destroyed. block is local only: TILL stops using the channel at once and sends nothing to the bank (a block at ZKB is the owner's phone call); the reviewed bank-key confirm through bank_channel_connect is the way back. Both idempotent. Posts nothing. CONSEQUENCE: Retiring ends this bank channel and destroys its keys for good; blocking only stops TILL using it. Its order history stays readable, and a retired channel cannot reopen: connecting again makes new keys.",
+      "fullDescription": "Retire or block an EBICS bank channel (P8-gated: pass confirm=true or enable the approval dial). retire is the local, terminal close: the channel flips to retired, its order history stays readable, and its keys are destroyed. block is local only: TILL stops using the channel at once and sends nothing to the bank (a block at the bank is the owner's phone call); the reviewed bank-key confirm through bank_channel_connect is the way back. Both idempotent. Posts nothing. CONSEQUENCE: Retiring ends this bank channel and destroys its keys for good; blocking only stops TILL using it. Its order history stays readable, and a retired channel cannot reopen: connecting again makes new keys.",
       "annotations": {
         "title": "Bank channel disconnect",
         "destructiveHint": true,
@@ -7567,7 +7567,7 @@
       "kind": "read",
       "essentials": false,
       "description": "Read EBICS channel health: per channel the connection state, the INI and HIA legs, the keystore state, the pending INI letter, per routed account the newest statement in the books (number, year, date, closing balance) and lastNumberJump (the numbers skipped right before the newest statement the channel imported, null once they are in the books or the next statement followed normally), every downloaded statement still waiting with the reason it waits (a gap, before the feed start, an unrouted IBAN, a split statement) and the facts it names, the... Full text: till://verb/bank_channel_status",
-      "fullDescription": "Read EBICS channel health: per channel the connection state, the INI and HIA legs, the keystore state, the pending INI letter, per routed account the newest statement in the books (number, year, date, closing balance) and lastNumberJump (the numbers skipped right before the newest statement the channel imported, null once they are in the books or the next statement followed normally), every downloaded statement still waiting with the reason it waits (a gap, before the feed start, an unrouted IBAN, a split statement) and the facts it names, the last sync, whether a fetch is running right now (syncInProgress, syncStartedAt: one fetch per connection at a time, D142), the daily automatic fetch (autoSync: mode, atTime, nextAt, the last automatic attempt, attemptsToday), the short name of the bank (bankName), the daily activation check while ZKB has not activated the access yet (activation: checking, lastCheckAt (the last HPB the bank answered), lastAttemptAt, nextCheckAt, lastOutcome, bankReady; D143), and the recent order log. When activation.bankReady is true the bank has answered and the keys must be compared: tell the human to open the bank accounts screen (/bank-accounts) and compare the bank key hashes with the sheet the bank published, then confirm (bank_channel_connect with confirmBankKeys). That comparison is an act of the human; never confirm the keys yourself. Optionally scoped to one bank account, or the order log filtered by status (a saved view applies its stored status filter; an explicit status wins). Read-only.",
+      "fullDescription": "Read EBICS channel health: per channel the connection state, the INI and HIA legs, the keystore state, the pending INI letter, per routed account the newest statement in the books (number, year, date, closing balance) and lastNumberJump (the numbers skipped right before the newest statement the channel imported, null once they are in the books or the next statement followed normally), every downloaded statement still waiting with the reason it waits (a gap, before the feed start, an unrouted IBAN, a split statement) and the facts it names, the last sync, whether a fetch is running right now (syncInProgress, syncStartedAt: one fetch per connection at a time, D142), the daily automatic fetch (autoSync: mode, atTime, nextAt, the last automatic attempt, attemptsToday), the short name of the bank (bankName), the daily activation check while the bank has not activated the access yet (activation: checking, lastCheckAt (the last HPB the bank answered), lastAttemptAt, nextCheckAt, lastOutcome, bankReady; D143), and the recent order log. When activation.bankReady is true the bank has answered and the keys must be compared: tell the human to open the bank accounts screen (/bank-accounts) and compare the bank key hashes with the sheet the bank published, then confirm (bank_channel_connect with confirmBankKeys). That comparison is an act of the human; never confirm the keys yourself. Optionally scoped to one bank account, or the order log filtered by status (a saved view applies its stored status filter; an explicit status wins). Read-only.",
       "annotations": {
         "title": "Bank channel status",
         "readOnlyHint": true,
@@ -10078,8 +10078,8 @@
       "title": "Checklist start",
       "kind": "write",
       "essentials": false,
-      "description": "Start a checklist run for a template and a period. period is OPTIONAL: omitted, the engine picks the last ENDED period of the template's kind (an A07 label such as 2026-Q2 for vat_period, YYYY-MM for month, the fiscal year YYYY for year), which is what the seeded daily auto-start rule relies on. Creates every item with its owner, prerequisites and due date (the ESTV filing and payment items at period end + 60 days, Art. CONSEQUENCE: Starts the checklist for the period with every item and its due date. A run started by mistake is abandoned, never deleted. Full text: till://verb/checklist_start",
-      "fullDescription": "Start a checklist run for a template and a period. period is OPTIONAL: omitted, the engine picks the last ENDED period of the template's kind (an A07 label such as 2026-Q2 for vat_period, YYYY-MM for month, the fiscal year YYYY for year), which is what the seeded daily auto-start rule relies on. Creates every item with its owner, prerequisites and due date (the ESTV filing and payment items at period end + 60 days, Art. 71 Abs. 1 and Art. 86 Abs. 1 MWSTG; on a year the Umsatzabstimmung at + 180 days, the Berichtigung at + 240 days and the GV six months on, Art. 699 Abs. 2 OR). Idempotent on workspace + template + period: a second start returns the existing run with created:false. Refuses needs_vat_config without an A05 configuration and period_not_filable for a vat_period label that is not one of the year's filing periods (naming them); period_not_ended while a month or year has not ended; year_already_closed on a sealed fiscal year; year_close_in_progress for the last fiscal month while a year_close run for that year exists (the year run covers it; an existing December run is still returned). Gates on manage_checklists. CONSEQUENCE: Starts the checklist for the period with every item and its due date. A run started by mistake is abandoned, never deleted.",
+      "description": "Start a checklist run for a template and a period. period is OPTIONAL: omitted, the engine picks the last ENDED period of the template's kind (an A07 label such as 2026-Q2 for vat_period, YYYY-MM for month, the fiscal year YYYY for year), which is what the seeded daily auto-start rule relies on. CONSEQUENCE: Starts the checklist for the period with every item and its due date. A run started by mistake is abandoned, never deleted. Full text: till://verb/checklist_start",
+      "fullDescription": "Start a checklist run for a template and a period. period is OPTIONAL: omitted, the engine picks the last ENDED period of the template's kind (an A07 label such as 2026-Q2 for vat_period, YYYY-MM for month, the fiscal year YYYY for year), which is what the seeded daily auto-start rule relies on. Creates every item with its owner, prerequisites and due date (the ESTV filing and payment items on the statutory date by the workspace setting vat.due_rule, default earliest: the earlier of period end + 60 days and the last day of the second month after it, Art. 71 Abs. 1 and Art. 86 Abs. 1 MWSTG, never moved off a weekend; on a year the Umsatzabstimmung at + 180 days, the Berichtigung at + 240 days and the GV six months on, Art. 699 Abs. 2 OR). Idempotent on workspace + template + period: a second start returns the existing run with created:false. Refuses needs_vat_config without an A05 configuration and period_not_filable for a vat_period label that is not one of the year's filing periods (naming them); period_not_ended while a month or year has not ended; year_already_closed on a sealed fiscal year; year_close_in_progress for the last fiscal month while a year_close run for that year exists (the year run covers it; an existing December run is still returned). Gates on manage_checklists. CONSEQUENCE: Starts the checklist for the period with every item and its due date. A run started by mistake is abandoned, never deleted.",
       "annotations": {
         "title": "Checklist start",
         "destructiveHint": false,
@@ -10827,7 +10827,8 @@
       "title": "Config export",
       "kind": "read",
       "essentials": false,
-      "description": "Export this workspace's setup as one configuration package (G23, format till.config): every stored portable setting (a value equal to the default is a pin), the form layouts and the live custom field definitions, plus the installed plugins as information. Never a record value or a secret; settings that describe this computer or act on this book (the Belegnummer keys) stay out. Canonical JSON (sorted keys), so the same setup gives the same package and packageSha256. skipped names stored values that no longer fit. meta { id, label } is optional.",
+      "description": "Export this workspace's setup as one configuration package (G23, format till.config): every stored portable setting (a value equal to the default is a pin), the form layouts and the live custom field definitions, plus the installed plugins as information. Never a record value or a secret; settings that describe this computer or act on this book (the Belegnummer keys) stay out. Canonical JSON (sorted keys), so the same setup gives the same package and packageSha256. Full text: till://verb/config_export",
+      "fullDescription": "Export this workspace's setup as one configuration package (G23, format till.config): every stored portable setting (a value equal to the default is a pin), the form layouts and the live custom field definitions, plus the installed plugins as information. Never a record value or a secret; settings that describe this computer or act on this book (the Belegnummer keys) stay out. Canonical JSON (sorted keys), so the same setup gives the same package and packageSha256. skipped names every stored value left out: one that no longer fits its setting, or one still stored under a retired setting name (why retired). meta { id, label } is optional.",
       "annotations": {
         "title": "Config export",
         "readOnlyHint": true,
@@ -17288,8 +17289,8 @@
       "title": "Dunning fee reverse",
       "kind": "write",
       "essentials": false,
-      "description": "Storniere the Mahngebühr of an ISSUED or SENT Mahnlauf (D169), the ONE correction of a booked dunning fee: posts the faithful A02 reversing entry of the run's single fee entry (OR 957a, dated today, the D69 VAT trace carried, so the Umsatzsteuer comes back on its Ziffer). CONSEQUENCE: Reverses the run's reminder fees with a correcting entry; the original stays visible. Sent letters stand; an unsent one is held, or re-issued as a new letter without the fee, and its account can move or drop. Full text: till://verb/dunning_fee_reverse",
-      "fullDescription": "Storniere the Mahngebühr of an ISSUED or SENT Mahnlauf (D169), the ONE correction of a booked dunning fee: posts the faithful A02 reversing entry of the run's single fee entry (OR 957a, dated today, the D69 VAT trace carried, so the Umsatzsteuer comes back on its Ziffer). The run, its levels and its letters stand (D73: a letter that went out cannot be unsent, and lettersSent on the result counts them); the fee leaves the OP-Liste from today, and in the same transaction every letter not yet sent is re-issued without the fee (D174: its frozen demand drops the fee line; D251: a re-issued letter is a new letter, so a reminder account frozen on its items is resolved again on the letter's date from today's accounts under the mode stored at issue, and may move or lose its payment part, the superseded demand is on the audit trail as refreeze_without_fee; lettersReissuedItemIds names the items), so send_dunning_run mails it. A letter already sent, or whose transport outcome is unknown, stays exactly as it went. The whole run's fee is reversed: it is one aggregate posting. Refusals write nothing: a proposed run is invalid_transition (discard_dunning_run instead); a run without a fee entry is no_fee_booked (feeSkippedReason names a period lock); a fee any live payment settled is fee_settled with paymentIds (reverse_payment first); a fee already reversed, also by a raw Storno from before this verb, is already_reversed naming the mirror; period_locked when today is sealed; reason is optional (D204), a given one rides the mirror description. The raw reverse_entry refuses the fee entry (owned_by dunning_fee_reverse). Requires dun AND post. Idempotent: a replay under the same key answers the stored result. D174: the workspace setting dunning.refreeze decides what happens to the unsent letters: re-issue (default, as above) or hold (D169: nothing is re-frozen and send_dunning_run holds such a letter as fee_reversed); dunning.letter_date decides the date a re-issued letter carries: run_date (default) or today (the day of the re-issue, fixed then, so a later change of the setting re-dates nothing; the run view names each letter's letterDate). refreeze (re-issue|hold) and letterDate (run_date|today) override the setting for this run only, named in the mirror's text and a dunning_run refreeze_override audit row; an optional overrideReason (D204: never required) is added to the text; the result names the rules that applied (refreeze, letterDate) and overridden:true. CONSEQUENCE: Reverses the run's reminder fees with a correcting entry; the original stays visible. Sent letters stand; an unsent one is held, or re-issued as a new letter without the fee, and its account can move or drop.",
+      "description": "Storniere the Mahngebühr of an ISSUED or SENT Mahnlauf (D169), the ONE correction of a booked dunning fee: posts the faithful A02 reversing entry of the run's single fee entry (OR 957a, dated today, the book's calendar day in its time.zone setting, the D69 VAT trace carried, so the Umsatzsteuer comes back on its Ziffer). CONSEQUENCE: Reverses the run's reminder fees with a correcting entry; the original stays visible. Sent letters stand; an unsent one is held, or re-issued as a new letter without the fee, and its account can move or drop. Full text: till://verb/dunning_fee_reverse",
+      "fullDescription": "Storniere the Mahngebühr of an ISSUED or SENT Mahnlauf (D169), the ONE correction of a booked dunning fee: posts the faithful A02 reversing entry of the run's single fee entry (OR 957a, dated today, the book's calendar day in its time.zone setting, the D69 VAT trace carried, so the Umsatzsteuer comes back on its Ziffer). The run, its levels and its letters stand (D73: a letter that went out cannot be unsent, and lettersSent on the result counts them); the fee leaves the OP-Liste from today, and in the same transaction every letter not yet sent is re-issued without the fee (D174: its frozen demand drops the fee line; D251: a re-issued letter is a new letter, so a reminder account frozen on its items is resolved again on the letter's date from today's accounts under the mode stored at issue, and may move or lose its payment part, the superseded demand is on the audit trail as refreeze_without_fee; lettersReissuedItemIds names the items), so send_dunning_run mails it. A letter already sent, or whose transport outcome is unknown, stays exactly as it went. The whole run's fee is reversed: it is one aggregate posting. Refusals write nothing: a proposed run is invalid_transition (discard_dunning_run instead); a run without a fee entry is no_fee_booked (feeSkippedReason names a period lock); a fee any live payment settled is fee_settled with paymentIds (reverse_payment first); a fee already reversed, also by a raw Storno from before this verb, is already_reversed naming the mirror; period_locked when today is sealed; reason is optional (D204), a given one rides the mirror description. The raw reverse_entry refuses the fee entry (owned_by dunning_fee_reverse). Requires dun AND post. Idempotent: a replay under the same key answers the stored result. D174: the workspace setting dunning.refreeze decides what happens to the unsent letters: re-issue (default, as above) or hold (D169: nothing is re-frozen and send_dunning_run holds such a letter as fee_reversed); dunning.letter_date decides the date a re-issued letter carries: run_date (default) or today (the day of the re-issue, fixed then, so a later change of the setting re-dates nothing; the run view names each letter's letterDate). refreeze (re-issue|hold) and letterDate (run_date|today) override the setting for this run only, named in the mirror's text and a dunning_run refreeze_override audit row; an optional overrideReason (D204: never required) is added to the text; the result names the rules that applied (refreeze, letterDate) and overridden:true. CONSEQUENCE: Reverses the run's reminder fees with a correcting entry; the original stays visible. Sent letters stand; an unsent one is held, or re-issued as a new letter without the fee, and its account can move or drop.",
       "annotations": {
         "title": "Dunning fee reverse",
         "destructiveHint": false,
@@ -17712,7 +17713,8 @@
       "title": "Egress status",
       "kind": "read",
       "essentials": false,
-      "description": "The standing trust indicator (P5, observed never stored): the egress state of THIS process. state=local when the probe is installed and has observed zero outbound sockets this session, violated when it has seen one or more (with the offenders), unknown when the probe could not install (an unverified claim renders as unverified, never as optimism). socketsOpened is the observed count and since is when the observer started. Scoped to the TILL process, NOT the Mac: the mail app uses the internet (that is how mail arrives); this reports only what TILL itself did. Reads egress.read.",
+      "description": "The standing trust indicator (P5, observed never stored): the egress state of THIS process. state=local when the probe is installed and has observed zero outbound sockets this session, violated when it has seen one or more (with the offenders), unknown when the probe could not install (an unverified claim renders as unverified, never as optimism). socketsOpened is the observed count and since is when the observer started. Full text: till://verb/egress_status",
+      "fullDescription": "The standing trust indicator (P5, observed never stored): the egress state of THIS process. state=local when the probe is installed and has observed zero outbound sockets this session, violated when it has seen one or more (with the offenders), unknown when the probe could not install (an unverified claim renders as unverified, never as optimism). socketsOpened is the observed count and since is when the observer started. connections lists the connections a person set up (settlement, shop, bank) that this process has started a request on for this workspace: kind, host, count, firstAt and lastAt, noted by the function that starts each request, because those requests run in a child process or a worker thread where the socket count cannot see them. A connection in that list is not a violation, and it does not change state. Another TILL process (the stdio server an agent starts) keeps its own list. Scoped to the TILL process, NOT the Mac: the mail app uses the internet (that is how mail arrives); this reports only what TILL itself did. Reads egress.read.",
       "annotations": {
         "title": "Egress status",
         "readOnlyHint": true,
@@ -17945,7 +17947,7 @@
       "kind": "write",
       "essentials": false,
       "description": "Copy data one-way from a source environment into a lower one, sanitized. scope is instance (every workspace) or mandate:<workspaceId> (one workspace, others in the target untouched). CONSEQUENCE: Replaces the data of a lower environment with a copy from a higher one, sanitised as you choose; your main books are never the target. What the target held before is gone for good. Full text: till://verb/env_copy",
-      "fullDescription": "Copy data one-way from a source environment into a lower one, sanitized. scope is instance (every workspace) or mandate:<workspaceId> (one workspace, others in the target untouched). sanitize is raw (verbatim), pseudonymize (every text masked by the shape its column declares, amounts intact unless scaleFactor is given) or structure_synthetic (the same masking, every amount scaled by the fixed factor 7: the totals are not the real ones, but proportions and the factor are visible, so nothing is anonymised). How a masked copy masks is each copied book`s own copies.* settings (D253, D259), the most protective value winning across books: maskScope all_text (a value kept only when it has the shape its column declares; keys and references derived from data re-derived; stored file contents dropped by storedFiles) or name_patterns (the masking before D253), storedFiles drop, keep_pseudonymize or keep, pseudonymKey value (one fake per real value, keyed with a secret made for the copy) or row, ahvNumbers blank or synthetic. A person may override one per copy; an override that differs from the setting needs maskingReason, and the plan, the result and the landscape audit name the masking and any override. An agent seat cannot override (masking_override_needs_person) and always copies with the more protective of the default and the book`s setting. Build-then-swap: a failed copy leaves the prior target intact, and the swap is one atomic rename, refused (copy_swap_refused, reason target_in_use) while any other connection has the target open; an instance copy rebuilds a target whose ledger file is not a SQLite database, and any other failure to quiesce the target answers copy_swap_refused with reason target_quiesce_failed. A mandate copy into a target whose ledger file has gone missing answers target_data_missing (rebuild it first). Refuses target=main and refuses a source whose tier rank is not strictly above the target (down-only). The SECRET FLOOR always neutralizes live access secrets (bank/EBICS/token) regardless of level; the owner-only retainSecrets override lifts it. Refuses a copy into the active env: switch away first (the serving process holds it open, so even a forced swap answers copy_swap_refused, reason target_in_use). D258: pseudonymize and structure_synthetic are refused masked_copy_unavailable (naming workspacesOff) unless every source workspace the copy moves has the setting environments.masked_copies on (off by default: the masking still leaks real data until the D253 rebuild); from an agent seat a raw copy is refused raw_copy_needs_person and retainSecrets retain_secrets_needs_person (a person makes them); all answer before the plan. Unconfirmed, returns the exact plan and changes nothing (P8). CONSEQUENCE: Replaces the data of a lower environment with a copy from a higher one, sanitised as you choose; your main books are never the target. What the target held before is gone for good.",
+      "fullDescription": "Copy data one-way from a source environment into a lower one, sanitized. scope is instance (every workspace) or mandate:<workspaceId> (one workspace, others in the target untouched). sanitize is raw (verbatim), pseudonymize (every text masked by the shape its column declares, amounts intact unless scaleFactor is given) or structure_synthetic (the same masking, every amount scaled by the fixed factor 7: the totals are not the real ones, but proportions and the factor are visible, so nothing is anonymised). How a masked copy masks is each copied book`s own copies.* settings (D253, D259), the most protective value winning across books: maskScope all_text (a value kept only when it has the shape its column declares; keys and references derived from data re-derived; stored file contents dropped by storedFiles) or name_patterns (the masking before D253), storedFiles drop, keep_pseudonymize or keep, pseudonymKey value (one fake per real value, keyed with a secret made for the copy) or row, ahvNumbers blank or synthetic. A person may override one per copy; an override that differs from the setting needs maskingReason, and the plan, the result and the landscape audit name the masking and any override. An agent seat cannot override (masking_override_needs_person) and always copies with the more protective of the default and the book`s setting. Build-then-swap: a failed copy leaves the prior target intact, and the swap is one atomic rename, refused (copy_swap_refused, reason target_in_use) while any other connection has the target open; an instance copy rebuilds a target whose ledger file is not a SQLite database, and any other failure to quiesce the target answers copy_swap_refused with reason target_quiesce_failed. A mandate copy into a target whose ledger file has gone missing answers target_data_missing (rebuild it first). A mandate copy into a target whose ledger an older TILL wrote upgrades that ledger, so TILL first saves it to pre-upgrade in the target environment`s own backup folder and the result names the file (targetCopyBeforeUpgrade); when that copy cannot be written the copy is refused copy_target_backup_failed, naming the folder and the cause, and the target holds what it held (the TILL process may be started with TILL_PRE_UPGRADE_BACKUP=try or off to decide otherwise). Refuses target=main and refuses a source whose tier rank is not strictly above the target (down-only). The SECRET FLOOR always neutralizes live access secrets (bank/EBICS/token) regardless of level; the owner-only retainSecrets override lifts it. Refuses a copy into the active env: switch away first (the serving process holds it open, so even a forced swap answers copy_swap_refused, reason target_in_use). D258: pseudonymize and structure_synthetic are refused masked_copy_unavailable (naming workspacesOff) unless every source workspace the copy moves has the setting environments.masked_copies on (off by default: the masking still leaks real data until the D253 rebuild); from an agent seat a raw copy is refused raw_copy_needs_person and retainSecrets retain_secrets_needs_person (a person makes them); all answer before the plan. Unconfirmed, returns the exact plan and changes nothing (P8). CONSEQUENCE: Replaces the data of a lower environment with a copy from a higher one, sanitised as you choose; your main books are never the target. What the target held before is gone for good.",
       "annotations": {
         "title": "environment copy",
         "destructiveHint": true,
@@ -30114,8 +30116,8 @@
       "title": "Issue dunning run",
       "kind": "write",
       "essentials": false,
-      "description": "Issue a proposed Mahnlauf: re-check every item against the OP-Liste as of today (a settled invoice drops out, a shrunken one shrinks) AND against the escalation state (one issued reminder per level per invoice: an item another run already issued at this level drops as stale), freeze the items and the Verzugszins note figures (Art. CONSEQUENCE: Raises each invoice in the run one reminder level for good and books any reminder fee. The level is never lowered again; a wrong fee is reversed from the run with a correcting entry. Full text: till://verb/issue_dunning_run",
-      "fullDescription": "Issue a proposed Mahnlauf: re-check every item against the OP-Liste as of today (a settled invoice drops out, a shrunken one shrinks) AND against the escalation state (one issued reminder per level per invoice: an item another run already issued at this level drops as stale), freeze the items and the Verzugszins note figures (Art. 104 OR, on the invoice principal), and, when the policy books a Mahngebühr, post ONE entry (debit 1100 Debitoren, credit the fee-income account, the fee's VAT split pro rata across each chased invoice's own rate bases per D69). A locked period skips the fee, names it on the run, and the run still issues; calling issue again on that run with a NEW idempotency key BOOKS the skipped fee once the period is open, and the booking never rewrites the letter (D73: the demand froze at issue; the recovered fee joins the next escalation letter or ordinary collection on the OP-Liste). Reusing the ORIGINAL issue key on such a run replays the issue's own answer while the period is still locked, and refuses recovery_needs_its_own_key once it is open (a retry and a recovery are indistinguishable under one key, so the engine refuses rather than guesses; the payload names the remedy). P8: pass confirmed=true or enable the workspace dial. The letters exist from here on via get_dunning_pdf. A mistaken or waived fee is reversed by dunning_fee_reverse, never an edit. CONSEQUENCE: Raises each invoice in the run one reminder level for good and books any reminder fee. The level is never lowered again; a wrong fee is reversed from the run with a correcting entry.",
+      "description": "Issue a proposed Mahnlauf: re-check every item against the OP-Liste as of today (the book's calendar day in its time.zone setting, also the fee's posting date; a settled invoice drops out, a shrunken one shrinks) AND against the escalation state (one issued reminder per level per invoice: an item another run already issued at this level drops as stale),... CONSEQUENCE: Raises each invoice in the run one reminder level for good and books any reminder fee. The level is never lowered again; a wrong fee is reversed from the run with a correcting entry. Full text: till://verb/issue_dunning_run",
+      "fullDescription": "Issue a proposed Mahnlauf: re-check every item against the OP-Liste as of today (the book's calendar day in its time.zone setting, also the fee's posting date; a settled invoice drops out, a shrunken one shrinks) AND against the escalation state (one issued reminder per level per invoice: an item another run already issued at this level drops as stale), freeze the items and the Verzugszins note figures (Art. 104 OR, on the invoice principal), and, when the policy books a Mahngebühr, post ONE entry (debit 1100 Debitoren, credit the fee-income account, the fee's VAT split pro rata across each chased invoice's own rate bases per D69). A locked period skips the fee, names it on the run, and the run still issues; calling issue again on that run with a NEW idempotency key BOOKS the skipped fee once the period is open, and the booking never rewrites the letter (D73: the demand froze at issue; the recovered fee joins the next escalation letter or ordinary collection on the OP-Liste). Reusing the ORIGINAL issue key on such a run replays the issue's own answer while the period is still locked, and refuses recovery_needs_its_own_key once it is open (a retry and a recovery are indistinguishable under one key, so the engine refuses rather than guesses; the payload names the remedy). P8: pass confirmed=true or enable the workspace dial. The letters exist from here on via get_dunning_pdf. A mistaken or waived fee is reversed by dunning_fee_reverse, never an edit. CONSEQUENCE: Raises each invoice in the run one reminder level for good and books any reminder fee. The level is never lowered again; a wrong fee is reversed from the run with a correcting entry.",
       "annotations": {
         "title": "Issue dunning run",
         "destructiveHint": true,
@@ -31754,8 +31756,8 @@
       "title": "Liquidity forecast",
       "kind": "read",
       "essentials": false,
-      "description": "Die Liquiditätsvorschau (liquidity forecast): the bank balance day by day (granularity 'day' | 'week') over the next horizonDays (7-366, default 90) in ONE currency (default the base currency; never converted), from the flows the books already hold: the posted balance of the bank accounts, open invoices dated by due date plus each customer's observed payment delay (nearest-rank quantile delayQuantile 50-95, default 80, conditional on how late the invoice already is), recurring-invoice occurrences, the MWST payable of started periods due within 60... Full text: till://verb/liquidity_forecast",
-      "fullDescription": "Die Liquiditätsvorschau (liquidity forecast): the bank balance day by day (granularity 'day' | 'week') over the next horizonDays (7-366, default 90) in ONE currency (default the base currency; never converted), from the flows the books already hold: the posted balance of the bank accounts, open invoices dated by due date plus each customer's observed payment delay (nearest-rank quantile delayQuantile 50-95, default 80, conditional on how late the invoice already is), recurring-invoice occurrences, the MWST payable of started periods due within 60 days of period end, planned flows, live A18 payment runs, and every open bill on the last clearing day that still pays it on time (arrival settlementLagDays 0-5 clearing days after execution, default 1). Every flow names its source and assumption; anything not counted is listed in excluded with its reason; MWST no A07 return can compute (a refused return, today every period under vereinnahmte Entgelte, or output tax no return explains) follows a blunt conservative rule: the OUTPUT tax booked in that period, never less any Vorsteuer, due 60 days after the period end, capped by what the output-tax accounts still owe; each such debit is listed in conservative with its amount, day and reason. With planId the proposal's dates replace the bills' default dates and both balance series are returned. A projection over scheduled flows (Prognose, keine Buchhaltungszahl); writes nothing.",
+      "description": "Die Liquiditätsvorschau (liquidity forecast): the bank balance day by day (granularity 'day' | 'week') over the next horizonDays (7-366, default 90) in ONE currency (default the base currency; never converted), from the flows the books already hold: the posted balance of the bank accounts, open invoices dated by due date plus each customer's observed payment delay (nearest-rank quantile delayQuantile 50-95, default 80, conditional on how late the invoice already is), recurring-invoice occurrences, the MWST payable of started periods due on the... Full text: till://verb/liquidity_forecast",
+      "fullDescription": "Die Liquiditätsvorschau (liquidity forecast): the bank balance day by day (granularity 'day' | 'week') over the next horizonDays (7-366, default 90) in ONE currency (default the base currency; never converted), from the flows the books already hold: the posted balance of the bank accounts, open invoices dated by due date plus each customer's observed payment delay (nearest-rank quantile delayQuantile 50-95, default 80, conditional on how late the invoice already is), recurring-invoice occurrences, the MWST payable of started periods due on the statutory date (setting vat.due_rule, default earliest: the earlier of period end + 60 days and the last day of the second month after it; an ESTV filing extension never moves it), planned flows, live A18 payment runs, and every open bill on the last clearing day that still pays it on time (arrival settlementLagDays 0-5 clearing days after execution, default 1). Every flow names its source and assumption; anything not counted is listed in excluded with its reason; MWST no A07 return can compute (a refused return, today every period under vereinnahmte Entgelte, or output tax no return explains) follows a blunt conservative rule: the OUTPUT tax booked in that period, never less any Vorsteuer, due on that same statutory date, capped by what the output-tax accounts still owe; each such debit is listed in conservative with its amount, day and reason. With planId the proposal's dates replace the bills' default dates and both balance series are returned. A projection over scheduled flows (Prognose, keine Buchhaltungszahl); writes nothing.",
       "annotations": {
         "title": "Liquidity forecast",
         "readOnlyHint": true,
@@ -32199,6 +32201,39 @@
         "required": [
           "read_books"
         ],
+        "dependsOnInput": false
+      }
+    },
+    {
+      "name": "list_api_tokens",
+      "title": "List API tokens",
+      "kind": "read",
+      "essentials": false,
+      "description": "List your own API tokens in this workspace (label, created, expires, last used, state active/expired/revoked), newest first, plus the token settings here (maxDays, defaultDays, enabled). all: true lists every member's tokens with their userId and needs manage_members. Never a secret. A person only.",
+      "annotations": {
+        "title": "List API tokens",
+        "readOnlyHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "workspaceId": {
+            "type": "string"
+          },
+          "all": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "workspaceId"
+        ],
+        "additionalProperties": true
+      },
+      "consequenceTag": null,
+      "reversibility": null,
+      "capabilities": {
+        "required": [],
         "dependsOnInput": false
       }
     },
@@ -34126,7 +34161,8 @@
       "title": "List restorable backups",
       "kind": "read",
       "essentials": false,
-      "description": "List the .tillbackup bundles in this machine`s backup directory (the support dir`s backups/, or TILL_BACKUP_DIR), newest first, with each one`s creation time, schema generation, entry count and whether this runtime can restore it, plus the generation this runtime expects. Pre-workspace: the restore door on a fresh install reads it. Lists no exports (an export is not a restore source) and verifies nothing (verify_backup does).",
+      "description": "List the .tillbackup bundles in this machine`s backup directory (the support dir`s backups/, or TILL_BACKUP_DIR), newest first, with each one`s creation time, schema generation, entry count and whether this runtime can restore it, plus the generation this runtime expects. Pre-workspace: the restore door on a fresh install reads it. Lists no exports (an export is not a restore source) and verifies nothing (verify_backup does). Full text: till://verb/list_restorable_backups",
+      "fullDescription": "List the .tillbackup bundles in this machine`s backup directory (the support dir`s backups/, or TILL_BACKUP_DIR), newest first, with each one`s creation time, schema generation, entry count and whether this runtime can restore it, plus the generation this runtime expects. Pre-workspace: the restore door on a fresh install reads it. Lists no exports (an export is not a restore source) and verifies nothing (verify_backup does). Also answers beforeUpgrade { mode, variable, folder }: what this TILL does before it upgrades a book an older TILL wrote (required: no copy, no upgrade; try: upgrade even when the copy fails; off: no copy), the environment variable the process was started with that carries the choice (TILL_PRE_UPGRADE_BACKUP), and the folder those copies go to. Read-only: no verb changes it.",
       "annotations": {
         "title": "List restorable backups",
         "readOnlyHint": true,
@@ -35675,6 +35711,69 @@
         "grant": false,
         "ownerWord": true
       }
+    },
+    {
+      "name": "mark_dunning_letter_posted",
+      "title": "Mark dunning letter posted",
+      "kind": "write",
+      "essentials": false,
+      "description": "Record that one debtor's reminder letter of an issued Mahnlauf went out by post (D254 item 5): the person downloaded the PDF (get_dunning_pdf) and mailed it. CONSEQUENCE: Records that this reminder letter went out by post on the given day, so it counts as sent; the mark is final. An email already on its way may still arrive and is then recorded; a changed invoice needs a reason. Full text: till://verb/mark_dunning_letter_posted",
+      "fullDescription": "Record that one debtor's reminder letter of an issued Mahnlauf went out by post (D254 item 5): the person downloaded the PDF (get_dunning_pdf) and mailed it. postedOn is the day it went into the post (YYYY-MM-DD, default today, the book's calendar day in its time.zone setting; never after today, never before the run's own letter date). A letter whose email outcome is unknown (dispatching) can be posted too: the posting is then when it left, and an email the relay confirms later is recorded (its dispatch row and a delivered_after_posting audit row) but never moves its sent_at. The letter then counts as sent everywhere: send_dunning_run never emails it too (already_sent), a fee reversal never re-issues it, the run turns sent once every letter has left, the Verzugszins start under dunning.interest_first_reminder = sent counts from postedOn, and the liquidity forecast reads it under liquidity.reminder_counts_when (sent_or_posted, the default, and issued count it; emailed_only counts it only once an email of it is confirmed, and an email still on the wire follows liquidity.unconfirmed_reminder). The run view names postedOn and emailedOn per letter, and emailUnsettled when it was posted while its email was on the wire and that email never settled (it may have arrived too). One append-only dunning_posting row per item and one audit row per item. PERSON ONLY: an agent seat and the system actor are refused human_only. A letter whose invoices changed since issue (paid, partially paid, credited, cancelled, or a reversed fee it still demands; the send_dunning_run check, as of postedOn), or one posted on a day before a fee reversal re-froze it without the fee (cause letter_refrozen: the paper that went out still carried the fee; under either dunning.letter_date value), is refused changed_since_issue with changedItems [{documentId, reason}] and needs: reason; a person may still record it with reason (non-empty, else invalid_input), kept on the posting and audited per item as posted_despite_changes; the answer names changedItems and reason. Refusals write nothing: a proposed run is illegal_transition; a debtor without a letter in the run is not_found; a letter already emailed is already_sent, one already posted already_posted (with its postedOn); a postedOn after today or before the run's letter date is invalid_input. Idempotent: a replay under the same key answers the stored result, and a letter is posted at most once under any key. CONSEQUENCE: Records that this reminder letter went out by post on the given day, so it counts as sent; the mark is final. An email already on its way may still arrive and is then recorded; a changed invoice needs a reason.",
+      "annotations": {
+        "title": "Mark dunning letter posted",
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "workspaceId": {
+            "type": "string"
+          },
+          "runId": {
+            "type": "string"
+          },
+          "debtorId": {
+            "type": "string"
+          },
+          "postedOn": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "idempotencyKey": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspaceId",
+          "runId",
+          "debtorId",
+          "idempotencyKey"
+        ],
+        "additionalProperties": true
+      },
+      "_meta": {
+        "tillbooks/consequence": {
+          "tag": "human-only",
+          "en": "Records that this reminder letter went out by post on the given day, so it counts as sent; the mark is final. An email already on its way may still arrive and is then recorded; a changed invoice needs a reason.",
+          "de-CH": "Hält fest, dass dieser Mahnbrief am gewählten Tag per Post versandt wurde; er gilt als versandt, endgültig. Eine E-Mail, die schon unterwegs ist, kann noch ankommen; eine geänderte Rechnung braucht eine Begründung.",
+          "reversibility": "final"
+        },
+        "tillbooks/reversibility": "final"
+      },
+      "consequenceTag": "human-only",
+      "reversibility": "final",
+      "capabilities": {
+        "required": [
+          "dun",
+          "send"
+        ],
+        "dependsOnInput": false
+      },
+      "dial": null
     },
     {
       "name": "match_bill",
@@ -38112,6 +38211,56 @@
         "required": [
           "post"
         ],
+        "dependsOnInput": false
+      },
+      "dial": null
+    },
+    {
+      "name": "mint_api_token",
+      "title": "Mint API token",
+      "kind": "write",
+      "essentials": false,
+      "description": "Mint a personal API token for an agent or MCP client in this workspace. The token acts as its own agent seat (token:<id>) with exactly your rights here, read live, under the approval dial; it never reaches another workspace. The secret is in this answer only (token), stored hashed, never shown again: a replay under the same idempotencyKey answers token:null. expiresInDays 1 to the setting access.api_token_max_days (access.api_token_default_days, 90, when omitted); the setting access.api_tokens off refuses tokens_off. Full text: till://verb/mint_api_token",
+      "fullDescription": "Mint a personal API token for an agent or MCP client in this workspace. The token acts as its own agent seat (token:<id>) with exactly your rights here, read live, under the approval dial; it never reaches another workspace. The secret is in this answer only (token), stored hashed, never shown again: a replay under the same idempotencyKey answers token:null. expiresInDays 1 to the setting access.api_token_max_days (access.api_token_default_days, 90, when omitted); the setting access.api_tokens off refuses tokens_off. A person only: an agent seat cannot mint (person_only). Revoke with revoke_api_token.",
+      "annotations": {
+        "title": "Mint API token",
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "workspaceId": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "expiresInDays": {
+            "type": "integer"
+          },
+          "idempotencyKey": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspaceId",
+          "label",
+          "idempotencyKey"
+        ],
+        "additionalProperties": true
+      },
+      "_meta": {
+        "tillbooks/consequence": {
+          "tag": "access"
+        },
+        "tillbooks/reversibility": "reversible"
+      },
+      "consequenceTag": "access",
+      "reversibility": "reversible",
+      "capabilities": {
+        "required": [],
         "dependsOnInput": false
       },
       "dial": null
@@ -45276,7 +45425,8 @@
       "title": "Price resolve",
       "kind": "read",
       "essentials": false,
-      "description": "Resolve the effective price of an item for a contact at a date: precedence contact then segment then base (the item base sales price), the latest validFrom that is in force winning within a scope. `at` is an ISO YYYY-MM-DD day (or a full ISO instant) and defaults to today; any other format is refused with invalid_input rather than compared, because a date that does not sort silently resolves the wrong price. Returns priceMinor, currency, and the source.",
+      "description": "Resolve the effective price of an item for a contact at a date: precedence contact then segment then base (the item base sales price), the latest validFrom that is in force winning within a scope. `at` is an ISO YYYY-MM-DD day, taken as written, or a full ISO instant with an offset (Z or +hh:mm), cut to its day on the calendar of the book (time.zone setting); it defaults to today on that calendar. Full text: till://verb/price_resolve",
+      "fullDescription": "Resolve the effective price of an item for a contact at a date: precedence contact then segment then base (the item base sales price), the latest validFrom that is in force winning within a scope. `at` is an ISO YYYY-MM-DD day, taken as written, or a full ISO instant with an offset (Z or +hh:mm), cut to its day on the calendar of the book (time.zone setting); it defaults to today on that calendar. An instant without an offset is refused with invalid_input (reason instant_without_offset), and any other format is refused with invalid_input rather than compared, because a date that does not sort silently resolves the wrong price. Returns priceMinor, currency, and the source.",
       "annotations": {
         "title": "Price resolve",
         "readOnlyHint": true,
@@ -47049,7 +47199,7 @@
       "kind": "write",
       "essentials": false,
       "description": "Propose a Mahnlauf: read the overdue open items from the OP-Liste (A16) as of a date, assign each invoice its next level (1./2./3. Mahnung; an invoice whose 3. Mahnung is issued is terminal), group per debtor, and persist a reviewable DRAFT run. CONSEQUENCE: Drafts a reminder run over the invoices overdue on the given date. Nothing is booked or sent until you issue the run; a wrong draft is replaced by proposing again. Full text: till://verb/propose_dunning_run",
-      "fullDescription": "Propose a Mahnlauf: read the overdue open items from the OP-Liste (A16) as of a date, assign each invoice its next level (1./2./3. Mahnung; an invoice whose 3. Mahnung is issued is terminal), group per debtor, and persist a reviewable DRAFT run. Nothing is booked, rendered or sent: this is the safe half, and the reason an agent or an automation rule may call it without a confirmation. One run per day: re-proposing the same day returns the existing run. A fully paid invoice never appears; a partly paid one appears with its reduced open amount. asOf may look back but never forward. CONSEQUENCE: Drafts a reminder run over the invoices overdue on the given date. Nothing is booked or sent until you issue the run; a wrong draft is replaced by proposing again.",
+      "fullDescription": "Propose a Mahnlauf: read the overdue open items from the OP-Liste (A16) as of a date, assign each invoice its next level (1./2./3. Mahnung; an invoice whose 3. Mahnung is issued is terminal), group per debtor, and persist a reviewable DRAFT run. Nothing is booked, rendered or sent: this is the safe half, and the reason an agent or an automation rule may call it without a confirmation. One run per day: re-proposing the same day returns the existing run. A fully paid invoice never appears; a partly paid one appears with its reduced open amount. asOf may look back but never forward; today (its default, and the run date) is the book's calendar day in its time.zone setting. CONSEQUENCE: Drafts a reminder run over the invoices overdue on the given date. Nothing is booked or sent until you issue the run; a wrong draft is replaced by proposing again.",
       "annotations": {
         "title": "Propose dunning run",
         "destructiveHint": false,
@@ -52702,6 +52852,48 @@
       }
     },
     {
+      "name": "revoke_api_token",
+      "title": "Revoke API token",
+      "kind": "write",
+      "essentials": false,
+      "description": "Revoke one of your own API tokens, or, with manage_members, any member's token in this workspace (a leaked token without revoking the person). It stops working on its next request, an open MCP session included. A second revoke answers the same. The token row stays (revoked) so the audit trail keeps its name.",
+      "annotations": {
+        "title": "Revoke API token",
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "workspaceId": {
+            "type": "string"
+          },
+          "tokenId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspaceId",
+          "tokenId"
+        ],
+        "additionalProperties": true
+      },
+      "_meta": {
+        "tillbooks/consequence": {
+          "tag": "access"
+        },
+        "tillbooks/reversibility": "correctable"
+      },
+      "consequenceTag": "access",
+      "reversibility": "correctable",
+      "capabilities": {
+        "required": [],
+        "dependsOnInput": false
+      },
+      "dial": null
+    },
+    {
       "name": "revoke_member",
       "title": "Revoke member",
       "kind": "write",
@@ -53026,7 +53218,7 @@
       "kind": "write",
       "essentials": false,
       "description": "The tick for Serienrechnungen: settle every due period of every active schedule at asOf (default now; a future asOf is refused; a past one only bounds how far the catch-up reaches, it never dates anything). CONSEQUENCE: Makes every recurring invoice that is due, and issues and books those whose schedule issues automatically. A wrong invoice is corrected with a credit note or a cancellation; the original stays on record. Full text: till://verb/run_due_recurring",
-      "fullDescription": "The tick for Serienrechnungen: settle every due period of every active schedule at asOf (default now; a future asOf is refused; a past one only bounds how far the catch-up reaches, it never dates anything). Each occurrence INVOKES the registered create_document, and issue_invoice when the schedule has autoIssue, through the shared dispatch as the schedule AUTHOR, with a key derived from (scheduleId, periodKey), so a re-tick never double-bills (§H-IDEMPOTENT on rows). Every generated line carries its period as the Leistungsdatum, so a catch-up bills each period at its own VAT era; the due date is the clock day plus dueDays. A locked target period keeps the draft, records skipped_locked and is retried after unlock (§H-PERIOD); a waiting draft a human has since ISSUED settles the period as issued, and one a human has since CANCELLED settles it as discarded, so both operator responses converge and neither can strand a schedule or its siblings. Catch-up generates each missed period, at most 24 per schedule per tick. until (at most one month ahead) bills everything due up to that day, dryRun lists it (period, due day, net amount) through the same code path without writing, an until run above recurring.batch_warn_count periods asks needs_confirmation until confirm is set, and scheduleIds limits the run to those schedules. A period a person skipped settles as skipped; a Serie in arrears bills each period on the first day of the next one. CONSEQUENCE: Makes every recurring invoice that is due, and issues and books those whose schedule issues automatically. A wrong invoice is corrected with a credit note or a cancellation; the original stays on record.",
+      "fullDescription": "The tick for Serienrechnungen: settle every due period of every active schedule at asOf (default now; a future asOf is refused; a past one only bounds how far the catch-up reaches, it never dates anything). Each occurrence INVOKES the registered create_document, and issue_invoice when the schedule has autoIssue, through the shared dispatch as the schedule AUTHOR, with a key derived from (scheduleId, periodKey), so a re-tick never double-bills (§H-IDEMPOTENT on rows). Every generated line carries its period as the Leistungsdatum, so a catch-up bills each period at its own VAT era; the due date is the book's day (the clock cut in time.zone, as every day the tick reads) plus dueDays. A locked target period keeps the draft, records skipped_locked and is retried after unlock (§H-PERIOD); a waiting draft a human has since ISSUED settles the period as issued, and one a human has since CANCELLED settles it as discarded, so both operator responses converge and neither can strand a schedule or its siblings. Catch-up generates each missed period, at most 24 per schedule per tick. until (at most one month ahead) bills everything due up to that day, dryRun lists it (period, due day, net amount) through the same code path without writing, an until run above recurring.batch_warn_count periods asks needs_confirmation until confirm is set, and scheduleIds limits the run to those schedules. A period a person skipped settles as skipped; a Serie in arrears bills each period on the first day of the next one. CONSEQUENCE: Makes every recurring invoice that is due, and issues and books those whose schedule issues automatically. A wrong invoice is corrected with a credit note or a cancellation; the original stays on record.",
       "annotations": {
         "title": "Run due recurring",
         "destructiveHint": false,
@@ -65787,6 +65979,90 @@
       }
     },
     {
+      "name": "vat_due_extend",
+      "title": "VAT due extend",
+      "kind": "write",
+      "essentials": false,
+      "description": "Record, change or remove an ESTV extension of one MWST period's filing date, with an optional reason (D204: never required; the ESTV decision, its date or reference). Append-only: every set, change and removal is a new row and an audit entry, nothing is edited. CONSEQUENCE: Records the filing extension the ESTV granted for this period, with your reason; you can change or remove it until the period is filed. The statutory due date stays shown and default interest still runs from it. Full text: till://verb/vat_due_extend",
+      "fullDescription": "Record, change or remove an ESTV extension of one MWST period's filing date, with an optional reason (D204: never required; the ESTV decision, its date or reference). Append-only: every set, change and removal is a new row and an audit entry, nothing is edited. The extension covers the FILING only: the payment stays due on the statutory date (vatStatutoryDueDate under the workspace setting vat.due_rule, default earliest: the earlier of period end + 60 days and the month end of the second month) and default interest runs from it (Art. 87 MWSTG); vat_periods answers both. Refuses a date not after the statutory date (extension_not_later), a date that is not a real calendar day (invalid_input), a filed period (period_filed), removing when none is set (no_extension), and a key reused for a different request (idempotency_key_conflict). Answers statutoryDueDate, filingDueDate, interestFrom, extension and history. Transmits nothing: the extension itself is requested in the ESTV-Portal. CONSEQUENCE: Records the filing extension the ESTV granted for this period, with your reason; you can change or remove it until the period is filed. The statutory due date stays shown and default interest still runs from it.",
+      "annotations": {
+        "title": "VAT due extend",
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "workspaceId": {
+            "type": "string"
+          },
+          "period": {
+            "type": "string",
+            "pattern": "^\\d{4}-(Q[1-4]|H[12])$",
+            "description": "Period label as vat_periods lists it: YYYY-Qn (effektiv) or YYYY-Hn (Saldo)."
+          },
+          "extendedUntil": {
+            "type": "string",
+            "format": "date",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+            "description": "The extended filing date the ESTV granted, ISO YYYY-MM-DD, after the statutory date. Omit with remove."
+          },
+          "remove": {
+            "type": "boolean",
+            "description": "true takes the current extension away."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Optional (D204, never required): why, e.g. the ESTV decision, its date or reference. At most 200 characters."
+          },
+          "idempotencyKey": {
+            "type": "string"
+          },
+          "agentReason": {
+            "type": "string",
+            "maxLength": 500
+          }
+        },
+        "required": [
+          "workspaceId",
+          "period",
+          "idempotencyKey"
+        ],
+        "additionalProperties": true
+      },
+      "_meta": {
+        "tillbooks/consequence": {
+          "tag": "statutory",
+          "en": "Records the filing extension the ESTV granted for this period, with your reason; you can change or remove it until the period is filed. The statutory due date stays shown and default interest still runs from it.",
+          "de-CH": "Hält die Fristerstreckung der ESTV für diese Periode mit deinem Grund fest; ändern oder entfernen geht, bis die Periode eingereicht ist. Die gesetzliche Frist bleibt sichtbar, der Verzugszins läuft weiter ab ihr.",
+          "reversibility": "reversible"
+        },
+        "tillbooks/reversibility": "reversible"
+      },
+      "consequenceTag": "statutory",
+      "reversibility": "reversible",
+      "capabilities": {
+        "required": [
+          "vat_file"
+        ],
+        "dependsOnInput": false
+      },
+      "dial": {
+        "families": [
+          "vat-file"
+        ],
+        "keyedBy": [
+          "name"
+        ]
+      },
+      "release": {
+        "click": true,
+        "grant": false,
+        "ownerWord": false
+      }
+    },
+    {
       "name": "vat_export_ech0217",
       "title": "VAT export eCH-0217",
       "kind": "read",
@@ -65912,11 +66188,78 @@
       }
     },
     {
+      "name": "vat_period_checks",
+      "title": "VAT period checks",
+      "kind": "read",
+      "essentials": false,
+      "description": "The open work of an MWST period before filing: the bookings the return draws on that carry no receipt file (count and entry ids), and the bank lines dated inside the period with no decision yet. With code (a Ziffer of vat_return) it also returns one page of that Ziffer's bookings (date, reference, text, receipt count), offset and limit (default 50, at most 200), optionally only those without a receipt. Full text: till://verb/vat_period_checks",
+      "fullDescription": "The open work of an MWST period before filing: the bookings the return draws on that carry no receipt file (count and entry ids), and the bank lines dated inside the period with no decision yet. With code (a Ziffer of vat_return) it also returns one page of that Ziffer's bookings (date, reference, text, receipt count), offset and limit (default 50, at most 200), optionally only those without a receipt. When the period's Abstimmung is open (effektiv, Ziffer 399 differs from the 2200 movement) difference lists the bookings behind it (date, reference, text, amountMinor, their sum is differenceMinor less unattributedMinor), at most 200 of total; null otherwise.",
+      "annotations": {
+        "title": "VAT period checks",
+        "readOnlyHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "workspaceId": {
+            "type": "string"
+          },
+          "periodStart": {
+            "type": "string",
+            "format": "date",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+            "description": "First day of the reported period, ISO YYYY-MM-DD (inclusive)."
+          },
+          "periodEnd": {
+            "type": "string",
+            "format": "date",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+            "description": "Last day of the reported period, ISO YYYY-MM-DD (inclusive)."
+          },
+          "code": {
+            "type": "string",
+            "description": "A Ziffer of vat_return (e.g. 303, 400): returns one page of its bookings."
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The first booking of the page, from 0."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "description": "Bookings per page, default 50."
+          },
+          "withoutReceiptOnly": {
+            "type": "boolean",
+            "description": "true pages only the bookings without a receipt."
+          }
+        },
+        "required": [
+          "workspaceId",
+          "periodStart",
+          "periodEnd"
+        ],
+        "additionalProperties": true
+      },
+      "consequenceTag": null,
+      "reversibility": null,
+      "capabilities": {
+        "required": [
+          "read_vat"
+        ],
+        "dependsOnInput": false
+      }
+    },
+    {
       "name": "vat_periods",
       "title": "VAT periods",
       "kind": "read",
       "essentials": false,
-      "description": "List the statutory reporting periods of a year (quarterly under effektiv, semi-annual under Saldo) and whether each is filed. In a year the method switched under MWSTV Art. 81 Abs. 2 each method lists its periods inside its own era, and the part of a period the switch cut is listed under stubs (computed by dates, not sealed).",
+      "description": "List the statutory reporting periods of a year (quarterly under effektiv, semi-annual under Saldo) and whether each is filed. In a year the method switched under MWSTV Art. 81 Abs. 2 each method lists its periods inside its own era, and the part of a period the switch cut is listed under stubs (computed by dates, not sealed). Full text: till://verb/vat_periods",
+      "fullDescription": "List the statutory reporting periods of a year (quarterly under effektiv, semi-annual under Saldo) and whether each is filed. In a year the method switched under MWSTV Art. 81 Abs. 2 each method lists its periods inside its own era, and the part of a period the switch cut is listed under stubs (computed by dates, not sealed). Each period carries statutoryDueDate (the filing AND payment date by the workspace setting vat.due_rule), filingDueDate (the filing date in force: a later recorded ESTV extension, else the statutory date; the payment is never extended), interestFrom (default interest runs from the statutory date, Art. 87 MWSTG), extension and dueState; all derived when read, so a change of vat.due_rule applies to every open period at once.",
       "annotations": {
         "title": "VAT periods",
         "readOnlyHint": true,

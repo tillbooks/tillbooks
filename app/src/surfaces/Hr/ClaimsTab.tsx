@@ -59,6 +59,7 @@ import {
   type HrCommand,
   type Option,
 } from './model';
+import { bookDayOf, bookToday } from '../../lib/bookDay';
 
 /** The purchase-side tax kinds a Spesen line may carry: mirrors `EXPENSE_TAX_KINDS` in `claims.ts`. */
 const EXPENSE_TAX_KINDS: readonly string[] = ['input', 'import', 'reverse_charge'];
@@ -76,7 +77,7 @@ const REASON_VERB: Record<ReasonAct['kind'], string> = {
 };
 
 function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
+  return bookToday();
 }
 
 export interface ClaimsTabProps {
@@ -354,32 +355,35 @@ export function ClaimsTab({ employeeId: fixedEmployee, command = null, onCommand
     );
   };
 
+  // At phone width a claim reads as two lines (Hr.css `hr-ph`), as the pick draws it: the person (in one person's
+  // list, the title) and the total, then the state and the number. The other columns leave the phone row.
   const columns: DataTableColumn<Claim>[] = [
-    { key: 'no', header: t('spesen.col.no'), render: (c) => <span className="t-num">{c.number ?? ''}</span> },
-    ...(fixedEmployee === undefined ? [{ key: 'person', header: t('spesen.col.person'), render: (c: Claim) => c.employeeName ?? '' }] : []),
+    { key: 'no', header: t('spesen.col.no'), render: (c) => <span className="t-num" data-ph="d">{c.number ?? ''}</span> },
+    ...(fixedEmployee === undefined ? [{ key: 'person', header: t('spesen.col.person'), render: (c: Claim) => <span data-ph="a">{c.employeeName ?? ''}</span> }] : []),
     {
       key: 'title',
       header: t('hr.claim.title'),
       rowHeader: true,
+      fill: true,
       render: (c) => {
         const warned = c.lines.filter((l) => l.warnings.length > 0).length;
         return (
-          <span className="hr-title">
+          <span className="hr-title" {...(fixedEmployee !== undefined ? { 'data-ph': 'a' } : {})} title={c.title}>
             {warned > 0 && (
               <span className="hr-glyph hr-glyph--warn" role="img" aria-label={t('spesen.col.warned', { n: String(warned) })} title={t('spesen.col.warned', { n: String(warned) })}>
                 <WarnTriangleGlyph size={14} />
               </span>
             )}
-            {c.title}
+            <span className="hr-ellip">{c.title}</span>
           </span>
         );
       },
     },
     ...(extraColumns ? [{ key: 'period', header: t('spesen.col.period'), render: (c: Claim) => (c.period !== null ? formatMonth(c.period, locale) : '') }] : []),
     { key: 'lines', header: t('spesen.col.lines'), numeric: true, render: (c) => (c.lineCount === null ? '' : String(c.lineCount)) },
-    { key: 'status', header: t('hr.claim.status'), render: (c) => <Status kind={CLAIM_KIND[c.status] ?? 'neutral'} label={t(`spesen.status.${c.status}`)} /> },
-    { key: 'submitted', header: t('spesen.col.submitted'), render: (c) => <span className="t-num">{c.submittedAt !== null ? formatDate(c.submittedAt.slice(0, 10)) : '–'}</span> },
-    { key: 'total', header: t('hr.claim.total'), numeric: true, render: (c) => (c.totalBaseMinor === null || c.currency === '' ? '' : formatMoney(c.totalBaseMinor, c.currency)) },
+    { key: 'status', header: t('hr.claim.status'), render: (c) => <span data-ph="c"><Status kind={CLAIM_KIND[c.status] ?? 'neutral'} label={t(`spesen.status.${c.status}`)} /></span> },
+    { key: 'submitted', header: t('spesen.col.submitted'), render: (c) => <span className="t-num">{c.submittedAt !== null ? formatDate(bookDayOf(c.submittedAt)) : '–'}</span> },
+    { key: 'total', header: t('hr.claim.total'), numeric: true, render: (c) => (c.totalBaseMinor === null || c.currency === '' ? '' : <span data-ph="b">{formatMoney(c.totalBaseMinor, c.currency)}</span>) },
   ];
 
   const bulkCandidates = claims.filter((c) => c.status === 'submitted');
@@ -399,7 +403,7 @@ export function ClaimsTab({ employeeId: fixedEmployee, command = null, onCommand
   const viewNarrows = view !== 'all' && claims.length > 0;
 
   return (
-    <div className="hr-panel">
+    <div className="hr-panel hr-ph">
       <div className="hr-tbar">
         <span className="hr-view">
           <Select
@@ -620,7 +624,7 @@ function CreateClaim({ employees, ownActor, mayChoose, loaded, today, onCancel, 
           <button type="button" className="btn btn--secondary" onClick={onCancel}>
             {t('spesen.reverseDialog.cancel')}
           </button>
-          <button type="submit" form="hr-create-claim" className="btn btn--primary" disabled={!ready}>
+          <button type="submit" form="hr-create-claim" className="btn btn--secondary" disabled={!ready}>
             {t('spesen.create.save')}
           </button>
         </>

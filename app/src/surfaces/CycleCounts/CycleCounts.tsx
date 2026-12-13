@@ -59,6 +59,7 @@ import { Status, type StatusKind } from '../../components/Status';
 import { formatCalendar } from '../../lib/format';
 import './CycleCounts.css';
 import { parseStockQty } from '../../lib/stockInput';
+import { bookToday } from '../../lib/bookDay';
 
 /** A session's and a line's state as the one `Status` word (K-22), never a bordered badge. */
 const SESSION_KIND: Record<string, StatusKind> = { open: 'neutral', review: 'warn', committed: 'success', cancelled: 'inactive' };
@@ -163,7 +164,7 @@ interface CreateDraft {
 }
 const emptyCreate = (): CreateDraft => ({
   type: 'full',
-  freezeAt: new Date().toISOString().slice(0, 10),
+  freezeAt: bookToday(),
   blindCount: false,
   varianceQtyThreshold: '0',
   variancePctThreshold: '0',

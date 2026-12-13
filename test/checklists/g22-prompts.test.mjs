@@ -122,6 +122,12 @@ test('parity: the prompt lists exactly the open items checklist_get returns, in 
     // and the prompt names the verb and the completion call for it.
     assert.match(first.text, /call vat_return \{workspaceId: "/);
     assert.match(first.text, /the next actionable one is vat_return_computed/);
+    // r-agent (12.12.2026): the computed-return item tells the agent to draft Vorschläge for the period's open
+    // bank lines (the ones vat_period_checks counts) and then report what is left, with the run's dates filled in.
+    assert.match(first.text, /Agent step: Prepare the period: read vat_period_checks \{workspaceId: "[^"]+", periodStart: "2026-04-01", periodEnd: "2026-06-30"\}/);
+    assert.match(first.text, /DRAFTS it as a Vorschlag for the owner/);
+    assert.match(first.text, /report what is left/);
+    assert.doesNotMatch(first.text, /\{periodStart\}|\{workspaceId\}/);
     must(w.call('checklist_item_complete', { runId: started.runId, itemId: 'vat_return_computed', idempotencyKey: 'p-4' }), '4');
     // Item 5 is the owner's sign-off: a person records it (critic N3, a governed seat is refused needs_a_person).
     must(getAction('checklist_item_complete').run({ ...w.deps, actor: 'studio' }, { workspaceId: w.wid, runId: started.runId, itemId: 'abstimmung_reviewed', idempotencyKey: 'p-5' }), '5');

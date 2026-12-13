@@ -34,6 +34,7 @@ import { useCalendarFormat } from '../../lib/format';
 import { fillColumns } from '../../lib/fillColumns';
 import './FixedAssets.css';
 import { ASSET_SETTINGS_HREF } from './assetSettings';
+import { bookThisMonth } from '../../lib/bookDay';
 
 const num = (v: unknown): number => (typeof v === 'number' ? v : 0);
 // K-71: format through the shared `formatMoney` so de-CH thousands grouping is applied once, in one
@@ -136,7 +137,7 @@ function parseReport(body: unknown): Report | null {
 }
 
 /** Today's period `YYYY-MM`, the selector's default (the recon most often asked is "as at this month"). */
-const thisPeriod = (): string => new Date().toISOString().slice(0, 7);
+const thisPeriod = (): string => bookThisMonth();
 
 type CheckState =
   | { kind: 'idle' }

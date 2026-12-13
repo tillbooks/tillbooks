@@ -45,6 +45,7 @@ import {
   bzFigure,
   bzListDate,
   useBzNarrow,
+  useBzReceipt,
   useBzRoom,
   type BzBooks,
   type BzLeg,
@@ -52,6 +53,9 @@ import {
   type BzSide,
 } from '../../components/Buchungszeile/Buchungszeile';
 import { legPairsOf, netOn } from '../../components/Buchungszeile/legs';
+import { ReceiptMark } from '../../components/Buchungszeile/ReceiptMark';
+import { attachIdsOf, receiptMissing, receiptStateOf } from '../../components/Buchungszeile/receipt';
+import { LineReceiptPeek } from './LineReceiptPeek';
 import { ruleColumnWords, ruleDisplayName, ruleMatchWords } from '../../components/Buchungszeile/ruleEffect';
 import type { BankInboxLine, BankStandard, DraftTarget, LineVorschlag, RowDraft } from './model';
 import { VAT_ACCOUNT_NUMBERS, absAmount, accountsKey, bookTargetOf, composeVerdictError, draftTargetOf, isBookable, isCredit, isPayoutTarget, lineDate, lineRuleIds, needsRuleChoice, parseMoneyInput, payoutBreakdownOf, proposalTarget } from './model';
@@ -96,6 +100,8 @@ export interface BankLedgerLineProps {
   justCommitted?: boolean;
   busy: boolean;
   vorschlag: LineVorschlag | undefined;
+  /** D271: the line is in «Brauchen dich» (`bankNeedsYou`); an outflow there with nothing attached shows the dashed clip. */
+  needsYou?: boolean;
   canBook: (target: DraftTarget) => boolean;
   canPost: boolean;
   canAttach: boolean;
@@ -199,6 +205,7 @@ export function BankLedgerLine(p: BankLedgerLineProps) {
   const [namesPref] = usePref<string>('lines.account_names');
   const [detailsPref] = usePref<string>('lines.details_place');
   const [bankTextPref] = usePref<string>('lines.bank_text');
+  const [partNamesPref] = usePref<string>('lines.part_names');
   const [, , ruleSaveMeta] = usePref<string>('lines.rule_save');
   const bookingView = useBookingView(multiPref, startPref, partFieldsPref, vatMarkPref, namesPref);
   const detailsPlace: 'left' | 'right' | 'top' = detailsPref === 'right' || detailsPref === 'top' ? detailsPref : 'left';
@@ -674,8 +681,10 @@ export function BankLedgerLine(p: BankLedgerLineProps) {
     else if (payout !== null) {
       // The payout's parts through its clearing account, grouped as its statement reads (read only, D224 point 5).
       viaId = payoutMatch?.clearingAccountId ?? null;
-      const legs = payout.legs.map((l) => ({ accountId: l.accountId, amountMinor: l.amountMinor, taxCode: l.taxCode === '' ? null : l.taxCode, taxAmountMinor: l.taxAmountMinor ?? null }));
-      steps = throughSteps({ legs, bankId: bankLedger, viaId, lineMinor, events: payoutMatch?.events ?? null, firstKind: 'payout' });
+      // Each member leg names its own event (`eventId`), so a part never takes another event of the same amount; the
+      // parts are named under `lines.part_names` as on Pendenzen (`FullLine`).
+      const legs = payout.legs.map((l) => ({ accountId: l.accountId, amountMinor: l.amountMinor, taxCode: l.taxCode === '' ? null : l.taxCode, taxAmountMinor: l.taxAmountMinor ?? null, eventId: l.eventId ?? null }));
+      steps = throughSteps({ legs, bankId: bankLedger, viaId, lineMinor, events: payoutMatch?.events ?? null, firstKind: 'payout', partNames: partNamesPref === 'kind' ? 'kind' : 'text' });
     } else if (p.split !== undefined && p.splitState !== null) {
       const split = p.split;
       const setLeg = (key: number, patch: Partial<SplitDraft['legs'][number]>) => p.onSplitChange({ ...split, legs: split.legs.map((l) => (l.key === key ? { ...l, ...patch } : l)) });
@@ -913,6 +922,21 @@ export function BankLedgerLine(p: BankLedgerLineProps) {
     />
   );
 
+  // D271: the receipt column's mark: the receipts attached, those the pending Vorschlag attaches on confirming, a
+  // fitting one found, or one missing. Where the column shows, the older paperclip after the name gives way to it.
+  const receiptColumn = useBzReceipt();
+  const coming = attachIdsOf(p.vorschlag?.payload);
+  const receiptState = receiptStateOf({ attached: line.receiptCount, coming: coming.length, candidates: line.belegCandidates?.length ?? 0,
+    missing: receiptMissing({ state: line.state, needsReceipt, needsYou: p.needsYou === true, amountMinor: line.amountMinor }),
+  });
+  const receiptNode = (
+    <ReceiptMark
+      state={receiptState}
+      onAttach={p.canAttach ? p.onAttach : null}
+      onAssignCandidate={p.onAssignCandidate}
+      peek={() => <LineReceiptPeek workspaceId={p.workspaceId} line={line} coming={coming} />}
+    />
+  );
   const drop = useRowDrop(p.onDropFiles);
   const box = (
     <label className="check-cell">
@@ -936,7 +960,7 @@ export function BankLedgerLine(p: BankLedgerLineProps) {
           ) : undefined
         }
         hint={
-          needsReceipt && (!open || p.rareMode === 'menu' || pilot) ? (
+          needsReceipt && !receiptColumn && (!open || p.rareMode === 'menu' || pilot) ? (
             <Tooltip content={t('lines.act.attachMissing')}>
               <span className="bz-hint" role="img" aria-label={t('lines.act.attachMissing')}>
                 {/* D224: the warn paperclip, the Pendenzen line's mark for a missing Beleg. */}
@@ -952,6 +976,7 @@ export function BankLedgerLine(p: BankLedgerLineProps) {
         // D215 (picker B): every surface shows the line's currency beside its amount, one rule everywhere.
         box={box}
         acts={acts}
+        receipt={receiptNode}
         textField={textField}
         ruleField={ruleField}
         facts={

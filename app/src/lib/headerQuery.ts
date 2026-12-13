@@ -1,3 +1,4 @@
+import { bookThisYear } from './bookDay';
 /**
  * D262 (owner, 04.12.2026, pick B "Menü am Kopf"): THE HEADER QUERY. One parser for the filter text a person types
  * into a column head, shared by every list that sorts and filters through `components/HeaderFilter`.
@@ -119,7 +120,7 @@ export function parseDate(s: string, today: Date = new Date()): { lo: number; hi
   m = s.match(/^(\d{1,2})\.(\d{1,2})(?:\.(\d{2}|\d{4})?)?$/);
   if (m !== null) {
     const yy = m[3];
-    const y = yy === undefined || yy === '' ? today.getFullYear() : yy.length === 2 ? 2000 + Number(yy) : Number(yy);
+    const y = yy === undefined || yy === '' ? bookThisYear(today) : yy.length === 2 ? 2000 + Number(yy) : Number(yy);
     const n = dayNumber(Number(m[1]), Number(m[2]), y);
     return n === null ? null : { lo: n, hi: n };
   }

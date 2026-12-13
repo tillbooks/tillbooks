@@ -20,7 +20,7 @@
       "fetching": "Wird abgerufen…",
       "lastFetched": "Zuletzt abgerufen: {date}",
       "fetched": "Abgerufen: {imported} Auszüge importiert, {waiting} warten.",
-      "fetchedNothing": "Die ZKB hat keine neuen Auszüge.",
+      "fetchedNothing": "Keine neuen Auszüge.",
       "getStatement": "Kontoauszug holen",
       "fetchFromBank": "Von der Bank abrufen",
       "importFile": "Datei importieren"
@@ -2000,6 +2000,15 @@
       "earlierPeriod": "Frühere MWST-Periode",
       "entry": "Buchung vom {date}",
       "stale": "Die Auszahlung von {party} lässt sich so nicht mehr buchen: {reason} Die Zeile zeigt jetzt, was TILL vorschlägt."
+    },
+    "group": {
+      "needs": "Brauchen dich",
+      "ready": "Bereit",
+      "pick": "Alle «{name}» auswählen",
+      "fold": "Zuklappen",
+      "unfold": "Aufklappen",
+      "emptyNeeds": "Keine Zeile braucht dich",
+      "emptyReady": "Nichts bereit"
     }
   },
   "qrmatch": {

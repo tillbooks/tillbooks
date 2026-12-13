@@ -37,6 +37,8 @@ import {
 
 import { createPortal } from 'react-dom';
 
+import { popupFullyVisible } from '../lib/popupVisible';
+
 /**
  * Whether focus arrived the keyboard way (`:focus-visible`). Where the engine cannot say (no
  * `CSS.supports` for the selector, as in a test DOM), every focus counts, the behaviour before the
@@ -139,7 +141,11 @@ function primaryCannotHover(): boolean {
 export function Tooltip({ content, children, placement = 'top', align = 'center', descriptionId, suppressed = false }: TooltipProps) {
   const id = useId();
   const [open, setOpen] = useState<OpenedBy | null>(null);
-  const portal = useContext(TooltipPortalContext);
+  const inPortalSurface = useContext(TooltipPortalContext);
+  // 12.12.2026 (popups always fully visible): a bubble that would be cut by a scrolling ancestor (the menu rail)
+  // or lie under a neighbour (a sticky table head) lifts itself into the overlay layer for as long as it is open.
+  const [lifted, setLifted] = useState(false);
+  const portal = inPortalSurface || lifted;
   const wrapRef = useRef<HTMLSpanElement | null>(null);
   const bubbleRef = useRef<HTMLSpanElement | null>(null);
   const [place, setPlace] = useState<{ style: CSSProperties; side: 'top' | 'bottom' | 'left' } | null>(null);
@@ -178,17 +184,52 @@ export function Tooltip({ content, children, placement = 'top', align = 'center'
   // too; near the right edge "Benutzerdefiniert" was cut off. The nudge is the CSS `translate`, so it composes with
   // the bubble's own centring transform.
   const [nudge, setNudge] = useState(0);
+  // 12.12.2026 (popups always fully visible): the same bubble is held inside the window vertically too. Above a
+  // trigger in the top bar it stuck out over the window's top edge; it opens on the other side when that side
+  // has the room. It is measured on its asked side first (the flip is cleared whenever the bubble shuts).
+  const [flip, setFlip] = useState<'top' | 'bottom' | null>(null);
+  // True while the pass below has just asked for a nudge or a flip that the next render applies.
+  const adjusting = useRef(false);
   useLayoutEffect(() => {
+    adjusting.current = false;
     if (portal || !shown) {
       setNudge(0);
+      setFlip(null);
       return;
     }
     const r = bubbleRef.current?.getBoundingClientRect();
     if (r === undefined || r.width === 0) return;
     const over = r.right - (window.innerWidth - EDGE);
     const under = EDGE - r.left;
-    setNudge(over > 0 ? -over : under > 0 ? under : 0);
-  }, [portal, shown, content]);
+    const nextNudge = over > 0 ? -over : under > 0 ? under : 0;
+    if (nextNudge !== nudge) adjusting.current = true;
+    setNudge(nextNudge);
+    const wrap = wrapRef.current?.getBoundingClientRect();
+    if (wrap === undefined) return;
+    if (placement === 'top' && r.top < EDGE && wrap.bottom + (wrap.top - r.top) <= window.innerHeight - EDGE) {
+      if (flip !== 'bottom') adjusting.current = true;
+      setFlip('bottom');
+    } else if (placement === 'bottom' && r.bottom > window.innerHeight - EDGE && wrap.top - (r.bottom - wrap.bottom) >= EDGE) {
+      if (flip !== 'top') adjusting.current = true;
+      setFlip('top');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [portal, shown, content, placement]);
+  // After the nudge and the flip have had their turn: is the bubble whole and on top where it stands? If not, it
+  // moves to the overlay layer, which places it beside its trigger and inside the window.
+  useLayoutEffect(() => {
+    if (!shown) {
+      setLifted(false);
+      return;
+    }
+    if (portal) return;
+    if (adjusting.current) {
+      adjusting.current = false;
+      return;
+    }
+    const bubble = bubbleRef.current;
+    if (bubble !== null && !popupFullyVisible(bubble)) setLifted(true);
+  }, [shown, portal, nudge, flip, content, placement]);
   const press = useRef<{
     timer?: ReturnType<typeof setTimeout>;
     x: number;
@@ -337,7 +378,7 @@ export function Tooltip({ content, children, placement = 'top', align = 'center'
   // Only an OPEN bubble moves to the overlay layer; a shut one stays beside its trigger, hidden, so its
   // text stays in the trigger's own subtree for a reader of the DOM (and `aria-describedby` resolves).
   const floating = portal && shown;
-  const side = floating && place !== null ? place.side : placement;
+  const side = floating && place !== null ? place.side : (flip ?? placement);
   const bubble = (
     <span
       role="tooltip"

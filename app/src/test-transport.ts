@@ -24,7 +24,8 @@
  */
 import { waitFor } from '@testing-library/react';
 
-import type { RestResponse, Transport } from './lib/client';
+import { TillClient, type RestResponse, type Transport } from './lib/client';
+import { hasBookZone, noteBookZone, resetBookZones, setActiveBook } from './lib/bookDay';
 
 /**
  * A transport that never answers, so the surface stays in its loading state for the whole test.
@@ -70,4 +71,53 @@ export function watchReads(inner: Transport): WatchedTransport {
     return inner(action, input);
   };
   return Object.assign(call, { asked, started });
+}
+
+/* ------------------------------------------------------------------ the test book's zone stamp */
+
+/**
+ * THE ONE PLACE TESTS GET A BOOK ZONE (engine-book-day, the zone seam re-cut). The Studio has no zone of its own: a
+ * cutter (`bookToday`, `bookThis*`, `bookDayOf`) throws unless the engine stamped the active book's zone, and
+ * `BookZoneGate` renders no surface until it has. The real engine stamps every answer for a seated caller; a mocked
+ * transport does not, so `installTestBookZone` (run before every test by `src/test-setup.ts`) stands in for the
+ * engine's stamp, in tests only:
+ *
+ * 1. a stamped default book, `TEST_BOOK`, is active, so a surface rendered without the gate cuts its days in
+ *    `TEST_BOOK_ZONE`;
+ * 2. `TillClient.call` stamps any book a call names that has no zone yet, as it sends the call, so the gate of a mounted
+ *    Shell opens on a mock (even a transport that never answers) exactly as it opens on the engine. A stamp the
+ *    mock DOES return still wins: it is recorded when the answer arrives.
+ *
+ * A test about the seam itself calls `withoutTestStamp()` first: then only the stamps its transport returns count,
+ * and no book is active until the gate names one.
+ */
+export const TEST_BOOK = 'ws_test_book';
+export const TEST_BOOK_ZONE = 'Europe/Zurich';
+
+let testStamp = true;
+
+/** For this test only: no stand-in stamp, no default active book. Reset before the next test. */
+export function withoutTestStamp(): void {
+  testStamp = false;
+  resetBookZones();
+}
+
+let patched = false;
+
+/** Called by `src/test-setup.ts` before every test. */
+export function installTestBookZone(): void {
+  testStamp = true;
+  resetBookZones();
+  noteBookZone(TEST_BOOK, TEST_BOOK_ZONE);
+  setActiveBook(TEST_BOOK);
+  if (patched) return;
+  patched = true;
+  const send = TillClient.prototype.call as (this: TillClient, action: string, input?: Record<string, unknown>) => Promise<RestResponse>;
+  TillClient.prototype.call = function stampedForTests(this: TillClient, action: string, input: Record<string, unknown> = {}) {
+    const workspaceId = input['workspaceId'];
+    if (testStamp && typeof workspaceId === 'string' && workspaceId !== '' && !hasBookZone(workspaceId)) {
+      noteBookZone(workspaceId, TEST_BOOK_ZONE);
+    }
+    return send.call(this, action, input);
+  } as typeof TillClient.prototype.call;
 }

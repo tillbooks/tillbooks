@@ -1,4 +1,12 @@
 /* A55 Einkauf -> Rücksendungen. Tokens only (brand/DESIGN.md): spacing and colour come from the shared scale. */
+/* The root stacks its blocks on ONE gap, like `.po` and `.vr`: a block dropped in later (the error banner, the
+   empty state, the table) cannot touch its neighbour by forgetting a margin. */
+.srt {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+}
+
 .srt-detail {
   display: grid;
   gap: var(--t-space-2);

@@ -26,7 +26,8 @@ import type { LineVat } from '../Vat/types';
 import { summariseVat, contributionOf } from '../Vat/summary';
 import '../Vat/Vat.css';
 import { ConfirmDialog } from '../Accounts/ConfirmDialog';
-import { CreditNoteDialog } from './CreditNoteDialog';
+import { CreditNoteDialog, type UncodedLines } from './CreditNoteDialog';
+import { IconButton } from '../../components/IconButton';
 import { DocumentEditor } from './DocumentEditor';
 import { PdfViewer, QrPanel, useInvoiceQr } from './InvoiceArtifacts';
 import { EbillPanel } from './EbillPanel';
@@ -90,8 +91,18 @@ function documentOrigin(actor: string | null): ProvenanceOrigin {
 /**
  * The route element for `/documents/:id`: a draft edits in place (S2), everything else is the
  * immutable detail (S3). One route, mode follows status (there is no separate edit URL).
+ *
+ * D270 critic (13.12.2026): keyed by `:id`, so moving from one document to another remounts it. What it holds
+ * (`justIssued`, the send outcome, the uncoded-line warning, the probe's status) belongs to the document it was raised
+ * for, and React Router keeps this element mounted across an id change: without the key, the detail of invoice B
+ * showed invoice A's issue acknowledgement and warning.
  */
 export function DocumentRoute() {
+  const { id } = useParams();
+  return <DocumentRouteFor key={id ?? ''} />;
+}
+
+function DocumentRouteFor() {
   const client = useClient();
   const workspaceId = useWorkspaceId();
   const { id } = useParams();
@@ -105,6 +116,7 @@ export function DocumentRoute() {
   // Set when the editor hosted here issued the document, so the detail that replaces it acks.
   const [justIssued, setJustIssued] = useState(false);
   const [sendOutcome, setSendOutcome] = useState<SendOutcome | null>(null);
+  const [uncodedLines, setUncodedLines] = useState<UncodedLines | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -137,18 +149,26 @@ export function DocumentRoute() {
     return (
       <DocumentEditor
         key={`draft-${statusToken}`}
-        onStatusChanged={(outcome) => {
+        onStatusChanged={(outcome, uncoded) => {
           setJustIssued(true);
           setSendOutcome(outcome);
+          setUncodedLines(uncoded ?? null);
           setStatusToken((n) => n + 1);
         }}
       />
     );
   }
-  return <DocumentDetail key={`detail-${statusToken}`} justIssued={justIssued} sendOutcome={sendOutcome} />;
+  return <DocumentDetail key={`detail-${statusToken}`} justIssued={justIssued} sendOutcome={sendOutcome} uncodedLines={uncodedLines} />;
 }
 
-export function DocumentDetail({ justIssued = false, sendOutcome = null }: { justIssued?: boolean; sendOutcome?: SendOutcome | null } = {}) {
+/** D270 critic F1: the settings row that lets an uncoded line issue (`?focus=` moves to the key's own topic). */
+export const UNCODED_LINE_SETTING_HREF = '/settings?focus=invoices.issue_without_tax_code';
+
+export function DocumentDetail({
+  justIssued = false,
+  sendOutcome = null,
+  uncodedLines = null,
+}: { justIssued?: boolean; sendOutcome?: SendOutcome | null; uncodedLines?: UncodedLines | null } = {}) {
   const t = useT();
   const client = useClient();
   const workspaceId = useWorkspaceId();
@@ -200,6 +220,10 @@ export function DocumentDetail({ justIssued = false, sendOutcome = null }: { jus
   const issuedNow = justIssued || (location.state as { justIssued?: boolean } | null)?.justIssued === true;
   // F-03 (J3.5): the send half of "Ausstellen und senden", from the route state or the route wrapper.
   const sendNow: SendOutcome | null = sendOutcome ?? (location.state as { sendOutcome?: SendOutcome | null } | null)?.sendOutcome ?? null;
+  // D270 critic F1: issued with lines without a VAT code (allowed by the setting): their turnover is missing from the
+  // MWST return. From the route state or the route wrapper, like the send outcome.
+  // Bound to the invoice it was raised for (`invoiceId`, compared with `doc.id` below): never shown on another document.
+  const uncodedNow: UncodedLines | null = uncodedLines ?? (location.state as { uncodedLines?: UncodedLines | null } | null)?.uncodedLines ?? null;
 
   const load = useCallback(async () => {
     if (workspaceId === null || id === undefined) {
@@ -414,6 +438,29 @@ export function DocumentDetail({ justIssued = false, sendOutcome = null }: { jus
           landed
           message={t('document.detail.issuedAndSentAck', { number: doc.number ?? t('document.draftNumber'), email: sendNow.email })}
         />
+      )}
+      {/* D270 critic F1: the invoice IS issued, but its uncoded lines are missing from the MWST return. The ways out are
+          the ones already here: a Gutschrift, and the setting's own row (an icon, its words on hover). */}
+      {issuedNow && doc.status !== 'draft' && doc.type === 'invoice' && uncodedNow !== null && uncodedNow.invoiceId === doc.id && (
+        <ActionFeedback
+          tone="warn"
+          landed
+          message={t('document.detail.uncodedLineNotInVatReturn', { positions: uncodedNow.positions.join(', ') })}
+        >
+          <span className="invoice-send-ways-out">
+            {canIssue && (
+              <button type="button" className="btn btn--secondary btn--sm" onClick={() => setShowCreditNote(true)}>
+                {t('creditNote.create')}
+              </button>
+            )}
+            <IconButton
+              icon="settings"
+              small
+              context={t('document.detail.uncodedLineSetting')}
+              onClick={() => navigate(UNCODED_LINE_SETTING_HREF)}
+            />
+          </span>
+        </ActionFeedback>
       )}
       {/* The invoice IS issued; only the send half was refused. The reason is the engine's own, and
           both ways out are offered here (the PDF, the setup), so nothing is a dead end. */}

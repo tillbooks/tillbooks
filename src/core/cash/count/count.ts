@@ -23,6 +23,7 @@
  * Idempotent per key: the verb memoises under its own scope; its inner posting carries a MINTED key, so no caller
  * can claim it first. A refusal is thrown out of the memo (`CountAbort`) and never memoised.
  */
+import { samePerson } from '../../access/capability.js';
 import type { WorkspaceContext } from '../../context.js';
 import { withCashRight } from '../admin/cashRight.js';
 import { ok, err } from '../../result.js';
@@ -686,7 +687,7 @@ export function confirmCashCount(outer: WorkspaceContext, input: { countId?: unk
       const count = countById(ctx, countId);
       if (count === undefined) throw new CountAbort(err('not_found', { countId }));
       if (count.confirmed) throw new CountAbort(err('already_confirmed', { countId, confirmedBy: count.confirmedBy }));
-      if (count.createdBy === ctx.actor) throw new CountAbort(err('same_person', { countId, reason: 'a second person confirms the count' }));
+      if (samePerson(ctx.store, ctx.workspaceId, count.createdBy, ctx.actor)) throw new CountAbort(err('same_person', { countId, reason: 'a second person confirms the count' }));
       const id = ctx.ids.next('cashconf');
       const now = ctx.clock.now();
       ctx.store.db

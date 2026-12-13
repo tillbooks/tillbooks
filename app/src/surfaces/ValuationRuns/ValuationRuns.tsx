@@ -51,6 +51,7 @@ import { Modal } from '../../components/Modal';
 import { Status, type StatusKind } from '../../components/Status';
 import { formatCalendar } from '../../lib/format';
 import './ValuationRuns.css';
+import { bookToday } from '../../lib/bookDay';
 
 /** A run's and an account's state as the one `Status` word (K-22), never a bordered badge. */
 const RUN_KIND: Record<string, StatusKind> = { draft: 'neutral', posted: 'success', reversed: 'inactive' };
@@ -63,7 +64,7 @@ const RECON_KIND: Record<string, StatusKind> = { balanced: 'success', drift: 'da
  */
 const ALERT_DIALOG = 'alertdialog' as const;
 
-const today = (): string => new Date().toISOString().slice(0, 10);
+const today = (): string => bookToday();
 const newKey = (): string => crypto.randomUUID();
 
 interface RunSummary {

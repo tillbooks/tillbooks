@@ -32,6 +32,7 @@ import { basename, dirname, join, resolve, sep } from 'node:path';
 import { ok, err, type Result } from '../result.js';
 import type { Clock } from '../clock.js';
 import type { IdGen } from '../ids.js';
+import { refuseUpgrade } from '../store/generation.js';
 import { SqliteStore } from '../store/sqlite-store.js';
 import {
   landscapeExists,
@@ -378,7 +379,7 @@ function buildDb(deps: LandscapeDeps, policy: 'synthetic' | 'live', seedName: st
   } else {
     // live: an empty, valid ledger (schema only). Opening the store applies the schema.
     try {
-      const store = new SqliteStore({ location: targetPath });
+      const store = new SqliteStore({ location: targetPath, beforeUpgrade: refuseUpgrade('An environment build') });
       store.close();
     } catch (e) {
       throw new BuildError(e instanceof Error ? e.message : String(e), 'seed');

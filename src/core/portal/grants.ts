@@ -62,6 +62,7 @@ import {
   VENDOR_PORTAL_SCOPE_KINDS,
 } from './enums.js';
 import type { PortalGrantKind, PortalScopeKind } from './enums.js';
+import { bookToday } from '../time/day.js';
 
 // --- Types ---------------------------------------------------------------------------------------
 
@@ -141,7 +142,7 @@ function mintToken(): string {
 
 /** The bare day (YYYY-MM-DD) of the injected clock. */
 function today(ctx: WorkspaceContext): string {
-  return ctx.clock.now().slice(0, 10);
+  return bookToday(ctx);
 }
 
 /** Add `days` to an ISO day, returning a YYYY-MM-DD string (UTC arithmetic, no local-tz drift). */
@@ -356,7 +357,9 @@ function mintGrant(ctx: WorkspaceContext, input: MintInput, opts: MintOptions): 
 
   // Expiry must be a valid future day (spec §2 error: a past expiry is refused, never created loosely).
   if (!isIsoDay(input.expiresAt)) return err('invalid_input', { field: 'expiresAt' });
-  const day = today(ctx);
+  // ONE clock read for the act (critic EBD-3 sweep): the expiry fence, the row instants and the view day.
+  const at = ctx.clock.now();
+  const day = bookToday(ctx, at);
   if (input.expiresAt < day) return err('expiry_in_past', { expiresAt: input.expiresAt, today: day });
 
   // Boundary (spec §2): a validity longer than the max is CLAMPED and flagged, never refused.
@@ -395,7 +398,7 @@ function mintGrant(ctx: WorkspaceContext, input: MintInput, opts: MintOptions): 
 
   const run = (): Result => {
     const id = ctx.ids.next('pgrant');
-    const now = ctx.clock.now();
+    const now = at;
     const token = mintToken();
     const artifact: PortalLocalArtifact = {
       grantId: id,
@@ -558,7 +561,8 @@ export function sendGrant(
 
   const row = readGrant(ctx, input.grantId);
   if (row === undefined) return err('not_found', { grantId: input.grantId });
-  const day = today(ctx);
+  const at = ctx.clock.now(); // the act's one clock read (critic EBD-3 sweep)
+  const day = bookToday(ctx, at);
   // Pre-checks BEFORE any write (tx-atomicity): a revoked or expired grant cannot be sent.
   if (row.revoked_at !== null) return err('grant_revoked', { grantId: row.id });
   if (row.expires_at < day) return err('grant_expired', { grantId: row.id, expiresAt: row.expires_at });
@@ -576,7 +580,7 @@ export function sendGrant(
   }
 
   const run = (): Result => {
-    const now = ctx.clock.now();
+    const now = at;
     // Activate (draft -> active). A re-send keeps the FIRST `sent_at` (COALESCE) and re-stamps only
     // updated_at.
     ctx.store.db
@@ -586,7 +590,7 @@ export function sendGrant(
     const after = readGrant(ctx, row.id) as PortalGrantRow;
     return ok({
       grantId: row.id,
-      grant: mapGrant(after, today(ctx)),
+      grant: mapGrant(after, day),
       // OP4/P9: no host wired, so nothing left the device. The grant is active and ready the moment
       // a cloud tier is configured.
       sent: false,
@@ -639,7 +643,7 @@ export function revokeGrant(
       .run(now, now, ctx.workspaceId, row.id);
     ctx.audit.record({ entityKind: 'portal_grant', entityId: row.id, action: 'revoke', actor: ctx.actor, at: now });
     const after = readGrant(ctx, row.id) as PortalGrantRow;
-    return ok({ grantId: row.id, grant: mapGrant(after, today(ctx)) });
+    return ok({ grantId: row.id, grant: mapGrant(after, bookToday(ctx, now)) });
   };
 
   if (scopedKey !== undefined) {
@@ -784,7 +788,7 @@ export function resolveToken(deps: PortalTokenDeps, input: { token?: unknown }):
 
   const ctx = ctxForGrant(deps, row);
   const now = ctx.clock.now();
-  const day = now.slice(0, 10);
+  const day = bookToday(ctx, now);
 
   // FENCE 0 (spec §2 US-F02.4 boundary, D157): an expired, revoked or not-yet-sent (draft) token
   // resolves to nothing, denied identically. So does a token that is not a CUSTOMER grant (critic F1):
@@ -943,7 +947,7 @@ export function portalQuoteAccept(
 
   const ctx = ctxForGrant(deps, row);
   const now = ctx.clock.now();
-  const day = now.slice(0, 10);
+  const day = bookToday(ctx, now);
 
   // FENCE 0: expired, revoked, a draft (D157) or not a customer grant (critic F1) denies identically,
   // and the attempt is audited. A pre-check: the quote is not touched.

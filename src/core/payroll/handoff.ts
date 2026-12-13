@@ -42,6 +42,7 @@ import { ahvCheckOf } from './ahv.js';
 import type { ExportExtras } from './handoffExtras.js';
 import { PROFILE_FIELDS } from './profileFields.js';
 import { formulaSafe } from '../tabular/formulaSafe.js';
+import { bookThisMonth, bookToday } from '../time/day.js';
 
 /** `journal_entry.source` for the wage journal: the existing §D0 `import` value (no enum change). */
 export const WAGE_JOURNAL_SOURCE = 'import';
@@ -293,6 +294,7 @@ function csvExtraCells(columns: readonly string[], rec: Record<string, unknown>)
  * is decided by whether the actor additionally holds `hr.sensitive`, and the artifact says which.
  */
 export function payrollHandoffExport(ctx: WorkspaceContext, input: PayrollHandoffExportInput): Result {
+  const at = ctx.clock.now(); // ONE clock read for the act (critic EBD-3 sweep): the leaver day, the month, asOf
   const capable = ctx.capabilities.assert('hr.manage');
   if (!capable.ok) return err('forbidden', { capability: 'hr.manage' });
 
@@ -330,7 +332,7 @@ export function payrollHandoffExport(ctx: WorkspaceContext, input: PayrollHandof
     if (missing.length > 0 && getSetting<string>(ctx, 'payroll.export_missing_ahv') === 'refuse') {
       // Code critic r1 (D253): the full roster includes people who left; the answer says which, so a person can enter
       // the number or switch the setting knowing whom it concerns.
-      const today = ctx.clock.now().slice(0, 10);
+      const today = bookToday(ctx, at);
       return err('needs_ahv_number', {
         employeeIds: missing.map((e) => e.id),
         leftEmployeeIds: missing.filter((e) => e.archived === 1 || (typeof e.ends_on === 'string' && e.ends_on < today)).map((e) => e.id),
@@ -351,11 +353,11 @@ export function payrollHandoffExport(ctx: WorkspaceContext, input: PayrollHandof
     employees,
     previous: previous ?? null,
     sensitiveIncluded: ahvIncluded,
-    month: input.month ?? ctx.clock.now().slice(0, 7),
+    month: input.month ?? bookThisMonth(ctx, at),
   });
   const mutations = previousAsOf === null ? [] : employees.filter((e) => e.updated_at > previousAsOf || extras.profileChanged.has(e.id));
 
-  const asOf = ctx.clock.now();
+  const asOf = at;
   const artifact = buildArtifact(
     format,
     {

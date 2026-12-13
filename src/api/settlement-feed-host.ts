@@ -26,6 +26,7 @@ import { spawnSync } from 'node:child_process';
 import type { SettlementFeedFetch, SettlementFeedPort } from '../core/context.js';
 import { SETTLEMENT_TOKEN_SERVICE } from '../core/secrets/pasteSession.js';
 import { hostSecretSources } from './secret-sources-host.js';
+import { noteConnectionUse } from '../core/egress/connections.js';
 
 /** The Keychain service of TILL's own feed tokens (one name, shared with the engine's paste references). */
 export const SETTLEMENT_KEYCHAIN_SERVICE = SETTLEMENT_TOKEN_SERVICE;
@@ -98,6 +99,9 @@ function keychainStore(): Pick<SettlementFeedPort, 'storeToken' | 'deleteToken' 
 
 /** Fetch in a child process; the token travels on its stdin. */
 export function childFetch(req: { url: string; token: string; timeoutMs: number; maxBytes: number }): SettlementFeedFetch {
+  // E07: the request runs in a child, where the standing indicator's socket count cannot see it, so
+  // the parent says it here, at the one place a settlement request starts. The host name only.
+  noteConnectionUse('settlement', req.url);
   const r = spawnSync(process.execPath, ['--input-type=commonjs', '-e', FETCH_CHILD], {
     input: JSON.stringify(req),
     encoding: 'utf8',

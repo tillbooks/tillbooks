@@ -17,6 +17,7 @@
  * action land in the audit trail as `studio` rather than `agent`. The client name is only a label.
  */
 import type { Err, Result, RestResponse, Transport } from './client';
+import { bookZoneOf } from './bookDay';
 import { guardStudioKey, studioKeyHeaders } from './studio-key';
 
 /**
@@ -77,6 +78,16 @@ export function parseToolResult(raw: unknown): Result {
   return isResult(parsed) ? parsed : transportError('unrecognised_tool_result');
 }
 
+/** The `_meta` key the engine stamps the book's zone under (`BOOK_ZONE_META_KEY` in `src/api/mcp.ts`). */
+export const BOOK_ZONE_META_KEY = 'tillbooks/bookZone';
+
+/** The book's zone the engine stated in a tool result's `_meta`, or nothing. */
+export function bookZoneOfToolResult(raw: unknown): RestResponse['bookZone'] {
+  const meta = (raw as { _meta?: unknown } | undefined)?._meta;
+  if (typeof meta !== 'object' || meta === null) return undefined;
+  return bookZoneOf((meta as Record<string, unknown>)[BOOK_ZONE_META_KEY]);
+}
+
 /**
  * Build a `Transport` over a connect function that yields an MCP caller.
  *
@@ -103,7 +114,10 @@ export function mcpTransportOver(connect: () => Promise<McpToolCaller>): Transpo
     try {
       const raw = await caller.callTool({ name: action, arguments: input ?? {} });
       const body = parseToolResult(raw);
-      return { status: body.ok ? 200 : statusFor(body), body } satisfies RestResponse;
+      // The stamp rides a refusal too (the engine states the zone to anyone seated on the book).
+      const bookZone = bookZoneOfToolResult(raw);
+      const status = body.ok ? 200 : statusFor(body);
+      return (bookZone === undefined ? { status, body } : { status, body, bookZone }) satisfies RestResponse;
     } catch (cause) {
       // A mid-session failure (the engine restarted, the session id expired) invalidates the session.
       // The dead client is closed best-effort, so its stream stops retrying against the old engine.

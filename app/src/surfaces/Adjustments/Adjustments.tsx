@@ -50,6 +50,7 @@ import { Status } from '../../components/Status';
 import { formatCalendar } from '../../lib/format';
 import './Adjustments.css';
 import { parseStockQty } from '../../lib/stockInput';
+import { bookToday } from '../../lib/bookDay';
 
 /** The J05 rejection codes with a surface-scoped message. Others fall through to the global mapping. */
 const J05_ERROR_CODES = new Set([
@@ -141,7 +142,7 @@ const emptyNew = (): NewDraft => ({
   reasonCodeId: '',
   note: '',
   unitCostMinor: '',
-  effectiveDate: new Date().toISOString().slice(0, 10),
+  effectiveDate: bookToday(),
 });
 
 interface ReverseDraft {

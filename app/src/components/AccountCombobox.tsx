@@ -56,6 +56,7 @@ import { createPortal } from 'react-dom';
 
 import { CheckGlyph } from './states/glyphs';
 import { ChevronDownGlyph, CloseGlyph } from './icons';
+import { useKeepInView } from '../lib/useKeepInView';
 import './AccountCombobox.css';
 
 export interface ComboboxOption {
@@ -222,6 +223,9 @@ export function Combobox({
   const [active, setActive] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const listRef = useRef<HTMLUListElement | null>(null);
+  // The in-field list hangs from the field; the inline one sits in flow inside a popover that is kept in view itself.
+  useKeepInView(listRef, open && !inline);
 
   // A value set from outside (a default from the ledger, a reset) re-renders the display text,
   // but never while the person is typing.
@@ -458,7 +462,7 @@ export function Combobox({
       {/* The inline list (the picker popover) is always visible, so it carries its own name for
           assistive tech; the in-field list keeps the original contract (named by its combobox) so a
           label query for the field still finds exactly one element. */}
-      <ul id={listId} role="listbox" aria-label={inline ? ariaLabel : undefined} className="combobox__list" hidden={!open}>
+      <ul id={listId} ref={listRef} role="listbox" aria-label={inline ? ariaLabel : undefined} className="combobox__list" hidden={!open}>
         {grouped
           ? sections.map((section) => {
               const rows = section.options.map((o) => renderOption(o, index++));
@@ -631,6 +635,8 @@ export function PickerButton({
   const popRef = useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = useState<PopPosition | null>(null);
   const popId = useId();
+  // The portaled popover is placed from the trigger; the shared hook is its net on both axes.
+  useKeepInView(popRef, open, buttonRef);
 
   const setOpen = useCallback(
     (next: boolean) => {

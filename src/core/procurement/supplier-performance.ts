@@ -37,6 +37,7 @@ import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { resolveContactRef, mergeIdentityRows } from '../sales/contact.js';
 import { getSetting } from '../settings/settings.js';
+import { bookToday } from '../time/day.js';
 
 /** The stable metric vocabulary (§H-ENUM). The Studio mirror reads this exact list. */
 export const PERFORMANCE_METRICS = [
@@ -209,7 +210,7 @@ export function resolveWindow(
   input: { from?: unknown; to?: unknown; windowDays?: unknown; asOf?: unknown },
   cfg: PerformanceConfig,
 ): Result<{ window: Window }> {
-  const today = ctx.clock.now().slice(0, 10);
+  const today = bookToday(ctx);
   const asOf = typeof input.asOf === 'string' && DATE_RE.test(input.asOf) ? input.asOf : today;
   const fromIn = typeof input.from === 'string' && input.from.length > 0 ? input.from.slice(0, 10) : null;
   const toIn = typeof input.to === 'string' && input.to.length > 0 ? input.to.slice(0, 10) : null;
@@ -748,7 +749,7 @@ export function supplierPerformanceTrend(ctx: WorkspaceContext, input: TrendInpu
   if (supplier === undefined) return err('not_found', { supplierId });
   const periods = clamp(Math.trunc(numOr(input.periods, 6)), 1, 36);
   const windowDays = Math.max(1, Math.trunc(numOr(input.windowDays, cfg.evaluationWindowDays)));
-  const anchor = typeof input.to === 'string' && DATE_RE.test(input.to) ? input.to : ctx.clock.now().slice(0, 10);
+  const anchor = typeof input.to === 'string' && DATE_RE.test(input.to) ? input.to : bookToday(ctx);
 
   const points: { from: string; to: string; value: number | null }[] = [];
   let to = anchor;

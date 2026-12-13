@@ -24,7 +24,7 @@ import type { WorkspaceContext } from '../context.js';
 import { listUnmatchedIncoming } from '../banking/index.js';
 import { listDunningRuns } from '../dunning/index.js';
 import { dialCapabilityForCall, CONSEQUENCE_FOR_ACTION } from '../agent/index.js';
-import { AGENT_ACTOR, SERVED_MEMBER_ACTOR_PREFIX } from '../access/actors.js';
+import { AGENT_ACTOR, isTokenActor, SERVED_MEMBER_ACTOR_PREFIX } from '../access/actors.js';
 import { checklistItemsDueProvider } from '../checklists/attentionProvider.js';
 import { tasksDueProvider } from '../tasks/attentionProvider.js';
 import { bankActivationProvider, bankKeysReviewProvider } from '../banking/ebics/attentionProvider.js';
@@ -120,6 +120,8 @@ function describeActor(ctx: WorkspaceContext, actor: string | null): { kind: Act
   if (actor === null || actor === '') return { kind: 'unknown', name: null };
   if (actor === AGENT_ACTOR) return { kind: 'agent', name: null };
   if (actor === 'studio') return { kind: 'studio', name: null };
+  // D264: a personal API token is a machine acting for a person: named as the agent it is.
+  if (isTokenActor(actor)) return { kind: 'agent', name: null };
   const user = ctx.store.db
     .prepare(`SELECT display_name, email, kind FROM user WHERE actor_id = ? LIMIT 1`)
     .get(actor) as { display_name: string | null; email: string | null; kind: string | null } | undefined;

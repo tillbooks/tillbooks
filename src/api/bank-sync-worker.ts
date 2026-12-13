@@ -2,7 +2,7 @@
  * D142, THE SYNC WORKER: one `bank_sync` call, run in a `worker_threads` worker on its own SQLite
  * connection, so the `till up` process keeps answering while the bank wire waits.
  *
- * WHY THE WHOLE VERB RUNS HERE. The blocking wait lives in the private wire (`Atomics.wait` on a
+ * WHY THE WHOLE VERB RUNS HERE. The blocking wait lives in the wire (`Atomics.wait` on a
  * synchronous HTTP bridge, up to 60 s per request), and its contract is synchronous. Moving the verb,
  * not the wire, keeps both repositories' contracts unchanged: the worker runs the SAME registry action
  * (`getAction('bank_sync').run`), with every gate that implies (tenant, A24 capability, archive, the
@@ -16,11 +16,12 @@
  *
  * The ports can instead come from a module the host names (`portsModule`, exporting
  * `resolveWorkerPorts(options)`), the same shape of seam as `TILL_EBICS_RUNTIME`: the suites use it to
- * put a slow, synthetic bank behind the worker without the private wire.
+ * put a slow, synthetic bank behind the worker without the real wire.
  */
 
 import { parentPort, workerData } from 'node:worker_threads';
 
+import { BookUpgradeRefusedError, refuseUpgrade } from '../core/store/generation.js';
 import { SqliteStore } from '../core/store/sqlite-store.js';
 import { systemClock } from '../core/clock.js';
 import { systemIdGen } from '../core/ids.js';
@@ -32,6 +33,7 @@ import { checkBankActivation, setSyncLeaseHolder } from '../core/banking/ebics/i
 import { makeContext } from '../core/context.js';
 import { ok } from '../core/result.js';
 import { makeDiagnosticsPort } from './support-actions.js';
+import { inWorkspaceScope, setConnectionForwarder, type ConnectionNote } from '../core/egress/connections.js';
 
 /**
  * What the worker runs: the `bank_sync` verb (D142), or the scheduler's daily activation check (D143
@@ -63,6 +65,14 @@ export interface BankSyncReply {
   result: Result;
 }
 
+/**
+ * E07: what the worker posts BEFORE its reply, once per bank request it starts: the note for the
+ * standing egress indicator (`core/egress/connections.ts`). The host checks its shape and keeps it.
+ */
+export interface BankSyncNote {
+  connectionNote: ConnectionNote;
+}
+
 async function resolvePorts(job: BankSyncJob): Promise<Pick<HostEbicsPorts, 'ebicsTransport' | 'ebicsKeystore'>> {
   if (job.portsModule !== undefined) {
     const mod = (await import(job.portsModule)) as { resolveWorkerPorts?: (options: unknown) => unknown };
@@ -92,7 +102,8 @@ function runActivationCheck(store: SqliteStore, job: BankSyncJob, ports: Pick<Ho
     ...(ports.ebicsTransport !== undefined ? { ebicsTransport: ports.ebicsTransport } : {}),
     ...(ports.ebicsKeystore !== undefined ? { ebicsKeystore: ports.ebicsKeystore } : {}),
   });
-  const report = checkBankActivation(ctx, { connectionId, ...(now !== undefined ? { now } : {}) });
+  // E07: an engine call, not a verb, so it names its workspace for the connection note itself.
+  const report = inWorkspaceScope(workspaceId, () => checkBankActivation(ctx, { connectionId, ...(now !== undefined ? { now } : {}) }));
   return ok({ report });
 }
 
@@ -108,7 +119,17 @@ export async function runBankSyncJob(job: BankSyncJob): Promise<Result> {
     // A live wire the owner asked for that cannot be built is loud, never an offline success.
     return err('sync_worker_failed', { action: kind, stage: 'wire', message: e instanceof Error ? e.message : String(e) });
   }
-  const store = new SqliteStore({ location: job.dbPath });
+  // A background job never upgrades a book (`refuseUpgrade`). The host that started this thread opened
+  // the book first, so it is current. The one way to meet an older book here is a new TILL installed
+  // under a running older one: that host still holds the old book open, and upgrading it under its
+  // feet, with no copy, is exactly what must not happen (critic R2 N1).
+  let store: SqliteStore;
+  try {
+    store = new SqliteStore({ location: job.dbPath, beforeUpgrade: refuseUpgrade('A background bank job') });
+  } catch (e) {
+    if (e instanceof BookUpgradeRefusedError) return err('sync_worker_failed', { action: kind, stage: 'open', reason: e.code, message: e.message });
+    throw e;
+  }
   try {
     if (kind === 'activation_check') return runActivationCheck(store, job, ports);
     if (action === undefined) return err('unknown_action', { action: 'bank_sync' });
@@ -132,6 +153,10 @@ export async function runBankSyncJob(job: BankSyncJob): Promise<Result> {
 
 if (parentPort !== null && workerData !== null && typeof workerData === 'object' && 'dbPath' in (workerData as object)) {
   const port = parentPort;
+  // E07: this thread has its own copy of the engine, so a bank request it starts is noted here and
+  // sent on at once to the main thread, where `egress_status` is answered. Sent before the request,
+  // so a worker that dies mid-fetch has already said that it dialled.
+  setConnectionForwarder((connectionNote: ConnectionNote) => port.postMessage({ connectionNote } satisfies BankSyncNote));
   void runBankSyncJob(workerData as BankSyncJob)
     .then((result) => port.postMessage({ result } satisfies BankSyncReply))
     .catch((e: unknown) =>

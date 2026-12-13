@@ -44,6 +44,7 @@ import { Select } from '../../components/Select';
 import './FixedAssets.css';
 import { ASSET_SETTINGS_HREF } from './assetSettings';
 import { PrivateShareDrawer } from './AssetPrivateShare';
+import { bookThisMonth, bookThisMonthNumber } from '../../lib/bookDay';
 
 const newKey = () => crypto.randomUUID();
 
@@ -62,8 +63,7 @@ const PERIOD_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 const YEAR_RE = /^\d{4}$/;
 
 function currentPeriod(): string {
-  const d = new Date();
-  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+  return bookThisMonth();
 }
 
 /** D241 (an-run-yearly): how much one run covers. */
@@ -205,7 +205,7 @@ export function AssetDepreciationRuns() {
   // D241: the frequency, the year and quarter of a longer run, the filters and the granularity.
   const [frequency, setFrequency] = useState<RunFrequency>('month');
   const [year, setYear] = useState(currentPeriod().slice(0, 4));
-  const [quarter, setQuarter] = useState(String(Math.floor(new Date().getUTCMonth() / 3) + 1));
+  const [quarter, setQuarter] = useState(String(Math.floor((bookThisMonthNumber() - 1) / 3) + 1));
   const [categoryId, setCategoryId] = useState('');
   const [costCenterId, setCostCenterId] = useState('');
   const [granularity, setGranularity] = useState<'detailed' | 'summarised'>('detailed');

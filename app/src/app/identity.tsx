@@ -27,6 +27,7 @@ import { useT } from '../i18n';
 import { useCapabilities, type Whoami } from '../lib/capabilities';
 import { useClient } from '../lib/client-context';
 import { isErr } from '../lib/client';
+import { useKeepInView } from '../lib/useKeepInView';
 import { useWorkspace } from './workspace';
 import { InboxGlyph, LockGlyph } from '../components/states/glyphs';
 import { ThemeToggle } from '../components/ThemeToggle';
@@ -101,6 +102,8 @@ export function IdentityChip({ iconOnly = false }: { iconOnly?: boolean }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  useKeepInView(panelRef, open);
   const panelId = useId();
 
   // Close on an outside pointer press or Esc, returning focus to the chip on Esc (spec §6: the
@@ -154,7 +157,7 @@ export function IdentityChip({ iconOnly = false }: { iconOnly?: boolean }) {
         )}
       </button>
       {open && (
-        <div id={panelId} role="dialog" aria-label={t('identity.details.title')} className="rail-identity-details">
+        <div ref={panelRef} id={panelId} role="dialog" aria-label={t('identity.details.title')} className="rail-identity-details">
           <dl className="rail-identity-dl">
             <dt>{t('identity.details.subject')}</dt>
             <dd>{subject}</dd>

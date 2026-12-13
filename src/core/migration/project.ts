@@ -34,6 +34,7 @@ import {
   type CheckedFigure,
 } from './parallelRun.js';
 import { runbookTemplate, listRunbookTemplates, RUNBOOK_TEMPLATE_IDS } from './runbooks/registry.js';
+import { bookToday } from '../time/day.js';
 
 // --- §H-ENUM single sources (no CHECK in the schema; the enum lives here) ------------------------
 
@@ -297,7 +298,7 @@ export function projectCreate(
   }
   // The cutover date is the anchor every reconciliation figure is declared against, so a date in the
   // past at creation refuses (P9): a reconciliation window cannot precede its own anchor.
-  const today = ctx.clock.now().slice(0, 10);
+  const today = bookToday(ctx);
   if ((input.cutoverDate as string) < today) return err('cutover_in_past', { cutoverDate: input.cutoverDate, today });
 
   const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, input.idempotencyKey as string, 'project_create');
@@ -782,7 +783,7 @@ export function projectList(ctx: WorkspaceContext, input: { status?: unknown; sa
   const rows = ctx.store.db
     .prepare('SELECT * FROM implementation_project WHERE workspace_id = ? ORDER BY created_at DESC, id DESC')
     .all(ctx.workspaceId) as ProjectRow[];
-  const today = ctx.clock.now().slice(0, 10);
+  const today = bookToday(ctx);
   const projects = rows
     .filter((r) => statusFilter === undefined || r.status === statusFilter)
     .map((project) => {

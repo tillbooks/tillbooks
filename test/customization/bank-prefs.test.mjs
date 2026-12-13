@@ -12,7 +12,7 @@ import { getAction } from '../../dist/api/registry.js';
 import { PREF_AREAS, PREF_DEFS, prefDef, prefValueFits } from '../../dist/core/customization/index.js';
 import { freshDeps, mintWorkspace } from '../api/support.mjs';
 
-const KEYS = ['bank.detail_position', 'bank.detail_auto_threshold', 'bank.detail_width', 'bank.detail_height', 'bank.booking_view', 'bank.focus_list_hidden', 'bank.list_scroll', 'bank.rule_name', 'bank.status_chip', 'bank.line_view', 'bank.receipt_filter', 'bank.docked_list', 'bank.column_widths'];
+const KEYS = ['bank.detail_position', 'bank.detail_auto_threshold', 'bank.detail_width', 'bank.detail_height', 'bank.booking_view', 'bank.focus_list_hidden', 'bank.list_scroll', 'bank.rule_name', 'bank.status_chip', 'bank.line_view', 'bank.receipt_filter', 'bank.docked_list', 'bank.list_model', 'bank.receipt_column', 'bank.column_widths'];
 
 test('the bank area carries the detail-area and booking-view preferences, in this order, all per person', () => {
   const bank = PREF_DEFS.filter((d) => d.area.id === 'bank');
@@ -92,6 +92,9 @@ test('the verbs answer the bank preferences for the calling person: set, read ba
     ['bank.receipt_filter', 'open_and_booked', true],
     // D216, judge round 4 round 2 (W5): beside a docked detail, the round 4 lines.
     ['bank.docked_list', 'lines', true],
+    // D271: the open lines in two groups; the receipt column shown.
+    ['bank.list_model', 'groups', true],
+    ['bank.receipt_column', 'on', true],
     // D213 (R19): the column widths, out of localStorage.
     ['bank.column_widths', {}, true],
   ]);
@@ -113,4 +116,31 @@ test('the verbs answer the bank preferences for the calling person: set, read ba
   const reset = call('prefs_reset', { workspaceId: ws, area: 'bank' });
   assert.equal(reset.ok, true);
   assert.equal(call('prefs_get', { workspaceId: ws, key: 'bank.detail_position' }).pref.value, 'inline');
+});
+
+test('D271 (pick B "Zwei Stapel"): two groups and the receipt column are the defaults; every other value stays choosable and is refused only when unknown', () => {
+  const deps = freshDeps();
+  const ws = mintWorkspace(deps, 'Seeblick Probe GmbH', 'ws-bank-d271').workspaceId;
+  const call = (name, input) => getAction(name).run({ ...deps, actor: 'studio' }, input);
+  const pinned = {
+    'bank.list_model': [['groups', 'tabs'], 'groups', { groups: 'Zwei Stapel', tabs: 'Eine Liste' }],
+    'bank.receipt_column': [['on', 'off'], 'on', { on: 'Zeigen', off: 'Ausblenden' }],
+  };
+  for (const [key, [values, fallback, words]] of Object.entries(pinned)) {
+    const d = prefDef(key);
+    assert.ok(d !== undefined, `${key} is registered`);
+    assert.deepEqual(d.schema, { type: 'enum', values }, `${key}: its values`);
+    assert.equal(d.default, fallback, `${key}: the owner's pick is the default`);
+    assert.equal(d.scope, 'person');
+    for (const v of values) {
+      assert.equal(d.valueLabels[v]['de-CH'], words[v], `${key}=${v}: de-CH`);
+      assert.ok(d.valueLabels[v].en.trim() !== '', `${key}=${v}: en`);
+      const set = call('prefs_set', { workspaceId: ws, key, value: v });
+      assert.equal(set.ok, true, `${key}=${v} is accepted`);
+      assert.equal(call('prefs_get', { workspaceId: ws, key }).pref.value, v);
+    }
+    assert.equal(call('prefs_set', { workspaceId: ws, key, value: 'states' }).ok, false, `${key}: a reserved, unbuilt value is refused`);
+  }
+  assert.equal(prefDef('bank.list_model').label['de-CH'], 'Offene Bankzeilen');
+  assert.equal(prefDef('bank.receipt_column').label['de-CH'], 'Belege-Spalte');
 });

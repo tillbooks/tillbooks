@@ -69,6 +69,11 @@ export type ActionInvoker = (
   tool: string,
   input: Record<string, unknown>,
   asActor: string,
+  /**
+   * Optional (critic r2 R2-2, one clock read per act): a composite that already read its instant runs the inner verb
+   * on that instant, so the composite and the verb it delegates to decide their days from one read.
+   */
+  at?: string,
 ) => Result;
 
 export interface AutomationEvent {

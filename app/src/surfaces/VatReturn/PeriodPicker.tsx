@@ -22,6 +22,7 @@
 import { useEffect, useRef, useState } from 'react';
 
 import { useT, formatDate } from '../../i18n';
+import { useKeepInView } from '../../lib/useKeepInView';
 import { Skeleton } from '../../components/states';
 import { LockGlyph } from './glyphs';
 import { periodTitle, statusOf, todayIso, type VatPeriod } from './model';
@@ -39,6 +40,7 @@ export function PeriodPicker({ periods, loading, failed, selected, onSelect, onR
   const t = useT();
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const popRef = useRef<HTMLDivElement>(null);
   const today = todayIso();
 
   useEffect(() => {
@@ -57,6 +59,10 @@ export function PeriodPicker({ periods, loading, failed, selected, onSelect, onR
     };
   }, [open]);
 
+  // The menu hangs from the trigger at the LEFT of the header; wherever the pane is narrower than it,
+  // the shared hook moves it back inside (the defect this replaces: a fixed `right: 0` cut it off).
+  useKeepInView(popRef, open);
+
   const label = selected === null ? t('vat.return.pickPeriod') : periodTitle(selected);
 
   return (
@@ -71,7 +77,7 @@ export function PeriodPicker({ periods, loading, failed, selected, onSelect, onR
         {t('vat.return.periodTrigger', { period: label })}
       </button>
       {open && (
-        <div className="vr-picker-pop panel" role="menu" aria-label={t('vat.return.periodMenu')}>
+        <div ref={popRef} className="vr-picker-pop panel" role="menu" aria-label={t('vat.return.periodMenu')}>
           {loading && <Skeleton rows={3} height={24} />}
           {/* Never an empty dropdown: an error row with a retry, because a blank menu reads as
               "there is nothing to pick" and sends the operator looking in the wrong place. */}

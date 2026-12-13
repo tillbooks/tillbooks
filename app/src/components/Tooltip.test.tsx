@@ -181,6 +181,58 @@ describe('Tooltip with real user-event sequences (Ruhig 3 critic round 2)', () =
  * D177: in the overlay layer (TooltipPortalContext) the component places the bubble itself. jsdom has no
  * layout, so the trigger's and the bubble's boxes are given here.
  */
+describe('Tooltip beside its trigger stays inside the window vertically (12.12.2026)', () => {
+  const box = (x: number, y: number, w: number, h: number) => ({ x, y, left: x, top: y, width: w, height: h, right: x + w, bottom: y + h, toJSON: () => ({}) }) as DOMRect;
+  function open(placement: 'top' | 'bottom', trigger: DOMRect, bubble: DOMRect) {
+    window.innerWidth = 1512;
+    window.innerHeight = 982;
+    const spy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this.getAttribute('role') === 'tooltip' ? bubble : trigger;
+    });
+    render(
+      <Tooltip content="Ansicht anpassen" placement={placement}>
+        <button type="button">Zahnrad</button>
+      </Tooltip>,
+    );
+    act(() => screen.getByRole('button', { name: 'Zahnrad' }).focus());
+    const tip = screen.getByRole('tooltip', { hidden: true });
+    spy.mockRestore();
+    return tip;
+  }
+
+  it('above a trigger in the top bar it would leave the window: it opens below', () => {
+    const tip = open('top', box(1263, 34, 28, 28), box(1221, -10, 112, 36));
+    expect(tip).toHaveClass('tooltip-bottom');
+    expect(tip).not.toHaveClass('tooltip-top');
+  });
+
+  it('above a trigger with room above: it stays above', () => {
+    const tip = open('top', box(600, 400, 28, 28), box(558, 356, 112, 36));
+    expect(tip).toHaveClass('tooltip-top');
+  });
+
+  it('below a trigger at the bottom edge: it opens above', () => {
+    const tip = open('bottom', box(600, 940, 28, 28), box(558, 976, 112, 36));
+    expect(tip).toHaveClass('tooltip-top');
+  });
+
+  it('with no room on either side it keeps the asked side', () => {
+    window.innerHeight = 60;
+    const spy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this.getAttribute('role') === 'tooltip' ? box(0, -20, 112, 36) : box(20, 24, 28, 28);
+    });
+    render(
+      <Tooltip content="Eng">
+        <button type="button">Eng</button>
+      </Tooltip>,
+    );
+    act(() => screen.getByRole('button', { name: 'Eng' }).focus());
+    expect(screen.getByRole('tooltip', { hidden: true })).toHaveClass('tooltip-top');
+    spy.mockRestore();
+    window.innerHeight = 982;
+  });
+});
+
 describe('Tooltip in the overlay layer (D177)', () => {
   const box = (x: number, y: number, w: number, h: number) => ({ x, y, left: x, top: y, width: w, height: h, right: x + w, bottom: y + h, toJSON: () => ({}) }) as DOMRect;
   function place(placement: 'top' | 'bottom' | 'left', align: 'center' | 'start', trigger: DOMRect, bubble: DOMRect) {
@@ -223,3 +275,56 @@ describe('Tooltip in the overlay layer (D177)', () => {
     expect(tip.style.maxWidth).toBe('142px');
   });
 });
+
+describe('Tooltip that would be cut or covered lifts into the overlay layer (12.12.2026)', () => {
+  const box = (x: number, y: number, w: number, h: number) => ({ x, y, left: x, top: y, width: w, height: h, right: x + w, bottom: y + h, toJSON: () => ({}) }) as DOMRect;
+  const doc = document as unknown as { elementFromPoint?: (x: number, y: number) => Element | null };
+
+  function open(top: (x: number) => 'bubble' | 'other') {
+    window.innerWidth = 1512;
+    window.innerHeight = 982;
+    const other = document.createElement('main');
+    const spy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this.getAttribute('role') === 'tooltip' ? box(154, 314, 132, 40) : box(206, 358, 28, 24);
+    });
+    doc.elementFromPoint = (x) => (top(x) === 'bubble' ? document.querySelector('[role="tooltip"]') : other);
+    const view = render(
+      <nav style={{ overflow: 'hidden' }}>
+        <Tooltip content="Mehr zu Bankkonten">
+          <button type="button">Mehr</button>
+        </Tooltip>
+      </nav>,
+    );
+    act(() => screen.getByRole('button', { name: 'Mehr' }).focus());
+    const tip = screen.getByRole('tooltip', { hidden: true });
+    spy.mockRestore();
+    delete doc.elementFromPoint;
+    return { tip, nav: view.container.querySelector('nav') as HTMLElement };
+  }
+
+  it('cut at the rail edge (its right corners are under the page): it stands in the overlay layer, whole', () => {
+    const { tip, nav } = open((x) => (x > 256 ? 'other' : 'bubble'));
+    expect(tip).toHaveClass('tooltip--portal');
+    expect(tip).toHaveClass('is-open');
+    expect(nav.contains(tip)).toBe(false);
+    expect(tip.parentElement).toBe(document.body);
+    expect(tip.style.position).toBe('fixed');
+    // The trigger still names it as its description.
+    expect(screen.getByRole('button', { name: 'Mehr' })).toHaveAttribute('aria-describedby', tip.id);
+  });
+
+  it('whole and on top where it stands: it stays beside its trigger', () => {
+    const { tip, nav } = open(() => 'bubble');
+    expect(tip).not.toHaveClass('tooltip--portal');
+    expect(nav.contains(tip)).toBe(true);
+  });
+
+  it('shut again, it is back beside its trigger', () => {
+    const { nav } = open((x) => (x > 256 ? 'other' : 'bubble'));
+    act(() => screen.getByRole('button', { name: 'Mehr' }).blur());
+    const tip = screen.getByRole('tooltip', { hidden: true });
+    expect(tip).not.toHaveClass('is-open');
+    expect(nav.contains(tip)).toBe(true);
+  });
+});
+

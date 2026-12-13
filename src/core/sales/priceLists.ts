@@ -62,6 +62,7 @@ import type { Result } from '../result.js';
 import { CURRENCIES } from '../setup/enums.js';
 import { baseCurrencyOf } from '../fx/rates.js';
 import { isValidRateDate, toIsoDay } from '../vat/rateEras.js';
+import { bookToday, documentDayOf, INSTANT_WITH_OFFSET } from './documentNumbering.js';
 
 interface PriceListRow {
   id: string;
@@ -467,6 +468,20 @@ export interface ResolvePriceInput {
   at?: string | null;
 }
 
+/**
+ * An instant whose clock time and offset are real: hours 00 to 23, minutes and seconds 00 to 59, an offset within
+ * +-18:00 (critic r5 M2). `Date.parse` alone answers NaN for most impossible times, but not all engines agree on
+ * the edges (`T24:00`), so the fields are read.
+ */
+function isRealInstant(value: string): boolean {
+  const m = /^\d{4}-\d{2}-\d{2}T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|([+-])(\d{2}):?(\d{2}))$/.exec(value);
+  if (m === null || Number.isNaN(Date.parse(value))) return false;
+  const [, hh, mi, ss, zone, , oh, om] = m;
+  if (Number(hh) > 23 || Number(mi) > 59 || (ss !== undefined && Number(ss) > 59)) return false;
+  if (zone !== 'Z' && (Number(oh) > 18 || Number(om) > 59)) return false;
+  return true;
+}
+
 export function resolvePrice(ctx: WorkspaceContext, input: ResolvePriceInput): Result {
   const item = readItemPriceFields(ctx, input.itemId);
   if (item === undefined) return err('not_found', { itemId: input.itemId });
@@ -475,10 +490,22 @@ export function resolvePrice(ctx: WorkspaceContext, input: ResolvePriceInput): R
 
   // `at` decides which stored price is quoted, so a malformed one is refused rather than compared
   // (see the header: '16.07.2026' silently fell back to base, 'heute' silently won the future).
-  // Absent means today, and both paths normalise to the bare day so the comparison is total.
+  // Absent means today on the BOOK's calendar (`time.zone`, D172; `UTC` keeps the old cut; sales-book-day,
+  // 09.12.2026), never the UTC day of the clock; both paths normalise to the bare day so the comparison is total.
+  // A given instant is cut on the same calendar (critic r1 F1): `2026-12-31T23:30:00Z` is 01.01.2027 in a Zurich
+  // book, exactly what an omitted `at` answers at that moment. A bare day stays as written. An instant without an
+  // offset would be read in the HOST's zone by Date.parse, neither UTC nor the book's, so it is refused (as A12 does).
   const given = typeof input.at === 'string' && input.at.length > 0 ? input.at : null;
   if (given !== null && !isValidRateDate(given)) return err('invalid_input', { field: 'at' });
-  const at = toIsoDay(given ?? ctx.clock.now());
+  if (given !== null && given.length > 10 && !INSTANT_WITH_OFFSET.test(given)) {
+    return err('invalid_input', { field: 'at', reason: 'instant_without_offset' });
+  }
+  // Critic r5 M2 (closed with engine-book-day): a time or an offset that is no time (`T99:99Z`, `+99:99`) is refused,
+  // never read as its written day.
+  if (given !== null && given.length > 10 && !isRealInstant(given)) {
+    return err('invalid_input', { field: 'at', reason: 'not_an_instant' });
+  }
+  const at = given !== null ? (given.length > 10 ? documentDayOf(ctx, given) : toIsoDay(given)) : bookToday(ctx);
   const contactId = typeof input.contactId === 'string' && input.contactId.length > 0 ? input.contactId : null;
 
   if (contactId !== null) {

@@ -20,7 +20,7 @@
  * settled row already points at it: the period, outcome and timestamp survive, only the pointer is
  * released, critic probe C3).
  *
- * `due_stamped` records the due date the tick wrote onto the draft at creation (clock day +
+ * `due_stamped` records the due date the tick wrote onto the draft at creation (the book's day in `time.zone` +
  * due_days). It is what lets the issue-time re-assert tell a machine stamp from a due date a human
  * negotiated on the waiting draft: equal means machine (re-assert from today), different means human
  * (keep it). The F4 repair, spec §4b.
@@ -79,7 +79,7 @@ CREATE TABLE IF NOT EXISTS recurring_run_log (
   outcome       TEXT NOT NULL,
   -- The invoked verb's own rejection code, verbatim, or NULL. Never a stack trace.
   error         TEXT,
-  -- The due date the tick stamped on the draft (clock day + due_days), or NULL. See module note.
+  -- The due date the tick stamped on the draft (the book's day (time.zone) + due_days), or NULL. See module note.
   due_stamped   TEXT,
   ran_at        TEXT NOT NULL,
   -- D141 (non-author critic R2, 28.09.2026): the fingerprint of the draft the tick CREATED, on every

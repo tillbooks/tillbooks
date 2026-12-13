@@ -143,7 +143,7 @@ test('BLOCKER: validateQrBill rejects out-of-charset characters in EVERY payload
     ['debtor.name', { debtor: { ...VALID_QR_INPUT.debtor, name: 'Muster \u{1F680} AG' } }],
     ['debtor.town', { debtor: { ...VALID_QR_INPUT.debtor, town: 'Bern\r\nCH' } }],
     // The IBAN is checked AFTER whitespace normalisation, because that is what the encoder emits.
-    ['iban', { iban: 'CH4431999123000889012' }],
+    ['iban', { iban: 'CH4431999123000889012\u0001' }],
     ['unstructuredMessage', { unstructuredMessage: 'Rechnung\r\nR-2026-0001' }],
     ['billingInfo', { billingInfo: '//S1/10/R\r\n-2026-0001' }],
     ['ebillIdentifier', { ebillIdentifier: 'billing@muster.example\r\nEPD' }],

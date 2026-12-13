@@ -26,6 +26,7 @@ import { TillClientProvider } from '../../lib/client-context';
 import { TillClient, type Transport, type RestResponse } from '../../lib/client';
 import { WorkspaceProvider } from '../../app/workspace';
 import { CapabilitiesContext, ALLOW_ALL, type Capabilities } from '../../lib/capabilities';
+import { PrefsProvider, PrefsStore } from '../../lib/prefs';
 import { neverSettles, watchReads, hang } from '../../test-transport';
 import { VatReturn } from './VatReturn';
 
@@ -89,14 +90,29 @@ function transportFor(table: Record<string, RestResponse>): Transport {
   return async (action) => table[action] ?? at({ ok: false, error: 'unknown_action' }, 404);
 }
 
-function renderSurface(transport: Transport, workspaceId: string | null = 'ws_1', capabilities?: Capabilities) {
+/**
+ * The screen's person preferences these suites assume, stated rather than inherited from the defaults: every
+ * Ziffer (`vat.return_form_rows = all`, the golden and the row tests are about every row) in the list look
+ * (`vat.return_form_look = list`). The defaults (`with_value`, `estv`) have their own tests below.
+ */
+const SEED_PREFS: Record<string, string> = { 'vat.return_form_rows': 'all', 'vat.return_form_look': 'list', 'vat.return_form_labels': 'official' };
+
+function seededPrefs(prefs: Record<string, string>): PrefsStore {
+  const store = new PrefsStore(null, null, { useCache: false });
+  for (const [k, v] of Object.entries(prefs)) store.seed(k, v);
+  return store;
+}
+
+function renderSurface(transport: Transport, workspaceId: string | null = 'ws_1', capabilities?: Capabilities, prefs: Record<string, string> = SEED_PREFS) {
   const tree = (
     <TillClientProvider client={new TillClient(transport)}>
       <I18nProvider>
         <WorkspaceProvider initialId={workspaceId}>
-          <MemoryRouter initialEntries={['/mwst']}>
-            <VatReturn />
-          </MemoryRouter>
+          <PrefsProvider store={seededPrefs(prefs)}>
+            <MemoryRouter initialEntries={['/mwst']}>
+              <VatReturn />
+            </MemoryRouter>
+          </PrefsProvider>
         </WorkspaceProvider>
       </I18nProvider>
     </TillClientProvider>
@@ -222,14 +238,14 @@ describe('A07 MWST-Abrechnung: the healthy effektiv return', () => {
     expect(screen.getByRole('button', { name: 'Zeitraum: Q2/2026' })).toBeInTheDocument();
     expect(screen.queryByText('Aktive Abrechnungsperiode')).toBeNull();
     expect(screen.queryByText(/01\.04\.2026 bis 30\.06\.2026/)).toBeNull();
-    const outsideSettlement = (el: Element) => el.closest('.vr-settle') === null;
-    expect(screen.getAllByText(/Q2\/2026/).filter(outsideSettlement)).toHaveLength(1);
-    // Twice on purpose: once in the strip above the form, once as Ziffer 500 inside it. That is
-    // what the ESTV form does, so the query names both rather than pretending one of them is wrong.
-    expect(screen.getAllByText('Zu bezahlender Betrag')).toHaveLength(2);
+    // The head card names the period once (the period list on the left and the picker name it too, D272).
+    expect(within(document.querySelector('.vr-card') as HTMLElement).getAllByText(/Q2\/2026/).filter((el) => el.closest('.vr-settle') === null)).toHaveLength(1);
+    // Once: Ziffer 500 in the form. The payable strip is gone (D272); the head card carries the amount.
+    expect(screen.getAllByText('Zu bezahlender Betrag')).toHaveLength(1);
     // Outside the A38 settlement panel, which shows the same net (the settlement of this book moves
-    // exactly the payable to 2201) and is asserted on its own below.
-    expect(screen.getAllByText("CHF 1'596.20").filter((el) => el.closest('.vr-settle') === null)).toHaveLength(2);
+    // exactly the payable to 2201) and is asserted on its own below, and outside the period list, whose rows
+    // carry each ended period's amount (r-list-amount; every period of this fixture reads the same return).
+    expect(screen.getAllByText("CHF 1'596.20").filter((el) => el.closest('.vr-settle') === null && el.closest('.vr-periods') === null)).toHaveLength(2);
   });
 
   it('renders the WHOLE ESTV form, not only the boxes the ledger filled', async () => {
@@ -276,11 +292,14 @@ describe('A07 MWST-Abrechnung: the healthy effektiv return', () => {
     expect(within(row415).getAllByText('–').length).toBeGreaterThan(0);
   });
 
-  it('reports the reconciliation as agreeing, with no warn glyph and no colour-only signal', async () => {
+  it('reports the reconciliation as agreeing by its silence: no Differenz chip, no warn glyph, no colour-only signal (D272)', async () => {
     vi.setSystemTime(TODAY);
     renderSurface(transportFor(routes()));
     await settled();
-    expect(screen.getByText('Abstimmung MWST-Konten: stimmt überein')).toBeInTheDocument();
+    // D272: a problem is a chip in the head card; an Abstimmung that agrees is not a problem and draws none.
+    expect(screen.queryByRole('button', { name: /weichen um/ })).toBeNull();
+    expect(screen.queryByText(/ungeklärt/)).toBeNull();
+    expect(document.querySelector('.vr-recon-glyph')).toBeNull();
   });
 
   it('marks steps 1 and 2 done and NEVER marks the export or the ePortal upload done', async () => {
@@ -463,7 +482,7 @@ describe('A07: S7, the eCH-0217 export (owner decision W3)', () => {
       transportFor(
         routes({
           vat_export_ech0217: at({ ok: false, error: 'ambiguous_rate_on_form_line', codes: ['303'] }, 422),
-          get_entry: at({ ok: true, entry: { id: entryId, date: '2026-05-15', ref: 'BEL-1', description: null } }),
+          vat_period_checks: at({ ok: true, periodStart: '2026-04-01', periodEnd: '2026-06-30', bookings: 1, withoutReceipt: { count: 0, entryIds: [] }, openBankLines: { count: 0 }, drill: { code: '303', total: 1, offset: 0, limit: 50, rows: [{ id: entryId, date: '2026-05-15', ref: 'BEL-1', description: null, receiptCount: 1 }] } }),
         }),
       ),
     );
@@ -503,6 +522,8 @@ describe('A07: S7, the eCH-0217 export (owner decision W3)', () => {
     vi.setSystemTime(TODAY);
     let returns = 0;
     const transport: Transport = async (action, input) => {
+      // Only the selected period's reads: the period list reads every ended period's amount (r-list-amount).
+      if (action === 'vat_return' && (input as { periodStart?: string }).periodStart !== '2026-04-01') return transportFor(routes())(action, input);
       if (action === 'vat_return') {
         returns += 1;
         return returns === 1 ? at(returnFixture) : at(needsConfigFixture, 422);
@@ -609,7 +630,9 @@ describe('A07: ERROR', () => {
   it('banners an unrecognised rejection with a retry and re-reads on click', async () => {
     vi.setSystemTime(TODAY);
     let calls = 0;
-    const transport: Transport = async (action) => {
+    const transport: Transport = async (action, input) => {
+      // Only the selected period's reads: the period list reads every ended period's amount (r-list-amount).
+      if (action === 'vat_return' && (input as { periodStart?: string }).periodStart !== '2026-04-01') return transportFor(routes())(action, input);
       if (action === 'vat_return') {
         calls += 1;
         return calls === 1 ? at({ ok: false, error: 'boom' }, 500) : at(returnFixture);
@@ -688,58 +711,70 @@ describe('A07: the five refusals', () => {
   });
 });
 
-describe('A07: the Abstimmung (owner decision W2)', () => {
-  it('warns on an unexplained difference in one line and never disables filing', async () => {
+describe('A07: the Abstimmung is the Differenz chip and its docked panel (owner decision W2, D272)', () => {
+  it('a difference is one chip in the head card; it opens the panel beside the form, and filing stays enabled', async () => {
     vi.setSystemTime(TODAY);
     renderSurface(transportFor(routes({ vat_return: at(driftFixture) })));
     await settled();
-    const line = reconLine();
-    expect(line).toHaveTextContent('Abstimmung MWST-Konten: CHF 148.50 ungeklärt');
-    expect(line.querySelector('svg')).not.toBeNull(); // the one warn glyph
-    // The remainder is its own money span inside the verdict (C2 F4): tabular, never wrapped.
-    expect(line.querySelector('.vr-recon-verdict .t-money')).toHaveTextContent(/^CHF 148\.50$/);
-    // The explanation is the (i)'s card, not a paragraph at rest (D152 rule 4).
-    expect(describedText(within(line).getByRole('button', { name: 'Was die Abstimmung bedeutet' }))).toMatch(
-      /TILL ordnet die Differenz noch keiner Ursache zu/,
-    );
-    // Filing is a statutory obligation with a deadline. The bridge is TILL's own heuristic, so it
-    // warns loudly and stays out of the way.
+    const chip = screen.getByRole('button', { name: /weichen um 148\.50 ab/ });
+    expect(chip).toHaveAttribute('aria-pressed', 'false');
+    expect(chip).toHaveTextContent(/148\.50\s*Differenz/);
+    expect(document.querySelector('.vr-recon-line')).toBeNull(); // no Abstimmung on the page at rest
+    await userEvent.click(chip);
+    const panel = screen.getByRole('complementary', { name: 'Differenz Q2/2026' });
+    // The amount is its own money span inside the verdict, so the verdict's whole text is what reads.
+    expect(panel.querySelector('.vr-recon-verdict')).toHaveTextContent(/CHF 148\.50 ungeklärt/);
+    // The overview stays on screen beside the panel: the form is not replaced.
+    expect(screen.getByRole('rowheader', { name: '313' })).toBeInTheDocument();
+    // Filing is a statutory obligation with a deadline; the bridge is TILL's own heuristic, so it never blocks.
     await userEvent.click(screen.getByRole('button', { name: 'Weitere Aktionen zur Abrechnung' }));
     expect(screen.getByRole('menuitem', { name: 'Als eingereicht markieren' })).toBeEnabled();
   });
 
-  it('rests CLOSED on a difference, and the chevron shows the arithmetic against the real account', async () => {
+  it('the panel lists the bookings behind the difference, a rest of its own, and a row opens its booking (round 4)', async () => {
     vi.setSystemTime(TODAY);
-    renderSurface(transportFor(routes({ vat_return: at(driftFixture) })));
+    renderSurface(
+      transportFor(
+        routes({
+          vat_return: at(driftFixture),
+          vat_period_checks: at({
+            ok: true,
+            periodStart: '2026-04-01',
+            periodEnd: '2026-06-30',
+            bookings: 3,
+            withoutReceipt: { count: 0, entryIds: [] },
+            openBankLines: { count: 0 },
+            drill: null,
+            difference: {
+              differenceMinor: 14850,
+              total: 1,
+              rows: [{ id: 'entry_diff', date: '2026-06-01', ref: 'BEL-9', description: 'Korrektur MWST', amountMinor: 10000 }],
+              unattributedMinor: 4850,
+            },
+          }),
+        }),
+      ),
+    );
     await settled();
-    // D152 rule 5: nothing opens itself. It used to open on a difference (250px of table, note, button).
-    const chevron = within(reconLine()).getByRole('button', { name: 'Abstimmung im Detail' });
-    expect(chevron).toHaveAttribute('aria-expanded', 'false');
-    expect(screen.queryByText('Ziff. 399 Total geschuldete Steuer')).not.toBeVisible();
-    expect(screen.queryByRole('button', { name: 'Buchungen auf den MWST-Konten prüfen' })).toBeNull();
-
-    await userEvent.click(chevron);
-    expect(chevron).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByText('Ziff. 399 Total geschuldete Steuer')).toBeVisible();
-    expect(screen.getByText('Bewegung Konto 2200')).toBeVisible();
-    expect(screen.getByText("CHF 3'553.70")).toBeVisible();
-    expect(screen.getByRole('button', { name: 'Buchungen auf den MWST-Konten prüfen' })).toBeVisible();
+    await userEvent.click(screen.getByRole('button', { name: /weichen um 148\.50 ab/ }));
+    const panel = screen.getByRole('complementary', { name: 'Differenz Q2/2026' });
+    const rows = within(panel).getByRole('region', { name: 'Buchungen hinter der Differenz' });
+    expect(within(rows).getByText('nicht zugeordnet')).toBeInTheDocument();
+    expect(within(rows).getByText('CHF 48.50')).toBeInTheDocument();
+    await userEvent.click(within(rows).getByRole('button', { name: /Korrektur MWST/ }));
+    const receipt = await screen.findByRole('complementary', { name: 'Beleg' });
+    expect(receipt).toHaveAttribute('data-entry', 'entry_diff');
+    expect(screen.queryByRole('complementary', { name: 'Differenz Q2/2026' })).toBeNull();
   });
 
-  it('says a clean Abstimmung in one line with one glyph, closed, and the sentence behind the (i)', async () => {
+  it('a clean Abstimmung draws no Differenz chip', async () => {
     vi.setSystemTime(TODAY);
     renderSurface(transportFor(routes()));
     await settled();
-    const line = reconLine();
-    expect(line).toHaveTextContent('Abstimmung MWST-Konten: stimmt überein');
-    expect(line.querySelectorAll('svg.vr-recon-glyph')).toHaveLength(1);
-    expect(within(line).getByRole('button', { name: 'Abstimmung im Detail' })).toHaveAttribute('aria-expanded', 'false');
-    expect(describedText(within(line).getByRole('button', { name: 'Was die Abstimmung bedeutet' }))).toBe(
-      'Die geschuldete Steuer entspricht der Bewegung auf dem MWST-Konto.',
-    );
+    expect(screen.queryByRole('button', { name: /weichen um/ })).toBeNull();
   });
 
-  it('says the Saldo method cannot be checked, and shows NO drift figure at all', async () => {
+  it('the Saldo method has nothing to compare: no chip and NO drift figure at all', async () => {
     vi.setSystemTime(TODAY);
     renderSurface(
       transportFor({
@@ -748,11 +783,12 @@ describe('A07: the Abstimmung (owner decision W2)', () => {
         get_company_profile: PROFILE,
       }),
     );
-    expect(await screen.findByText(/Die Saldomethode lässt sich nicht gegen Konto 2200 prüfen/)).toBeInTheDocument();
-    // The payload carries driftMinor -53229 beside `applicable: false`. Printing it would report a
-    // discrepancy the engine explicitly declined to compute.
+    // A Saldo return has no Ziffer 303 row, so the effektiv `settled()` waiter does not apply: its 323 does.
+    await screen.findByRole('rowheader', { name: '323' });
+    // The payload carries driftMinor -53229 beside `applicable: false`; printing it would report a discrepancy
+    // the engine explicitly declined to compute.
+    expect(screen.queryByRole('button', { name: /weichen um/ })).toBeNull();
     expect(screen.queryByText('CHF -532.29')).toBeNull();
-    expect(screen.queryByText(/ungeklärt/)).toBeNull();
   });
 
   it('leaves journey step 2 NOT done while a difference is unexplained', async () => {
@@ -817,6 +853,33 @@ describe('A07: the period picker', () => {
     // Q3 has not ended on 15.08.2026.
     expect(items[2]).toHaveTextContent('offen');
     expect(screen.queryByRole('textbox')).toBeNull();
+  });
+
+  it('opens the menu from the LEFT edge of its trigger, and moves it back inside a pane too narrow for it', async () => {
+    // The trigger sits at the left of the header (the filter slot), so a menu anchored to its RIGHT edge
+    // ran left out of the pane and under the sidebar. The rule must anchor left; the shared hook is the
+    // net for the pane that is narrower than the menu.
+    const rule = /\.vr-picker-pop\s*\{([^}]*)\}/.exec(vatReturnCss)?.[1] ?? '';
+    expect(rule).toMatch(/left:\s*0\s*;/);
+    expect(rule).not.toMatch(/(^|[\s;])right:/);
+
+    vi.setSystemTime(TODAY);
+    const spy = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      const menu = this.getAttribute('role') === 'menu';
+      // jsdom has no layout: the menu stands 120px left of the window, 320px wide.
+      const box = menu ? { left: -120 + Number.parseFloat((this as HTMLElement).style.translate || '0'), top: 140, width: 320, height: 200 } : { left: 0, top: 100, width: 140, height: 32 };
+      return { ...box, right: box.left + box.width, bottom: box.top + box.height, x: box.left, y: box.top, toJSON: () => ({}) } as DOMRect;
+    });
+    try {
+      renderSurface(transportFor(routes()));
+      await settled();
+      await userEvent.click(screen.getByRole('button', { name: /Zeitraum/ }));
+      const menu = screen.getByRole('menu', { name: 'Abrechnungsperiode wählen' });
+      // jsdom serialises a zero y away (`128px 0px` reads back as `128px`); a browser keeps both.
+      expect(menu.style.translate).toMatch(/^128px( 0px)?$/);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('names an already-filed period as filed', async () => {
@@ -1118,7 +1181,7 @@ describe('A07: the Ziffer figures render identically after D152', () => {
     );
     await screen.findByText(/MWSTV Art. 84 Abs. 3/);
     const rows = [...container.querySelectorAll('table tr')].filter((tr) => tr.closest('.vr-settle') === null);
-    const payable = [...container.querySelectorAll('.vr-payable')];
+    const payable = [...container.querySelectorAll('.vr-card .vr-head-amount')];
     const refusal = (container.querySelector('.vr-refusal')?.textContent ?? '').replace(/\s+/g, ' ').trim();
     const golden = (formRowsGolden as Record<string, { payable: string[]; rows: string[]; refusal?: string }>)['saldo-split'];
     expect({ payable: payable.map((e) => e.textContent), rows: rows.map((r) => r.textContent), refusal }).toEqual(golden);
@@ -1131,11 +1194,67 @@ describe('A07: the Ziffer figures render identically after D152', () => {
       const rows = [...container.querySelectorAll('table tr')]
         .filter((tr) => tr.closest('.vr-settle') === null)
         .map((tr) => [...tr.querySelectorAll('th,td')].map((c) => (c.textContent ?? '').replace(/\s+/g, ' ').trim()).join(' | '));
-      const payable = [...container.querySelectorAll('.vr-payable')].map((e) => (e.textContent ?? '').replace(/\s+/g, ' ').trim());
+      const payable = [...container.querySelectorAll('.vr-card .vr-head-amount')].map((e) => (e.textContent ?? '').replace(/\s+/g, ' ').trim());
       const golden = (formRowsGolden as Record<string, { payable: string[]; rows: string[] }>)[name];
       expect({ payable, rows: [...new Set(rows)] }).toEqual(golden);
     });
   }
+});
+
+describe('A07: the form-row and form-look defaults (vat.return_form_rows = with_value, vat.return_form_look = estv)', () => {
+  it('with_value hides a detail Ziffer with no figure and keeps every declared total', async () => {
+    vi.setSystemTime(TODAY);
+    renderSurface(transportFor(routes({})), 'ws_1', undefined, { 'vat.return_form_rows': 'with_value', 'vat.return_form_look': 'list' });
+    await screen.findByRole('rowheader', { name: '303' });
+    for (const shown of ['200', '303', '313', '399', '479', '500']) expect(screen.getByRole('rowheader', { name: shown })).toBeInTheDocument();
+    for (const hidden of ['205', '343', '410', '415', '420']) expect(screen.queryByRole('rowheader', { name: hidden })).toBeNull();
+  });
+
+  it('the ESTV look with `all` shows every Ziffer in a box, with the parts and a drill arrow only where bookings exist', async () => {
+    vi.setSystemTime(TODAY);
+    const { container } = renderSurface(transportFor(routes({})), 'ws_1', undefined, { 'vat.return_form_rows': 'all' });
+    await screen.findByRole('rowheader', { name: '303' });
+    expect(container.querySelector('.vr-estv')).not.toBeNull();
+    for (const code of ['200', '205', '343', '410', '500', '510']) expect(screen.getByRole('rowheader', { name: code })).toBeInTheDocument();
+    expect(screen.getByText('I. Umsatz')).toBeInTheDocument();
+    expect(screen.getByText('II. Steuerberechnung')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Ziffer 303/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Ziffer 343/ })).toBeNull();
+  });
+
+  it('D272: `with_value` applies to the ESTV look too (it is the default of both)', async () => {
+    vi.setSystemTime(TODAY);
+    renderSurface(transportFor(routes({})), 'ws_1', undefined, {});
+    await screen.findByRole('rowheader', { name: '303' });
+    for (const shown of ['200', '303', '313', '399', '479', '500']) expect(screen.getByRole('rowheader', { name: shown })).toBeInTheDocument();
+    for (const hidden of ['205', '343', '410', '415', '420']) expect(screen.queryByRole('rowheader', { name: hidden })).toBeNull();
+  });
+
+  for (const look of ['estv', 'list'] as const) {
+    it(`D272: short labels by default in the ${look} look, the official wording on hover; \`official\` puts it on the row`, async () => {
+      vi.setSystemTime(TODAY);
+      const view = renderSurface(transportFor(routes({})), 'ws_1', undefined, { 'vat.return_form_look': look });
+      await screen.findByRole('rowheader', { name: '303' });
+      const row = screen.getByRole('rowheader', { name: '303' }).closest('tr') as HTMLElement;
+      const label = row.querySelector(look === 'estv' ? '.vr-estv-label' : '.vr-label') as HTMLElement;
+      expect(label).toHaveTextContent(/^Normal/);
+      expect(label).toHaveAttribute('title', 'Normal 8,1% (ab 01.01.2024)');
+      view.unmount();
+      renderSurface(transportFor(routes({})), 'ws_1', undefined, { 'vat.return_form_look': look, 'vat.return_form_labels': 'official' });
+      await screen.findByRole('rowheader', { name: '303' });
+      const official = (screen.getByRole('rowheader', { name: '303' }).closest('tr') as HTMLElement).querySelector(look === 'estv' ? '.vr-estv-label' : '.vr-label') as HTMLElement;
+      expect(official).toHaveTextContent('Normal 8,1% (ab 01.01.2024)');
+    });
+  }
+
+  it('D272: the gear carries six rows in the page order', async () => {
+    vi.setSystemTime(TODAY);
+    renderSurface(transportFor(routes({})));
+    await settled();
+    await userEvent.click(screen.getByRole('button', { name: 'Ansicht der MWST-Abrechnung' }));
+    const names = ['Perioden', 'Ziffern', 'Formular', 'Bezeichnung', 'Schritte', 'Beleg'];
+    for (const n of names) expect(screen.getAllByText(n).length).toBeGreaterThan(0);
+  });
 });
 
 describe('A07: S3, the drill-down', () => {
@@ -1145,7 +1264,7 @@ describe('A07: S3, the drill-down', () => {
     renderSurface(
       transportFor(
         routes({
-          get_entry: at({ ok: true, entry: { id: entryId, date: '2026-05-15', ref: 'BEL-1', description: null } }),
+          vat_period_checks: at({ ok: true, periodStart: '2026-04-01', periodEnd: '2026-06-30', bookings: 1, withoutReceipt: { count: 0, entryIds: [] }, openBankLines: { count: 0 }, drill: { code: '303', total: 1, offset: 0, limit: 50, rows: [{ id: entryId, date: '2026-05-15', ref: 'BEL-1', description: null, receiptCount: 1 }] } }),
         }),
       ),
     );
@@ -1153,7 +1272,8 @@ describe('A07: S3, the drill-down', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Buchungen zu Ziffer 303 anzeigen' }));
 
     expect(await screen.findByText('15.05.2026')).toBeInTheDocument();
-    expect(screen.getByText('BEL-1')).toBeInTheDocument();
+    // The reference is the row's own cell; the open button's tooltip names it too (its context).
+    expect(screen.getAllByText('BEL-1').some((el) => el.classList.contains('vr-drill-ref'))).toBe(true);
     // The return the operator was checking is still on screen: expansion, not navigation.
     expect(screen.getByRole('rowheader', { name: '313' })).toBeInTheDocument();
   });
@@ -1192,7 +1312,8 @@ describe('A07: the header is the shared SurfaceHeader primitive', () => {
 
     // The surface root keeps its own namespace class; the header is now the shared primitive, whose
     // class `SurfaceHeader.css` declares. `vr-head`, `surface` and `surface-head` are all gone.
-    expect([...root.classList]).toEqual(['vr']);
+    // The default layout (`vat.return_layout = periods_left`) adds its modifier; the root is the surface's own class.
+    expect([...root.classList]).toEqual(['vr', 'vr--periods-left']);
     // D187 (Berichte A): the period picker rides the header's toolbar row, so the header also carries it.
     expect([...head.classList]).toEqual(['surface-header', 'surface-header--toolbar']);
     expect(/\.surface-header[\s,{]/.test(surfaceHeaderCss)).toBe(true);
@@ -1287,13 +1408,13 @@ describe('A07: accessibility', () => {
     expect(await axe(container)).toHaveNoViolations();
   });
 
-  it('has no violations with both one-line disclosures open', async () => {
+  it('has no violations with the journey open and the Differenz panel docked', async () => {
     vi.setSystemTime(TODAY);
     const { container } = renderSurface(transportFor(routes({ vat_return: at(driftFixture) })));
     await settled();
     await settlementPanel();
     await openJourney();
-    await userEvent.click(within(reconLine()).getByRole('button', { name: 'Abstimmung im Detail' }));
+    await userEvent.click(screen.getByRole('button', { name: /weichen um 148\.50 ab/ }));
     expect(await axe(container)).toHaveNoViolations();
   });
 
@@ -1320,6 +1441,7 @@ describe('A07: accessibility', () => {
     const { container } = renderSurface(transportFor(routes({ vat_return: at(driftFixture) })));
     await settled();
     await settlementPanel();
+    await userEvent.click(screen.getByRole('button', { name: /weichen um 148\.50 ab/ }));
     expect(reconLine()).toHaveTextContent('CHF 148.50 ungeklärt');
     expect(await axe(container)).toHaveNoViolations();
   });
@@ -1385,23 +1507,28 @@ async function settlementPanel() {
 }
 
 describe('A38: the MWST-Saldierung panel on a filed period', () => {
-  it('renders booked beside declared with no difference, and the net that lands on 2201, off the recorded preview', async () => {
+  it('round 3 (12.12.2026): Saldieren is step 6 only, one button with its hover sentence, no table on the page', async () => {
     vi.setSystemTime(TODAY);
     renderSurface(transportFor(routes({ vat_periods: at(periodsFiledFixture) })));
     await settled();
     const panel = await settlementPanel();
-    // The figures are the engine's: 8.1% of the taxable sales on 2200, the two Vorsteuer accounts,
-    // and a net that equals the return's own payable (the same book, the same Rappen).
-    const output = within(panel).getByRole('row', { name: /Umsatzsteuer/ });
-    expect(within(output).getAllByText("CHF 3'702.20")).toHaveLength(2);
-    expect(within(output).getByText('keine')).toBeInTheDocument();
-    const input = within(panel).getByRole('row', { name: /Vorsteuer/ });
-    expect(within(input).getAllByText("CHF 2'106.00")).toHaveLength(2);
-    const net = within(panel).getByRole('row', { name: /Netto auf 2201/ });
-    expect(within(net).getAllByText("CHF 1'596.20")).toHaveLength(2);
-    // The lines the post books, behind a disclosure, dated the period end.
-    expect(within(panel).getByText('4 Buchungszeilen per 30.06.2026')).toBeInTheDocument();
-    expect(within(panel).getByRole('button', { name: 'MWST-Konten saldieren' })).toBeEnabled();
+    expect(panel.classList.contains('vr-settle--step')).toBe(true);
+    // The owner: "Saldierung on account. I have no idea what you're doing there". No table, no lines list.
+    expect(panel.querySelector('table')).toBeNull();
+    expect(within(panel).queryByText('4 Buchungszeilen per 30.06.2026')).toBeNull();
+    const post = within(panel).getByRole('button', { name: 'MWST-Konten saldieren' });
+    expect(post).toBeEnabled();
+    await userEvent.hover(post);
+    expect(await screen.findByText(/die eingereichte Abrechnung ändert sich nicht/)).toBeInTheDocument();
+  });
+
+  it('once settled, step 6 shows the date and an icon that opens the booking', async () => {
+    vi.setSystemTime(TODAY);
+    renderSurface(transportFor(routes({ vat_periods: at(periodsFiledFixture), vat_settlement_preview: at(settlementPostedFixture) })));
+    await settled();
+    const panel = await settlementPanel();
+    expect(within(panel).getByText('Saldiert am 16.07.2026')).toBeInTheDocument();
+    expect(within(panel).getByRole('button', { name: 'Buchung öffnen' })).toBeInTheDocument();
   });
 
   it('gates the post behind an alertdialog carrying the C4 consequence sentence, and posts with a period-derived key', async () => {
@@ -1508,8 +1635,9 @@ describe('A38: the MWST-Saldierung panel on a filed period', () => {
         vat_settlement_preview: at({ ok: false, error: 'saldo_input_vat_booked', period: '2026-H1', method: 'saldo', balance: { 1170: 40500, 1171: 0 }, totalMinor: 40500 }, 409),
       }),
     );
-    // A Saldo return has no Ziffer 303 row, so the effektiv `settled()` waiter does not apply here.
-    expect(await screen.findByText(/Die Saldomethode lässt sich nicht gegen Konto 2200 prüfen/)).toBeInTheDocument();
+    // A Saldo return has no Ziffer 303 row, so the effektiv `settled()` waiter does not apply: its 323 does.
+    // (D272: the Saldo non-check is not a problem, so no Abstimmung line states it at rest any more.)
+    await screen.findByRole('rowheader', { name: '323' });
     const panel = await settlementPanel();
     expect(within(panel).getByRole('note')).toHaveTextContent(/1170 und 1171 tragen einen Saldo von CHF 405\.00/);
     expect(within(panel).getByRole('link', { name: 'Journal öffnen' })).toHaveAttribute('href', '/journal');
@@ -1603,25 +1731,26 @@ describe('A38: the panel on a period that is not filed, without the right, and w
     expect(within(panel).getByText('Zum Buchen brauchst du das Recht post.')).toBeInTheDocument();
   });
 
-  it('says nothing is to settle on an empty period, and shows no action', async () => {
+  // Round 3 and 4 (D272): Saldieren is step 6 of the stepper only. An empty period has nothing to settle, so the
+  // step draws nothing (no block, no action); while the preview reads, the step waits silently (no skeleton block).
+  it('draws no step 6 on an empty period, and no action', async () => {
     vi.setSystemTime(TODAY);
     renderSurface(
       transportFor(routes({ vat_periods: at(periodsFiledFixture), vat_settlement_preview: at({ ...settlementFixture, lines: [], outputMinor: 0, inputMinor: 0, netMinor: 0, nothingToSettle: true }) })),
     );
     await settled();
-    const panel = await settlementPanel();
-    expect(within(panel).getByText(/Nichts zu saldieren/)).toBeInTheDocument();
-    expect(within(panel).queryByRole('button', { name: 'MWST-Konten saldieren' })).toBeNull();
+    await waitFor(() => expect(document.querySelector('section.vr-settle')).toBeNull());
+    expect(screen.queryByRole('button', { name: 'MWST-Konten saldieren' })).toBeNull();
   });
 
-  it('LOADING: keeps the panel in its own skeleton while vat_settlement_preview is genuinely in flight', async () => {
+  it('LOADING: no settlement block while vat_settlement_preview is in flight; the form is on screen', async () => {
     vi.setSystemTime(TODAY);
     const transport = watchReads(hang('vat_settlement_preview', transportFor(routes())));
     renderSurface(transport);
     await settled();
     await transport.started('vat_settlement_preview');
-    const panel = document.querySelector('section.vr-settle') as HTMLElement;
-    expect(within(panel).getByRole('status')).toHaveAttribute('aria-busy', 'true');
+    expect(document.querySelector('section.vr-settle')).toBeNull();
+    expect(screen.getByRole('rowheader', { name: '303' })).toBeInTheDocument();
   });
 
   it('has no violations with the settlement dialog open', async () => {

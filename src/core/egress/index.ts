@@ -18,5 +18,17 @@ export {
   resetEgressMonitorForTests,
   forceEgressMonitorForTests,
 } from './monitor.js';
+export {
+  OUTBOUND_CONNECTIONS,
+  isOutboundConnection,
+  hostOf,
+  inWorkspaceScope,
+  noteConnectionUse,
+  setConnectionForwarder,
+  absorbConnectionNote,
+  observedConnections,
+  resetConnectionNotesForTests,
+} from './connections.js';
+export type { OutboundConnection, ConnectionNote, ConnectionUse } from './connections.js';
 export { EGRESS_STATES, isEgressState } from './enums.js';
 export type { EgressState } from './enums.js';

@@ -44,6 +44,7 @@ import { SurfaceHeader } from '../../components/SurfaceHeader';
 import { DetailDrawer } from '../../components/DetailDrawer';
 import './InventoryValuation.css';
 import { parseFrancsToMinor } from '../../lib/stockInput';
+import { bookToday } from '../../lib/bookDay';
 
 /** The J03 rejection codes with a surface-scoped message. Others fall through to the global mapping. */
 const J03_ERROR_CODES = new Set([
@@ -55,7 +56,7 @@ const J03_ERROR_CODES = new Set([
   'period_locked',
 ]);
 
-const today = (): string => new Date().toISOString().slice(0, 10);
+const today = (): string => bookToday();
 const newKey = (): string => crypto.randomUUID();
 
 interface Item {

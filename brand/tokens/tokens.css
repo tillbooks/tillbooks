@@ -187,6 +187,7 @@
      Studio is one of these, `auto` or `0`. */
   --t-z-raised: 1;      /* a row lifted over its neighbours (a dragged favourite) */
   --t-z-sticky: 2;      /* a sticky table head, the rail splitter */
+  --t-z-notice: 20;     /* a notice toast: above the page, below any popup the person opened */
   --t-z-popover: 30;    /* a help popover, a tooltip */
   --t-z-menu: 40;       /* an overflow menu, the workspace switcher, the hamburger */
   --t-z-rail: 60;       /* the mobile rail drawer and its scrim, the icon-rail flyout, the skip link */

@@ -112,6 +112,7 @@ if (process.argv.includes('--print')) {
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..', '..');
 const { SqliteStore } = await import(join(ROOT, 'dist/core/store/sqlite-store.js'));
+const { refuseUpgrade } = await import(join(ROOT, 'dist/core/store/generation.js'));
 const { systemIdGen } = await import(join(ROOT, 'dist/core/ids.js'));
 const { handleRest } = await import(join(ROOT, 'dist/api/rest.js'));
 const { resolveDbPath } = await import(join(ROOT, 'dist/api/db-path.js'));
@@ -125,7 +126,7 @@ if (dbPath === ':memory:') {
 }
 const TODAY = process.env.TILL_SEED_TODAY ?? '2026-12-04';
 const clock = { now: () => `${TODAY}T09:00:00.000Z` };
-const store = new SqliteStore({ location: dbPath, clock });
+const store = new SqliteStore({ location: dbPath, clock, beforeUpgrade: refuseUpgrade('A repo script') });
 const deps = { store, clock, ids: systemIdGen, actor: 'user_1' };
 function call(verb, input) {
   const res = handleRest(verb, { ...input }, deps);

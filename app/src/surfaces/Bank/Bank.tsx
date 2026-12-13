@@ -118,6 +118,8 @@ import { bookingTextToSend, bookStateOf, defaultBookingText, splitStateOf, split
 import { activePreset, ruleTargetOf, type PickResult, type TurnoverPreset } from './pickers';
 import { InlineRow } from './InlineRow';
 import { BankLedgerDecided, BankLedgerLine } from './BankLedgerLine';
+import { BankGroupEmpty, BankGroupHead } from './BankGroupHead';
+import { bankNeedsYou, splitGroups, type BankGroup } from './bankGroups';
 import { BzList, useBzLook } from '../../components/Buchungszeile/Buchungszeile';
 import { FacetChip } from '../../components/FilterBar';
 import { HeaderFilterButton, HeaderFilterEmpty, HeaderFilterHead, useHeaderFilter, type HeaderColumn } from '../../components/HeaderFilter';
@@ -152,11 +154,13 @@ import { usePref } from '../../lib/prefs';
 import { useBulkBookScope, useRowApproveMode, type FocusNav } from './BookingModes';
 import { useIgnoreDefaultReason } from './useIgnoreDefaultReason';
 import { useProposalPrecedence } from './useProposalPrecedence';
-import { ViewMenu, VIEW_PREF_KEYS } from '../Attention/ViewMenu';
+import { LinesGear } from '../Attention/LinesGear';
+import { VIEW_PREF_KEYS } from '../Attention/viewKeys';
 import './Bank.css';
 
 /** D224: the Bank gear, the line choice first, then D218's line keys, the receipt filter and the title's chip. */
-const BANK_VIEW_KEYS: readonly string[] = ['bank.line_view', ...VIEW_PREF_KEYS, 'bank.receipt_filter', 'bank.status_chip'];
+// D271: the pick's three view choices first (the two groups, the receipt column, what the menu counts).
+const BANK_VIEW_KEYS: readonly string[] = ['bank.list_model', 'bank.receipt_column', 'nav.bank_count', 'bank.line_view', ...VIEW_PREF_KEYS, 'bank.receipt_filter', 'bank.status_chip'];
 
 type Tab = 'open' | 'booked' | 'ignored';
 
@@ -423,6 +427,9 @@ export function Bank() {
   // the D215/D216 line. "Ohne Beleg" finds open lines too (`bank.receipt_filter = open_and_booked`, the default).
   const [lineViewPref] = usePref<string>('bank.line_view');
   const [receiptFilterPref] = usePref<string>('bank.receipt_filter');
+  // D271 (owner's pick B "Zwei Stapel"): the open lines in two groups (`groups`, the default) or one list (`tabs`).
+  const [listModelPref] = usePref<string>('bank.list_model');
+  const [foldedGroups, setFoldedGroups] = useState<ReadonlySet<BankGroup>>(() => new Set());
   const pendenzenLine = lineViewPref !== 'ledger';
   const receiptOnOpen = receiptFilterPref !== 'booked_only';
   const linesLayout = linesLayoutPref === 'fields' || linesLayoutPref === 'sheet' ? linesLayoutPref : 'ledger';
@@ -581,7 +588,7 @@ export function Bank() {
   // A36 §5: "Von der Bank abrufen" and "Zuletzt abgerufen". The EBICS channels come from
   // `bank_channel_status`; the menu offers the fetch only when one is active (D-A36.10: on demand only,
   // one fresh idempotency key per press). A failed read hides it, it never blocks the inbox.
-  const [feedChannels, setFeedChannels] = useState<{ connectionId: string; state: string; lastSyncAt: string | null }[]>([]);
+  const [feedChannels, setFeedChannels] = useState<{ connectionId: string; state: string; lastSyncAt: string | null; bankName?: string | null }[]>([]);
   // D142: the press is the shared hook the Übersicht band uses too.
   const bankFetch = useBankFetch(workspaceId);
   const fetchBusy = bankFetch.busy;
@@ -593,7 +600,7 @@ export function Bank() {
       setFeedChannels([]);
       return;
     }
-    const channels = ((body as Record<string, unknown>).channels as { connectionId: string; state: string; lastSyncAt: string | null; channelKind?: string }[] | undefined) ?? [];
+    const channels = ((body as Record<string, unknown>).channels as { connectionId: string; state: string; lastSyncAt: string | null; bankName?: string | null; channelKind?: string }[] | undefined) ?? [];
     setFeedChannels(channels.filter((c) => (c.channelKind ?? 'ebics') === 'ebics' && c.state !== 'retired'));
   }, [client, workspaceId]);
   useEffect(() => {
@@ -855,9 +862,12 @@ export function Bank() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inbox, linkTarget]);
 
+  // D271: THE ONE definition of "Brauchen dich" (`bankNeedsYou`): the engine's facts only (needs, no Vorschlag). The
+  // first group, the filter «Brauchen dich» and the menu's Bankzeilen count read the same set; a row's own draft never
+  // moves a line, so the page never runs ahead of the menu.
   const needsYou = useCallback(
-    (line: BankInboxLine) => !isUntouched(line, drafts[line.bankTxnId]) || line.attention === 'needs' || lookups.vorschlaege.has(line.bankTxnId),
-    [drafts, lookups.vorschlaege],
+    (line: BankInboxLine) => bankNeedsYou(line, lookups.vorschlaege.has(line.bankTxnId)),
+    [lookups.vorschlaege],
   );
   const isSure = useCallback(
     (line: BankInboxLine) => isUntouched(line, drafts[line.bankTxnId]) && line.attention === 'sure' && !lookups.vorschlaege.has(line.bankTxnId),
@@ -1983,7 +1993,7 @@ export function Bank() {
               />
             )}
             {/* D224 point 2: the gear "Ansicht anpassen", D218's menu with the Bank keys around the line keys. */}
-            <ViewMenu keys={BANK_VIEW_KEYS} />
+            <LinesGear keys={BANK_VIEW_KEYS} />
           </>
         ) : undefined
       }
@@ -2427,45 +2437,8 @@ export function Bank() {
   // Gebucht tab and `tables.header_filter = off` (no heads) keep the Filter menu.
   const headsFilter = head.view.enabled && tab === 'open' && (ledger || listInArea);
   const moreFilters = headsFilter ? filterItems : [];
-  const ledgerRows =
-    visible.length === 0 || !(ledger || listInArea) || tab !== 'open' ? null : (
-      <BzList
-        box
-        stickyHead={pageScroll}
-        // D224: the Pendenzen line shows the star on every line without a rule (while `lines.rule_save` keeps its
-        // default), so four actions share the column; and, as on Pendenzen, the free width goes to the bank's text, so
-        // an open booking never cuts a field beside empty space.
-        actsWidth={ruleSavePref === 'star' || (pendenzenLine && ruleSaveMeta.isDefault) ? 124 : 92}
-        // D262 round 3, item 1 (`lines.account_room = spare`): measured off the rows, again for another account.
-        actsKey={accountFilter}
-        {...(pendenzenLine ? { spareDefault: 'text' as const } : {})}
-        selecting={selectMode || picked.size > 0}
-        label={t(`bankInbox.caption.${tab}`)}
-        className={pendenzenLine ? 'bank-ledger bank-ledger--pendenzen' : 'bank-ledger'}
-        head={null}
-      >
-        <HeaderFilterHead
-          view={head.view}
-          more={moreFilters}
-          sticky={pageScroll}
-          // D262: a tick on a row the filters hide stays, the batch acts on the shown ticks, the head says how many hide.
-          hiddenSelected={visible.filter((l) => picked.has(l.bankTxnId)).length - pickedLines.length}
-          box={
-            <label className="check-cell">
-              <input
-                type="checkbox"
-                aria-label={t('bankInbox.pick.all')}
-                checked={headRows.length > 0 && pickedLines.length === headRows.length}
-                ref={(el) => {
-                  if (el !== null) el.indeterminate = pickedLines.length > 0 && pickedLines.length < headRows.length;
-                }}
-                onChange={() => setPicked(pickedLines.length === headRows.length ? new Set() : new Set(headRows.map((l) => l.bankTxnId)))}
-              />
-            </label>
-          }
-        />
-        {headRows.length === 0 && <HeaderFilterEmpty view={head.view} />}
-        {headRows.map((line) => {
+  // One open-tab line of the ledger list (D215), in a group or in the one list (D271).
+  const renderLedgerLine = (line: BankInboxLine) => {
           const isSel = line.bankTxnId === selectedId;
           const accountName = accounts.length > 1 && accountFilter === '' ? accounts.find((a) => a.id === line.bankAccountId)?.name : undefined;
           if (line.state !== 'open') {
@@ -2514,6 +2487,7 @@ export function Bank() {
               justCommitted={ackLineId === line.bankTxnId}
               busy={busyLine === line.bankTxnId || bulkBusy}
               vorschlag={vorschlag}
+              needsYou={needsYou(line)}
               canBook={canBookTarget}
               canPost={canPost}
               canAttach={receipts.canAttach}
@@ -2598,9 +2572,90 @@ export function Bank() {
               }
             />
           );
-        })}
+  };
+
+  const ledgerRows =
+    visible.length === 0 || !(ledger || listInArea) || tab !== 'open' ? null : (
+      <BzList
+        box
+        stickyHead={pageScroll}
+        // D224: the Pendenzen line shows the star on every line without a rule (while `lines.rule_save` keeps its
+        // default), so four actions share the column; and, as on Pendenzen, the free width goes to the bank's text, so
+        // an open booking never cuts a field beside empty space.
+        actsWidth={ruleSavePref === 'star' || (pendenzenLine && ruleSaveMeta.isDefault) ? 124 : 92}
+        // D262 round 3, item 1 (`lines.account_room = spare`): measured off the rows, again for another account.
+        actsKey={accountFilter}
+        {...(pendenzenLine ? { spareDefault: 'text' as const } : {})}
+        selecting={selectMode || picked.size > 0}
+        label={t(`bankInbox.caption.${tab}`)}
+        className={pendenzenLine ? 'bank-ledger bank-ledger--pendenzen' : 'bank-ledger'}
+        head={null}
+        // D271: the receipt column (`bank.receipt_column`, shown by default).
+        receipt
+      >
+        <HeaderFilterHead
+          view={head.view}
+          more={moreFilters}
+          sticky={pageScroll}
+          // D262: a tick on a row the filters hide stays, the batch acts on the shown ticks, the head says how many hide.
+          hiddenSelected={visible.filter((l) => picked.has(l.bankTxnId)).length - pickedLines.length}
+          box={
+            <label className="check-cell">
+              <input
+                type="checkbox"
+                aria-label={t('bankInbox.pick.all')}
+                checked={headRows.length > 0 && pickedLines.length === headRows.length}
+                ref={(el) => {
+                  if (el !== null) el.indeterminate = pickedLines.length > 0 && pickedLines.length < headRows.length;
+                }}
+                onChange={() => setPicked(pickedLines.length === headRows.length ? new Set() : new Set(headRows.map((l) => l.bankTxnId)))}
+              />
+            </label>
+          }
+        />
+        {headRows.length === 0 && <HeaderFilterEmpty view={head.view} />}
+        {(() => {
+          // D271 (`bank.list_model = groups`, the owner's pick B): with no facet set, «Zu buchen» shows two groups, the
+          // lines that need you on top, the ready ones below, each in the list's own order. A facet or `tabs` keeps one list.
+          if (listModelPref === 'tabs' || facet !== 'all' || headRows.length === 0) return headRows.map(renderLedgerLine);
+          const groups = splitGroups(headRows, (l) => (needsYou(l) ? 'needs' : 'ready'));
+          return (['needs', 'ready'] as const).flatMap((g) => {
+            const rowsOf = groups[g];
+            const folded = foldedGroups.has(g);
+            return [
+              <BankGroupHead
+                key={`group-${g}`}
+                group={g}
+                lines={rowsOf}
+                picked={picked}
+                disabled={bulkBusy}
+                onPick={(ids, on) =>
+                  setPicked((prev) => {
+                    const next = new Set(prev);
+                    for (const id of ids) {
+                      if (on) next.add(id);
+                      else next.delete(id);
+                    }
+                    return next;
+                  })
+                }
+                folded={folded}
+                onFold={() =>
+                  setFoldedGroups((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(g)) next.delete(g);
+                    else next.add(g);
+                    return next;
+                  })
+                }
+              />,
+              ...(rowsOf.length === 0 ? [<BankGroupEmpty key={`empty-${g}`} group={g} />] : folded ? [] : rowsOf.map(renderLedgerLine)),
+            ];
+          });
+        })()}
       </BzList>
     );
+
 
   const rows =
     ledgerRows !== null ? ledgerRows : visible.length === 0 ? null : (
@@ -3028,7 +3083,7 @@ export function Bank() {
     <TooltipPortalContext.Provider value={true}>
     <section className="bank" aria-labelledby="bank-title" ref={setBankEl} data-scroll={pageScroll ? 'page' : 'box'}>
       {header}
-      {fetchError !== null && <ErrorBanner error={fetchError} message={channelRefusal(t, fetchError)} />}
+      {fetchError !== null && <ErrorBanner error={fetchError} message={channelRefusal(t, fetchError, activeFeeds.length === 1 ? (activeFeeds[0]?.bankName ?? null) : null)} />}
       {receiptError !== null && <ErrorBanner error={receiptError.error} message={receiptError.message} />}
       {bookAgainDialog}
       {ack !== null && (

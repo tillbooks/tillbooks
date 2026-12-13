@@ -89,7 +89,7 @@ function boot(studioKey: string) {
   if (ready === null) {
     ready = (async () => {
       const { SqliteStore } = (await import(DIST('core/store/sqlite-store.js'))) as {
-        SqliteStore: new (opts: { location: string }) => unknown;
+        SqliteStore: new (opts: { location: string; beforeUpgrade: (book: { location: string; generation: number }) => void }) => unknown;
       };
       const { systemClock } = (await import(DIST('core/clock.js'))) as { systemClock: unknown };
       const { systemIdGen } = (await import(DIST('core/ids.js'))) as { systemIdGen: unknown };
@@ -116,7 +116,13 @@ function boot(studioKey: string) {
       };
 
       const dbPath = ensureDbPath();
-      const store = new SqliteStore({ location: dbPath }) as { close: () => void };
+      // This bridge is a host like `till up`: it opens the book `ensureDbPath` names, which without
+      // TILL_DB_PATH is the person's own. So it saves the same copy before an upgrade
+      // (`src/api/pre-upgrade-backup.ts`), and refuses the open when the copy cannot be written.
+      const { hostBeforeUpgrade } = (await import(DIST('api/pre-upgrade-backup.js'))) as {
+        hostBeforeUpgrade: () => (book: { location: string; generation: number }) => void;
+      };
+      const store = new SqliteStore({ location: dbPath, beforeUpgrade: hostBeforeUpgrade() }) as { close: () => void };
       // No face takes its seat from `actor` here: both are seated by the Studio key (the seating rule
       // in `src/api/session.ts`). `agent` is the fail-closed value for anything that might read it.
       const deps = {

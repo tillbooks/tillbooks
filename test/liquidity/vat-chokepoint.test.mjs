@@ -90,8 +90,9 @@ test('a year-start opening carries the Q4 tax: debited by the Q4 due date with i
   const w = book(depsAt('2026-02-10T08:00:00.000Z'));
   opening(w, null, 800_000);
   const f = w.call('liquidity_forecast', {});
-  // Q4/2025 ends 31.12.2025, due 1.3.2026 (a Sunday): with one day of lag the debit leaves on 26.2.
-  assert.deepEqual(vatOf(f), [[lastExecutionFor('2026-03-01', 1), -800_000, '2025-Q4', 'period_complete+opening_balance']]);
+  // Q4/2025 ends 31.12.2025, due 28.2.2026 under `vat.due_rule = earliest` (a Saturday, never moved): with one
+  // day of lag the debit leaves on 26.2. (the old 1.3. gave the same day).
+  assert.deepEqual(vatOf(f), [[lastExecutionFor('2026-02-28', 1), -800_000, '2025-Q4', 'period_complete+opening_balance']]);
   assert.deepEqual(vatExcluded(f), []);
 });
 
@@ -114,7 +115,7 @@ test('an opening paid to the ESTV before its due date is not debited again; a pa
   const w = book(depsAt('2026-02-25T08:00:00.000Z'));
   opening(w, null, 800_000);
   paidToEstv(w, '2026-02-20', 300_000, 'part');
-  assert.deepEqual(vatOf(w.call('liquidity_forecast', {})), [[lastExecutionFor('2026-03-01', 1), -500_000, '2025-Q4', 'period_complete+opening_balance']]);
+  assert.deepEqual(vatOf(w.call('liquidity_forecast', {})), [[lastExecutionFor('2026-02-28', 1), -500_000, '2025-Q4', 'period_complete+opening_balance']]);
   paidToEstv(w, '2026-02-24', 500_000, 'rest');
   const g = w.call('liquidity_forecast', {});
   assert.deepEqual(vatOf(g), []);
@@ -127,7 +128,7 @@ test('an opening reversed and imported again counts once, at the replacement\'s 
   const rev = w.call('reverse_entry', { entryId: first.entryId, idempotencyKey: 'rev' });
   assert.equal(rev.ok, true, JSON.stringify(rev));
   opening(w, null, 700_000, 'ob2');
-  assert.deepEqual(vatOf(w.call('liquidity_forecast', {})), [[lastExecutionFor('2026-03-01', 1), -700_000, '2025-Q4', 'period_complete+opening_balance']]);
+  assert.deepEqual(vatOf(w.call('liquidity_forecast', {})), [[lastExecutionFor('2026-02-28', 1), -700_000, '2025-Q4', 'period_complete+opening_balance']]);
 });
 
 test('a reversed TAGGED sale nets out in the return: nothing is debited', () => {

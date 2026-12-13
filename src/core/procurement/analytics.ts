@@ -42,6 +42,7 @@ import type { Result } from '../result.js';
 import { supplierScorecardGet } from './supplier-performance.js';
 import { getSetting } from '../settings/settings.js';
 import { poLineValueSql } from '../purchase/poLineMath.js';
+import { bookDayOf, bookMonthOf, bookToday, fromDayUtc, throughDayUtc } from '../time/day.js';
 
 /**
  * D236 (ek-ch-unit-precision): the CHF value of `qty` units of a PO line row that carries its stored quantity and total,
@@ -113,7 +114,7 @@ function emptyAging(): Record<AgingKey, { count: number; value_rappen: number }>
 
 /** Today (YYYY-MM-DD) from the injected clock, never the wall clock. */
 function today(ctx: WorkspaceContext): string {
-  return ctx.clock.now().slice(0, 10);
+  return bookToday(ctx);
 }
 
 /**
@@ -219,12 +220,12 @@ export function procurementOpenCommitments(ctx: WorkspaceContext, input: OpenCom
   const odFrom = asDate(filter.order_date_from);
   const odTo = asDate(filter.order_date_to);
   if (odFrom !== null) {
-    where.push('substr(po.created_at, 1, 10) >= ?');
-    params.push(odFrom);
+    where.push('po.created_at >= ?');
+    params.push(fromDayUtc(ctx, odFrom));
   }
   if (odTo !== null) {
-    where.push('substr(po.created_at, 1, 10) <= ?');
-    params.push(odTo);
+    where.push('po.created_at < ?');
+    params.push(throughDayUtc(ctx, odTo));
   }
 
   const rows = ctx.store.db
@@ -268,7 +269,7 @@ export function procurementOpenCommitments(ctx: WorkspaceContext, input: OpenCom
     const openQty = r.ordered_qty - r.billed_qty;
     if (onlyPositive && openQty <= 0) continue;
     const openValue = lineValue(r, openQty);
-    const orderDate = r.created_at.slice(0, 10);
+    const orderDate = bookDayOf(ctx, r.created_at);
     const daysOpen = Math.max(0, daysBetween(orderDate, now));
     all.push({
       poId: r.po_id,
@@ -398,10 +399,10 @@ export function procurementMatchStatus(ctx: WorkspaceContext, input: MatchStatus
     'm.workspace_id = ?',
     "m.status IN ('matched', 'partial', 'overridden')",
     'm.reversing_match_id IS NULL',
-    'substr(m.created_at, 1, 10) >= ?',
-    'substr(m.created_at, 1, 10) <= ?',
+    'm.created_at >= ?',
+    'm.created_at < ?',
   ];
-  const params: unknown[] = [ctx.workspaceId, period.from, period.to];
+  const params: unknown[] = [ctx.workspaceId, fromDayUtc(ctx, period.from), throughDayUtc(ctx, period.to)];
   const sup = inClause('po.supplier_contact_id', strArray(input.supplier_ids));
   if (sup !== null) {
     where.push(sup.sql);
@@ -454,7 +455,7 @@ export function procurementMatchStatus(ctx: WorkspaceContext, input: MatchStatus
       toleranceBreached: r.status === 'overridden',
       overrideReason: r.reason ?? undefined,
       overriddenBy: r.overridden_by ?? undefined,
-      agingDays: Math.max(0, daysBetween(r.matched_at.slice(0, 10), asOf)),
+      agingDays: Math.max(0, daysBetween(bookDayOf(ctx, r.matched_at), asOf)),
       suggestedNextAction: nextAction,
       ...(detail !== undefined ? { lines: detail } : {}),
     });
@@ -596,8 +597,8 @@ function loadSpendRows(
   to: string,
   filter: { supplier_ids?: unknown; item_ids?: unknown; category_ids?: unknown },
 ): SpendLineRow[] {
-  const where: string[] = ['po.workspace_id = ?', "po.status != 'cancelled'", 'substr(po.created_at, 1, 10) >= ?', 'substr(po.created_at, 1, 10) <= ?'];
-  const params: unknown[] = [ctx.workspaceId, from, to];
+  const where: string[] = ['po.workspace_id = ?', "po.status != 'cancelled'", 'po.created_at >= ?', 'po.created_at < ?'];
+  const params: unknown[] = [ctx.workspaceId, fromDayUtc(ctx, from), throughDayUtc(ctx, to)];
   const sup = inClause('po.supplier_contact_id', strArray(filter.supplier_ids));
   if (sup !== null) {
     where.push(sup.sql);
@@ -618,7 +619,7 @@ function loadSpendRows(
       `SELECT po.supplier_contact_id AS supplier_id, c.name AS supplier_name,
               pl.item_id AS item_id, i.name AS item_name,
               i.category_id AS category_id, cat.name AS category_name,
-              substr(po.created_at, 1, 7) AS order_month, po.id AS po_id,
+              po.created_at AS order_month, po.id AS po_id,
               pl.qty AS ordered_qty, pl.received_qty AS received_qty, pl.billed_qty AS billed_qty,
               pl.unit_price_base_rappen AS unit_price_base_rappen, pl.qty_milli AS qty_milli, pl.line_total_base_rappen AS line_total_base_rappen
          FROM po_line pl
@@ -628,7 +629,9 @@ function loadSpendRows(
          LEFT JOIN item_category cat ON cat.workspace_id = i.workspace_id AND cat.id = i.category_id
         WHERE ${where.join(' AND ')}`,
     )
-    .all(...params) as SpendLineRow[];
+    .all(...params)
+    // The month a PO counts in is the book's month of its `created_at` (engine-book-day).
+    .map((r) => ({ ...(r as SpendLineRow), order_month: bookMonthOf(ctx, (r as SpendLineRow).order_month) }));
 }
 
 interface SpendGroupRow {
@@ -769,10 +772,10 @@ function loadActiveSupplierIds(ctx: WorkspaceContext, from: string, to: string):
     .prepare(
       `SELECT DISTINCT supplier_contact_id AS id FROM purchase_order
         WHERE workspace_id = ? AND status != 'cancelled'
-          AND substr(created_at, 1, 10) >= ? AND substr(created_at, 1, 10) <= ?
+          AND created_at >= ? AND created_at < ?
         ORDER BY supplier_contact_id`,
     )
-    .all(ctx.workspaceId, from, to) as { id: string }[];
+    .all(ctx.workspaceId, fromDayUtc(ctx, from), throughDayUtc(ctx, to)) as { id: string }[];
   return rows.map((r) => r.id);
 }
 
@@ -829,8 +832,8 @@ export function procurementRequisitionPipeline(ctx: WorkspaceContext, input: Req
   // D236 ek-ana-thresholds: the workspace setting (default 14, the former constant).
   const stallThreshold = getSetting<number>(ctx, 'procurement_analytics.stall_days') ?? REQ_STALL_DEFAULT_DAYS;
 
-  const where: string[] = ['r.workspace_id = ?', 'substr(r.created_at, 1, 10) >= ?', 'substr(r.created_at, 1, 10) <= ?'];
-  const params: unknown[] = [ctx.workspaceId, period.from, period.to];
+  const where: string[] = ['r.workspace_id = ?', 'r.created_at >= ?', 'r.created_at < ?'];
+  const params: unknown[] = [ctx.workspaceId, fromDayUtc(ctx, period.from), throughDayUtc(ctx, period.to)];
   const req = inClause('r.requester_id', strArray(input.requester_ids));
   if (req !== null) {
     where.push(req.sql);
@@ -869,11 +872,11 @@ export function procurementRequisitionPipeline(ctx: WorkspaceContext, input: Req
     if (isConverted) {
       convertedCount += 1;
       if (r.first_conversion_at !== null) {
-        lagSum += Math.max(0, daysBetween(r.created_at.slice(0, 10), r.first_conversion_at.slice(0, 10)));
+        lagSum += Math.max(0, daysBetween(bookDayOf(ctx, r.created_at), bookDayOf(ctx, r.first_conversion_at)));
         lagCount += 1;
       }
     }
-    const daysInStatus = Math.max(0, daysBetween(r.updated_at.slice(0, 10), now));
+    const daysInStatus = Math.max(0, daysBetween(bookDayOf(ctx, r.updated_at), now));
     if (wantedStatus !== undefined && !wantedStatus.includes(r.status)) continue;
     if (daysInStatus < agingMin) continue;
     openRows.push({
@@ -886,7 +889,7 @@ export function procurementRequisitionPipeline(ctx: WorkspaceContext, input: Req
       daysInStatus,
       linkedPoId: r.converted_po_id,
       conversionLagDays:
-        r.first_conversion_at !== null ? Math.max(0, daysBetween(r.created_at.slice(0, 10), r.first_conversion_at.slice(0, 10))) : null,
+        r.first_conversion_at !== null ? Math.max(0, daysBetween(bookDayOf(ctx, r.created_at), bookDayOf(ctx, r.first_conversion_at))) : null,
       stalled: daysInStatus > stallThreshold && r.status !== 'converted' && r.status !== 'closed' && r.status !== 'cancelled',
     });
   }
@@ -1114,10 +1117,10 @@ export function procurementPoCycle(ctx: WorkspaceContext, input: PoCycleInput): 
          FROM purchase_order po
          LEFT JOIN contact c ON c.workspace_id = po.workspace_id AND c.id = po.supplier_contact_id
         WHERE po.workspace_id = ? AND po.status IN ('received', 'closed')
-          AND substr(po.updated_at, 1, 10) >= ? AND substr(po.updated_at, 1, 10) <= ?
+          AND po.updated_at >= ? AND po.updated_at < ?
         ORDER BY po.created_at, po.id`,
     )
-    .all(ctx.workspaceId, period.from, period.to) as PoCycleRow[];
+    .all(ctx.workspaceId, fromDayUtc(ctx, period.from), throughDayUtc(ctx, period.to)) as PoCycleRow[];
 
   const buckets = new Map<string, { label: string; toReceipt: number[]; toMatch: number[]; count: number }>();
   for (const r of rows) {
@@ -1125,8 +1128,8 @@ export function procurementPoCycle(ctx: WorkspaceContext, input: PoCycleInput): 
     const label = groupBy === 'supplier' ? (r.supplier_name ?? '') : 'all';
     const b = buckets.get(key) ?? { label, toReceipt: [], toMatch: [], count: 0 };
     b.count += 1;
-    if (r.first_receipt_at !== null) b.toReceipt.push(Math.max(0, daysBetween(r.created_at.slice(0, 10), r.first_receipt_at.slice(0, 10))));
-    if (r.last_match_at !== null) b.toMatch.push(Math.max(0, daysBetween(r.created_at.slice(0, 10), r.last_match_at.slice(0, 10))));
+    if (r.first_receipt_at !== null) b.toReceipt.push(Math.max(0, daysBetween(bookDayOf(ctx, r.created_at), bookDayOf(ctx, r.first_receipt_at))));
+    if (r.last_match_at !== null) b.toMatch.push(Math.max(0, daysBetween(bookDayOf(ctx, r.created_at), bookDayOf(ctx, r.last_match_at))));
     buckets.set(key, b);
   }
 
@@ -1219,9 +1222,9 @@ export function procurementAnomalies(ctx: WorkspaceContext, input: AnomaliesInpu
          JOIN purchase_order po ON po.workspace_id = m.workspace_id AND po.id = m.po_id
         WHERE m.workspace_id = ? AND m.reversing_match_id IS NULL
           AND m.status IN ('overridden', 'partial')
-          AND substr(m.created_at, 1, 10) >= ?`,
+          AND m.created_at >= ?`,
     )
-    .all(ctx.workspaceId, sinceDate) as {
+    .all(ctx.workspaceId, fromDayUtc(ctx, sinceDate)) as {
     id: string;
     po_id: string;
     bill_id: string;
@@ -1242,7 +1245,7 @@ export function procurementAnomalies(ctx: WorkspaceContext, input: AnomaliesInpu
         poId: m.po_id,
         billId: m.bill_id,
         supplierId: m.supplier_id,
-        detectedAt: m.matched_at.slice(0, 10),
+        detectedAt: bookDayOf(ctx, m.matched_at),
         payload: { priceVarianceRappen: m.price_variance_rappen, variancePct: pct },
       });
     }
@@ -1254,7 +1257,7 @@ export function procurementAnomalies(ctx: WorkspaceContext, input: AnomaliesInpu
         poId: m.po_id,
         billId: m.bill_id,
         supplierId: m.supplier_id,
-        detectedAt: m.matched_at.slice(0, 10),
+        detectedAt: bookDayOf(ctx, m.matched_at),
         payload: { priceVarianceRappen: m.price_variance_rappen, variancePct: pct },
       });
     }
@@ -1274,7 +1277,7 @@ export function procurementAnomalies(ctx: WorkspaceContext, input: AnomaliesInpu
     )
     .all(ctx.workspaceId) as { po_id: string; supplier_id: string; created_at: string; open_value: number }[];
   for (const p of poAging) {
-    const days = Math.max(0, daysBetween(p.created_at.slice(0, 10), now));
+    const days = Math.max(0, daysBetween(bookDayOf(ctx, p.created_at), now));
     if (days > 90 && p.open_value >= ANOMALY.agingCommitmentRappen) {
       out.push({
         type: 'open_commitment_aging',
@@ -1296,7 +1299,7 @@ export function procurementAnomalies(ctx: WorkspaceContext, input: AnomaliesInpu
     )
     .all(ctx.workspaceId) as { id: string; requester_id: string; status: string; updated_at: string }[];
   for (const r of reqs) {
-    const days = Math.max(0, daysBetween(r.updated_at.slice(0, 10), now));
+    const days = Math.max(0, daysBetween(bookDayOf(ctx, r.updated_at), now));
     if (days > ANOMALY.stalledReqDays) {
       out.push({
         type: 'stalled_requisition',
@@ -1501,7 +1504,7 @@ export function procurementPoHistory(ctx: WorkspaceContext, input: PoHistoryInpu
   const fromD = asDate(input.from_date);
   const toD = asDate(input.to_date);
   const shown = events.filter((e) => {
-    const d = e.event_at.slice(0, 10);
+    const d = bookDayOf(ctx, e.event_at);
     if (fromD !== null && d < fromD) return false;
     if (toD !== null && d > toD) return false;
     return true;
@@ -1547,24 +1550,27 @@ export function procurementItemPriceTrend(ctx: WorkspaceContext, input: ItemPric
   const from = asDate(input.from) ?? '0000-01-01';
   const to = asDate(input.to) ?? '9999-12-31';
   const supplier = typeof input.supplierContactId === 'string' && input.supplierContactId !== '' ? input.supplierContactId : null;
-  const orders = ctx.store.db
+  const orders = (ctx.store.db
     .prepare(
-      `SELECT po.supplier_contact_id AS supplierId, substr(po.created_at, 1, 10) AS date, l.unit_price_rappen AS priceRappen,
+      `SELECT po.supplier_contact_id AS supplierId, po.created_at AS created_at, l.unit_price_rappen AS priceRappen,
               l.unit_price_base_rappen AS baseRappen, po.currency AS currency, po.number AS ref, l.qty AS qty
          FROM po_line l JOIN purchase_order po ON po.workspace_id = l.workspace_id AND po.id = l.po_id
         WHERE l.workspace_id = ? AND l.item_id = ? AND po.status NOT IN ('draft', 'cancelled')
-          AND substr(po.created_at, 1, 10) BETWEEN ? AND ? ${supplier !== null ? 'AND po.supplier_contact_id = ?' : ''}
-        ORDER BY date, po.number`,
+          AND po.created_at >= ? AND po.created_at < ? ${supplier !== null ? 'AND po.supplier_contact_id = ?' : ''}
+        ORDER BY po.number, l.rowid`,
     )
-    .all(ctx.workspaceId, item.id, from, to, ...(supplier !== null ? [supplier] : [])) as {
+    .all(ctx.workspaceId, item.id, fromDayUtc(ctx, from), throughDayUtc(ctx, to), ...(supplier !== null ? [supplier] : [])) as {
     supplierId: string;
-    date: string;
+    created_at: string;
     priceRappen: number;
     baseRappen: number;
     currency: string;
     ref: string;
     qty: number;
-  }[];
+  }[])
+    // The order's day is the book's day of its `created_at` (engine-book-day); ordered by that day, then the number.
+    .map(({ created_at, ...o }) => ({ ...o, date: bookDayOf(ctx, created_at) }))
+    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
   const listed = ctx.store.db
     .prepare(
       `SELECT supplier_contact_id AS supplierId, valid_from AS date, price_rappen AS priceRappen, currency, COALESCE(min_qty, 1) AS minQty, id AS ref

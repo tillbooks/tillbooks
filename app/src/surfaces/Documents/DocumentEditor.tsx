@@ -38,6 +38,7 @@ import type { LineVat, VatCode } from '../Vat/types';
 import { summariseVat, contributionOf } from '../Vat/summary';
 import '../Vat/Vat.css';
 import { IssueDialog } from './IssueDialog';
+import { uncodedLinesOf, type UncodedLines } from './CreditNoteDialog';
 import { InvoiceTerms, QrReadinessPanel } from './InvoiceEditor';
 import { CurrencyPicker } from './CurrencyPicker';
 // D00 S1: the shared item picker on the description field, and the item form for "Artikel anlegen".
@@ -61,6 +62,7 @@ import {
   type DocumentType,
   type SendOutcome,
 } from './model';
+import { bookToday } from '../../lib/bookDay';
 
 interface DraftLine {
   key: string;
@@ -144,7 +146,7 @@ export function workspaceDefaultTaxCode(codes: readonly VatCode[]): string {
 }
 
 function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
+  return bookToday();
 }
 
 export interface DocumentEditorProps {
@@ -153,7 +155,7 @@ export interface DocumentEditorProps {
    * and swaps the editor for the immutable detail. Without it, issuing a draft reached at its own url
    * leaves a stale form on screen for an already-posted document (A10-D1/G2).
    */
-  onStatusChanged?: (sendOutcome: SendOutcome | null) => void;
+  onStatusChanged?: (sendOutcome: SendOutcome | null, uncodedLines?: UncodedLines | null) => void;
   /**
    * Pin the document type, ignoring `?type=` and hiding the type control. `InvoiceEditor` uses it, so
    * an invoice-scoped entry point cannot silently become a quote through a stale url.
@@ -1028,6 +1030,9 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
       setIssueErr(body);
       return;
     }
+    // D270 critic F1: an invoice issued under `invoices.issue_without_tax_code = allow` with uncoded lines; the detail
+    // this lands on says their turnover is missing from the MWST return. Only `issue_invoice` can answer it.
+    const uncodedLines = type === 'invoice' ? uncodedLinesOf(body) : null;
     // F-03 (J3.5): the second half of the one act. The engine resolves the contact's address (no
     // typed email), `confirmed` is the person's press on "Ausstellen und senden", and a refusal
     // (no relay, no transport) leaves the invoice ISSUED and is reported on the detail with its
@@ -1054,8 +1059,8 @@ function DocumentEditorBody({ onStatusChanged, forcedType }: DocumentEditorProps
     // The Commit moment (D122 D-I): the detail this lands on acknowledges the issue (a banner that
     // lands with its drawn check). From `/documents/new` the flag rides router state; from
     // `/documents/:id` the route wrapper carries it across the re-probe.
-    if (onStatusChanged !== undefined) onStatusChanged(sendOutcome);
-    else navigate(`/documents/${docId}`, { state: { justIssued: true, sendOutcome } });
+    if (onStatusChanged !== undefined) onStatusChanged(sendOutcome, uncodedLines);
+    else navigate(`/documents/${docId}`, { state: { justIssued: true, sendOutcome, uncodedLines } });
   }
 
   async function onDelete() {

@@ -243,6 +243,16 @@
     "phoneBar": {
       "label": "Schnellzugriff",
       "menu": "Menü"
+    },
+    "bankCount": {
+      "needsYou": {
+        "one": "1 Bankzeile braucht dich: ohne Konto, ohne Vorschlag",
+        "other": "{count} Bankzeilen brauchen dich: ohne Konto, ohne Vorschlag"
+      },
+      "open": {
+        "one": "1 Bankzeile offen",
+        "other": "{count} Bankzeilen offen"
+      }
     }
   },
   "theme": {
@@ -295,6 +305,11 @@
       "title": "Aktion fehlgeschlagen",
       "retry": "Erneut versuchen",
       "readTitle": "Laden fehlgeschlagen"
+    },
+    "bookZone": {
+      "unknown": "Die Zeitzone dieses Buchs ist nicht angekommen. Ohne sie öffnet TILL keine Seite, damit kein Datum auf den falschen Tag fällt.",
+      "retry": "Neu laden",
+      "retryContext": "Zeitzone des Buchs"
     },
     "permission": {
       "title": "Kein Zugriff",
@@ -631,6 +646,7 @@
       "allocate_payment": "Zahlung zuordnen",
       "reverse_payment": "Zahlung stornieren",
       "vat_mark_filed": "MWST-Abrechnung als eingereicht markieren",
+      "vat_due_extend": "MWST-Fristerstreckung festhalten",
       "checklist_item_complete": "Checklisten-Schritt abschliessen",
       "define_field": "Feld anlegen",
       "install_plugin": "Plugin installieren",

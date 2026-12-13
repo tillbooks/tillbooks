@@ -1,3 +1,4 @@
+import { bookToday } from '../../lib/bookDay';
 /**
  * A22's read models for the Studio: the rate history, the period-end revaluation, and the refusals.
  *
@@ -268,5 +269,5 @@ export function refusalOf(body: unknown): FxRefusal | null {
 
 /** Today as an ISO date (`YYYY-MM-DD`), the default the period-end picker opens on. */
 export function todayIso(now: Date = new Date()): string {
-  return now.toISOString().slice(0, 10);
+  return bookToday(now); // the book's day (engine-book-day EBD-7)
 }

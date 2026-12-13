@@ -90,6 +90,12 @@ export const SECRET_COLUMNS: readonly SecretColumn[] = [
     why: 'SHA-256 of a live portal-access token. A held token still resolves against a raw copy; randomizing it (NOT NULL UNIQUE, so it cannot be nulled) breaks every outstanding link so no real token opens the copy.',
   },
   {
+    table: 'api_token',
+    column: 'secret_hash',
+    strategy: 'randomize',
+    why: 'D264: SHA-256 of a per-user API token secret. A held token would still authenticate against a raw copy and act with its minter`s rights there; randomizing it (NOT NULL) kills every outstanding token in the copy.',
+  },
+  {
     table: 'document',
     column: 'accept_token_hash',
     strategy: 'null',

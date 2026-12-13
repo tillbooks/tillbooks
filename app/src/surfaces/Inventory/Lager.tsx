@@ -50,12 +50,13 @@ import { LotSerial } from '../LotSerial/LotSerial';
 import { MovementDialog, type Reason } from './Inventory';
 import { ValuationSteps } from './ValuationSteps';
 import { ITEM_UNITS } from '../Items/model';
+import { bookToday } from '../../lib/bookDay';
 
 export type LagerTab = 'bestand' | 'bewegungen' | 'inventur' | 'bewertung' | 'lagerorte';
 const TABS_A: readonly LagerTab[] = ['bestand', 'inventur', 'bewertung', 'lagerorte'];
 const TABS_C: readonly LagerTab[] = ['bestand', 'bewegungen', 'inventur', 'bewertung'];
 
-const today = (): string => new Date().toISOString().slice(0, 10);
+const today = (): string => bookToday();
 const newKey = (): string => crypto.randomUUID();
 
 interface BalanceRow {

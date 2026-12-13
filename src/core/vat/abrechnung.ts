@@ -113,6 +113,13 @@ import {
 import { lockPeriodSealed } from '../ledger/periods.js';
 import { vatBridgeOf } from './bridge.js';
 import { settlementVatFindings } from '../settlement/vatFindings.js';
+import { bookThisYear, bookToday } from '../time/day.js';
+import { getSetting } from '../settings/settings.js';
+import { vatDueState, vatFilingDueDate } from './dueDate.js';
+import { vatDueDateFor } from './dueRule.js';
+import type { VatDueState } from './dueDate.js';
+import { currentExtensions } from './dueExtension.js';
+import type { VatDueExtension } from './dueExtension.js';
 
 /**
  * The output VAT account (Umsatzsteuer) and the two Vorsteuer accounts, by KMU number.
@@ -255,11 +262,21 @@ export interface VatReturnLine {
   /** The `tax_code.kind` the line aggregates, or null for a derived total. */
   kind: string | null;
   entryIds: string[];
+  /**
+   * Only when asked (`perEntry`, the MWST screen's drill, 12.12.2026): each booking's own share of the line, the
+   * same figures `accumulate` summed. The turnover lines (200 to 299) carry each booking's turnover share with
+   * tax 0, summed by the same additions as their totals (round 4, 12.12.2026: a total Ziffer's drill summed to
+   * 0.00). A booking the line carries without a share of its own (the Saldo Abs. 6 line) is absent. Never on the
+   * `vat_return` payload, so its hash is unchanged.
+   */
+  entryFigures?: Record<string, { baseMinor: number; taxMinor: number }>;
 }
 
 export interface ComputeVatReturnInput {
   periodStart: string;
   periodEnd: string;
+  /** Internal: attach `entryFigures` to each line (the drill of `vat_period_checks`). Not a verb input. */
+  perEntry?: boolean;
 }
 
 interface TaggedRow {
@@ -319,12 +336,14 @@ interface Bucket {
   /** Every `tax_code.kind` that contributed, same rule. */
   kinds: Set<string>;
   entryIds: Set<string>;
+  /** Each booking's share of the box (the drill's Betrag and Steuer per booking). */
+  perEntry: Map<string, { baseMinor: number; taxMinor: number }>;
 }
 
 function bucketOf(map: Map<string, Bucket>, code: string): Bucket {
   let b = map.get(code);
   if (b === undefined) {
-    b = { code, baseMinor: 0, taxMinor: 0, rateBps: new Set(), kinds: new Set(), entryIds: new Set() };
+    b = { code, baseMinor: 0, taxMinor: 0, rateBps: new Set(), kinds: new Set(), entryIds: new Set(), perEntry: new Map() };
     map.set(code, b);
   }
   return b;
@@ -337,6 +356,8 @@ function accumulate(b: Bucket, rateBp: number, kind: string, baseMinor: number, 
   b.rateBps.add(rateBp);
   b.kinds.add(kind);
   b.entryIds.add(entryId);
+  const own = b.perEntry.get(entryId) ?? { baseMinor: 0, taxMinor: 0 };
+  b.perEntry.set(entryId, { baseMinor: own.baseMinor + baseMinor, taxMinor: own.taxMinor + taxMinor });
 }
 
 /** The single contributing value, or null when the box aggregates more than one. */
@@ -664,6 +685,9 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
   let zeroTurnover = 0; //      Ziffer 220
   let foreignTurnover = 0; //   Ziffer 221 (D232 S3a: a `zero` line whose form line is 221, AUSLAND0)
   const turnoverEntries = new Set<string>();
+  // Each booking's share of the turnover Ziffern, summed by the same additions as the four totals above, so a
+  // turnover line's per-booking figures add up to it exactly. Read only for `perEntry` (the MWST drill).
+  const turnoverByEntry = new Map<string, { worldwide: number; zero: number; foreign: number; exempt: number }>();
 
   for (const r of resolvedRows) {
     const { kind, formLine } = r;
@@ -677,6 +701,12 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
       if (kind === 'zero' && formLine === '221') foreignTurnover += r.baseTurnover;
       else if (kind === 'zero') zeroTurnover += r.baseTurnover;
       if (kind === 'exempt') exemptTurnover += r.baseTurnover;
+      const own = turnoverByEntry.get(r.row.entry_id) ?? { worldwide: 0, zero: 0, foreign: 0, exempt: 0 };
+      own.worldwide += r.baseTurnover + (saldo ? r.francTax : 0);
+      if (kind === 'zero' && formLine === '221') own.foreign += r.baseTurnover;
+      else if (kind === 'zero') own.zero += r.baseTurnover;
+      if (kind === 'exempt') own.exempt += r.baseTurnover;
+      turnoverByEntry.set(r.row.entry_id, own);
     }
 
     if (saldo) {
@@ -1176,11 +1206,22 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
     rateBp: soleOf(b.rateBps),
     kind: soleOf(b.kinds),
     entryIds: [...b.entryIds].sort(),
+    ...(input?.perEntry === true ? { entryFigures: Object.fromEntries(b.perEntry) } : {}),
   });
 
   const turnoverLines: VatReturnLine[] = [];
-  const pushTurnover = (code: string, baseMinor: number): void => {
+  type TurnoverShare = { worldwide: number; zero: number; foreign: number; exempt: number };
+  const pushTurnover = (code: string, baseMinor: number, share: (f: TurnoverShare) => number): void => {
     if (baseMinor === 0 && code !== '200' && code !== '299') return;
+    // `perEntry` only (the drill of `vat_period_checks`): each booking's share, no tax on a turnover line.
+    let entryFigures: Record<string, { baseMinor: number; taxMinor: number }> | undefined;
+    if (input?.perEntry === true) {
+      entryFigures = {};
+      for (const [id, f] of turnoverByEntry) {
+        const own = share(f);
+        if (own !== 0) entryFigures[id] = { baseMinor: own, taxMinor: 0 };
+      }
+    }
     turnoverLines.push({
       code,
       label: formLineLabel(code, saldo),
@@ -1189,15 +1230,16 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
       rateBp: null,
       kind: null,
       entryIds: [...turnoverEntries].sort(),
+      ...(entryFigures !== undefined ? { entryFigures } : {}),
     });
   };
   const deductions = zeroTurnover + foreignTurnover + exemptTurnover;
-  pushTurnover('200', worldwideTurnover);
-  if (zeroTurnover !== 0) pushTurnover('220', zeroTurnover);
-  if (foreignTurnover !== 0) pushTurnover('221', foreignTurnover);
-  if (exemptTurnover !== 0) pushTurnover('230', exemptTurnover);
-  if (deductions !== 0) pushTurnover('289', deductions);
-  pushTurnover('299', worldwideTurnover - deductions);
+  pushTurnover('200', worldwideTurnover, (f) => f.worldwide);
+  if (zeroTurnover !== 0) pushTurnover('220', zeroTurnover, (f) => f.zero);
+  if (foreignTurnover !== 0) pushTurnover('221', foreignTurnover, (f) => f.foreign);
+  if (exemptTurnover !== 0) pushTurnover('230', exemptTurnover, (f) => f.exempt);
+  if (deductions !== 0) pushTurnover('289', deductions, (f) => f.zero + f.foreign + f.exempt);
+  pushTurnover('299', worldwideTurnover - deductions, (f) => f.worldwide - f.zero - f.foreign - f.exempt);
 
   const outputLines = [...outputBuckets.values()].map(toLine).sort((a, b) => a.code.localeCompare(b.code));
   const inputLines = [...inputBuckets.values()].map(toLine).sort((a, b) => a.code.localeCompare(b.code));
@@ -1216,6 +1258,23 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
   let outputVatBookedMinor = 0;
   for (const v of booked.values()) outputVatBookedMinor += v.output;
   const driftMinor = totalTaxDueMinor - outputVatBookedMinor;
+
+  // Only for the MWST screen's Differenz rows (`vat_period_checks`, round 4 of 12.12.2026), never on the
+  // `vat_return` payload: each booking's share of `driftMinor`, the form's 2200 tax for it minus the 2200 it
+  // booked. Both figures are the ones summed just above, so the shares sum to `driftMinor` exactly. A booking
+  // whose tax-coded lines produced its 2200 movement has share 0 and is left out.
+  let driftByEntry: Record<string, number> | undefined;
+  if (input?.perEntry === true && !saldo) {
+    const formTax = new Map<string, number>();
+    for (const bucket of outputBuckets.values()) {
+      for (const [id, f] of bucket.perEntry) formTax.set(id, (formTax.get(id) ?? 0) + f.taxMinor);
+    }
+    driftByEntry = {};
+    for (const id of new Set([...formTax.keys(), ...booked.keys()])) {
+      const share = (formTax.get(id) ?? 0) - (booked.get(id)?.output ?? 0);
+      if (share !== 0) driftByEntry[id] = share;
+    }
+  }
 
   return ok({
     method,
@@ -1253,6 +1312,7 @@ export function computeVatReturn(ctx: WorkspaceContext, input: ComputeVatReturnI
       outputVatAccount: OUTPUT_VAT_ACCOUNT,
       outputVatBookedMinor,
       driftMinor,
+      ...(driftByEntry !== undefined ? { driftByEntry } : {}),
     },
     // G22 (D127): the Abstimmung bridge, ONE derivation shared by the Studio strip and the
     // `abstimmung_resolved` checklist check. Pure over the two figures above (`bridge.ts`).
@@ -1279,6 +1339,31 @@ export interface VatPeriod {
   months: string[];
   filed: boolean;
 }
+
+/**
+ * r-due-date (12.12.2026): what `vat_periods` adds to each period about its due date. `statutoryDueDate` is
+ * `vatStatutoryDueDate` (the one source); `extension` the current per-period extension (`vat_due_extend`);
+ * `filingDueDate` the FILING date in force (the extension when one is set and later, else the statutory date;
+ * the payment is never extended); `dueState` against the engine clock; `interestFrom` the day default interest
+ * runs from (always the statutory date, Art. 87 Abs. 1 MWSTG). All derived at READ time from the current
+ * `vat.due_rule`: a rule change applies to every open period at once.
+ */
+export interface VatPeriodDue {
+  statutoryDueDate: string;
+  extension: VatDueExtension | null;
+  filingDueDate: string;
+  dueState: VatDueState;
+  interestFrom: string;
+}
+
+/** The extension in force for the state: only while it lies after the statutory date under the current rule. */
+function filingOf(statutoryDueDate: string, extension: VatDueExtension | null): string | null {
+  const filing = vatFilingDueDate(statutoryDueDate, extension?.extendedUntil ?? null);
+  return filing === statutoryDueDate ? null : filing;
+}
+
+/** The workspace setting whose window `due_soon` uses: the same look-ahead as the checklist steps (D172). */
+const DUE_WINDOW_SETTING = 'checklists.attention_window_days';
 
 /** The last day of `YYYY-MM`, as an ISO day. */
 function endOfMonth(year: number, month: number): string {
@@ -1506,7 +1591,7 @@ export function describeFilingPeriods(periods: readonly FilingPeriod[]): string 
  * screen that the ESTV never granted.
  */
 export function listVatPeriods(ctx: WorkspaceContext, input?: { year?: string }): Result {
-  const year = input?.year ?? ctx.clock.now().slice(0, 4);
+  const year = input?.year ?? bookThisYear(ctx);
   if (!YEAR_RE.test(year)) return err('invalid_input', { field: 'year', expected: 'YYYY' });
   if (!isMwstYear(year)) {
     return err('invalid_input', { field: 'year', expected: `YYYY from ${MWST_FIRST_YEAR}`, earliestYear: MWST_FIRST_YEAR });
@@ -1526,9 +1611,22 @@ export function listVatPeriods(ctx: WorkspaceContext, input?: { year?: string })
     ).map((r) => r.period),
   );
 
+  const extensions = currentExtensions(ctx);
+  const asOf = bookToday(ctx);
+  const windowDays = getSetting<number>(ctx, DUE_WINDOW_SETTING);
   const periods = filing.periods.map(({ label, method: periodMethod }) => {
     const p = periodOf(label) as VatPeriod;
-    return { ...p, method: periodMethod, filed: p.months.every((m) => locked.has(m)) };
+    const filed = p.months.every((m) => locked.has(m));
+    const statutoryDueDate = vatDueDateFor(ctx, p.periodEnd);
+    const extension = extensions.get(label) ?? null;
+    const due: VatPeriodDue = {
+      statutoryDueDate,
+      extension,
+      filingDueDate: vatFilingDueDate(statutoryDueDate, extension?.extendedUntil ?? null),
+      dueState: vatDueState({ statutoryDueDate, extendedUntil: filingOf(statutoryDueDate, extension), filed, asOf, windowDays }),
+      interestFrom: statutoryDueDate,
+    };
+    return { ...p, method: periodMethod, filed, ...due };
   });
 
   // `stubs`: the parts of a MWSTV Art. 81 Abs. 2 switch year no filing period covers (see

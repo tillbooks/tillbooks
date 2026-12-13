@@ -50,6 +50,7 @@ import {
   bzListDate,
   useBzLook,
   useBzNarrow,
+  useBzReceipt,
   useBzRoom,
   type BzBooks,
   type BzSource,
@@ -62,7 +63,9 @@ import { BzBooking, useBookingView } from '../../components/Buchungszeile/BzBook
 import { captionsPerLeg, draftedSteps, foldVatParts, inputTaxCodeFor, readableBankText, stepEditSide, stepSide, stepTaxCode, throughSteps, withPartEdits, type BookingPart, type BookingStep, type DraftedLeg, type PartEdit, type PayoutEventFact } from '../../components/Buchungszeile/steps';
 import { ruleColumnWords, ruleDisplayName, ruleMatchWords, type RuleShape } from '../../components/Buchungszeile/ruleEffect';
 import { RejectControl } from '../Agent/RejectControl';
-import { useBelegOpen } from '../Agent/VorschlagBelege';
+import { VorschlagBelege, useBelegOpen } from '../Agent/VorschlagBelege';
+import { ReceiptMark } from '../../components/Buchungszeile/ReceiptMark';
+import { attachIdsOf, receiptMissing, receiptStateOf } from '../../components/Buchungszeile/receipt';
 import type { BankInboxLine, ChartAccount } from '../Bank/model';
 import { VAT_ACCOUNT_NUMBERS, parseMoneyInput } from '../Bank/model';
 import { lineFactsOf } from '../Bank/statementFacts';
@@ -287,7 +290,7 @@ export function PendenzFullLine({
               ? events.flatMap((e) => {
                   const x = rec(e);
                   return typeof x.kind === 'string' && typeof x.amountMinor === 'number'
-                    ? [{ kind: x.kind, amountMinor: x.amountMinor, vatMinor: typeof x.vatMinor === 'number' ? x.vatMinor : null, invoiceNumber: str(x.invoiceNumber), description: str(x.description), day: str(x.day) }]
+                    ? [{ eventId: str(x.eventId), kind: x.kind, amountMinor: x.amountMinor, vatMinor: typeof x.vatMinor === 'number' ? x.vatMinor : null, invoiceNumber: str(x.invoiceNumber), description: str(x.description), day: str(x.day) }]
                     : [];
                 })
               : null,
@@ -995,7 +998,7 @@ export function PendenzFullLine({
       const legs = (draftTarget.legs as unknown[]).flatMap((l) => {
         const x = rec(l);
         const accountId = str(x.accountId);
-        return accountId === null || typeof x.amountMinor !== 'number' ? [] : [{ accountId, amountMinor: x.amountMinor, taxCode: str(x.taxCode), taxAmountMinor: typeof x.taxAmountMinor === 'number' ? x.taxAmountMinor : null }];
+        return accountId === null || typeof x.amountMinor !== 'number' ? [] : [{ accountId, amountMinor: x.amountMinor, taxCode: str(x.taxCode), taxAmountMinor: typeof x.taxAmountMinor === 'number' ? x.taxAmountMinor : null, eventId: str(x.eventId) }];
       });
       // UI pilot unit 2: its members' parts carry an account field (the person's choice shown, the engine's refusal at
       // the part); their MWST is the plan's and read. `lines.part_fields = read` keeps the parts read (BzBooking).
@@ -1347,8 +1350,32 @@ export function PendenzFullLine({
     );
   })();
 
+  // D271: the receipt column (Bank's, the same line): the Vorschlag's Belege (filed now, or attached on confirming;
+  // the payload's `attach` when the queue names no Belege), the line's fitting receipt, or a missing one (the hint).
+  const receiptColumn = useBzReceipt();
+  const vorschlagBelege = action.belege ?? [];
+  const comingIds = vorschlagBelege.length > 0 ? vorschlagBelege.filter((b) => b.pending).map((b) => b.fileId) : attachIdsOf(action.payload);
+  const receiptState = receiptStateOf({
+    // A filed Beleg of the Vorschlag may already be linked to the line: never counted twice.
+    attached: Math.max(inboxLine?.receiptCount ?? 0, vorschlagBelege.filter((b) => !b.pending).length),
+    coming: comingIds.length,
+    candidates: inboxLine?.belegCandidates?.length ?? 0,
+    // The one rule (`receiptMissing`): a Vorschlag names this line, so it is «Bereit», never «Brauchen dich»; a booked
+    // line keeps the engine's needsReceipt. The Vorsteuer hint (`missingBeleg`, `attention.row_hints`) still marks a
+    // Vorschlag that claims Vorsteuer with no Beleg.
+    missing:
+      hint ||
+      (inboxLine !== undefined && receiptMissing({ state: inboxLine.state, needsReceipt: inboxLine.needsReceipt === true, needsYou: false, amountMinor: inboxLine.amountMinor })),
+  });
+  const receiptNode = (
+    <ReceiptMark
+      state={receiptState}
+      onAttach={onAttach !== undefined ? () => fileRef.current?.click() : null}
+      {...(vorschlagBelege.length > 0 ? { peek: () => <VorschlagBelege actionId={action.actionId} belege={vorschlagBelege} canPreview={canDecide} /> } : {})}
+    />
+  );
   const hintNode =
-    hint && (!open || rareMode === 'menu' || pilot) ? (
+    hint && !receiptColumn && (!open || rareMode === 'menu' || pilot) ? (
       <Tooltip content={t('attention.line.missingBeleg')}>
         <span className="pl-hint pl-hint--glyph bz-hint" role="img" aria-label={t('attention.line.missingBeleg')} data-hint="beleg">
           {/* UI pilot, side-by-side round 1 (item 5): the warn paperclip, the pick's mark for a missing Beleg. */}
@@ -1374,6 +1401,7 @@ export function PendenzFullLine({
         plus={facts.direction === 'in'}
         {...(box !== undefined ? { box: box ?? <span aria-hidden="true" /> } : {})}
         acts={acts}
+        receipt={receiptNode}
         textField={card ? undefined : textField}
         ruleField={card ? undefined : ruleField}
         facts={card ? undefined : 

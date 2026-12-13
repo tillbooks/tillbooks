@@ -27,6 +27,7 @@ import { reasonSentence, targetPhrase, taxPhrase } from './lookups';
 import { AgentGlyph } from './glyphs';
 import { ActionFeedback } from '../../components/ActionFeedback';
 import { figuresLine } from '../Agent/model';
+import { bookDayOf } from '../../lib/bookDay';
 
 export interface VorschlagOnLineProps {
   line: BankInboxLine;
@@ -118,7 +119,7 @@ export function VorschlagOnLine({ line, vorschlag, lookups, canDecide, isOwn, bu
   const baseId = useId();
   // D156: the engine's one consequence for the drafted verb, the sentence the Vorschläge card shows.
   const consequence = useConsequence(vorschlag.actionTool, vorschlag.dialCapability);
-  const date = vorschlag.createdAt.length >= 10 ? formatDate(vorschlag.createdAt.slice(0, 10)) : '';
+  const date = vorschlag.createdAt.length >= 10 ? formatDate(bookDayOf(vorschlag.createdAt)) : '';
   const changed = vorschlag.changedSinceProposal === true;
   const figures = vorschlag.figures != null ? figuresLine(t, vorschlag.figures) : null;
   const approve =

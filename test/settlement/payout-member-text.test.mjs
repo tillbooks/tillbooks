@@ -189,6 +189,34 @@ for (const mode of ['breakdown', 'members_via_clearing']) {
   });
 }
 
+// Follow-up (critic of the member text): the proposal names the event each member leg books, so the Studio names a
+// part by its own event, never by another event of the same amount. Display only: the booking drops it.
+test('[INVARIANT] the payout proposal names each member leg\'s event; the eventId never changes what books', () => {
+  const proposed = world();
+  const target = proposalOf(proposed.t, proposed.line).target;
+  const plan = must(planPayout(proposed.t.ctx, { ...SRC, payoutEventId: 'zf_po_7702', line: { bankTxnId: proposed.line, ledgerAccountId: proposed.t.acc('1020'), date: '2026-10-03', amountMinor: 3038 } }));
+  assert.deepEqual(target.legs.map((l) => l.eventId), plan.legs.map((l) => l.eventId), 'each leg names the event the plan books on it');
+  const members = target.legs.filter((l) => l.accountId !== proposed.t.acc('1095'));
+  assert.ok(members.length >= 2, `the line entry's members are legs (${members.length})`);
+  assert.ok(members.every((l) => typeof l.eventId === 'string' && l.eventId.length > 0), 'every member leg names its event');
+  assert.equal(target.legs.find((l) => l.accountId === proposed.t.acc('1095'))?.eventId, undefined, 'the clearing leg names none');
+
+  // The same booking three ways: as proposed, the ids stripped (an older draft), every id wrong.
+  const stripped = world();
+  const wrong = world();
+  const bookWith = ({ t, line }, edit) => {
+    const legs = proposalOf(t, line).target.legs.map(edit);
+    must(bookBankLine(t.ctx, { bankTxnId: line, target: { ...proposalOf(t, line).target, legs }, idempotencyKey: 'mt-ev' }), 'book');
+    return journalOf(t);
+  };
+  const asProposed = bookWith(proposed, (l) => l);
+  const withoutIds = bookWith(stripped, ({ eventId, ...rest }) => rest);
+  const wrongIds = bookWith(wrong, (l) => (l.eventId === undefined ? l : { ...l, eventId: 'zz_not_an_event' }));
+  assert.ok(asProposed.length >= 1);
+  assert.deepEqual(withoutIds, asProposed, 'a target without the ids books the same');
+  assert.deepEqual(wrongIds, asProposed, 'a target with wrong ids books the same: the booking never reads them');
+});
+
 test('an old-shape book (no description column) opens, gains the column, and reads its events with no words', () => {
   const dir = mkdtempSync(join(tmpdir(), 'till-membertext-'));
   const file = join(dir, 'till.db');

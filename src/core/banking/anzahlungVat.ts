@@ -34,6 +34,7 @@ import type { LineInput } from '../ledger/postEntry.js';
 import { buildVatLines, mirrorVatLine } from '../vat/applyVat.js';
 import { getSetting } from '../settings/settings.js';
 import { resolveContactRef, mergeIdentityRows } from '../sales/contact.js';
+import { bookToday } from '../time/day.js';
 
 /** The account the tax paid ahead on a received Anzahlung waits on until the invoice carries it. */
 export const ANZAHLUNG_VAT_ACCOUNT = '1300';
@@ -253,7 +254,7 @@ export function clearAnzahlungVat(
   for (const part of parts) {
     if (part.lines.length === 0) continue;
     const posted = postEntry(ctx, {
-      date: opts.date ?? ctx.clock.now().slice(0, 10),
+      date: opts.date ?? bookToday(ctx),
       source: 'camt',
       description,
       // MINTED: the clearing is identified by its record row, never by a key a caller could derive.

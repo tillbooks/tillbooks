@@ -60,7 +60,24 @@ export {
   OUTPUT_VAT_ACCOUNT,
   INPUT_VAT_ACCOUNTS,
 } from './abrechnung.js';
-export type { ComputeVatReturnInput, MarkVatPeriodFiledInput, VatReturnLine, VatPeriod, FilingPeriod, SwitchYearStub } from './abrechnung.js';
+export type { ComputeVatReturnInput, MarkVatPeriodFiledInput, VatReturnLine, VatPeriod, VatPeriodDue, FilingPeriod, SwitchYearStub } from './abrechnung.js';
+// r-due-calendar / r-due-extend / the period checks (12.12.2026): the one VAT due date, the extension, the open work.
+export { vatStatutoryDueDate, vatDueState, vatFilingDueDate, daysBetween } from './dueDate.js';
+export type { VatDueState } from './dueDate.js';
+export {
+  extendVatDueDate,
+  vatPeriodChecks,
+  currentExtensions,
+  extensionHistoryOf,
+  receiptCountsOf,
+  receiptStatesOf,
+  entriesNeedingReceipt,
+  openBankLinesIn,
+  VAT_DUE_EXTENSION_SCHEMA_SQL,
+  VAT_DUE_EXTENSION_REASON_MAX,
+  VAT_DRILL_PAGE_MAX,
+} from './dueExtension.js';
+export type { VatDueExtension, VatDueExtensionEvent, VatDueExtendInput, VatPeriodChecksInput } from './dueExtension.js';
 export { vatBridgeOf } from './bridge.js';
 export type { VatBridge, VatBridgeKind, VatBridgeInput } from './bridge.js';
 export { exportVatReturnEch0217, mapReturnToEch0217, ESTV_EPORTAL_URL } from './ech0217.js';

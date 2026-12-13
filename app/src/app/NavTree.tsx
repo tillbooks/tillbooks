@@ -42,7 +42,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { useT } from '../i18n';
 import { IconButton } from '../components/IconButton';
 import { OverflowMenu } from '../components/OverflowMenu';
-import { TooltipPortalContext } from '../components/Tooltip';
+import { Tooltip, TooltipPortalContext } from '../components/Tooltip';
 import {
   areaNavIdOf,
   areaPath,
@@ -58,7 +58,7 @@ import {
 } from './nav';
 import { NavIcon } from './nav-icons';
 import { useRail, useRailOptional } from './nav-prefs';
-import { AgentBadge, AttentionBadge, SlotBoundary, useGroupCount, useRouteCount } from './chrome';
+import { AgentBadge, AttentionBadge, BANK_ROUTE, SlotBoundary, useBankCount, useGroupCount, useRouteCount } from './chrome';
 import { useKeyboardOptional } from './keyboard';
 import { MenuCustomiser, MenuUndoToast } from './MenuCustomiser';
 
@@ -636,7 +636,22 @@ export function NavTree({ onNavigate }: { onNavigate?: () => void }) {
 export function RouteCount({ path }: { path: string }) {
   const t = useT();
   const badge = useRouteCount(path);
+  // D271: the Bankzeilen count says what it counts on hover (`nav.bank_count`).
+  const bank = useBankCount(path === BANK_ROUTE);
   if (badge.kind !== 'count') return null;
+  if (bank !== null) {
+    // The count itself stays the `.rail-count` element every rail, flyout and phone-bar rule places (a direct child of
+    // its row or icon); the hover words wrap only the figure inside it, so the tooltip's wrapper never moves the count.
+    return (
+      <span className="rail-count" role="img" aria-label={bank.words} data-count="bank">
+        <Tooltip content={bank.words}>
+          <span className="rail-count__figure" tabIndex={-1}>
+            {badge.shown}
+          </span>
+        </Tooltip>
+      </span>
+    );
+  }
   return (
     <span className="rail-count" role="img" aria-label={t('nav.count', { count: badge.shown })}>
       {badge.shown}

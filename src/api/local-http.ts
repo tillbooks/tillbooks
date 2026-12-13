@@ -30,13 +30,15 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 
 import { rejectNonLocal } from './local-guard.js';
 import { createMcpHttpHandler } from './mcp-http.js';
-import { handleRestAsync } from './rest.js';
-import { checkStudioKey, resolveServedActor, STUDIO_ACTOR, type HostStudioKey } from './session.js';
+import { BOOK_ZONE_HEADER, handleRestAsync } from './rest.js';
+import { checkStudioKey, resolveServedRequest, servedRateKey, STUDIO_ACTOR, type HostStudioKey } from './session.js';
 import { createStudioDoorHandler, STUDIO_DOOR_PREFIX, STUDIO_REOPEN_PATH, type StudioDoor } from './studio-door.js';
-import { extractSubject, type ServedModeConfig } from './served-mode.js';
+import type { ServedModeConfig } from './served-mode.js';
 import type { ApiDeps } from './registry.js';
 import { DROP_FACE_PREFIX, DROP_RESOLVE_PATH, handleDropCall } from './drop-face.js';
 import { PASTE_PATH_PREFIX, PASTE_PROBE_PATH, servePastePage } from './paste-face.js';
+import { HEALTHZ_PATH, serveHealthz } from './healthz.js';
+import { clientIpOf, createRateLimiter, resolveRateLimit, type RateLimitConfig, type RateDecision } from './rate-limit.js';
 
 /** The mount path for the MCP endpoint. Kept in one place so every host agrees. */
 export const MCP_PATH = '/mcp';
@@ -100,6 +102,11 @@ export interface LocalHttpOptions {
    * `till up` mounts it in local mode only; absent, the face does not exist on this host.
    */
   studioDoor?: StudioDoor;
+  /**
+   * D263: the per-IP and per-subject limits. Defaults to `resolveRateLimit(process.env, served)`,
+   * which THROWS on a malformed value; on by default in served mode, off on a local install.
+   */
+  rateLimit?: RateLimitConfig;
 }
 
 export interface LocalHttpRouter {
@@ -154,9 +161,25 @@ function readBody(req: IncomingMessage, cap: number): Promise<string> {
   });
 }
 
-function sendJson(res: ServerResponse, status: number, body: unknown): void {
-  res.writeHead(status, { 'content-type': 'application/json' });
+function sendJson(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
+  res.writeHead(status, { 'content-type': 'application/json', ...headers });
   res.end(JSON.stringify(body));
+}
+
+/** D263: the 429 a refused request gets. `Retry-After` is whole seconds (RFC 9110 section 10.2.3). */
+function sendRateLimited(req: IncomingMessage, res: ServerResponse, decision: RateDecision): void {
+  const seconds = decision.retryAfterSeconds ?? 1;
+  res.writeHead(429, { 'content-type': 'application/json', 'retry-after': String(seconds) });
+  res.end(
+    JSON.stringify({
+      ok: false,
+      error: 'rate_limited',
+      limit: decision.limit,
+      retryAfterSeconds: seconds,
+      message: `Too many requests. Try again in ${seconds} s.`,
+    }),
+  );
+  req.resume();
 }
 
 /**
@@ -174,6 +197,8 @@ export function createLocalHttpRouter(deps: ApiDeps, opts: LocalHttpOptions = {}
     ...(studioKey !== undefined ? { studioKey } : {}),
   });
   const bodyCap = opts.maxBodyBytes ?? MAX_BODY_BYTES;
+  const served = servedMode !== undefined && servedMode.enabled;
+  const limiter = createRateLimiter(opts.rateLimit ?? resolveRateLimit(process.env, served));
 
   /**
    * The REST face's seat in LOCAL mode: the human `studio` seat with this launch's Studio key, and a
@@ -206,16 +231,17 @@ export function createLocalHttpRouter(deps: ApiDeps, opts: LocalHttpOptions = {}
     res: ServerResponse,
     config: ServedModeConfig,
   ): { deps: ApiDeps } | { refused: true } {
-    const subject = extractSubject(req.headers, config);
-    if (subject === null) {
-      sendJson(res, 401, {
+    // D264: a personal API token or the proxy-attested subject (`resolveServedRequest`).
+    const identity = resolveServedRequest(deps.store, req.headers, config);
+    if ('refused' in identity) {
+      sendJson(res, identity.status, {
         ok: false,
-        error: 'missing_subject',
-        message: 'Served mode is on: every request must carry the proxy-attested subject header.',
+        error: identity.error,
+        ...(identity.reason !== undefined ? { reason: identity.reason } : {}),
+        message: identity.message,
       });
       return { refused: true };
     }
-    const identity = resolveServedActor(deps.store, subject);
     return {
       deps: {
         ...deps,
@@ -282,7 +308,8 @@ export function createLocalHttpRouter(deps: ApiDeps, opts: LocalHttpOptions = {}
       const input = raw.length > 0 ? (JSON.parse(raw) as Record<string, unknown>) : {};
       // D142: awaited, so a verb the host runs off the main thread (`bank_sync`) answers here too.
       const result = await handleRestAsync(action, input, seatDeps);
-      sendJson(res, result.status, result.body);
+      // The book's zone seam: an ok workspace call states the book's `time.zone` beside the body, never in it.
+      sendJson(res, result.status, result.body, result.bookZone === undefined ? {} : { [BOOK_ZONE_HEADER]: result.bookZone });
       return true;
     },
   };
@@ -358,6 +385,12 @@ export function createLocalHttpRouter(deps: ApiDeps, opts: LocalHttpOptions = {}
 
     async handle(req, res, parsedBody) {
       const pathname = pathnameOf(req);
+      // D263: liveness + a readable book, before the guard, the subject and the limiter: a monitor
+      // needs no account, and the answer carries nothing but ok (healthz.ts).
+      if (pathname === HEALTHZ_PATH) {
+        serveHealthz(req, res, deps.store);
+        return true;
+      }
       const face = faces.find((f) => f.matches(pathname));
       if (face === undefined) return false;
 
@@ -367,6 +400,24 @@ export function createLocalHttpRouter(deps: ApiDeps, opts: LocalHttpOptions = {}
       if (rejection !== null) {
         sendJson(res, 403, { ok: false, error: rejection.error, message: rejection.detail });
         return true;
+      }
+
+      // D263: the per-IP bucket first (it charges callers who are not signed in too), then the
+      // per-subject one once the proxy-attested subject is known. Both before a body is read.
+      if (limiter.config.enabled) {
+        const byIp = limiter.checkIp(clientIpOf(req, limiter.config, served));
+        if (!byIp.ok) {
+          sendRateLimited(req, res, byIp);
+          return true;
+        }
+        const subject = servedMode !== undefined ? servedRateKey(deps.store, req.headers, servedMode) : null;
+        if (subject !== null) {
+          const bySubject = limiter.checkSubject(subject);
+          if (!bySubject.ok) {
+            sendRateLimited(req, res, bySubject);
+            return true;
+          }
+        }
       }
 
       try {

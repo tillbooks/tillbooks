@@ -126,7 +126,7 @@ export function itemActions(h: ItemActionHelpers): readonly ActionDef[] {
     ctxAction(
       'price_resolve',
       'read',
-      'Resolve the effective price of an item for a contact at a date: precedence contact then segment then base (the item base sales price), the latest validFrom that is in force winning within a scope. `at` is an ISO YYYY-MM-DD day (or a full ISO instant) and defaults to today; any other format is refused with invalid_input rather than compared, because a date that does not sort silently resolves the wrong price. Returns priceMinor, currency, and the source.',
+      'Resolve the effective price of an item for a contact at a date: precedence contact then segment then base (the item base sales price), the latest validFrom that is in force winning within a scope. `at` is an ISO YYYY-MM-DD day, taken as written, or a full ISO instant with an offset (Z or +hh:mm), cut to its day on the calendar of the book (time.zone setting); it defaults to today on that calendar. An instant without an offset is refused with invalid_input (reason instant_without_offset), and any other format is refused with invalid_input rather than compared, because a date that does not sort silently resolves the wrong price. Returns priceMinor, currency, and the source.',
       ctxSchema({ itemId: STR, contactId: STR, at: STR }, ['itemId']),
       (ctx, input) => resolvePrice(ctx, as(input)),
     ),

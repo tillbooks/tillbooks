@@ -84,6 +84,7 @@ import { PaymentPlanning } from './PaymentPlanning';
 import { StatusReport } from './StatusReport';
 import { Remittance } from './Remittance';
 import './CreditorPayments.css';
+import { bookToday } from '../../lib/bookDay';
 
 // The alertdialog role travels to the shared Modal as a prop, never as a literal attribute on the
 // component, so the modal-role guard reads a bare `<Modal>` and the role lands on the div Modal owns.
@@ -93,7 +94,7 @@ const ALERT_DIALOG = 'alertdialog' as const;
 const STALE_BATCH: ReadonlySet<string> = new Set(['batch_discarded', 'not_found']);
 
 function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
+  return bookToday();
 }
 
 function newKey(): string {

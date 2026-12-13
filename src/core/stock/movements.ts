@@ -25,6 +25,7 @@ import { findItem, findLocation, onHandFor, itemOnHand } from './shared.js';
 // is no cycle (spec §4 D01 compatibility).
 import { resolveOrCreateDefaultLocationId } from '../inventory/defaults.js';
 import { allowNegativeStock, guardItemMovement, guardLocationInbound, inboundUnitCost } from '../inventory/movement.js';
+import { bookToday } from '../time/day.js';
 
 export interface StockMoveInput {
   itemId?: string;
@@ -255,7 +256,7 @@ function recordStockMoveUnderLock(ctx: WorkspaceContext, input: StockMoveInput, 
   const location = findLocation(ctx, resolvedLocationId);
   if (location === undefined) return err('not_found', { locationId: input.locationId });
 
-  const movedAt = (input.movedAt ?? ctx.clock.now().slice(0, 10)).slice(0, 10);
+  const movedAt = (input.movedAt ?? bookToday(ctx)).slice(0, 10);
   const unitCostMinor = input.unitCostMinor ?? null;
   const refKind = input.refKind ?? null;
   const refId = input.refId ?? null;

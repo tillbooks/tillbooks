@@ -79,6 +79,7 @@ import { PlusGlyph, SplitGlyph } from './glyphs';
 import { SaveAsVorlage, TEMPLATE_REFUSALS, VorlageFields, VorlagePicker, composerLookups, templateOf, useVorlagen, type ComposedIntent } from './VorlageParts';
 import '../Vat/Vat.css';
 import './Journal.css';
+import { bookToday } from '../../lib/bookDay';
 
 export interface EntryDrawerProps {
   mode: DrawerMode;
@@ -121,7 +122,7 @@ interface LinkFailure {
 const ALERT_DIALOG = 'alertdialog' as const;
 
 function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
+  return bookToday();
 }
 
 /**

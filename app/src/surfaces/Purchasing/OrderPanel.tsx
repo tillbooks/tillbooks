@@ -16,6 +16,7 @@ import { IconButton } from '../../components/IconButton';
 import { Status, type StatusKind } from '../../components/Status';
 import { WarnTriangleGlyph } from '../../components/icons';
 import { NavIcon } from '../../app/nav-icons';
+import { bookDayOf } from '../../lib/bookDay';
 
 /** The order row fields the panel and the marks read (a subset of `po_list`'s row). */
 export interface PanelOrder {
@@ -214,7 +215,7 @@ export function OrderPanel({ detail, supplierName, itemName, projectName, bills,
         <ul className="po-panel__list">
           {receipts.map((r) => (
             <li key={r.id}>
-              <Link to={`/goods-receipts?focus=${encodeURIComponent(r.id)}`}>{formatDate(r.receivedAt.slice(0, 10))}</Link>
+              <Link to={`/goods-receipts?focus=${encodeURIComponent(r.id)}`}>{formatDate(bookDayOf(r.receivedAt))}</Link>
             </li>
           ))}
         </ul>

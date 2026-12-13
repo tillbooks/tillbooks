@@ -15,7 +15,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -94,4 +94,31 @@ test('a missing directory is an empty list, never an error (a fresh machine has 
   assert.equal(listed.ok, true);
   assert.deepEqual(listed.backups, []);
   assert.equal(listed.currentSchemaVersion, SCHEMA_GENERATION);
+});
+
+test('it says what this TILL does before a database upgrade: the choice in force, its variable and the folder', async () => {
+  const { listRestorableBackups } = await import('../../dist/core/data/restorable.js');
+  const backupDir = join(mkdtempSync(join(tmpdir(), 'till-before-upgrade-')), 'backups');
+  /** @param {Record<string, string>} env */
+  const facts = (env) => {
+    const res = listRestorableBackups({ backupDir, env });
+    assert.equal(res.ok, true);
+    return /** @type {{ mode: string, variable: string, folder: string }} */ (/** @type {Record<string, unknown>} */ (res).beforeUpgrade);
+  };
+  const folder = join(backupDir, 'pre-upgrade');
+  assert.deepEqual(facts({}), { mode: 'required', variable: 'TILL_PRE_UPGRADE_BACKUP', folder }, 'nothing set is the careful choice');
+  assert.deepEqual(facts({ TILL_PRE_UPGRADE_BACKUP: 'try' }), { mode: 'try', variable: 'TILL_PRE_UPGRADE_BACKUP', folder });
+  assert.deepEqual(facts({ TILL_PRE_UPGRADE_BACKUP: ' OFF ' }), { mode: 'off', variable: 'TILL_PRE_UPGRADE_BACKUP', folder });
+  assert.equal(facts({ TILL_PRE_UPGRADE_BACKUP: 'sometimes' }).mode, 'required', 'an unknown value reads as the careful choice, as the store reads it');
+  // the verb answers the same facts, from the process it runs in
+  const deps = freshDeps();
+  deps.backupDir = backupDir;
+  const listed = action('list_restorable_backups').run(deps, {});
+  assert.equal(listed.ok, true);
+  const viaVerb = /** @type {{ mode: string, variable: string, folder: string }} */ (/** @type {Record<string, unknown>} */ (listed).beforeUpgrade);
+  assert.equal(viaVerb.variable, 'TILL_PRE_UPGRADE_BACKUP');
+  assert.equal(viaVerb.folder, folder);
+  assert.ok(['required', 'try', 'off'].includes(viaVerb.mode));
+  // a pure read: it made no folder
+  assert.equal(existsSync(backupDir), false);
 });

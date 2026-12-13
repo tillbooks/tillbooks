@@ -8,6 +8,12 @@
       "unknown": "Not verified",
       "violated": "A connection was opened"
     },
+    "connections": {
+      "title": "Connections you set up, used since this TILL started",
+      "settlement": "Settlement source",
+      "shop": "Shopify store",
+      "bank": "Bank"
+    },
     "action": {
       "run": "Check now"
     },
@@ -35,6 +41,7 @@
       "machine": "If this Mac is compromised, none of this holds.",
       "disk": "Encryption at rest is FileVault's job. Turn it on.",
       "sockets": "The standing indicator watches network sockets only (TCP, UDP, DNS). The self-test you run on demand is what also covers subprocesses and higher layers (TLS, HTTP, fetch, WebSocket).",
+      "connections": "A connection you set up (a bank, a settlement source, a Shopify store) talks to that service. The standing indicator does not count that traffic. This panel names each connection this TILL has called since it started, with the host and the time. A call counts once it starts, even if it fails. A TILL your agent starts on its own keeps its own list. A token you keep in 1Password is read by the 1Password tool, which may connect to 1Password. That is not in this list.",
       "lsof": "When TILL writes a draft into a Thunderbird mailbox (mbox), it starts the system program lsof. It only checks whether Thunderbird has the Drafts folder open and opens no connection. The self-test allows exactly this one program and names it.",
       "trust_us": "This indicator is our software. The check with your wifi off is the one you do not have to take our word for."
     },

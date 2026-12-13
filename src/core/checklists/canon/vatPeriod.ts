@@ -10,9 +10,9 @@
  * return, the lock and the payment: the canon can be waived consciously elsewhere, never there.
  *
  * DEADLINES. Items 7 to 9 carry the statutory rules (`vat_filing_60`, Art. 71 Abs. 1 MWSTG;
- * `vat_payment_60`, Art. 86 Abs. 1 MWSTG; both 60 days after the period end, verified 2026-09-09
- * against https://www.estv.admin.ch/de/mwst-bezahlen which quotes both and links
- * https://www.fedlex.admin.ch/eli/cc/2009/615/de#art_71 and #art_86). The 30/45/55-day interior
+ * `vat_payment_60`, Art. 86 Abs. 1 MWSTG; both resolve by `vatStatutoryDueDate` in
+ * `src/core/vat/dueDate.ts` under the workspace's `vat.due_rule` (default `earliest`), the one source, which cites the ESTV pages read
+ * 12.12.2026; fedlex https://www.fedlex.admin.ch/eli/cc/2009/615/de#art_71 and #art_86). The 30/45/55-day interior
  * offsets are product pacing, not law, and items 1 to 3 inherit item 4's date so a fresh run never
  * opens with three overdue rows.
  *
@@ -77,6 +77,15 @@ const VAT_PERIOD: ChecklistTemplate = {
       evidenceKind: 'verb_result',
       verb: 'vat_return',
       deepLink: '/mwst',
+      // r-agent (12.12.2026): the agent prepares the period's open bank lines as Vorschläge, then reports.
+      agentStep:
+        'Prepare the period: read vat_period_checks {workspaceId: "{workspaceId}", periodStart: "{periodStart}", ' +
+        'periodEnd: "{periodEnd}"}; openBankLines counts the bank lines dated inside the period that have no ' +
+        'decision. List them with list_bank_inbox {workspaceId: "{workspaceId}", status: "open", from: "{periodStart}", ' +
+        'to: "{periodEnd}"} and, for each line you can place, call book_bank_line as you would for any line: under ' +
+        'the agent seat the post dial DRAFTS it as a Vorschlag for the owner, it never posts by itself. Leave a ' +
+        'line you cannot place. Then read vat_period_checks again and report what is left: the open bank lines ' +
+        'still without a Vorschlag, and withoutReceipt (bookings the return draws on that still need a receipt).',
       prerequisiteItemIds: ['no_drafts', 'bank_reconciled', 'tax_codes_complete'],
       dueOffsetDays: 30,
       undeletable: true,

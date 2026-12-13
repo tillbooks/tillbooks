@@ -70,6 +70,7 @@ import { CapabilitiesProvider } from '../lib/CapabilitiesProvider';
 import { useClient } from '../lib/client-context';
 import { isErr } from '../lib/client';
 import { reloadSettingsCatalog } from '../lib/settings-index';
+import { useKeepInView } from '../lib/useKeepInView';
 import { useAttentionSummary } from '../surfaces/Attention/attentionSummary';
 import { BOOK_AREA_DEFS, bookAreaKey, type BookArea } from '../../../src/core/settings/bookAreas.js';
 import {
@@ -610,6 +611,7 @@ function AddRow({
   // viewport; a pointer press outside it closes it, as the shared picker's popover does.
   const popRef = useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = useState<{ left: number; top: number; maxHeight: number } | null>(null);
+  useKeepInView(popRef, open && pos !== null, triggerRef);
   useLayoutEffect(() => {
     if (!open) {
       setPos(null);

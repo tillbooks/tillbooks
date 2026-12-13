@@ -18,6 +18,7 @@ import type { AttentionItem, QueueProvider } from '../attention/types.js';
 import { getSetting } from '../settings/settings.js';
 import { contractView } from './contract.js';
 import { addDays } from './dates.js';
+import { workDayOf } from '../time/day.js';
 
 const SCHEDULE_ENTITY_KIND = 'recurring_schedule';
 const QUEUE_ID = 'recurring_attention';
@@ -81,7 +82,7 @@ function failedItems(ctx: WorkspaceContext): AttentionItem[] {
  * `recurring.ending_soon_days` of today. Once per Serie and end: the item names the end, so a changed end re-arms it.
  */
 function endingSoonItems(ctx: WorkspaceContext): AttentionItem[] {
-  const today = ctx.clock.now().slice(0, 10);
+  const today = workDayOf(ctx, ctx.clock.now()); // D254 book's day (owner, 09.12.2026), the tick's own today
   const days = getSetting<number>(ctx, 'recurring.ending_soon_days');
   const horizon = new Date(Date.parse(`${today}T00:00:00Z`) + (Number.isInteger(days) ? days : 30) * 86_400_000).toISOString().slice(0, 10);
   const rows = ctx.store.db
@@ -127,7 +128,7 @@ function endingSoonItems(ctx: WorkspaceContext): AttentionItem[] {
  * `recurring.ending_soon_days`. The item names the day, so a renewal (the next term) re-arms it. A reminder only.
  */
 function noticeItems(ctx: WorkspaceContext): AttentionItem[] {
-  const today = ctx.clock.now().slice(0, 10);
+  const today = workDayOf(ctx, ctx.clock.now()); // D254 book's day (owner, 09.12.2026), the tick's own today
   const days = getSetting<number>(ctx, 'recurring.ending_soon_days');
   const horizon = addDays(today, typeof days === 'number' ? days : 30);
   const rows = ctx.store.db

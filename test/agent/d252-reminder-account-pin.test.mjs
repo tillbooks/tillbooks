@@ -64,6 +64,8 @@ const ACCOUNT_KEYS = [
   'invoices.bank_account_by_currency',
   'invoices.currency_account_fallback',
   'invoices.issue_without_payment_part',
+  // D270: the issue-day VAT code re-check, pinned with the invoice keys (US-A11.22).
+  'invoices.issue_without_tax_code',
   'dunning.frozen_null_account',
   'dunning.legacy_reminder_account',
   'dunning.reminder_account_after_cutover',
@@ -153,11 +155,13 @@ const keyChange = (/** @type {string} */ key) => (/** @type {any} */ fx, /** @ty
  * where it re-resolves a frozen D251 account (its `d251` world). A reminder send reads no D251 mode (each item holds
  * the one it was issued under), but since D255 round 2 (critic F1) it pins both: a send drafted before its issue
  * digests the account the issue will freeze as computed under them. A send of an issued run over-pins (accepted).
+ * D270: `invoices.issue_without_tax_code` is read by the issue; a `legacy_live` send pins the same invoice keys and
+ * so over-pins it too (accepted, the same record).
  * @type {Record<string, string[]>}
  */
 const KEYS_READ = {
-  issue_invoice: ['invoices.bank_account_by_currency', 'invoices.currency_account_fallback', 'invoices.issue_without_payment_part'],
-  send_invoice: ['invoices.bank_account_by_currency', 'invoices.currency_account_fallback', 'invoices.issue_without_payment_part'],
+  issue_invoice: ['invoices.bank_account_by_currency', 'invoices.currency_account_fallback', 'invoices.issue_without_payment_part', 'invoices.issue_without_tax_code'],
+  send_invoice: ['invoices.bank_account_by_currency', 'invoices.currency_account_fallback', 'invoices.issue_without_payment_part', 'invoices.issue_without_tax_code'],
   issue_dunning_run: ['invoices.bank_account_by_currency', 'invoices.currency_account_fallback', 'dunning.frozen_null_account', 'dunning.legacy_reminder_account', 'dunning.reminder_account_after_cutover'],
   send_dunning_run: ['invoices.bank_account_by_currency', 'invoices.currency_account_fallback', 'dunning.frozen_null_account', 'dunning.legacy_reminder_account', 'dunning.reminder_account_after_cutover'],
   dunning_fee_reverse: ['invoices.bank_account_by_currency', 'invoices.currency_account_fallback'],

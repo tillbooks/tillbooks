@@ -46,11 +46,12 @@ import { blanketState, poKindOf, prepareCallOff, purchaseUnitOf, isUnitRefusal }
 import type { PoW3Row, PoW3LineRow, CallOffLineInput } from './poW3.js';
 import { learnSupplierPricesFromPo } from './supplierPrices.js';
 import { followItemCost } from './itemCostFollow.js';
+import { bookToday } from '../time/day.js';
 
 const WRITE_CAP = 'manage_master_data';
 
 function today(ctx: WorkspaceContext): string {
-  return ctx.clock.now().slice(0, 10);
+  return bookToday(ctx);
 }
 
 /** Add whole days to an ISO date (UTC), for `expected_on` from the longest lead time. */
@@ -202,6 +203,8 @@ interface ResolveOptions {
   rateScaled?: bigint;
   /** Carried lines of an edit: a stored sales code is dropped and refilled, never refused (existing POs stay readable). */
   carried?: boolean;
+  /** The act's book day (one clock read per act, engine-book-day): the day prices and rates are read on. */
+  day?: string;
 }
 
 /**
@@ -211,7 +214,7 @@ interface ResolveOptions {
  * the line amount rounded once, and its CHF base allocated over the line totals (§H-FX, e15).
  */
 function resolveLines(ctx: WorkspaceContext, supplierContactId: string, currency: string, lines: PoLineInput[], opts: ResolveOptions = {}): Result {
-  const day = today(ctx);
+  const day = opts.day ?? today(ctx);
   const fx = resolveFxRate(ctx, { currency, date: day });
   if (!fx.ok) return fx;
   const rateScaled = opts.rateScaled ?? fx.resolved.rateScaled;
@@ -915,9 +918,9 @@ export function poUpsert(ctx: WorkspaceContext, input: PoUpsertInput): Result {
       // A header-only edit keeps the stored lines; a currency change converts their prices at today's rates.
       let factor: { num: bigint; den: bigint } | undefined;
       if (currencyChanged) {
-        const from = resolveFxRate(ctx, { currency: existing.currency, date: now.slice(0, 10) });
+        const from = resolveFxRate(ctx, { currency: existing.currency, date: bookToday(ctx, now) });
         if (!from.ok) return from;
-        const to = resolveFxRate(ctx, { currency, date: now.slice(0, 10) });
+        const to = resolveFxRate(ctx, { currency, date: bookToday(ctx, now) });
         if (!to.ok) return to;
         factor = { num: from.resolved.rateScaled, den: to.resolved.rateScaled };
       }
@@ -933,7 +936,7 @@ export function poUpsert(ctx: WorkspaceContext, input: PoUpsertInput): Result {
     let fromAgreement: boolean[] = [];
     let warnings: Record<string, unknown>[] = [];
     if (blanketId !== null && !carried) {
-      const orderDay = (patch.order_date as string | null | undefined) ?? (existing as PoD236Row | undefined)?.order_date ?? now.slice(0, 10);
+      const orderDay = (patch.order_date as string | null | undefined) ?? (existing as PoD236Row | undefined)?.order_date ?? bookToday(ctx, now);
       const callOff = prepareCallOff(ctx, { blanketId, supplierContactId, orderDate: orderDay, currency, ...(existing !== undefined ? { poId: existing.id } : {}) }, lineInputs as CallOffLineInput[]);
       if (!callOff.ok) return callOff;
       const c = callOff as unknown as { lines: PoLineInput[]; fromAgreement: boolean[]; warnings: Record<string, unknown>[] };
@@ -942,7 +945,7 @@ export function poUpsert(ctx: WorkspaceContext, input: PoUpsertInput): Result {
       warnings = c.warnings;
       if (existing === undefined) patch.blanket_id = blanketId;
     }
-    const resolvedLines = resolveLines(ctx, supplierContactId, currency, lineInputs, { carried });
+    const resolvedLines = resolveLines(ctx, supplierContactId, currency, lineInputs, { carried, day: bookToday(ctx, now) });
     if (!resolvedLines.ok) return resolvedLines;
     const resolved = (resolvedLines as unknown as { lines: ResolvedLine[] }).lines;
     resolved.forEach((r, i) => {
@@ -954,7 +957,7 @@ export function poUpsert(ctx: WorkspaceContext, input: PoUpsertInput): Result {
     let poId: string;
     let created: boolean;
     let existingLines: PoLineRow[];
-    const orderDate = (patch.order_date as string | null | undefined) ?? (existing as PoD236Row | undefined)?.order_date ?? now.slice(0, 10);
+    const orderDate = (patch.order_date as string | null | undefined) ?? (existing as PoD236Row | undefined)?.order_date ?? bookToday(ctx, now);
     if (isUpdate) {
       poId = input.poId as string;
       created = false;

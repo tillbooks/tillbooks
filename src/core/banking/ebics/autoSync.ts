@@ -17,9 +17,11 @@
  *    busy (`download_refused`, kind `busy`), a worker that failed and a busy book are retried an hour
  *    after the attempt ended. Every other refusal (a locked keystore, a pending activation, changed bank
  *    keys, a retired or blocked channel, no transport, a permission) needs a person and is not retried
- *    that day. A locked keystore is one of those (critic F3, D142): the sync worker rebuilds its
- *    keystore from the boot recipe, so a store locked at boot stays locked in every attempt until TILL
- *    is restarted with the passphrase; a retry could never succeed.
+ *    that day. A locked keystore is one of those (critic F3, D142): with a passphrase from the
+ *    environment the sync worker rebuilds its keystore from the boot recipe, so a store locked at boot
+ *    stays locked until TILL is restarted with the passphrase. With a passphrase kept on the device
+ *    (D266) the worker asks the device again in each job, so the next day's attempt can succeed once
+ *    the device gives it out (a login Keychain that was closed); it is still not retried the same day.
  *  - Each attempt carries the idempotency key `a36-auto-<connection>-<day>-<attempt>`, so a tick that
  *    fires twice for one attempt fetches once.
  *

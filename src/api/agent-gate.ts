@@ -25,8 +25,10 @@ import { createHash } from 'node:crypto';
 import { ok, err } from '../core/result.js';
 import type { Result } from '../core/result.js';
 import { SCHEMA_NEWER_THAN_RUNTIME, SchemaNewerThanRuntimeError, refusalFields } from '../core/store/generation.js';
+import { BOOK_HELD, BookHeldError } from '../core/store/hold.js';
 import { isBusyError } from '../core/store/sqlite-store.js';
 import { makeContext } from '../core/context.js';
+import { bookToday } from '../core/time/day.js';
 import type { WorkspaceContext } from '../core/context.js';
 import { capabilityFor, capabilityPort, isGovernedSeat, requiredCapabilitiesFor } from '../core/access/index.js';
 import { agentDecisionGrantFor } from '../core/agent/decisionGrant.js';
@@ -89,7 +91,9 @@ function liveTokenWorkspace(deps: ApiDeps, name: string, input: ActionInput): st
     .prepare('SELECT * FROM portal_grant WHERE token_hash = ?')
     .get(createHash('sha256').update(token).digest('hex')) as PortalGrantRow | undefined;
   if (row === undefined || row.kind !== 'customer') return undefined;
-  if (!isGrantLive(row, deps.clock.now().slice(0, 10))) return undefined;
+  // Critic EBD-1: FENCE 0 judges on the grant's book day (its workspace's `time.zone`), the day the verb's own fence
+  // reads, so the seam never drafts a Vorschlag for a token the verb calls dead (or the reverse) after local midnight.
+  if (!isGrantLive(row, bookToday(makeContext(deps.store, { workspaceId: row.workspace_id, clock: deps.clock })))) return undefined;
   return row.workspace_id;
 }
 
@@ -218,6 +222,7 @@ function refuseMovedOnBook(deps: ApiDeps, name: string): Result | undefined {
     deps.store.assertGenerationKnown();
     return undefined;
   } catch (e) {
+    if (e instanceof BookHeldError) return err(BOOK_HELD, { action: name, retryable: true, partial: false });
     if (e instanceof SchemaNewerThanRuntimeError) return err(SCHEMA_NEWER_THAN_RUNTIME, { action: name, ...refusalFields(e) });
     throw e;
   }
@@ -371,6 +376,7 @@ function withinStoredRuleTx(deps: ApiDeps, action: ActionDef, run: () => Result)
   try {
     return deps.store.tx(run);
   } catch (e) {
+    if (e instanceof BookHeldError) return err(BOOK_HELD, { action: action.name, retryable: true, partial: false });
     if (e instanceof SchemaNewerThanRuntimeError) return err(SCHEMA_NEWER_THAN_RUNTIME, { action: action.name, ...refusalFields(e) });
     // The write lock was not obtained within the busy timeout: nothing of this call ran.
     if (isBusyError(e)) {
@@ -873,6 +879,7 @@ function draftCall(
       }
       return e.result;
     }
+    if (e instanceof BookHeldError) return err(BOOK_HELD, { action: action.name, retryable: true, partial: false });
     if (e instanceof SchemaNewerThanRuntimeError) return err(SCHEMA_NEWER_THAN_RUNTIME, { action: action.name, ...refusalFields(e) });
     // D12 (critic R2-2): the draft's transaction waited out the busy timeout behind the other
     // process's write lock. This runs outside the registry's `guarded()`, so without this the

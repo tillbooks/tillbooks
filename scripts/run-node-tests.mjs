@@ -67,7 +67,15 @@ const args = [
 // detached: true makes the child a process-group leader, so a SIGKILL to -pid reaps every worker it
 // spawned (a plain child.kill leaves the --test workers orphaned, which is the debris that squatted
 // ports across the 17h incident).
-const env = { ...process.env, TILL_TEST_NO_FULLFSYNC: process.env.TILL_TEST_NO_FULLFSYNC ?? '1' };
+// D266: a `till` process attaches the bundled EBICS wire by default and, on macOS, keeps the keystore
+// passphrase in the login Keychain. A suite must never reach a bank or a real Keychain, so the run
+// starts with the wire off; the suites that test the wire set their own values.
+const env = {
+  ...process.env,
+  TILL_TEST_NO_FULLFSYNC: process.env.TILL_TEST_NO_FULLFSYNC ?? '1',
+  TILL_EBICS_RUNTIME: process.env.TILL_EBICS_RUNTIME ?? 'off',
+  TILL_EBICS_KEYSTORE_UNLOCK: process.env.TILL_EBICS_KEYSTORE_UNLOCK ?? 'file',
+};
 const child = spawn(process.execPath, args, { stdio: 'inherit', detached: true, env });
 
 let timedOut = false;

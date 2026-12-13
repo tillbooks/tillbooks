@@ -154,16 +154,29 @@ export function AbsencesTab({ employeeId: fixedEmployee, command = null, onComma
     return a.toDate === a.fromDate ? formatDate(a.fromDate) : `${formatDate(a.fromDate)} – ${formatDate(a.toDate)}`;
   };
 
+  // The one text column is the person (or, in one person's list, the kind). At phone width a row reads as two
+  // lines (Hr.css `hr-ph`): who and the dates, then the kind and the state.
   const columns: DataTableColumn<Absence>[] = [
-    ...(fixedEmployee === undefined ? [{ key: 'person', header: t('spesen.col.person'), render: (a: Absence) => names.get(a.employeeId) ?? '' }] : []),
+    ...(fixedEmployee === undefined
+      ? [{ key: 'person', header: t('spesen.col.person'), fill: true, render: (a: Absence) => <span data-ph="a" title={names.get(a.employeeId) ?? ''}>{names.get(a.employeeId) ?? ''}</span> }]
+      : []),
     // A kind of absence is a category, not a state: the word alone, no text glyph.
-    { key: 'kind', header: t('hr.absence.col.kind'), render: (a) => t(`hr.absence.kind.${a.kind}`) },
-    { key: 'from', header: t('hr.absence.from'), render: (a) => <span className="t-num" title={period(a)}>{formatDate(a.fromDate)}</span> },
+    { key: 'kind', header: t('hr.absence.col.kind'), ...(fixedEmployee !== undefined ? { fill: true } : {}), render: (a) => <span data-ph={fixedEmployee === undefined ? 'c' : 'a'}>{t(`hr.absence.kind.${a.kind}`)}</span> },
+    {
+      key: 'from',
+      header: t('hr.absence.from'),
+      render: (a) => (
+        <span className="t-num" title={period(a)} data-ph="b">
+          {formatDate(a.fromDate)}
+          <span className="hr-ph-only"> – {until(a)}</span>
+        </span>
+      ),
+    },
     { key: 'to', header: t('hr.absence.to'), render: (a) => <span className="t-num">{until(a)}</span> },
     {
       key: 'status',
       header: t('hr.claim.status'),
-      render: (a) => (a.status === 'cancelled' ? <Status kind="inactive" label={t('hr.absence.cancelled')} /> : ''),
+      render: (a) => (a.status === 'cancelled' ? <span data-ph="d"><Status kind="inactive" label={t('hr.absence.cancelled')} /></span> : ''),
     },
   ];
 
@@ -171,7 +184,7 @@ export function AbsencesTab({ employeeId: fixedEmployee, command = null, onComma
   if (failed) return <ErrorBanner context="read" message={t('hr.error.load')} onRetry={() => void load()} />;
 
   return (
-    <div className="hr-panel">
+    <div className="hr-panel hr-ph">
       {fixedEmployee === undefined && (
         <FilterBar
           searchValue={search}

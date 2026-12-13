@@ -3,6 +3,7 @@
  * statement). Nothing here adds money up: every figure is the engine's, these only pick, order and word them.
  */
 import { csvCell } from '../../../lib/csv';
+import { bookToday } from '../../../lib/bookDay';
 
 
 export interface CashRegisterDto {
@@ -78,7 +79,7 @@ export type DirFilter = 'all' | 'in' | 'out';
 /** The state of one business day, as the engine's day events and counts say it. */
 export type DayState = 'open' | 'confirm' | 'closed';
 
-export const todayIso = (): string => new Date().toISOString().slice(0, 10);
+export const todayIso = (): string => bookToday();
 
 /** A month key `YYYY-MM`, or `year:YYYY` for the whole year. */
 export type PeriodKey = string;

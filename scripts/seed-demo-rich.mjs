@@ -39,6 +39,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
 
 const { SqliteStore } = await import(join(ROOT, 'dist/core/store/sqlite-store.js'));
+const { refuseUpgrade } = await import(join(ROOT, 'dist/core/store/generation.js'));
 const { sequenceIdGen } = await import(join(ROOT, 'dist/core/ids.js'));
 const { handleRest } = await import(join(ROOT, 'dist/api/rest.js'));
 const { resolveDbPath } = await import(join(ROOT, 'dist/api/db-path.js'));
@@ -101,7 +102,7 @@ function setClock(isoDate) {
   CLOCK_NOW = isoDate + 'T09:00:00.000Z';
 }
 
-const store = new SqliteStore({ location: dbPath, clock });
+const store = new SqliteStore({ location: dbPath, clock, beforeUpgrade: refuseUpgrade('A repo script') });
 const ids = sequenceIdGen();
 const deps = { store, clock, ids, actor: 'user_1' };
 

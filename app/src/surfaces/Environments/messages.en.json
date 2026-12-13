@@ -106,6 +106,7 @@
       "swap_refused": "The new version could not be put in place safely. The environment is unchanged.",
       "target_in_use": "“{name}” is open right now. If it is the active environment, switch to another environment first; otherwise quit the program using it and try again. Nothing was changed.",
       "target_data_missing": "The ledger of “{name}” is missing. Rebuild the environment with Reset or a full copy, then copy the mandate.",
+      "target_backup_failed": "An older TILL wrote the ledger of “{name}”, and TILL could not save a backup copy of it to {folder} first: {cause}. Nothing was changed. Free up disk space or make that folder writable, then copy again.",
       "copy_gate_failed": "The copy failed its final check and was discarded. The target is unchanged.",
       "masked_copy_unavailable": "Masked copies are switched off, because they can still carry real data. They return once the masking is rebuilt. Copy raw, or switch them on in the settings. Nothing was changed.",
       "raw_copy_needs_person": "A raw copy carries the real books verbatim. Only a person can make one, not the agent. Nothing was changed.",

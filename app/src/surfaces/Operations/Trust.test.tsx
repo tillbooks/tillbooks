@@ -21,7 +21,7 @@ import { CapabilitiesProvider } from '../../lib/CapabilitiesProvider';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-import { Trust, SETUP_DOORS, shortPath } from './Trust';
+import { Trust, SETUP_DOORS, shortPath, connectionsOf, usedAt } from './Trust';
 import { SyncHosting } from './SyncHosting';
 import { SyncSignalProvider } from './sync-signal';
 import de from './messages.de-CH.json';
@@ -113,6 +113,7 @@ describe('Trust (E07 Vertrauen panel)', () => {
     // D96: the standing indicator's network-socket-only scope, named out loud (the on-demand
     // self-test is what covers subprocess and higher-layer vectors).
     expect(screen.getByText(de.egress.limits.sockets)).toBeInTheDocument();
+    expect(screen.getByText(de.egress.limits.connections)).toBeInTheDocument();
     expect(screen.getByText(de.egress.limits.lsof)).toBeInTheDocument();
     expect(screen.getByText(de.egress.limits.trust_us)).toBeInTheDocument();
     // The one deliberate network event, named out loud.
@@ -229,6 +230,7 @@ describe('Trust at rest: one line, the words behind (i) (D152)', () => {
       de.egress.limits.machine,
       de.egress.limits.disk,
       de.egress.limits.sockets,
+      de.egress.limits.connections,
       de.egress.limits.lsof,
       de.egress.limits.trust_us,
       de.egress.model_download.note,
@@ -238,7 +240,7 @@ describe('Trust at rest: one line, the words behind (i) (D152)', () => {
     // The scope note still comes FIRST (US-E07.2 Boundary), and iCloud/backup leads the limits.
     expect(words.indexOf(de.egress.scope.note)).toBe(0);
     expect(words.indexOf(de.egress.limits.os)).toBeLessThan(words.indexOf(de.egress.limits.machine));
-    expect(within(card).getAllByRole('listitem')).toHaveLength(6);
+    expect(within(card).getAllByRole('listitem')).toHaveLength(7);
   });
 
   it('the card opens on focus and on hover, and Escape closes it', async () => {
@@ -258,6 +260,131 @@ describe('Trust at rest: one line, the words behind (i) (D152)', () => {
     render(tree(baseCanned()));
     expect((await screen.findAllByText(de.egress.indicator.local)).length).toBeGreaterThan(0);
     expect(screen.getByRole('button', { name: de.egress.action.run })).toHaveAccessibleDescription(de.egress.setup.prompt);
+  });
+});
+
+describe('Trust: the connections you set up, once this TILL has used one (E07)', () => {
+  const used = (connections: unknown): Canned => ({
+    ...baseCanned(),
+    egress_status: ok({ state: 'local', socketsOpened: 0, since: '2026-12-10T06:00:00.000Z', connections }),
+  });
+
+  it('NONE USED: no list and none of its words, the panel is exactly as it was', async () => {
+    render(tree(used([])));
+    expect((await screen.findAllByText(de.egress.indicator.local)).length).toBeGreaterThan(0);
+    expect(screen.queryByRole('list', { name: de.egress.connections.title })).not.toBeInTheDocument();
+    expect(screen.queryByText(de.egress.connections.bank)).not.toBeInTheDocument();
+  });
+
+  it('A STATUS WITHOUT THE FIELD (an older engine) renders no list either', async () => {
+    render(tree(baseCanned()));
+    expect((await screen.findAllByText(de.egress.indicator.local)).length).toBeGreaterThan(0);
+    expect(screen.queryByRole('list', { name: de.egress.connections.title })).not.toBeInTheDocument();
+  });
+
+  it('ALL THREE USED: one line each with its name, its host and its time, and the state stays local', async () => {
+    render(
+      tree(
+        used([
+          { kind: 'bank', host: 'ebics.bank.example', count: 2, firstAt: '2026-12-10T07:02:00.000Z', lastAt: '2026-12-10T07:02:09.000Z' },
+          { kind: 'shop', host: 'laden.myshopify.com', count: 1, firstAt: '2026-12-10T06:40:00.000Z', lastAt: '2026-12-10T06:40:00.000Z' },
+          { kind: 'settlement', host: 'feed.provider.example', count: 1, firstAt: '2026-12-10T06:30:00.000Z', lastAt: '2026-12-10T06:30:00.000Z' },
+        ]),
+      ),
+    );
+    const list = await screen.findByRole('list', { name: de.egress.connections.title });
+    const rows = within(list).getAllByRole('listitem');
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toHaveTextContent(de.egress.connections.bank);
+    expect(rows[0]).toHaveTextContent('ebics.bank.example');
+    // 07:02 UTC on 10.12.2026 is 08:02 on the Swiss wall clock.
+    expect(rows[0]).toHaveTextContent('10.12.2026, 08:02');
+    expect(rows[1]).toHaveTextContent(de.egress.connections.shop);
+    expect(rows[1]).toHaveTextContent('laden.myshopify.com');
+    expect(rows[2]).toHaveTextContent(de.egress.connections.settlement);
+    expect(rows[2]).toHaveTextContent('feed.provider.example');
+    // A connection you set up is not a violation: the indicator still reads local.
+    expect(screen.getAllByText(de.egress.indicator.local).length).toBeGreaterThan(0);
+    expect(screen.queryByText(de.egress.indicator.violated)).not.toBeInTheDocument();
+  });
+
+  it('A HOST WITHHELD (a request outside a workspace) still shows its name and time', async () => {
+    render(tree(used([{ kind: 'bank', host: null, count: 1, firstAt: '2026-12-10T07:02:00.000Z', lastAt: '2026-12-10T07:02:00.000Z' }])));
+    const list = await screen.findByRole('list', { name: de.egress.connections.title });
+    const row = within(list).getByRole('listitem');
+    expect(row).toHaveTextContent(de.egress.connections.bank);
+    expect(row).toHaveTextContent('10.12.2026, 08:02');
+  });
+
+  it('A VIOLATION AND A CONNECTION are both shown: the list never softens the violated state', async () => {
+    render(
+      tree({
+        ...baseCanned(),
+        egress_status: ok({
+          state: 'violated',
+          socketsOpened: 1,
+          since: '2026-12-10T06:00:00.000Z',
+          offenders: [{ kind: 'tcp_connect', host: '203.0.113.9', target: '203.0.113.9:443' }],
+          connections: [{ kind: 'bank', host: 'ebics.bank.example', count: 1, firstAt: '2026-12-10T07:02:00.000Z', lastAt: '2026-12-10T07:02:00.000Z' }],
+        }),
+      }),
+    );
+    expect((await screen.findAllByText(de.egress.indicator.violated)).length).toBeGreaterThan(0);
+    expect(screen.getByRole('list', { name: de.egress.connections.title })).toBeInTheDocument();
+  });
+
+  it('connectionsOf drops what it cannot name: an unknown kind, a row without a time, a list that is not one', () => {
+    expect(connectionsOf({ connections: 'bank' })).toEqual([]);
+    expect(connectionsOf({})).toEqual([]);
+    expect(connectionsOf(null)).toEqual([]);
+    expect(
+      connectionsOf({
+        connections: [
+          { kind: 'telemetry', host: 'x.example', lastAt: '2026-12-10T07:02:00.000Z' },
+          { kind: 'bank', host: 'ebics.bank.example' },
+          { kind: 'bank', host: 'ebics.bank.example', lastAt: 'gestern' },
+          null,
+          { kind: 'shop', host: '', lastAt: '2026-12-10T07:02:00.000Z' },
+        ],
+      }),
+    ).toEqual([{ kind: 'shop', host: null, lastAt: '2026-12-10T07:02:00.000Z' }]);
+  });
+
+  it('usedAt writes the book day and wall-clock time in the book zone (the test book is in Zurich), across midnight too', () => {
+    expect(usedAt('2026-12-10T07:02:00.000Z')).toBe('10.12.2026, 08:02');
+    // 23:30 UTC in summer is already the next day in Zurich: the day comes from bookDayOf, not the UTC date.
+    expect(usedAt('2026-06-30T23:30:00.000Z')).toBe('01.07.2026, 01:30');
+  });
+
+  it('BOTH LOCALES name the three connections, the list and the limit that explains it', () => {
+    for (const catalogue of [de, en]) {
+      for (const key of ['title', 'settlement', 'shop', 'bank'] as const) {
+        expect(catalogue.egress.connections[key].length).toBeGreaterThan(0);
+      }
+      expect(catalogue.egress.limits.connections.length).toBeGreaterThan(0);
+      expect((catalogue.egress.limits as Record<string, string>).bank).toBeUndefined();
+    }
+    // The limit names all three, in both languages.
+    expect(de.egress.limits.connections).toMatch(/Bank/);
+    expect(de.egress.limits.connections).toMatch(/Abrechnungsquelle/);
+    expect(de.egress.limits.connections).toMatch(/Shopify-Shop/);
+    expect(en.egress.limits.connections).toMatch(/bank/);
+    expect(en.egress.limits.connections).toMatch(/settlement source/);
+    expect(en.egress.limits.connections).toMatch(/Shopify store/);
+    // The two limits of the list itself: a started call counts, and the 1Password tool is not in it.
+    expect(en.egress.limits.connections).toMatch(/counts once it starts, even if it fails/);
+    expect(de.egress.limits.connections).toMatch(/zählt, sobald er startet, auch wenn er scheitert/);
+    // Who reads whom: the 1Password tool reads the token (critic, delta round: the first German said the reverse).
+    expect(en.egress.limits.connections).toMatch(/token you keep in 1Password is read by the 1Password tool/);
+    expect(de.egress.limits.connections).toMatch(/Liegt ein Token in 1Password, liest ihn das 1Password-Programm/);
+  });
+
+  it('A11Y: the panel with connections has no axe violations', async () => {
+    const { container } = render(
+      tree(used([{ kind: 'bank', host: 'ebics.bank.example', count: 1, firstAt: '2026-12-10T07:02:00.000Z', lastAt: '2026-12-10T07:02:00.000Z' }])),
+    );
+    await screen.findByRole('list', { name: de.egress.connections.title });
+    expect(await axe(container)).toHaveNoViolations();
   });
 });
 

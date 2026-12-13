@@ -44,6 +44,7 @@ import { taskDueTickSource } from '../tasks/tickSource.js';
 import { projectBudgetTickSource } from '../costing/tickSource.js';
 // D241 an-mnt-warranty: `asset.warranty_due`, one row, the same type-only shape as E03's.
 import { warrantyDueTickSource } from '../assets/warranty.js';
+import { bookDayOf } from '../time/day.js';
 
 /**
  * One source of occurrences the tick can produce.
@@ -70,10 +71,14 @@ const CADENCE_DAYS: ReadonlyMap<string, number> = new Map([
 
 const DAY_MS = 86_400_000;
 
-/** An ISO instant truncated to its UTC date, which is the granularity every cadence here works at. */
-function dayOf(iso: string): number {
-  const parsed = Date.parse(iso.length > 10 ? iso : `${iso}T00:00:00Z`);
-  return Number.isNaN(parsed) ? Number.NaN : Math.floor(parsed / DAY_MS);
+/**
+ * An ISO instant as the day count of its BOOK day (engine-book-day: `time.zone`, the chokepoint), which is the
+ * granularity every cadence here works at. A bare day is that day. Under `UTC` it is the instant's UTC day, as before.
+ */
+function dayOf(ctx: WorkspaceContext, iso: string): number {
+  if (Number.isNaN(Date.parse(iso.length > 10 ? iso : `${iso}T00:00:00Z`))) return Number.NaN; // unparseable stays refused
+  const parsed = Date.parse(`${bookDayOf(ctx, iso)}T00:00:00Z`);
+  return Number.isNaN(parsed) ? Number.NaN : parsed / DAY_MS;
 }
 
 function isoOfDay(day: number): string {
@@ -90,14 +95,14 @@ function isoOfDay(day: number): string {
 const scheduleSource: TickSource = {
   events: ['schedule.daily', 'schedule.weekly', 'schedule.monthly'],
 
-  due(_ctx, rule, lastFiredAt, asOf) {
-    const today = dayOf(asOf);
+  due(ctx, rule, lastFiredAt, asOf) {
+    const today = dayOf(ctx, asOf);
     if (Number.isNaN(today)) return [];
 
     if (lastFiredAt === null) {
       return [occurrence(rule, isoOfDay(today))];
     }
-    const last = dayOf(lastFiredAt);
+    const last = dayOf(ctx, lastFiredAt);
     if (Number.isNaN(last)) return [occurrence(rule, isoOfDay(today))];
 
     if (rule.trigger_event === 'schedule.monthly') {
@@ -155,13 +160,13 @@ export function runDueAutomations(
   // AN UNPARSEABLE `asOf` IS REFUSED RATHER THAN ABSORBED. `dayOf` answers NaN, every source then
   // hands back no occurrence, and the tick used to report a serene `{ occurrences: 0 }` that a caller
   // cannot tell apart from "nothing was due". Two different facts must not share one answer.
-  const asOfDay = dayOf(asOf);
+  const asOfDay = dayOf(ctx, asOf);
   if (Number.isNaN(asOfDay)) return err('invalid_input', { field: 'asOf' });
 
   // THE CLAMP, and it is a refusal rather than a silent clamp for the same reason. Rounding a future
   // `asOf` back to today would answer `{ occurrences: 0 }` to a caller that asked a question this
   // engine will not answer, and a caller that passed tomorrow by mistake would never learn of it.
-  const nowDay = dayOf(now);
+  const nowDay = dayOf(ctx, now);
   if (!Number.isNaN(nowDay) && asOfDay > nowDay) {
     return err('as_of_in_future', { asOf, now });
   }

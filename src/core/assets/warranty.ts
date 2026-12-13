@@ -27,6 +27,7 @@ import type { TickSource } from '../automation/tick.js';
 import type { AutomationEvent, RuleRow } from '../automation/fire.js';
 import type { AttentionItem, QueueProvider } from '../attention/types.js';
 import { getSetting } from '../settings/settings.js';
+import { bookToday } from '../time/day.js';
 
 /** The workspace setting that holds the look-ahead (D172; 0, the default, turns the reminder off). */
 export const WARRANTY_REMINDER_SETTING = 'assets.warranty_reminder_days';
@@ -76,7 +77,7 @@ function view(row: WarrantyDueRow) {
 
 /** `asset_warranty_due_list`: the same rows over MCP, with the window that produced them. */
 export function assetWarrantyDueList(ctx: WorkspaceContext, input: { asOf?: string } = {}): Result {
-  const today = typeof input.asOf === 'string' && /^\d{4}-\d{2}-\d{2}/.test(input.asOf) ? input.asOf.slice(0, 10) : ctx.clock.now().slice(0, 10);
+  const today = typeof input.asOf === 'string' && /^\d{4}-\d{2}-\d{2}/.test(input.asOf) ? input.asOf.slice(0, 10) : bookToday(ctx);
   const days = warrantyReminderDays(ctx);
   const rows = warrantyDueRows(ctx, today);
   return ok({ asOf: today, reminderDays: days, assets: rows.map(view), total: rows.length });
@@ -113,10 +114,10 @@ export const assetWarrantyDueProvider: QueueProvider = {
   dismissal: 'act_only',
   deepLinkRoute: '/assets',
   count(ctx: WorkspaceContext): number {
-    return warrantyDueRows(ctx, ctx.clock.now().slice(0, 10)).length;
+    return warrantyDueRows(ctx, bookToday(ctx)).length;
   },
   list(ctx: WorkspaceContext, opts: { limit: number }): AttentionItem[] {
-    return warrantyDueRows(ctx, ctx.clock.now().slice(0, 10))
+    return warrantyDueRows(ctx, bookToday(ctx))
       .slice(0, opts.limit)
       .map(
         (row): AttentionItem => ({

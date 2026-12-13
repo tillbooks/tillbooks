@@ -27,6 +27,7 @@ import { fiscalYearOf, OPENING_KEY_PREFIX } from '../ledger/index.js';
 import { BANK_OPENING_KEY_PREFIX } from '../banking/bankAccounts.js';
 import { addDays, dayBefore, endOfMonth } from './deadlines.js';
 import type { ChecklistPeriodKind } from './types.js';
+import { bookDayOf, bookToday } from '../time/day.js';
 
 /** A resolved period: the label the run stores and its ISO bounds. A type alias: it rides in `Result`. */
 export type ChecklistPeriod = {
@@ -41,7 +42,7 @@ const YEAR_LABEL = /^\d{4}$/;
 
 /** Today as an ISO day, from the workspace clock (never `Date.now()`: the fixture clock is the truth). */
 export function todayOf(ctx: WorkspaceContext): string {
-  return ctx.clock.now().slice(0, 10);
+  return bookToday(ctx);
 }
 
 /** `workspace.fiscal_year_start` as `MM-DD`, `01-01` when unset (the A03 default). */
@@ -157,7 +158,7 @@ function baseBooksStartOf(ctx: WorkspaceContext): BooksStart {
   const ws = ctx.store.db
     .prepare('SELECT created_at FROM workspace WHERE id = ?')
     .get(ctx.workspaceId) as { created_at: string } | undefined;
-  return { date: (ws?.created_at ?? ctx.clock.now()).slice(0, 10), source: 'workspace_created', inclusive: false };
+  return { date: bookDayOf(ctx, ws?.created_at ?? ctx.clock.now()), source: 'workspace_created', inclusive: false };
 }
 
 export function booksStartOf(ctx: WorkspaceContext): BooksStart {

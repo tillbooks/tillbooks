@@ -33,6 +33,7 @@ import type { VatCode } from '../Vat/types';
 import { ItemPicker, type PickerItem } from '../Documents/ItemPicker';
 import { ItemEditor } from '../Items/ItemEditor';
 import type { Account as ItemAccount, Category as ItemCategory, VatCode as ItemVatCode } from '../Items/model';
+import { bookToday } from '../../lib/bookDay';
 
 const newKey = () => crypto.randomUUID();
 
@@ -355,7 +356,7 @@ export function QuoteEditor({ quoteId, contacts, onSaved, onClose, errorText }: 
               onChange={(value) => setDraft({ ...draft, currency: value })}
               baseCurrency={baseCurrency}
               iban={null}
-              issueDate={new Date().toISOString().slice(0, 10)}
+              issueDate={bookToday()}
               posts={false}
               isInvoice={false}
             />

@@ -39,6 +39,7 @@ import {
   SETUP_VAT_HINT_VEREIN_KEY,
 } from './setupSettings.js';
 import { VAT_QUESTION_KEY } from './setupCatalog.js';
+import { bookToday } from '../time/day.js';
 
 const WORKSPACE_ENTITY_KIND = 'workspace';
 const VAT_HINT_QUEUE = 'setup_vat_hint';
@@ -161,7 +162,7 @@ export function vatHint(ctx: WorkspaceContext): VatHintStatus | null {
   if (threshold <= 0) return null;
   if (isVatRegisteredBook(ctx)) return null;
   if (getSetting<string>(ctx, VAT_QUESTION_KEY) === 'yes') return null;
-  const today = ctx.clock.now().slice(0, 10);
+  const today = bookToday(ctx);
   const period = getSetting<SetupVatHintPeriod>(ctx, SETUP_VAT_HINT_PERIOD_KEY) === 'rolling_12_months' ? 'rolling_12_months' : 'fiscal_year';
   const thresholdMinor = threshold * 100;
   const base = baseCurrencyOf(ctx);

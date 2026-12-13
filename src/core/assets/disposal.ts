@@ -71,6 +71,7 @@ import { getSetting } from '../settings/settings.js';
 import { assetDepreciationRunCreate, assetDepreciationRunPost } from './depreciationRun.js';
 import { fiscalYearOf } from '../ledger/periods.js';
 import { firstDayAfter, postDisposalAbgrenzungWithin } from '../accruals/index.js';
+import { bookToday } from '../time/day.js';
 
 /** An ISO calendar date `YYYY-MM-DD`, the shape A02 dates already use. */
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -349,7 +350,7 @@ function abgrenzungLockRefusal(locked: Result, abgrenzung: AbgrenzungPlan, date:
  * NO WRITE happens here and NO period lock is checked here: the period lock is a dispose-time gate, so
  * the preview stays a pure read that shows what a disposal WOULD post even for a locked period.
  */
-function planDisposal(ctx: WorkspaceContext, input: AssetDisposalInputBase): Result | DisposalPlan {
+function planDisposal(ctx: WorkspaceContext, input: AssetDisposalInputBase, today: string = bookToday(ctx)): Result | DisposalPlan {
   if (typeof input.assetId !== 'string' || input.assetId.length === 0) {
     return err('invalid_input', { field: 'assetId' });
   }
@@ -363,7 +364,6 @@ function planDisposal(ctx: WorkspaceContext, input: AssetDisposalInputBase): Res
   // D192 (critic r3 C1): a disposal is booked when the asset leaves, never ahead. A future date would let
   // the reverse (dated today, D170) land before the disposal itself, a wrong earlier year, and it would
   // stop depreciation for months the asset is still in use. No setting: no ahead-dated disposal is right.
-  const today = ctx.clock.now().slice(0, 10);
   if (disposalDate > today) {
     return err('disposal_date_in_future', { disposalDate, today, hint: 'date the disposal on the day the asset leaves, at the latest today' });
   }
@@ -957,7 +957,8 @@ export function assetDispose(ctx: WorkspaceContext, input: AssetDisposeInput): R
   if (replayed !== undefined) return replayed;
 
   // The friendly pre-check: the plan and its periods, out of the transaction.
-  const precheck = planDisposal(ctx, input);
+  const today = bookToday(ctx); // ONE book day for the precheck and the plan in the transaction (critic EBD-3 sweep)
+  const precheck = planDisposal(ctx, input, today);
   if ('ok' in precheck) return precheck; // a rejection Result
   const periodOpen = periodsOpen(ctx, precheck);
   if (!periodOpen.ok) return periodOpen;
@@ -982,7 +983,7 @@ export function assetDispose(ctx: WorkspaceContext, input: AssetDisposeInput): R
       // D192 (D12): the plan is rebuilt INSIDE the write transaction, so the settings, the invoice's sale
       // line, its reductions, the year and the one-disposal-per-invoice rule are read where the write
       // happens. A change between the pre-check and here is honoured, never a stale plan posted.
-      const plan = planDisposal(ctx, input);
+      const plan = planDisposal(ctx, input, today);
       if ('ok' in plan) throw new DisposalAbort(plan);
       const periodsNow = periodsOpen(ctx, plan);
       if (!periodsNow.ok) throw new DisposalAbort(periodsNow);

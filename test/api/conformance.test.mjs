@@ -719,6 +719,9 @@ test('conformance: every write verb takes an idempotency key, or is consciously 
   c.done('idempotency key declaration');
 });
 
+/** Verbs whose answer carries a secret shown exactly once (D264): verb name to the secret's field. */
+const SHOW_ONCE_SECRET = { mint_api_token: 'token' };
+
 test('conformance: calling a write verb TWICE with the same input moves the ledger once', () => {
   const c = collector();
   for (const a of writes()) {
@@ -743,9 +746,18 @@ test('conformance: calling a write verb TWICE with the same input moves the ledg
 
     if (takesKey) {
       c.check(second.ok === true, `${a.name}: replaying an idempotency key must succeed, got ${JSON.stringify(second)}`);
+      // D264: a verb that hands out a secret shows it ONCE. Its replay must be the first answer with
+      // the secret withheld (null) and `replayed: true`, and nothing else may differ.
+      const secretField = SHOW_ONCE_SECRET[a.name];
+      const expected = secretField === undefined || first.ok !== true
+        ? first
+        : { ...first, [secretField]: null, replayed: true };
+      if (secretField !== undefined) {
+        c.check(second[secretField] === null, `${a.name}: the replay handed out the secret again`);
+      }
       c.check(
-        JSON.stringify(second) === JSON.stringify(first),
-        `${a.name}: the replay returned a DIFFERENT result (${JSON.stringify(second)} vs ${JSON.stringify(first)})`,
+        JSON.stringify(second) === JSON.stringify(expected),
+        `${a.name}: the replay returned a DIFFERENT result (${JSON.stringify(second)} vs ${JSON.stringify(expected)})`,
       );
     }
 

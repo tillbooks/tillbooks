@@ -48,6 +48,7 @@ import {
 import { NavIcon } from './nav-icons';
 import { useRail } from './nav-prefs';
 import { usePref } from '../lib/prefs';
+import { useKeepInView } from '../lib/useKeepInView';
 import { attentionBadgeName, useAttentionBadge, useGroupCount, useRouteCount, type AttentionBadgeState } from './chrome';
 import './IconRail.css';
 
@@ -160,6 +161,9 @@ function IconEntryRow({
   const name = badgeName === null ? label : `${label}, ${badgeName}`;
 
   const placed = inPlace && entry.kind === 'group';
+  const flyoutRef = useRef<HTMLDivElement | null>(null);
+  // A fixed panel beside its icon: a long group still ends inside the window, and scrolls there.
+  useKeepInView(flyoutRef, open && !placed && !(labels && entry.kind === 'link'));
   const openFlyout = (): void => {
     const rect = triggerRef.current?.getBoundingClientRect();
     if (rect !== undefined) setPos({ top: rect.top, left: rect.right + 4 });
@@ -266,7 +270,7 @@ function IconEntryRow({
         </div>
       )}
       {open && !placed && !(labels && entry.kind === 'link') && (
-        <div className="rail-flyout" role="group" aria-label={label} style={{ top: pos.top, left: pos.left }}>
+        <div ref={flyoutRef} className="rail-flyout" role="group" aria-label={label} style={{ top: pos.top, left: pos.left }}>
           {entry.kind === 'group' ? (
             <>
               <p className="rail-flyout-title" aria-hidden="true">

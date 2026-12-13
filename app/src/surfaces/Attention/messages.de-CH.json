@@ -636,6 +636,35 @@
       "reset": "Zurück auf Standard",
       "all": "Alle Einstellungen",
       "label": "Ansicht der Bankbuchungen"
+    },
+    "receipt": {
+      "head": "Belege",
+      "attached": {
+        "one": "1 Beleg angehängt. Klick: ansehen",
+        "other": "{count} Belege angehängt. Klick: ansehen"
+      },
+      "coming": {
+        "one": "1 Beleg, wird beim Bestätigen angehängt. Klick: ansehen",
+        "other": "{count} Belege, werden beim Bestätigen angehängt. Klick: ansehen"
+      },
+      "candidate": {
+        "one": "Kein Beleg angehängt, 1 passender gefunden. Klick: prüfen",
+        "other": "Kein Beleg angehängt, {count} passende gefunden. Klick: prüfen"
+      },
+      "missing": "Kein Beleg. Klick: anhängen",
+      "peekAttached": {
+        "one": "1 Beleg angehängt",
+        "other": "{count} Belege angehängt"
+      },
+      "peekComing": {
+        "one": "1 Beleg, wird beim Bestätigen angehängt",
+        "other": "{count} Belege, werden beim Bestätigen angehängt"
+      },
+      "peekCandidate": {
+        "one": "Kein Beleg angehängt, 1 passender gefunden",
+        "other": "Kein Beleg angehängt, {count} passende gefunden"
+      },
+      "assign": "Anhängen"
     }
   }
 }

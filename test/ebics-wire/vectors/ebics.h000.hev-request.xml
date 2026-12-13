@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  FIXTURE (SCHEMA-DERIVED): ebicsHEVRequest (Host EBICS Versions). Unauthenticated, HostID only.
+  The wire SHOULD send this before INI on a fresh contract to learn which protocol versions the bank
+  supports for the HostID. If the HEVResponse lists H005 the wire proceeds H005/BTF; if only H004 it
+  returns {ok:false, reason:'ebics_h004_only'} (no silent fallback: design s.4.0 / R5). HEV lives in its
+  own namespace http://www.ebics.org/H000 (ebics_hev.xsd), separate from H004/H005.
+  Provenance: element tree from the EBICS HEV schema; HostID is a test value.
+-->
+<ebicsHEVRequest xmlns="http://www.ebics.org/H000">
+  <HostID>ZKBKCHZZ</HostID>
+</ebicsHEVRequest>

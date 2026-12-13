@@ -22,6 +22,7 @@ import type { WorkspaceContext } from '../context.js';
 import type { Result } from '../result.js';
 import { ok, err } from '../result.js';
 import { getSetting } from '../settings/settings.js';
+import { bookToday } from '../time/day.js';
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -50,7 +51,7 @@ export function assetInputTaxZeitwert(ctx: WorkspaceContext, input: { asOfDate?:
   if (getSetting<boolean>(ctx, 'assets.input_tax_tracking') !== true) {
     return err('setting_off', { setting: 'assets.input_tax_tracking' });
   }
-  const asOf = typeof input.asOfDate === 'string' ? input.asOfDate : ctx.clock.now().slice(0, 10);
+  const asOf = typeof input.asOfDate === 'string' ? input.asOfDate : bookToday(ctx);
   if (!ISO_DATE.test(asOf)) return err('invalid_input', { field: 'asOfDate' });
   const set = getSetting<string>(ctx, 'assets.zeitwert_years');
   const mode: ZeitwertYears = set === 'started_years' || set === 'full_years' ? set : 'tax_periods';

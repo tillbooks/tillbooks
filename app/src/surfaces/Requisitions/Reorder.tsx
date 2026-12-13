@@ -20,6 +20,7 @@ import { IconButton } from '../../components/IconButton';
 import { DetailDrawer } from '../../components/DetailDrawer';
 import { Field } from '../../components/Field';
 import { Segmented } from '../../components/Segmented';
+import { addDays, bookToday } from '../../lib/bookDay';
 
 interface ReorderLine {
   itemId: string;
@@ -82,9 +83,7 @@ function parseList(body: unknown): { groups: SupplierGroup[]; unassigned: Reorde
 
 /** Tomorrow plus 30 days, the hide horizon: the item comes back by itself if it is still short then. */
 function hideUntil(): string {
-  const d = new Date();
-  d.setDate(d.getDate() + 30);
-  return d.toISOString().slice(0, 10);
+  return addDays(bookToday(), 30);
 }
 
 export function Reorder({

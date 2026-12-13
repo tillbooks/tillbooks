@@ -19,6 +19,12 @@
  * the honest state, and the typed path stays the door's fallback. Only `.tillbackup` bundles are
  * listed: an export is not a restore source (`unrestorable_format`), so offering one here would be
  * the very dishonesty J7.5 names.
+ *
+ * It also says what THIS TILL does before a database upgrade (`beforeUpgrade`): the choice in force
+ * (`TILL_PRE_UPGRADE_BACKUP`, read from the process, see `../store/pre-upgrade-backup.ts`), the variable
+ * that carries it and the folder those copies go to. The choice lives outside the book, because the moment
+ * it matters is the moment the book does not open; this read is how a person (the Studio's settings) and an
+ * agent see it without reading the environment themselves.
  */
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -28,6 +34,8 @@ import type { Result } from '../result.js';
 import { ok } from '../result.js';
 import { SCHEMA_GENERATION } from '../store/schema.js';
 import type { SqliteStore } from '../store/sqlite-store.js';
+import { PRE_UPGRADE_BACKUP_ENV, PRE_UPGRADE_DIR, preUpgradeBackupMode } from '../store/pre-upgrade-backup.js';
+import type { PreUpgradeBackupMode } from '../store/pre-upgrade-backup.js';
 import { isEmptyGap, schemaShapeOf, shapeGap } from '../store/schemaShape.js';
 import type { SchemaShape } from '../store/schemaShape.js';
 
@@ -50,6 +58,16 @@ export interface RestorableBackup {
   schemaFingerprint?: string;
   /** Tables and `table.column`s the bundle holds that this book has no place for (a newer TILL's). */
   unknownSchema?: string[];
+}
+
+/** What this TILL does before it upgrades a book an older TILL wrote. Read-only: the process was started with it. */
+export interface BeforeUpgradeFacts {
+  /** `required` (no copy, no upgrade), `try` (upgrade even when the copy fails) or `off` (no copy). */
+  mode: PreUpgradeBackupMode;
+  /** The environment variable that carries the choice. */
+  variable: string;
+  /** Where the copies go. */
+  folder: string;
 }
 
 interface ManifestFacts {
@@ -84,7 +102,7 @@ function recordedShape(value: unknown): SchemaShape | undefined {
   return value as SchemaShape;
 }
 
-export function listRestorableBackups(deps: { backupDir: string; store?: SqliteStore }): Result {
+export function listRestorableBackups(deps: { backupDir: string; store?: SqliteStore; env?: NodeJS.ProcessEnv }): Result {
   const directory = deps.backupDir;
   const backups: RestorableBackup[] = [];
   const here = deps.store === undefined ? undefined : schemaShapeOf(deps.store.db);
@@ -120,5 +138,10 @@ export function listRestorableBackups(deps: { backupDir: string; store?: SqliteS
     }
   }
   backups.sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
-  return ok({ directory, currentSchemaVersion: SCHEMA_GENERATION, backups });
+  const beforeUpgrade: BeforeUpgradeFacts = {
+    mode: preUpgradeBackupMode(deps.env ?? process.env),
+    variable: PRE_UPGRADE_BACKUP_ENV,
+    folder: join(directory, PRE_UPGRADE_DIR),
+  };
+  return ok({ directory, currentSchemaVersion: SCHEMA_GENERATION, backups, beforeUpgrade });
 }

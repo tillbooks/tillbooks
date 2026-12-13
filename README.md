@@ -16,19 +16,18 @@
 TILL is a free, open-source (MIT) ERP for Swiss small businesses: sales, purchasing, payments, stock,
 projects, books and MWST, QR-bills included. Your AI agent runs it over MCP, and the Studio (the app
 you work in) shows you what it did. `till mcp` lists 50 MCP tools by default, the ones a month of
-bookkeeping needs, and `call_tool` reaches almost all of the 1158 verbs. It works with Claude Desktop, Cursor and
+bookkeeping needs, and `call_tool` reaches almost all of the 1164 verbs. It works with Claude Desktop, Cursor and
 other MCP clients that can start a local stdio server. TILL runs on your own computer, or on a
 server you host yourself. Your books are a single SQLite file on that machine, and no server of ours
 holds a copy.
 
-By default, the agent waits for your OK before it books anything, moves your money, grants access
-or deletes your data for good: it drafts, and you approve. For each of
+By default, the agent waits for your OK before it books anything, moves your money or grants access: it drafts, and you approve. For each of
 those areas you decide whether it may act on its own. Much of what you can change back, such
 as drafts and contact details, runs without asking, and every call the agent makes is recorded.
 The dial covers agents that connect to TILL. An agent that can drive your browser or run commands on
 your computer can act as you: give your agent TILL, not your browser or your shell.
 
-> **Public beta, version 1.0.0-beta.8.** Nomadik GmbH, the company behind TILL, keeps its own books
+> **Public beta, version 1.0.0-beta.9.** Nomadik GmbH, the company behind TILL, keeps its own books
 > in it. If you move your books to TILL, keep your old system running until the figures match, and
 > read [what the beta does not do yet](#what-the-beta-does-not-do-yet) first.
 
@@ -167,21 +166,42 @@ plugin in [plugins/tillbooks](plugins/tillbooks).
 
 - **Data collection.** TILL collects no data about you or how you use it: no account, no sign-up, no
   telemetry, no analytics. Error details are recorded only if you switch that on.
-- **Usage and storage.** What you enter (your company, contacts, documents and postings) is stored in
-  one SQLite file on your machine, `~/.till/till.db` or the path in `TILL_DB_PATH`. Diagnostics,
+- **Usage and storage.** What you enter (your company, contacts, documents and postings) is stored
+  in one SQLite file on your machine, `~/.till/till.db` or the path in `TILL_DB_PATH`. Diagnostics,
   backups and feedback reports you create stay in `~/.till` or `TILL_SUPPORT_DIR`. TILL itself opens
-  no outbound connection unless you set one up: the MCP server talks over stdio, the Studio listens on
-  127.0.0.1 only, and a settlement source you save (macOS) is fetched over HTTPS from the address you
-  entered, when you ask or, if you choose `settlement.pull_mode` = `daily`, once a day (retried if it
-  fails).
-- **Third-party sharing.** TILL shares nothing with anyone. Two things leave your machine because
-  other software sends them: `npm` or `npx` downloads the package from the npm registry, under npm's
-  terms, and what your agent reads through TILL's tools becomes part of your conversation with your
-  AI provider, under that provider's terms. Files TILL writes for you (an eCH-0217 return, a pain.001
-  payment file, an invoice PDF, a feedback report) leave only when you upload or send them yourself.
-  The one kind of request TILL sends itself goes to a settlement source you saved: it asks that address for
-  its settlements with the token you entered for it (kept in the macOS Keychain) and the date range.
-  Nothing from your books goes out with it.
+  no outbound connection unless you set one up: the MCP server talks over stdio or over 127.0.0.1,
+  the Studio listens on 127.0.0.1 only, and three outbound connections exist once you set them up. A
+  settlement source you save (macOS only) is fetched over HTTPS from the address you entered, when
+  you ask or, if you choose `settlement.pull_mode` = `daily`, once a day (retried if it fails). A
+  Shopify store you connect (the shop module, `shop.enabled`, off by default, macOS only) is called
+  over HTTPS when you or your agent run a shop action. A bank you connect over EBICS is called over
+  HTTPS at the address you entered for it: during the key exchange, whenever you fetch statements,
+  and every day while TILL is running (`till up`, the command behind the Studio), with up to three
+  attempts a day when the bank does not answer (you can turn the daily fetch off, and
+  `TILL_EBICS_RUNTIME=off` removes the bank connection altogether).
+- **Third-party sharing.** TILL shares nothing with anyone on its own. Two things leave your machine
+  because other software sends them: `npm` or `npx` downloads the package from the npm registry,
+  under npm's terms, and what your agent reads through TILL's tools becomes part of your
+  conversation with your AI provider, under that provider's terms. Files TILL writes for you (an
+  eCH-0217 return, a pain.001 payment file, an invoice PDF, a feedback report) leave only when you
+  upload or send them yourself. TILL sends three kinds of request itself, each only after you set it
+  up. A settlement source you saved is asked for its settlements with the token you entered for it
+  and the date range; nothing from your books goes out with it. The token is kept in the macOS
+  Keychain unless you point TILL at one you keep elsewhere: for a token in 1Password, TILL starts
+  the 1Password command line tool, which reads it from your 1Password account and may connect to
+  1Password to do so, and an environment variable or a dotenv file works once you switch that on. A
+  Shopify store you connected receives the credentials of your own Shopify app (kept in the macOS
+  Keychain) and what each shop action needs: a preview looks your items up in its catalog by their
+  shop handle, a category search sends the words you typed, and, once a person allows writes
+  (`shop.push.allowed`, off by default), a push sends the items you chose with their names, handles,
+  descriptions (SEO texts included), variants, prices, SKUs, category, VAT class, status and files,
+  a TILL marker on each product (the IDs of your book and the item), and the sales channels and
+  collections you chose for them. The requests go to your `<name>.myshopify.com` store, and the
+  files to the upload address that store hands out, which can be a storage host outside your store's
+  address. Your postings, contacts and documents do not go with them. A bank you connected over
+  EBICS receives your EBICS partner and user IDs, the public halves of the keys TILL made for the
+  connection, and signed requests for your account statements. The private keys stay in the keystore
+  file on your machine, and nothing from your books goes to the bank.
 - **Data retention.** Your data stays on your disk until you delete it. Posted entries are
   append-only, as Swiss bookkeeping requires; a correction is a reversing entry. Deleting the
   database file and `~/.till` removes everything TILL stored. Keeping your books for the statutory
@@ -204,10 +224,13 @@ plugin in [plugins/tillbooks](plugins/tillbooks).
 - German (de-CH) and English only. No French or Italian yet.
 - No mobile app, and no Windows app. We do not test on Windows; the documented route there is
   [running TILL inside an agent](site-docs/mcp/run-inside-agent.mdx).
-- No direct bank connection in this release. The EBICS client is built and has been tested with
-  ZKB's test platform, but the module that connects it to the bank is not published yet (it will
-  be, under MIT).
-  Until then you download camt.053 statements from your eBanking and import them.
+- The bank connection downloads statements and nothing else. With an EBICS contract from your bank,
+  TILL fetches your camt.053 day-end statements on a schedule you set
+  ([how to connect](site-docs/features/bank-ebics.mdx)). Verified on Zürcher Kantonalbank's test
+  platform and in daily production use with one Swiss bank. Other Swiss banks with EBICS 3.0 follow
+  the same SIX standard and should work; we have not tested them. Without an EBICS contract you
+  download the statements from your eBanking and import them. TILL sends no payment to a bank: a
+  payment is a pain.001 file you upload and release in your eBanking.
 - On your own computer, backups run when you start them (Data & Backup, "Back up now"), not on a
   schedule. Keep a copy of the backup file somewhere other than the computer the books are on. (The
   self-hosting recipe replicates the book continuously with Litestream.)

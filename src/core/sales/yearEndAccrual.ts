@@ -42,6 +42,7 @@ import type { Result } from '../result.js';
 import { getSetting } from '../settings/settings.js';
 import { baseCurrencyOf } from '../fx/rates.js';
 import { revenueAccountFor } from './invoice.js';
+import { bookDayOf, throughDayUtc } from '../time/day.js';
 
 export interface SoYearEndAccrualProposal {
   salesOrderId: string;
@@ -124,16 +125,18 @@ function deliveredBy(ctx: WorkspaceContext, order: OrderRow, line: LineRow, clos
   const notes = ctx.store.db
     .prepare(
       `SELECT COUNT(*) AS n,
-              COALESCE(SUM(CASE WHEN (dn.status = 'issued' OR (dn.status = 'reversed' AND substr(dn.reversed_at, 1, 10) > ?))
+              COALESCE(SUM(CASE WHEN (dn.status = 'issued' OR (dn.status = 'reversed' AND dn.reversed_at >= ?))
                                  AND COALESCE(dn.shipped_on, substr(dn.issued_at, 1, 10)) <= ? THEN dl.qty ELSE 0 END), 0) AS qty
          FROM dn_line dl
          JOIN delivery_note dn ON dn.workspace_id = dl.workspace_id AND dn.id = dl.delivery_note_id
         WHERE dl.workspace_id = ? AND dl.so_line_id = ? AND dn.status IN ('issued', 'reversed')`,
     )
-    .get(closingDate, closingDate, ctx.workspaceId, line.id) as { n: number; qty: number };
+    // `reversed_at` is an instant: reversed after the closing date is on or after the start of the next BOOK day
+    // (engine-book-day; the return movement is dated on that book day too, critic r3 R3-A4).
+    .get(throughDayUtc(ctx, closingDate), closingDate, ctx.workspaceId, line.id) as { n: number; qty: number };
   if (notes.n > 0) return notes.qty;
   // No Lieferschein: a line delivered at confirm (a service line). It counts from the confirm day.
-  const day = order.confirmed_at !== null ? order.confirmed_at.slice(0, 10) : order.order_date;
+  const day = order.confirmed_at !== null ? bookDayOf(ctx, order.confirmed_at) : order.order_date;
   return day <= closingDate ? line.delivered_qty : 0;
 }
 

@@ -32,6 +32,7 @@ const ACTIVE_CHANNEL = {
   channelKind: 'ebics',
   host: { hostId: 'HOST', partnerId: 'PARTNER', userId: 'USER' },
   protocolVersion: 'H005',
+  bankName: 'ZKB',
   state: 'active',
   activatedAt: '2026-07-19T00:00:00.000Z',
   ceremony: { ini: 'confirmed', hia: 'confirmed', refusal: null as string | null },
@@ -50,7 +51,7 @@ const ACTIVE_CHANNEL = {
   keystore: READY_KEYSTORE,
 };
 
-/** The bank's hashes as the engine returns them from HPB, and the lines ZKB's sheet prints. */
+/** The bank's hashes as the engine returns them from HPB, and the lines as banks print them. */
 const BANK_HASHES = {
   electronicSignature: '',
   authentication: 'a'.repeat(64),
@@ -336,40 +337,16 @@ describe('EbicsChannelPanel: A36 keystore card', () => {
     expect(screen.queryByText(/does not survive a restart/i)).not.toBeInTheDocument();
   });
 
-  it('LOCKED: the unlock control opens a labelled, focus-trapped dialog; Escape closes it and returns focus to the opener', async () => {
+  it('LOCKED: says TILL cannot open the key file as an alert, and offers no unlock control', async () => {
     const channel = { ...ACTIVE_CHANNEL, keystore: { kind: 'file', state: 'locked', persistent: true } };
     const transport: Transport = async (action) =>
       action === 'bank_channel_status' ? ok({ channels: [channel] }) : { status: 404, body: { ok: false, error: 'x' } };
     renderPanel(transport);
     await waitFor(() => expect(screen.getByText('Active')).toBeInTheDocument());
-    expect(screen.getByText(/passphrase was not entered this session/i)).toBeInTheDocument();
-    const unlockButton = screen.getByRole('button', { name: 'Unlock' });
-    await userEvent.click(unlockButton);
-    const dialog = await screen.findByRole('dialog');
-    expect(dialog).toHaveAttribute('aria-modal', 'true');
-    expect(dialog).toHaveAccessibleName('Unlock');
-    await userEvent.keyboard('{Escape}');
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    expect(unlockButton).toHaveFocus();
-  });
-
-  it('LOCKED: Tab from the last control in the dialog wraps to the first (focus trap)', async () => {
-    const channel = { ...ACTIVE_CHANNEL, keystore: { kind: 'file', state: 'locked', persistent: true } };
-    const transport: Transport = async (action) =>
-      action === 'bank_channel_status' ? ok({ channels: [channel] }) : { status: 404, body: { ok: false, error: 'x' } };
-    renderPanel(transport);
-    await waitFor(() => expect(screen.getByText('Active')).toBeInTheDocument());
-    await userEvent.click(screen.getByRole('button', { name: 'Unlock' }));
-    const dialog = await screen.findByRole('dialog');
-    // With no passphrase typed yet, the submit control stays disabled (excluded from the tab order),
-    // so the trap's two ends are the passphrase field and Cancel.
-    const field = within(dialog).getByLabelText('Unlock');
-    const cancel = within(dialog).getByRole('button', { name: 'Cancel' });
-    cancel.focus();
-    await userEvent.tab();
-    expect(field).toHaveFocus();
-    await userEvent.tab({ shift: true });
-    expect(cancel).toHaveFocus();
+    const line = screen.getByText('TILL cannot open the key file on this device. Restart TILL. If that does not help, see the guide.');
+    expect(line).toHaveAttribute('role', 'alert');
+    expect(screen.queryByRole('button', { name: /unlock|entsperren/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/passphrase was not entered/i)).not.toBeInTheDocument();
   });
 
   it('UNAVAILABLE: names the two recoveries, neither of which touches the bank contract', async () => {
@@ -425,7 +402,7 @@ describe('EbicsChannelPanel: A36 the feed and the bank-key review', () => {
     expect(screen.getByText(/No day-end statement in the books yet/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: /fetch and compare the bank keys/i }));
     const review = await screen.findByRole('region', { name: /compare and confirm the bank keys/i });
-    expect(within(review).getByText(/H005 mit Zertifikat/)).toBeInTheDocument();
+    expect(within(review).getByText(/hash values ZKB publishes itself for EBICS 3\.0 \(H005\) with certificates/)).toBeInTheDocument();
     const certBlock = within(review).getByLabelText('Authentication (X002), Certificate, SHA-256');
     expect(certBlock.textContent?.split('\n')).toEqual(lines('c'));
     expect(certBlock.textContent?.split('\n')[0]?.split(' ')).toHaveLength(8);

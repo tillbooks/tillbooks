@@ -57,6 +57,8 @@ export interface AttentionSummaryData {
   top: AttentionTopItem[];
   /** D222: what waits per owning page, summed by the engine (`attention_summary.routes[]`); empty from an older engine. */
   routes: { route: string; count: number }[];
+  /** D271: what waits per queue (`attention_summary.queues[]`), so the Bankzeilen count can be one queue's; empty from an older engine. */
+  queues?: { queueId: string; count: number }[];
 }
 
 export type AttentionSummaryState =
@@ -103,7 +105,13 @@ export function parseAttentionSummary(body: unknown): AttentionSummaryData | nul
         return o !== null && typeof o === 'object' && typeof o.route === 'string' && typeof o.count === 'number' && o.count > 0 ? [{ route: o.route, count: o.count }] : [];
       })
     : [];
-  return { total, visibleQueues: typeof b.visibleQueues === 'number' ? b.visibleQueues : 0, top, routes };
+  const queues = Array.isArray(b.queues)
+    ? b.queues.flatMap((q) => {
+        const o = q as { queueId?: unknown; count?: unknown } | null;
+        return o !== null && typeof o === 'object' && typeof o.queueId === 'string' && typeof o.count === 'number' ? [{ queueId: o.queueId, count: o.count }] : [];
+      })
+    : undefined;
+  return { total, visibleQueues: typeof b.visibleQueues === 'number' ? b.visibleQueues : 0, top, routes, ...(queues !== undefined ? { queues } : {}) };
 }
 
 interface Entry {

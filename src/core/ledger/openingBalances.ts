@@ -44,6 +44,7 @@ import { baseCurrencyOf } from '../fx/rates.js';
 import { isLiveNow } from './reversalChain.js';
 import { getSetting } from '../settings/settings.js';
 import { OPENING_DIFFERENCE_ACCOUNT_SETTING } from './openingSettings.js';
+import { bookToday } from '../time/day.js';
 
 /**
  * KMU 9100 Eröffnungsbilanz, the classic clearing account for an opening position.
@@ -619,7 +620,7 @@ function checkOpening(
   if (!hasChart(ctx)) return err('needs_chart', { reason: 'seed the chart of accounts first' });
 
   const fyStart = fiscalYearStartOf(ctx);
-  const asOf = input.asOf ?? `${fiscalYearOf(ctx.clock.now().slice(0, 10), fyStart)}-${fyStart}`;
+  const asOf = input.asOf ?? `${fiscalYearOf(bookToday(ctx), fyStart)}-${fyStart}`;
   const year = fiscalYearOf(asOf, fyStart);
 
   // §H-IDEMPOTENT before the state-dependent guards, the order `postEntry` and `createAccount` use:
@@ -821,7 +822,7 @@ function toLine(row: PositionRow): Record<string, unknown> {
 export function getOpeningBalances(ctx: WorkspaceContext, input: { year?: string | number } = {}): Result {
   const fyStart = fiscalYearStartOf(ctx);
   const year =
-    input.year === undefined ? fiscalYearOf(ctx.clock.now().slice(0, 10), fyStart) : String(input.year);
+    input.year === undefined ? fiscalYearOf(bookToday(ctx), fyStart) : String(input.year);
   if (!/^\d{4}$/.test(year)) return err('invalid_input', { field: 'year' });
   const asOf = `${year}-${fyStart}`;
   const baseCurrency = baseCurrencyOf(ctx);

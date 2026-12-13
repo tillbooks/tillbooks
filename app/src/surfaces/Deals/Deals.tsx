@@ -51,6 +51,7 @@ import { EmptyState, ErrorBanner, NoWorkspaceState, PermissionDenied, refusalTex
 import { optionalReason, useAskReason } from '../../lib/useAskReason';
 import { usePref } from '../../lib/prefs';
 import './Deals.css';
+import { bookDayOf } from '../../lib/bookDay';
 
 /** A fresh key per write, so a retry after a transport failure is a retry and not a second write. */
 const newKey = () => crypto.randomUUID();
@@ -763,7 +764,7 @@ export function Deals() {
       case 'expectedClose':
         return deal.expectedCloseOn === null ? '' : formatDate(deal.expectedCloseOn);
       case 'closedAt':
-        return deal.closedAt === null || deal.closedAt === undefined ? '' : formatDate(deal.closedAt.slice(0, 10));
+        return deal.closedAt === null || deal.closedAt === undefined ? '' : formatDate(bookDayOf(deal.closedAt));
       case 'nextTask':
         return deal.nextTask === null || deal.nextTask === undefined ? '' : deal.nextTask.title;
     }
@@ -805,7 +806,7 @@ export function Deals() {
     if (field === 'contactId') return contactName(value);
     if (field === 'valueMinor') return formatMoney(Number(value), selected?.currency ?? board?.baseCurrency ?? 'CHF');
     if (field === 'probability') return `${value}%`;
-    if (field === 'expectedCloseOn' || field === 'closedAt') return formatDate(value.slice(0, 10));
+    if (field === 'expectedCloseOn' || field === 'closedAt') return formatDate(bookDayOf(value));
     if (field === 'status') return t(`deals.status.${value}`);
     if (field === 'archived' || field === 'probabilityPinned') return value === 'yes' ? '✓' : '-';
     return value;
@@ -1262,7 +1263,7 @@ export function Deals() {
             {selected.closedAt !== null && selected.closedAt !== undefined && selected.status !== 'open' && (
               <>
                 <dt>{selected.status === 'won' ? t('deals.w3.closedWon') : t('deals.w3.closedLost')}</dt>
-                <dd>{formatDate(selected.closedAt.slice(0, 10))}</dd>
+                <dd>{formatDate(bookDayOf(selected.closedAt))}</dd>
               </>
             )}
             {selected.status === 'open' && selected.nextTask !== undefined && (
@@ -1396,7 +1397,7 @@ export function Deals() {
               <ul className="deals-history-list">
                 {(selected.timeline ?? []).map((a) => (
                   <li key={a.id}>
-                    <span className="deals-history-at">{formatDate(a.occurredAt.slice(0, 10))}</span> {a.body}
+                    <span className="deals-history-at">{formatDate(bookDayOf(a.occurredAt))}</span> {a.body}
                   </li>
                 ))}
               </ul>
@@ -1408,7 +1409,7 @@ export function Deals() {
               <ul className="deals-history-list">
                 {history.map((h, i) => (
                   <li key={`${h.at}-${i}`}>
-                    <span className="deals-history-at">{formatDate(h.at.slice(0, 10))}</span> {t(`deals.w3.field.${h.field}`)}: {historyValue(h.field, h.from)} {'→'} {historyValue(h.field, h.to)}
+                    <span className="deals-history-at">{formatDate(bookDayOf(h.at))}</span> {t(`deals.w3.field.${h.field}`)}: {historyValue(h.field, h.from)} {'→'} {historyValue(h.field, h.to)}
                   </li>
                 ))}
               </ul>

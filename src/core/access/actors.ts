@@ -80,6 +80,29 @@ export function isSeatedActor(actor: unknown): boolean {
  */
 export const SERVED_MEMBER_ACTOR_PREFIX = 'member:';
 
+/**
+ * D264: the actor a personal API token stamps with, `token:<token_id>` (`tokens.ts`). Never a person:
+ * `isGovernedSeat` answers true for every such actor, and `memberFor` resolves it to the minter's
+ * membership in the token's own workspace only.
+ */
+export const TOKEN_ACTOR_PREFIX = 'token:';
+
+export function tokenActor(tokenId: string): string {
+  return `${TOKEN_ACTOR_PREFIX}${tokenId}`;
+}
+
+/**
+ * The one clock every token time is read from: the WALL clock, never the book's clock. A credential
+ * expires in real time, whatever date the book is set to (D264).
+ */
+export function credentialNow(): string {
+  return new Date().toISOString();
+}
+
+export function isTokenActor(actor: unknown): boolean {
+  return typeof actor === 'string' && actor.startsWith(TOKEN_ACTOR_PREFIX);
+}
+
 /** The actor a served member id resolves to. Single-sourced so `session.ts` and `members.ts` agree. */
 export function servedMemberActor(userId: string): string {
   return `${SERVED_MEMBER_ACTOR_PREFIX}${userId}`;

@@ -20,6 +20,8 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from
 import { createPortal } from 'react-dom';
 
 import { useI18n } from '../i18n';
+import { bookToday } from '../lib/bookDay';
+import { useKeepInView } from '../lib/useKeepInView';
 
 export interface DateCalendarProps {
   /** The chosen day, ISO, or null. */
@@ -77,7 +79,7 @@ export function monthGrid(iso: string): string[] {
 }
 
 function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
+  return bookToday();
 }
 
 export function DateCalendar({ value, min = null, max = null, anchor, onPick, onClose, today = todayIso() }: DateCalendarProps) {
@@ -86,6 +88,9 @@ export function DateCalendar({ value, min = null, max = null, anchor, onPick, on
   const [active, setActive] = useState(() => value ?? today);
   const popRef = useRef<HTMLDivElement | null>(null);
   const [place, setPlace] = useState<{ top: number; left: number } | null>(null);
+  const anchorRef = useRef<Element | null>(null);
+  anchorRef.current = anchor;
+  useKeepInView(popRef, place !== null, anchorRef);
   const outside = (iso: string) => (min !== null && iso < min) || (max !== null && iso > max);
 
   // Below the field, held inside the viewport (8px from its edges); measured before the first paint.

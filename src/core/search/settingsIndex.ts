@@ -36,6 +36,11 @@ export interface SettingEntryView {
   updatedBy: string | null;
   stale?: boolean;
   ignoredStoredValue?: string | null;
+  /**
+   * A value the settings SHOW and no verb changes (`hostBackupEntry`): the row has no reset, no history and a
+   * control that cannot be moved. `settings_list` never answers one; the Studio adds it to the catalog it read.
+   */
+  fixed?: boolean;
   section: string;
   presentation: {
     subgroup: Localised;
@@ -175,6 +180,63 @@ export function buildSettingsIndex(catalog: SettingsCatalog, locale: Locale): Se
     }
   }
   return out;
+}
+
+/** The key of the one row no verb changes: what TILL does before a database upgrade. */
+export const HOST_BACKUP_KEY = 'host.pre_upgrade_backup';
+
+/** The settings area that row stands in. */
+export const HOST_BACKUP_AREA = 'daten';
+
+/**
+ * WHAT TILL DOES BEFORE A DATABASE UPGRADE, as a row of the Einstellungen (owner, 12.12.2026). The choice is the
+ * environment variable the TILL process was started with (`TILL_PRE_UPGRADE_BACKUP`, see
+ * `src/core/store/pre-upgrade-backup.ts`): it cannot live in the book, because the moment it matters is the
+ * moment the book does not open. So no settings verb reads or writes it; `list_restorable_backups` answers it
+ * (`beforeUpgrade`), and this builds the row from that answer so a person finds it where every other choice is,
+ * by the same search. Null when the answer carries no such facts (a served instance refuses that read: the
+ * server's own upgrade takes the copy there).
+ */
+export function hostBackupEntry(body: unknown): SettingEntryView | null {
+  const facts = (body as { beforeUpgrade?: { mode?: unknown; variable?: unknown; folder?: unknown } } | null)?.beforeUpgrade;
+  if (facts === undefined || facts === null || typeof facts !== 'object') return null;
+  const { mode, variable, folder } = facts;
+  if ((mode !== 'required' && mode !== 'try' && mode !== 'off') || typeof variable !== 'string' || typeof folder !== 'string') return null;
+  const label: Localised = { 'de-CH': 'Sicherung vor einem Upgrade', en: 'Backup before an upgrade' };
+  return {
+    key: HOST_BACKUP_KEY,
+    value: mode,
+    default: 'required',
+    overridden: false,
+    schema: { type: 'enum', values: ['required', 'try', 'off'] },
+    owningCapability: '',
+    dialCapability: '',
+    label,
+    description: {
+      'de-CH': `Öffnet TILL ein Buch aus einer älteren Version, speichert es zuerst eine Kopie in ${folder}. Pflicht (Standard): ohne Kopie kein Upgrade. Versuchen: Upgrade auch, wenn die Kopie misslingt. Aus: keine Kopie. Das legst du beim Start von TILL fest, mit der Umgebungsvariable ${variable} (required, try oder off).`,
+      en: `When TILL opens a book that an older version wrote, it first saves a copy to ${folder}. Required (default): no copy, no upgrade. Try: upgrade even when the copy fails. Off: no copy. You set this when TILL starts, with the environment variable ${variable} (required, try or off).`,
+    },
+    humanOnly: false,
+    askFirst: false,
+    answered: true,
+    updatedAt: null,
+    updatedBy: null,
+    fixed: true,
+    section: HOST_BACKUP_AREA,
+    presentation: {
+      subgroup: { 'de-CH': 'Sicherung', en: 'Backup' },
+      label,
+      valueLabels: {
+        required: { 'de-CH': 'Pflicht', en: 'Required' },
+        try: { 'de-CH': 'Versuchen', en: 'Try' },
+        off: { 'de-CH': 'Aus', en: 'Off' },
+      },
+      keywords: {
+        'de-CH': ['Backup', 'Sicherungskopie', 'Kopie', 'Datenbank', 'Datenbank-Upgrade', 'Update', 'Migration', variable],
+        en: ['backup', 'copy', 'database', 'database upgrade', 'update', 'migration', variable],
+      },
+    },
+  };
 }
 
 /** D216 W1: a person preference as the index reads it (the shape `prefs_list` answers, `PrefView`). */

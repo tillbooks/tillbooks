@@ -104,7 +104,7 @@ export function CreateEnvironmentDrawer({
       onClose={onClose}
       footer={
         <>
-          <button type="button" className="btn btn--secondary btn--sm" onClick={onClose}>
+          <button type="button" className="btn btn--secondary" onClick={onClose}>
             {t('env.create_dialog.cancel')}
           </button>
           {plan === null ? (

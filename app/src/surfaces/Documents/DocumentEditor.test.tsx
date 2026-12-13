@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { act, render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom';
+import { MemoryRouter, Routes, Route, useLocation, useNavigate } from 'react-router-dom';
 
 import { TillClientProvider } from '../../lib/client-context';
 import { TillClient, type RestResponse, type Transport } from '../../lib/client';
@@ -1183,5 +1183,164 @@ describe('DocumentEditor, the constrained credit-note mode (A13 §4b.1)', () => 
     const dialog = await screen.findByRole('alertdialog');
     expect(within(dialog).getByText('Gutschrift ausstellen')).toBeInTheDocument();
     expect(within(dialog).getByText(/reduziert die Forderung an den Kunden/)).toBeInTheDocument();
+  });
+});
+
+// D270 critic F1: an invoice issued under `invoices.issue_without_tax_code = allow` with uncoded lines. The issue
+// answer carries `uncoded_line_not_in_vat_return`; the detail the person lands on says the turnover is missing from
+// the MWST return, once, with the ways out already on the detail. Synthetic data.
+describe('DocumentEditor, D270: the uncoded-line warning reaches the detail', () => {
+  const UNCODED_WARNING = {
+    code: 'uncoded_line_not_in_vat_return',
+    invoiceId: 'doc_new',
+    positions: [2, 3],
+    issueDay: '2027-01-05',
+    setting: 'invoices.issue_without_tax_code',
+  };
+  const issuedInvoice = () =>
+    ok({ document: { ...getFixture.document, id: 'doc_new', type: 'invoice', status: 'issued', number: 'R-2027-0001' }, lines: getFixture.lines, history: getFixture.history });
+
+  async function issueOnce(issueAnswer: RestResponse) {
+    renderNew({
+      ...base(),
+      create_document: ok({ document: { id: 'doc_new', type: 'invoice', status: 'draft', totalMinor: 15000 } }),
+      issue_invoice: issueAnswer,
+      get_document: issuedInvoice(),
+      get_contact: ok({ contact: { id: 'ct_1', name: 'Muster AG' } }),
+      list_documents: ok({ documents: [], truncated: false, total: 0, ceiling: 1000 }),
+    });
+    await userEvent.click(await screen.findByLabelText('Kunde'));
+    await userEvent.click(screen.getByRole('option', { name: 'Muster AG' }));
+    await userEvent.type(screen.getByLabelText('Bezeichnung 1'), 'Beratung');
+    await userEvent.type(screen.getByLabelText('Einzelpreis 1'), '150');
+    const issue = screen.getByRole('button', { name: 'Ausstellen' });
+    await waitFor(() => expect(issue).toBeEnabled());
+    await userEvent.click(issue);
+    const dialog = await screen.findByRole('alertdialog', { name: 'Rechnung ausstellen' });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Ausstellen' }));
+  }
+
+  it('after an issue that returned the warning, the detail names the positions and offers the Gutschrift and the setting', async () => {
+    await issueOnce(ok({ ...issueFixture, warnings: [UNCODED_WARNING] }));
+    const notice = await screen.findByText(/Position 2, 3 ohne MWST-Code: Der Umsatz fehlt in deiner MWST-Abrechnung/);
+    const box = notice.closest('.action-feedback') as HTMLElement;
+    expect(box).not.toBeNull();
+    expect(within(box).getByRole('button', { name: 'Gutschrift erstellen' })).toBeInTheDocument();
+    expect(within(box).getByRole('button', { name: 'Einstellungen' })).toBeInTheDocument();
+    expect(screen.getAllByText(/ohne MWST-Code: Der Umsatz fehlt/)).toHaveLength(1);
+  });
+
+  it('without the warning the detail shows no such notice', async () => {
+    await issueOnce(ok({ ...issueFixture }));
+    expect(await screen.findByText(/R-2027-0001 ist ausgestellt\./)).toBeInTheDocument();
+    expect(screen.queryByText(/ohne MWST-Code: Der Umsatz fehlt/)).not.toBeInTheDocument();
+  });
+
+  it('a warning of another code shows no such notice', async () => {
+    await issueOnce(ok({ ...issueFixture, warnings: [{ code: 'period_spans_proposed_rate_change', position: 1 }] }));
+    expect(await screen.findByText(/R-2027-0001 ist ausgestellt\./)).toBeInTheDocument();
+    expect(screen.queryByText(/ohne MWST-Code: Der Umsatz fehlt/)).not.toBeInTheDocument();
+  });
+});
+
+// D270 critic (13.12.2026): the route element kept an issue's acknowledgements when `:id` changed, so the detail of
+// invoice B showed invoice A's. Intended: an acknowledgement belongs to the act on the document it was raised for and
+// is shown once on landing; moving to another document shows none, and coming back to the first by its id shows none
+// either (the state is gone with the remount, the facts stay on the document itself). Synthetic data.
+describe('DocumentRoute, D270 critic: nothing an issue acknowledged follows the person to another document', () => {
+  const draftA = {
+    document: { id: 'doc_1', type: 'invoice', status: 'draft', contactId: 'ct_1', currency: 'CHF', notes: null, dueDate: null, totalMinor: 15000, sourceDocumentId: null },
+    lines: [{ description: 'Beratung', quantityMilli: 1000, unitPriceMinor: 15000, taxCode: 'UST81' }],
+    history: [],
+  };
+  const issuedDoc = (id: string, number: string) =>
+    ok({
+      document: { ...draftA.document, id, status: 'issued', number, postedEntryId: `entry_${id}` },
+      lines: draftA.lines,
+      history: [{ fromStatus: 'draft', toStatus: 'issued', actor: 'user_1', at: '2027-01-05T10:00:00.000Z' }],
+    });
+
+  /** Test-only buttons that move between the two documents, as a link or the address bar would. */
+  function Nav() {
+    const navigate = useNavigate();
+    return (
+      <>
+        <button type="button" onClick={() => navigate('/documents/doc_2')}>zu doc_2</button>
+        <button type="button" onClick={() => navigate('/documents/doc_1')}>zu doc_1</button>
+      </>
+    );
+  }
+
+  function renderRoute(issueAnswer: Record<string, unknown>, email: string | null = null) {
+    let issued = false;
+    const canned: Canned = {
+      ...base(),
+      list_contacts: ok({ contacts: [{ id: 'ct_1', name: 'Muster AG', ...(email !== null ? { email } : {}) }] }),
+      get_document: (input) =>
+        input.documentId === 'doc_2' ? issuedDoc('doc_2', 'R-2027-0002') : issued ? issuedDoc('doc_1', 'R-2027-0001') : ok(draftA),
+      get_contact: ok({ contact: { id: 'ct_1', name: 'Muster AG', ...(email !== null ? { email } : {}) } }),
+      update_document: ok({ document: draftA.document }),
+      issue_invoice: () => {
+        issued = true;
+        return ok({ ...issueFixture, ...issueAnswer });
+      },
+      send_invoice: ok({}),
+      list_documents: ok({ documents: [], truncated: false, total: 0, ceiling: 1000 }),
+    };
+    const client = new TillClient(fakeTransport(canned));
+    return render(
+      <TillClientProvider client={client}>
+        <I18nProvider>
+          <WorkspaceProvider initialId="ws_test">
+            <MemoryRouter initialEntries={['/documents/doc_1']}>
+              <Nav />
+              <Routes>
+                <Route path="/documents/*" element={<DocumentsSurface />} />
+              </Routes>
+            </MemoryRouter>
+          </WorkspaceProvider>
+        </I18nProvider>
+      </TillClientProvider>,
+    );
+  }
+
+  async function issueInPlace(confirmName: string) {
+    await userEvent.click(await screen.findByRole('button', { name: 'Ausstellen' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Rechnung ausstellen' });
+    await userEvent.click(within(dialog).getByRole('button', { name: confirmName }));
+    expect(await screen.findByRole('heading', { name: /R-2027-0001/ })).toBeInTheDocument();
+  }
+
+  async function goTo(target: 'doc_1' | 'doc_2', number: string) {
+    await userEvent.click(screen.getByRole('button', { name: `zu ${target}` }));
+    expect(await screen.findByRole('heading', { name: new RegExp(number) })).toBeInTheDocument();
+  }
+
+  const UNCODED = /ohne MWST-Code: Der Umsatz fehlt/;
+
+  it('the uncoded-line warning stays on its invoice: not on another one, and not on the first again by its id', async () => {
+    renderRoute({ warnings: [{ code: 'uncoded_line_not_in_vat_return', invoiceId: 'doc_1', positions: [1], issueDay: '2027-01-05', setting: 'invoices.issue_without_tax_code' }] });
+    await issueInPlace('Ausstellen');
+    expect(await screen.findByText(UNCODED)).toBeInTheDocument();
+    await goTo('doc_2', 'R-2027-0002');
+    expect(screen.queryByText(UNCODED)).not.toBeInTheDocument();
+    await goTo('doc_1', 'R-2027-0001');
+    expect(screen.queryByText(UNCODED)).not.toBeInTheDocument();
+  });
+
+  it('the issue acknowledgement (justIssued) does not follow to another document', async () => {
+    renderRoute({});
+    await issueInPlace('Ausstellen');
+    expect(await screen.findByText(/R-2027-0001 ist ausgestellt\./)).toBeInTheDocument();
+    await goTo('doc_2', 'R-2027-0002');
+    expect(screen.queryByText(/ist ausgestellt\./)).not.toBeInTheDocument();
+  });
+
+  it('the send outcome of Ausstellen und senden does not follow to another document', async () => {
+    renderRoute({}, 'buchhaltung@muster.example');
+    await issueInPlace('Ausstellen und senden');
+    expect(await screen.findByText(/ist ausgestellt und an buchhaltung@muster.example versendet/)).toBeInTheDocument();
+    await goTo('doc_2', 'R-2027-0002');
+    expect(screen.queryByText(/versendet/)).not.toBeInTheDocument();
   });
 });

@@ -60,6 +60,11 @@ export function envErrorMessage(err: Err): EnvErrorMessage {
     // A mandate copy into an environment whose ledger file is gone: rebuild first.
     case 'target_data_missing':
       return { key: 'env.error.target_data_missing', params: { name: str(err, 'target') } };
+    // A mandate copy into an environment whose ledger an older TILL wrote saves a copy of that ledger
+    // before it upgrades it. That copy could not be written, so nothing was replaced. The sentence names
+    // the folder and the cause, as the docs page says the message does (critic R4 N13).
+    case 'copy_target_backup_failed':
+      return { key: 'env.error.target_backup_failed', params: { name: str(err, 'target'), folder: str(err, 'folder'), cause: str(err, 'cause') } };
     // The copy's final invariant or privacy gate refused the build; the target is unchanged.
     case 'copy_gate_failed':
       return { key: 'env.error.copy_gate_failed', params: {} };

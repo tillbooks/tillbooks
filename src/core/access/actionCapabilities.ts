@@ -397,6 +397,9 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // The one statutory statement in the product: this tells the ESTV a period was filed and applies
   // the A03 hard lock. Its own capability, held by owner and Treuhänder and by nobody else by default.
   vat_mark_filed: 'vat_file',
+  // r-due-extend (12.12.2026): recording an ESTV extension decides when the screen and the Übersicht stop
+  // calling a period overdue, so it sits with the filing claim, `vat_file`, held by owner and Treuhänder.
+  vat_due_extend: 'vat_file',
 
   // --- A09, contacts & items -------------------------------------------------------------------
   create_contact: 'manage_master_data',
@@ -941,6 +944,9 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // The ALL-OF (`record_payment`'s shape): operating dunning AND putting a letter in front of a
   // customer. An agent holds `dun` and not `send`, exactly as it cannot `send_invoice`.
   send_dunning_run: ['dun', 'send'],
+  // D254 item 5: recording that a letter went out by post is the send's other half, so it declares the same
+  // ALL-OF: operating dunning AND putting a letter in front of a customer. Person only in the engine besides.
+  mark_dunning_letter_posted: ['dun', 'send'],
   // D169: the fee's undo mirrors the fee posting through A02 (which asserts `post`) under the right
   // that operates dunning, so it declares the ALL-OF pair; unlike issue, it ALWAYS posts.
   dunning_fee_reverse: ['dun', 'post'],
@@ -1075,6 +1081,13 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   define_role: 'manage_members',
   archive_role: 'manage_members',
   accept_invite: ungated('pre_workspace', 'Pre-workspace: the accepter is not a member yet, and the token IS the authorisation.'),
+  // D264: a token never holds more than the person who mints it (its rights are that person's, read
+  // live), so minting one needs no capability beyond accepted membership. The engine refuses a
+  // non-member (not_a_member) and every governed seat (person_only); a person only sees and revokes
+  // their own tokens.
+  mint_api_token: ungated('asserted_in_engine', 'Self-service: a token holds exactly its minter\'s live rights in this workspace, so membership is the whole rule; the engine refuses non-members and every governed seat.'),
+  list_api_tokens: ungated('asserted_in_engine', 'Lists the caller\'s own tokens in this workspace; `all:true` lists every member\'s and the engine asserts manage_members for it. Non-members and governed seats are refused.'),
+  revoke_api_token: ungated('asserted_in_engine', 'A person revokes their own tokens, a holder of manage_members any member\'s (the engine checks which); revoking can only take access away.'),
 
   // --- G17, in-product guidance ----------------------------------------------------------------
   // The two corpus reads join `accept_invite`'s workspace-free family for a DIFFERENT reason with
@@ -2293,6 +2306,7 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   vat_return: 'read_vat',
   vat_export_ech0217: 'read_vat',
   vat_periods: 'read_vat',
+  vat_period_checks: 'read_vat',
 
   // --- read_sales: documents, settlement, and what is still owed --------------------------------
   get_document: 'read_sales',

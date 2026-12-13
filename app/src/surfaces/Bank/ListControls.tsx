@@ -10,6 +10,8 @@
  */
 import { useEffect, useId, useRef, useState } from 'react';
 
+import { useKeepInView } from '../../lib/useKeepInView';
+
 import { formatDate, useT } from '../../i18n';
 import { CalendarGlyph } from '../../components/icons';
 import { Segmented } from '../../components/Segmented';
@@ -96,8 +98,10 @@ export function PeriodToggle({ from, to, onChange }: { from: string | null; to: 
   const id = useId();
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLSpanElement | null>(null);
+  const card = useRef<HTMLSpanElement | null>(null);
   const inverted = periodInverted(from, to);
   const shown = open || inverted;
+  useKeepInView(card, shown);
   useEffect(() => {
     if (!open) return undefined;
     const onDown = (event: MouseEvent) => {
@@ -121,7 +125,7 @@ export function PeriodToggle({ from, to, onChange }: { from: string | null; to: 
         <CalendarGlyph size={16} />
         <span className="bank-period-toggle__words t-num">{words}</span>
       </button>
-      <span id={`${id}-card`} className="bank-period-toggle__card" hidden={!shown}>
+      <span id={`${id}-card`} ref={card} className="bank-period-toggle__card" hidden={!shown}>
         <PeriodFilter from={from} to={to} onChange={onChange} />
       </span>
     </span>

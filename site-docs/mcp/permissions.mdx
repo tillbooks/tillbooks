@@ -76,7 +76,7 @@ under [Settings](#settings).
 | `send` | `ask` | no | 17 | no | when switched on | Sends it to the recipient. Once it is out, it can't be called back; a correction goes out separately. |
 | `dun` | `ask` | no | 8 | no | when switched on | Raises each overdue invoice in the run one reminder level and books any fee. A reminder that went out stays out; a wrong fee is corrected with a correcting entry. |
 | `pay` | `ask` | no | 52 | yes, the grant families' verbs only | when switched on | Records the payment and marks what it settles as paid. If it is wrong, you reverse the payment, which reopens them; both stay visible. |
-| `vat-file` | `ask` | yes | 12 | never | not by default | Records that you filed this MWST period with the ESTV and seals its months for good. TILL sends nothing; later corrections go to the ESTV as a correction return. |
+| `vat-file` | `ask` | yes | 13 | never | not by default | Records that you filed this MWST period with the ESTV and seals its months for good. TILL sends nothing; later corrections go to the ESTV as a correction return. |
 | `customize` | `ask` | no | 26 | never | when switched on | Changes how this workspace is set up for everyone in it. You can change it back, but the earlier setting is not kept. |
 | `plugin-install` | `ask` | yes | 6 | never | not by default | Installs third-party code that runs with the rights you grant. You can disable or uninstall it; what it already did stays done. |
 | `close-period` | `ask` | no | 21 | yes, the grant families' verbs only | when switched on | Closes the period to further bookings. A soft close or a plain hard lock can be lifted with the right; a filed MWST period or a closed year stays sealed. |
@@ -143,10 +143,10 @@ books twice. The tool list advertises the key as required wherever an agent must
 {/* GENERATED:idempotency-key START (generated from the server; do not edit) */}
 | Writes | Count |
 |---|---|
-| every write | 654 |
-| the key is required for every caller | 411 |
+| every write | 658 |
+| the key is required for every caller | 414 |
 | the key is required for an agent seat while `agent.require_idempotency_key` is on | 184 |
-| take no key: they set an absolute state or key themselves | 59 |
+| take no key: they set an absolute state or key themselves | 60 |
 {/* GENERATED:idempotency-key END */}
 
 ## Preview digests
@@ -197,7 +197,7 @@ With `agent.require_preview_digest` on, an agent must pass the digest on every c
 | `project_import_preview` | its commit project_import_commit takes expectPreviewSha256 of this exact CSV and refuses preview_stale itself, and re-runs every line through project_create or create_item |
 | `time_import_preview` | its commit time_import_commit takes expectPreviewSha256 of this exact CSV and refuses preview_stale itself, and re-runs every line through the time_log path (rates, settings, locks) |
 | `items_import_preview` | its commit items_import_commit takes the stored preview by previewId and re-checks every matched item itself, refusing stale_preview per row |
-| `preview_recurring_invoice` | no commit takes its input: run_due_recurring runs every due Serie on the clock day through the same decisions and drafts what the stored schedule says at that moment (an unnumbered draft unless autoIssue), so a digest of one schedule's next run has no call to bind |
+| `preview_recurring_invoice` | no commit takes its input: run_due_recurring runs every due Serie on the book's day (time.zone) through the same decisions and drafts what the stored schedule says at that moment (an unnumbered draft unless autoIssue), so a digest of one schedule's next run has no call to bind |
 | `inventory_valuation_preview` | its commit inventory_valuation_create stores a DRAFT run, which is itself the reviewed artefact; inventory_valuation_post posts it by id and refuses stale_draft on its own |
 {/* GENERATED:preview-digests END */}
 

@@ -34,6 +34,7 @@ import { ConsequenceLine } from '../../components/ConsequenceLine';
 import { Status } from '../../components/Status';
 import { ErrorBanner } from '../../components/states';
 import { RUN_FREQUENCIES, runPeriod, type RunFrequency } from './AssetDepreciationRuns';
+import { bookThisMonth, bookThisMonthNumber, bookThisYear } from '../../lib/bookDay';
 
 const money = (rappen: number): string => formatMoney(rappen, 'CHF');
 const newKey = () => crypto.randomUUID();
@@ -109,11 +110,10 @@ export function PrivateShareDrawer({ workspaceId, canPost, onClose }: PrivateSha
   const t = useT();
   const cal = useCalendarFormat();
   const client = useClient();
-  const now = new Date();
   const [frequency, setFrequency] = useState<RunFrequency>('month');
-  const [month, setMonth] = useState(`${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`);
-  const [year, setYear] = useState(String(now.getUTCFullYear()));
-  const [quarter, setQuarter] = useState(String(Math.floor(now.getUTCMonth() / 3) + 1));
+  const [month, setMonth] = useState(bookThisMonth());
+  const [year, setYear] = useState(String(bookThisYear()));
+  const [quarter, setQuarter] = useState(String(Math.floor((bookThisMonthNumber() - 1) / 3) + 1));
   const period = runPeriod(frequency, month, year, quarter);
 
   const [all, setAll] = useState<PrivateSharePreview | null>(null);

@@ -35,6 +35,7 @@ import { createPortal } from 'react-dom';
 
 import { MoreGlyph, VOCABULARY, type VocabularyIcon } from './icons';
 import { Tooltip } from './Tooltip';
+import { useKeepInView } from '../lib/useKeepInView';
 import './OverflowMenu.css';
 
 export interface OverflowMenuItem {
@@ -124,6 +125,8 @@ export function OverflowMenu({ label, items, disabled = false, quiet = true, ico
   const listRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const [place, setPlace] = useState<CSSProperties | null>(null);
+  // The portalled list is placed from the trigger rect; the in-flow one is `right: 0` of its wrapper. Both end in view.
+  useKeepInView(listRef, open && (!portal || place !== null), triggerRef);
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   const menuId = useId();

@@ -39,6 +39,7 @@ import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { inventoryMove } from './movement.js';
+import { bookToday } from '../time/day.js';
 
 // --- §H-ENUM: the session and line vocabularies, single-sourced and validated at the verb boundary --
 
@@ -301,7 +302,8 @@ export function inventoryStocktakeCreate(ctx: WorkspaceContext, input: Stocktake
   if (!SESSION_TYPE_SET.has(type)) {
     return err('invalid_input', { field: 'type', allowed: [...STOCKTAKE_SESSION_TYPES] });
   }
-  const freezeAt = (input.freezeAt ?? ctx.clock.now()).slice(0, 10);
+  // The freeze day defaults to the book's today, the calendar every stock movement is dated on (critic r2 R2-S1).
+  const freezeAt = (input.freezeAt ?? bookToday(ctx)).slice(0, 10);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(freezeAt)) return err('invalid_input', { field: 'freezeAt' });
   if (typeof input.idempotencyKey !== 'string' || input.idempotencyKey.length === 0) {
     return err('invalid_input', { field: 'idempotencyKey' });

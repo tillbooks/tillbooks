@@ -16,6 +16,7 @@ import type { AttentionItem, QueueProvider } from '../attention/types.js';
 import { getSetting } from '../settings/settings.js';
 import { pendingApprovalsFor } from './requisition.js';
 import { reorderLines } from './reorder.js';
+import { bookToday } from '../time/day.js';
 
 const REQUISITION_ENTITY_KIND = 'requisition';
 const ITEM_ENTITY_KIND = 'item';
@@ -23,7 +24,7 @@ const APPROVALS_QUEUE = 'requisition_approvals';
 const REORDER_QUEUE = 'reorder_due';
 
 function approvalItems(ctx: WorkspaceContext): AttentionItem[] {
-  const today = ctx.clock.now().slice(0, 10);
+  const today = bookToday(ctx);
   return pendingApprovalsFor(ctx, ctx.actor ?? 'unknown').map((t): AttentionItem => ({
     queueId: APPROVALS_QUEUE,
     entityKind: REQUISITION_ENTITY_KIND,

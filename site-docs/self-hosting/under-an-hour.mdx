@@ -145,7 +145,7 @@ would not make an owner.
 
 ## What the proofs showed
 
-The same compose file runs on a laptop with MinIO as the bucket and a stand-in for the identity
+The same compose file runs on a laptop with a local S3 gateway as the bucket and a stand-in for the identity
 provider (`ops/instance/test/`). On 2026-09-05 that stack answered a forged
 `Till-Authenticated-Subject` from outside with `401 missing_subject`, overwrote the forgery when a
 valid agent token came along, refused a foreign `Origin` with `403`, and refused `Bearer ` with a

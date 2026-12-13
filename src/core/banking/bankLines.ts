@@ -778,6 +778,12 @@ export interface BankLineLeg {
    * (`settlement` on the target): the booking books exactly this VAT, never one recomputed from the gross.
    */
   taxAmountMinor?: number;
+  /**
+   * A payout breakdown's proposal only: the settlement event this leg books (the feed's id), so a reader names the
+   * part by its own event rather than by its amount. Read for display only: `book_bank_line` drops it when it reads
+   * a target, and neither the plan's leg compare nor a target's signature reads it. Absent on the clearing leg.
+   */
+  eventId?: string;
 }
 
 /** D216 W3: the payout an `accounts` target books with all its parts (`settlement/payoutBreakdown.ts`). */

@@ -209,7 +209,7 @@
         "checkUnreachable": "The last check with {bank} did not get through.",
         "checkNoWire": "This TILL has no bank connection set up, so TILL cannot ask {bank}.",
         "checkNoKeystore": "The key store is missing or damaged, so TILL cannot ask {bank}.",
-        "checkLocked": "The key store is locked, so TILL cannot ask {bank}.",
+        "checkLocked": "TILL cannot open the key file, so it cannot ask {bank}.",
         "lastAttempt": "Last attempt {when}",
         "checkNotStarted": "The check with {bank} could not start."
       },
@@ -255,8 +255,8 @@
         "blocked": "Fetching is blocked.",
         "manage": "Go to bank accounts",
         "members": "Go to members",
-        "keystoreLocked": "The key store is locked, so TILL fetches no statements.",
-        "keystoreLockedAction": "Restart TILL with the key store passphrase. TILL does not try again on its own."
+        "keystoreLocked": "TILL cannot open the key file, so it fetches no statements.",
+        "keystoreLockedAction": "Restart TILL. If that does not help, see the guide."
       },
       "jumpLink": "Go to {name}",
       "when": {
@@ -586,6 +586,23 @@
       "money": "Money",
       "business": "Business",
       "label": "Overview by question"
+    },
+    "vatRow": {
+      "title": "VAT {period}",
+      "open": "Open the VAT return",
+      "overdue": "overdue",
+      "extended": "extended",
+      "interest": "Default interest runs from the statutory due date, {date}.",
+      "bank": "{count} open bank lines in the period",
+      "bankShort": "Bank {count}",
+      "receipts": "{count} entries without a receipt",
+      "receiptsShort": "Receipts {count}",
+      "extendedUntil": "extended to {date}",
+      "agent": "Prepare {period}",
+      "agentCount": "{count} proposals for open bank lines of the period; each is decided on its bank line",
+      "agentShow": "Show proposals",
+      "agentHide": "Hide proposals",
+      "agentCountOne": "1 proposal for an open bank line of the period; it is decided on its bank line"
     }
   },
   "help": {

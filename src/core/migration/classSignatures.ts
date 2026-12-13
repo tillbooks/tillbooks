@@ -41,6 +41,15 @@ const SIGNATURES: readonly ClassSignature[] = [
     ],
   },
   {
+    // D268: a serial list. One row is one unit, so the file may carry no quantity column at all.
+    dataClass: 'inventory',
+    slots: [
+      ['sku', 'artikelnummer', 'artikelnr', 'artnr', 'itemnumber', 'item', 'artikel'],
+      ['serial', 'serialnumber', 'seriennummer', 'seriennr', 'serienr'],
+      ['unitcost', 'unitcostminor', 'einstandspreis', 'stückkosten', 'stückpreis', 'value', 'valueminor', 'wert', 'lagerwert', 'bestandeswert', 'inventarwert'],
+    ],
+  },
+  {
     // A personnel list with AHV numbers.
     dataClass: 'payroll_master',
     slots: [['ahvnr', 'ahv', 'ahvnummer', 'ahvnumber', 'ahvn13', 'sozialversicherungsnummer', 'svnr', 'avs', 'navs']],

@@ -47,6 +47,7 @@ import type { ResolvedRate } from '../fx/rates.js';
 // migration locale fence forbids a Swiss account number in any file outside locale/ch/, and "Swiss is
 // a pack" stays true because 1100/2000 have exactly one definition in the repo.
 import { ROLE_ACCOUNT_NUMBER } from '../payments/accounts.js';
+import { bookToday } from '../time/day.js';
 
 // The debtors/purchase writers live in modules G21 legitimately calls; the origin seam that lets a
 // migrated row exist without a posting is theirs (document.ts / vendorBill.ts), this file only
@@ -425,7 +426,7 @@ function prepareBatch(ctx: WorkspaceContext, input: PreviewOpenItemsInput): Prep
   const plan = loadPlan(ctx, input.planId);
   if (plan === undefined) return err('not_found', { planId: input.planId });
   // The Stichtag: the plan's cutover date, or today when the plan has not set one yet.
-  const asOf = plan.cutover_date ?? ctx.clock.now().slice(0, 10);
+  const asOf = plan.cutover_date ?? bookToday(ctx);
 
   const ar: PreparedAr[] = [];
   const ap: PreparedAp[] = [];

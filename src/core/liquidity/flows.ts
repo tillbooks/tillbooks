@@ -38,8 +38,12 @@ import { resolveCreditorAccount } from '../sales/accountMapping.js';
 import type { ResolvedAccount } from '../sales/accountMapping.js';
 import { ibanCarryProblem } from '../sales/currencyAccount.js';
 import type { SnapshotBank } from '../sales/issuedArtifacts.js';
+import { parseReminderAccount, REMINDER_ACCOUNT_ATTEMPTED_ACTION } from '../dunning/pdf.js';
+import { DUNNING_DELIVERED_AFTER_POSTING_ACTION } from '../dunning/posted.js';
+import { letterDateOf } from '../dunning/reads.js';
 import { getSetting } from '../settings/settings.js';
 import { normalizeIban } from '../setup/iban.js';
+import { dayInZone, workZone } from '../time/day.js';
 import { liveBatchOfBill } from '../banking/pain001.js';
 import { computeLineTax } from '../vat/applyVat.js';
 import { MAX_OCCURRENCE_STEPS, occurrenceAt } from '../recurring/dates.js';
@@ -201,9 +205,13 @@ export function readFlowParams(ctx: WorkspaceContext, input: FlowParamsInput): F
   return { currency, horizonDays, delayQuantile, settlementLagDays, bankAccountIds };
 }
 
-/** The injected clock's day (never the wall clock). */
+/**
+ * The injected clock's day (never the wall clock), cut in the book's own `time.zone` (D172; D254, the owner's answer of
+ * 28.11.2026): under the default Europe/Zurich the forecast run just after local midnight starts on the new local day,
+ * whatever the UTC date still says; `UTC` keeps the old cut. The same day the reminder and posting days are read in.
+ */
 export function todayOf(ctx: WorkspaceContext): string {
-  return ctx.clock.now().slice(0, 10);
+  return dayInZone(workZone(ctx), ctx.clock.now());
 }
 
 /** `quantity_milli * unit_price_minor / 1000`, half away from zero: A10's own line arithmetic. */
@@ -847,6 +855,88 @@ export function unpinnedReceiptAccountOf(value: unknown): UnpinnedReceiptAccount
   return value === 'current' ? 'current' : 'unknown';
 }
 
+export const DUNNED_RECEIPT_ACCOUNT_KEY = 'liquidity.dunned_receipt_account';
+
+/**
+ * D254 item 3. `latest_reminder` (default): a dunned invoice's receipt lands on the account its latest SENT reminder
+ * named. `invoice`: the invoice's own placement, the behaviour before D254.
+ */
+export type DunnedReceiptAccount = 'latest_reminder' | 'invoice';
+
+/**
+ * Parse the setting's value as `getSetting` returns it. Fails toward the behaviour before D254: anything but
+ * `latest_reminder` is `invoice`, the account the invoice's own paper names.
+ */
+export function dunnedReceiptAccountOf(value: unknown): DunnedReceiptAccount {
+  return value === 'latest_reminder' ? 'latest_reminder' : 'invoice';
+}
+
+export const REMINDER_COUNTS_WHEN_KEY = 'liquidity.reminder_counts_when';
+
+/**
+ * D254 item 5. Which issued reminder letters count as having reached the customer: `sent_or_posted` (default: emailed,
+ * or marked posted by a person, `mark_dunning_letter_posted`), `issued` (every letter of an issued run), `emailed_only`
+ * (a letter whose email was delivered only, by that email: also one posted first and then confirmed by the relay,
+ * critic r2 MAJOR; the posting itself does not count).
+ */
+export type ReminderCountsWhen = 'sent_or_posted' | 'issued' | 'emailed_only';
+
+/** Parse the setting's value. Fails toward the default: a letter counts once it has left, by email or by post. */
+export function reminderCountsWhenOf(value: unknown): ReminderCountsWhen {
+  return value === 'issued' || value === 'emailed_only' ? value : 'sent_or_posted';
+}
+
+export const UNCONFIRMED_REMINDER_KEY = 'liquidity.unconfirmed_reminder';
+
+/**
+ * D254 item 6. An email whose outcome is unknown (a letter still `dispatching`, or one posted while its email was on the
+ * wire and settled by no dispatch record since, critic r2 MAJOR), under every `liquidity.reminder_counts_when`: `unknown`
+ * (default: where it names another account than the receipt would land on without it, the receipt is counted and
+ * tagged `account_unknown`), `sent` (it counts as sent, as the dunning module treats it), `ignore` (it never counts,
+ * the behaviour of D254 items 1 to 4).
+ */
+export type UnconfirmedReminder = 'unknown' | 'sent' | 'ignore';
+
+/** Parse the setting's value. Fails toward the honest tag. */
+export function unconfirmedReminderOf(value: unknown): UnconfirmedReminder {
+  return value === 'sent' || value === 'ignore' ? value : 'unknown';
+}
+
+export const LATEST_REMINDER_BY_KEY = 'liquidity.latest_reminder_by';
+
+/**
+ * D254 item 7. Which counted letter is the latest: `sent_at` (default: the one the customer received last, by the day
+ * in the book's `time.zone` it was emailed or posted, the later of the two for a letter posted and then emailed, so a
+ * D174 re-dated letter counts by when it went out; under `issued`, a letter that has not left by its letter date),
+ * `run_date` (the latest run date, the behaviour of D254 items 1 to 4).
+ */
+export type LatestReminderBy = 'sent_at' | 'run_date';
+
+/** Parse the setting's value. Fails toward the default. */
+export function latestReminderByOf(value: unknown): LatestReminderBy {
+  return value === 'run_date' ? 'run_date' : 'sent_at';
+}
+
+/** An account a paper of this book named: the IBAN it printed and the bank account row it came from, if any. */
+interface NamedAccount {
+  iban: string;
+  bankAccountId: string | null;
+}
+
+/**
+ * D254 item 3: the account one reminder ITEM named, as `dunning_item.reminder_account` froze it at issue (D251), or
+ * null when the item froze none: a NULL column (a run issued before D251, or an item D251 decided nothing for: the
+ * letter named the invoice's own account), a mode stored alone (`profile_only`, `frozen`, or `currency_account`
+ * dated before the cutover), a reason there is no payment part (`none`), or a column the engine never writes. Pure.
+ */
+export function accountOfReminder(raw: string | null | undefined): NamedAccount | null {
+  const held = parseReminderAccount(raw);
+  if (held === null || held === 'unreadable') return null;
+  if (held.mode !== 'freeze' && held.mode !== 'currency_account') return null;
+  if (held.none !== undefined || typeof held.iban !== 'string' || held.iban.length === 0) return null;
+  return { iban: held.iban, bankAccountId: typeof held.bankAccountId === 'string' ? held.bankAccountId : null };
+}
+
 const norm = (iban: string): string => normalizeIban(iban);
 
 /**
@@ -858,27 +948,41 @@ const norm = (iban: string): string => normalizeIban(iban);
  * `invoices.currency_account_fallback`) is no longer the only account an invoice can name.
  *
  * - An issued invoice with a payment part is paid into the account its snapshot froze (A11 US-A11.14): the frozen
- *   `bankAccountId` when that row still carries the frozen IBAN, else the row carrying the frozen IBAN, else none
- *   (an IBAN edited since: `account_unknown`). A later change of the mapping or the profile never moves it.
- * - An invoice issued without a payment part (a snapshot whose `bank` is null) lands where `resolveCreditorAccount`
- *   names today, and an invoice not yet issued (a Serie occurrence, a Mandat fee) where it will name on its issue
- *   day.
+ *   `bankAccountId` when that row still carries the frozen IBAN, else the row carrying the frozen IBAN. A later
+ *   change of the mapping or the profile never moves it.
+ * - A dunned invoice (D254 item 3, `liquidity.dunned_receipt_account`): under `latest_reminder` (default) its
+ *   receipt lands on the account its latest COUNTED reminder named (`dunning_item.reminder_account`), placed by the
+ *   same rule as a frozen invoice account; where that reminder froze no account, the invoice's own placement. Under
+ *   `invoice`, always the invoice's own placement (before D254). Which letters count is
+ *   `liquidity.reminder_counts_when` (D254 item 5: emailed or posted by default, every issued one, or emailed only);
+ *   which is the latest is `liquidity.latest_reminder_by` (D254 item 7: by the day it went out by default, or by run
+ *   date). An email whose outcome is unknown (a letter `dispatching`, or posted while its email was on the wire)
+ *   follows `liquidity.unconfirmed_reminder` (D254 item 6) whatever `reminder_counts_when` says: by default, when it
+ *   is later than every counted letter and names another account than the receipt lands on without it, the receipt
+ *   is `account_unknown`; `sent` counts it, `ignore` leaves it out. It is ordered by when the email was attempted
+ *   (D251's "attempted" audit row), never by its letter date or posting day (owner answer B); where no row dates the
+ *   attempt, a dispatching letter counts as possibly the latest and a posted one by when its posting was recorded.
+ * - An invoice not yet issued (a Serie occurrence, a Mandat fee) lands where `resolveCreditorAccount` will name on
+ *   its issue day.
  *
- * Where the books cannot pin the landing account down, D251 item 4 (`liquidity.unpinned_receipt_account`) decides:
- * - an invoice with no snapshot at all (a legacy invoice issued before S1a, a G21 migrated open item): `unknown`
- *   (default) counts and tags it, `current` places it where `resolveCreditorAccount` names today;
- * - a landing account archived since: `unknown` counts and tags it, `current` places it on today's resolved
- *   account (an archived account can never be chosen for a forecast, so naming it would drop the receipt from every
- *   partial forecast; D251 round 2 critic).
+ * Where the books cannot pin the landing account down, D251 item 4 and D254 items 1 and 2
+ * (`liquidity.unpinned_receipt_account`) decide: `unknown` (default) counts and tags it, `current` places it where
+ * `resolveCreditorAccount` names today. The cases:
+ * - an invoice with no snapshot at all (a legacy invoice issued before S1a, a G21 migrated open item);
+ * - an invoice issued without a payment part (a snapshot whose `bank` is null: its paper names no account, D254 2);
+ * - a frozen account (the invoice's, or the latest sent reminder's) archived since (an archived account can never be
+ *   chosen for a forecast, so naming it would drop the receipt from every partial forecast; D251 round 2 critic), or
+ *   whose IBAN was edited since, so that no row of this book carries the frozen IBAN any more (D254 item 1).
  *
  * Under BOTH values, because no account of the book can receive such a bill: a resolve that refuses (the issue
  * writer refuses too, e.g. a mapped account archived), and a resolved IBAN that cannot carry the bill
  * (`ibanCarryProblem`: a QR-IBAN on a non-CHF bill from 14.11.2026, a currency no payment part carries). Each is
  * `account_unknown`: counted on the chosen accounts and said.
  *
- * READ ONLY, and §H-TENANT: every row read here is filtered by `workspace_id`, so an account of another workspace
- * carrying the same IBAN is never matched. The bank accounts, the frozen bank blocks and the three settings are
- * read once per forecast (one workspace-scoped query each).
+ * READ ONLY, and §H-TENANT: every row read here is filtered by `workspace_id` (both sides of the reminder join), so an
+ * account or a reminder of another workspace is never matched. The bank accounts, the frozen bank blocks, the latest
+ * sent reminders and the settings are read once per forecast (one workspace-scoped query each). Only a forecast
+ * solved on chosen accounts calls this: the full forecast never reads any of it.
  */
 function receiptLedgers(ctx: WorkspaceContext, asOf: string): ReceiptLedgers {
   const rows = ctx.store.db
@@ -889,8 +993,9 @@ function receiptLedgers(ctx: WorkspaceContext, asOf: string): ReceiptLedgers {
   // normalised, and `create_bank_account` / `update_bank_account` refuse `duplicate_iban`, an archived row included.
   const byIban = new Map(rows.map((r) => [norm(r.iban), r] as const));
   const unpinned = unpinnedReceiptAccountOf(getSetting(ctx, UNPINNED_RECEIPT_ACCOUNT_KEY));
+  const dunned = dunnedReceiptAccountOf(getSetting(ctx, DUNNED_RECEIPT_ACCOUNT_KEY));
 
-  /** A landing row's ledger, or null (unknown) when no active row of this book holds it. */
+  /** A resolved row's ledger, or null (unknown) when no active row of this book holds it. */
   const ledgerOfRow = (row: ReceiptAccountRow | undefined): string | null =>
     row === undefined || row.archived !== 0 ? null : row.ledger_account_id;
 
@@ -929,24 +1034,233 @@ function receiptLedgers(ctx: WorkspaceContext, asOf: string): ReceiptLedgers {
     else if (s.kind === 'object' && s.bank !== null) frozen.set(s.document_id, JSON.parse(s.bank) as SnapshotBank);
   }
 
+  // D254 items 3, 5, 6 and 7: the reminder letters of each invoice that count, and the latest of them. A letter has
+  // LEFT when its item carries `sent_at` (emailed, or marked posted by a person, whose `dunning_posting` row names the
+  // day it went out); a run sends per debtor, so the run's status alone does not say it. Not read at all under
+  // `invoice`. §H-TENANT on every side of every join and on the dispatch records.
+  //
+  // Each letter yields up to three EVENTS, each a moment the customer may have received it: its posting (the day it
+  // went into the post), its email (delivered: the item's `sent_at` of a letter emailed and not posted, or the relay's
+  // `sent` dispatch record of a letter posted first, owner answer A), and an email whose outcome is unknown (a letter
+  // still `dispatching`, or one posted while its email was on the wire and no dispatch record settled it since, critic
+  // r2 MAJOR and owner answer B). `liquidity.reminder_counts_when` says which known events count; under `issued` a
+  // letter with none counts on its letter date. The unknown email follows `liquidity.unconfirmed_reminder` whatever
+  // `reminder_counts_when` says (critic r2 minor 2): `sent` counts it, `unknown` keeps it in the unconfirmed slot,
+  // `ignore` drops it. The latest counted event is the confirmed placement; a later unconfirmed one tags the receipt
+  // where it names another account.
+  const reminded = new Map<string, { confirmed: ReminderLetter | null; unconfirmed: ReminderLetter | null }>();
+  if (dunned === 'latest_reminder') {
+    const countsWhen = reminderCountsWhenOf(getSetting(ctx, REMINDER_COUNTS_WHEN_KEY));
+    const unconfirmedMode = unconfirmedReminderOf(getSetting(ctx, UNCONFIRMED_REMINDER_KEY));
+    const latestBy = latestReminderByOf(getSetting(ctx, LATEST_REMINDER_BY_KEY));
+    // The book's own calendar (`time.zone`, D172; critic r2 minor 5), the zone the posting day is read in.
+    const zone = workZone(ctx);
+    const dayOf = (instant: string): string => (instant === UNKNOWN_ATTEMPT ? UNKNOWN_ATTEMPT : dayInZone(zone, instant));
+    const rows = ctx.store.db
+      .prepare(
+        `SELECT i.id AS itemId, i.document_id AS documentId, i.debtor_id AS debtorId, i.reminder_account AS held,
+                i.sent_at AS sentAt, i.send_error AS sendError, p.posted_on AS postedOn, p.recorded_at AS postedAt,
+                p.email_in_flight AS emailInFlight, r.id AS runId, r.run_date AS runDate
+           FROM dunning_item i
+           JOIN dunning_run r ON r.id = i.run_id AND r.workspace_id = i.workspace_id
+           LEFT JOIN dunning_posting p ON p.item_id = i.id AND p.workspace_id = i.workspace_id
+          WHERE i.workspace_id = ? AND r.status IN ('issued', 'sent')
+          ORDER BY i.id`,
+      )
+      .all(ctx.workspaceId) as ReminderRow[];
+    /** Read once per run and debtor (one letter): every item of a letter shares these facts. */
+    const perLetter = <T>(cache: Map<string, T>, row: ReminderRow, read: () => T): T => {
+      const k = `${row.runId}|${row.debtorId}`;
+      if (cache.has(k)) return cache.get(k) as T;
+      const v = read();
+      cache.set(k, v);
+      return v;
+    };
+    const letterDates = new Map<string, string>();
+    /** The date a letter carries (D174: a re-dated letter its own). */
+    const letterDate = (row: ReminderRow): string =>
+      perLetter(letterDates, row, () => letterDateOf(ctx, { id: row.runId, run_date: row.runDate }, row.debtorId));
+    const attempts = new Map<string, string>();
+    /**
+     * When the email of a letter whose outcome is unknown was attempted (critic r1 MAJOR): the latest D251 "attempted"
+     * audit row of its letter (any item of the run and debtor: one transaction claims the whole group). Its time is the
+     * attempt only when no dispatch record of that letter is as late or later: the row is written once per item, run
+     * and account, so after a refused send (`ok:false`, a `failed` record) a throwing retry leaves the first attempt's
+     * row standing. Where no row dates the attempt, it is unknown (`UNKNOWN_ATTEMPT` sorts after every day and moment),
+     * never its letter date.
+     */
+    const attemptOf = (row: ReminderRow): string =>
+      perLetter(attempts, row, () => {
+        const prefix = `${REMINDER_ACCOUNT_ATTEMPTED_ACTION}: ${row.runId} `;
+        const attempted = ctx.store.db
+          .prepare(
+            `SELECT MAX(a.at) AS at FROM audit_log a
+               JOIN dunning_item i ON i.id = a.entity_id AND i.workspace_id = a.workspace_id
+              WHERE a.workspace_id = ? AND a.entity_kind = 'dunning_item' AND i.run_id = ? AND i.debtor_id = ?
+                AND substr(a.action, 1, ?) = ?`,
+          )
+          .get(ctx.workspaceId, row.runId, row.debtorId, prefix.length, prefix) as { at: string | null };
+        const recorded = ctx.store.db
+          .prepare('SELECT MAX(sent_at) AS at FROM dispatches WHERE workspace_id = ? AND dunning_run_id = ? AND contact_id = ?')
+          .get(ctx.workspaceId, row.runId, row.debtorId) as { at: string | null };
+        return attempted.at !== null && (recorded.at === null || recorded.at < attempted.at) ? attempted.at : UNKNOWN_ATTEMPT;
+      });
+    const emails = new Map<string, string | null>();
+    /**
+     * Owner answer A, critic r2 MAJOR: when the email of a POSTED letter was delivered, or null. The relay's `sent`
+     * dispatch record of the letter, else its `delivered_after_posting` audit row (both written in one transaction by
+     * `send_dunning_run`); the item's `sent_at` is the posting's and says nothing about the email.
+     */
+    const deliveredEmailOf = (row: ReminderRow): string | null =>
+      perLetter(emails, row, () => {
+        const sent = ctx.store.db
+          .prepare(
+            `SELECT MAX(sent_at) AS at FROM dispatches
+              WHERE workspace_id = ? AND dunning_run_id = ? AND contact_id = ? AND outcome = 'sent'`,
+          )
+          .get(ctx.workspaceId, row.runId, row.debtorId) as { at: string | null };
+        if (sent.at !== null) return sent.at;
+        const audited = ctx.store.db
+          .prepare(
+            `SELECT MAX(a.at) AS at FROM audit_log a
+               JOIN dunning_item i ON i.id = a.entity_id AND i.workspace_id = a.workspace_id
+              WHERE a.workspace_id = ? AND a.entity_kind = 'dunning_item' AND i.run_id = ? AND i.debtor_id = ? AND a.action = ?`,
+          )
+          .get(ctx.workspaceId, row.runId, row.debtorId, DUNNING_DELIVERED_AFTER_POSTING_ACTION) as { at: string | null };
+        return audited.at;
+      });
+    const settled = new Map<string, boolean>();
+    /**
+     * Critic r2 MAJOR: is the email that was on the wire when this letter was posted settled? It is, once a dispatch
+     * record of the letter (`sent`, or `failed`: the relay refused it) is as late as the posting or later: after a
+     * posting `send_dunning_run` starts no new email of the letter (`already_sent`), so only that email's own outcome
+     * can write one. Unsettled, the email may still have reached the customer.
+     */
+    const settledSince = (row: ReminderRow): boolean =>
+      perLetter(settled, row, () => {
+        const later = ctx.store.db
+          .prepare('SELECT COUNT(*) AS n FROM dispatches WHERE workspace_id = ? AND dunning_run_id = ? AND contact_id = ? AND sent_at >= ?')
+          .get(ctx.workspaceId, row.runId, row.debtorId, row.postedAt) as { n: number };
+        return later.n > 0;
+      });
+    for (const row of rows) {
+      const left = row.sentAt !== null;
+      const posted = row.postedOn !== null;
+      const dispatching = !left && row.sendError === 'dispatching';
+      // The email that reached the customer, if one is known to have: the `sent_at` of a letter emailed and never
+      // posted, else (a posted letter) the relay's confirmation.
+      const emailedAt = posted ? deliveredEmailOf(row) : left ? (row.sentAt as string) : null;
+      // An email whose outcome is unknown: still `dispatching`, or on the wire when the letter was posted and settled
+      // by no dispatch record since (the posting row keeps the marker the posting cleared).
+      const onTheWire = dispatching || (posted && emailedAt === null && row.emailInFlight === 1 && !settledSince(row));
+      const events: { kind: 'confirmed' | 'unconfirmed'; day: string; moment: string }[] = [];
+      // D254 item 5: which known events count.
+      if (posted && countsWhen !== 'emailed_only') events.push({ kind: 'confirmed', day: row.postedOn as string, moment: row.sentAt as string });
+      if (emailedAt !== null) events.push({ kind: 'confirmed', day: dayOf(emailedAt), moment: emailedAt });
+      if (countsWhen === 'issued' && events.length === 0) events.push({ kind: 'confirmed', day: letterDate(row), moment: '' });
+      // D254 item 6 and owner answer B: the unknown email, ordered by its attempt, whatever reminder_counts_when says.
+      // A posted letter's email was attempted before the posting was recorded, so where no row dates the attempt the
+      // posting's moment bounds it; a letter still dispatching has no such bound.
+      if (onTheWire && unconfirmedMode !== 'ignore') {
+        const attempted = attemptOf(row);
+        const at = attempted === UNKNOWN_ATTEMPT && posted ? (row.postedAt as string) : attempted;
+        events.push({ kind: unconfirmedMode === 'sent' ? 'confirmed' : 'unconfirmed', day: dayOf(at), moment: at });
+      }
+      if (events.length === 0) continue;
+      const named = accountOfReminder(row.held);
+      const seen = reminded.get(row.documentId) ?? { confirmed: null, unconfirmed: null };
+      for (const e of events) {
+        // The order (D254 item 7): by the day the customer may have received it, the moment breaking a tie, then the
+        // run date and the ids; or by run date first, the behaviour before.
+        const order: string[] =
+          latestBy === 'run_date' ? [row.runDate, e.moment, row.runId, row.itemId] : [e.day, e.moment, row.runDate, row.runId, row.itemId];
+        const slot = seen[e.kind];
+        if (slot === null || compareOrder(order, slot.order) > 0) seen[e.kind] = { named, order };
+      }
+      reminded.set(row.documentId, seen);
+    }
+  }
+
+  /**
+   * The ledger of an account a paper froze: the frozen `bankAccountId` when that row still carries the frozen IBAN,
+   * else the row carrying the frozen IBAN. One archived since, or whose IBAN was edited since (no row of this book
+   * carries the frozen IBAN any more), cannot be pinned down: `unknown` counts and tags it, `current` places it on
+   * today's resolved account (D251 item 4, D254 item 1), `account_unknown` again when that resolve refuses or cannot
+   * carry the bill.
+   */
+  const ledgerOfFrozen = (named: NamedAccount, currency: string): string | null => {
+    const byFrozenId = named.bankAccountId !== null ? byId.get(named.bankAccountId) : undefined;
+    const row = byFrozenId !== undefined && norm(byFrozenId.iban) === norm(named.iban) ? byFrozenId : byIban.get(norm(named.iban));
+    if (row === undefined || row.archived !== 0) return unpinned === 'current' ? resolved(currency, asOf) : null;
+    return row.ledger_account_id;
+  };
+
+  /** Where the invoice's own paper sends the receipt. */
+  const ofInvoice = (documentId: string, currency: string): string | null => {
+    const bank = frozen.get(documentId);
+    // No snapshot at all (a legacy or migrated invoice), or issued without a payment part (its paper names no
+    // account, D254 item 2): the setting decides.
+    if (bank === undefined || bank === null) return unpinned === 'current' ? resolved(currency, asOf) : null;
+    return ledgerOfFrozen({ iban: bank.iban, bankAccountId: bank.bankAccountId }, currency);
+  };
+  /** Where one reminder letter sends the receipt: the account it froze, else the invoice's own (D254 item 3). */
+  const ofLetter = (letter: ReminderLetter, documentId: string, currency: string): string | null =>
+    letter.named !== null ? ledgerOfFrozen(letter.named, currency) : ofInvoice(documentId, currency);
+
   return {
     ofDocument(documentId, currency) {
-      const bank = frozen.get(documentId);
-      // No snapshot at all (a legacy or migrated invoice): the setting decides.
-      if (bank === undefined) return unpinned === 'current' ? resolved(currency, asOf) : null;
-      // Issued without a payment part: the account an invoice issued today would name, under both values.
-      if (bank === null) return resolved(currency, asOf);
-      const byFrozenId = bank.bankAccountId !== null ? byId.get(bank.bankAccountId) : undefined;
-      const row = byFrozenId !== undefined && norm(byFrozenId.iban) === norm(bank.iban) ? byFrozenId : byIban.get(norm(bank.iban));
-      // A frozen account archived since cannot be chosen for a forecast: `unknown` counts and tags it, `current`
-      // places it on today's resolved account (D251 item 4, "today's resolved account").
-      if (row !== undefined && row.archived !== 0) return unpinned === 'current' ? resolved(currency, asOf) : null;
-      return ledgerOfRow(row);
+      const reminder = reminded.get(documentId);
+      const confirmed = reminder?.confirmed ?? null;
+      // The latest counted letter: the customer was last asked to pay where it named, else where the invoice did.
+      const known = confirmed !== null ? ofLetter(confirmed, documentId, currency) : ofInvoice(documentId, currency);
+      // D254 item 6: a later letter whose outcome is unknown. Where it names another account than the receipt lands on
+      // without it, the books cannot say which letter the customer holds: counted and tagged.
+      const pending = reminder?.unconfirmed ?? null;
+      if (pending !== null && (confirmed === null || compareOrder(pending.order, confirmed.order) > 0)) {
+        return ofLetter(pending, documentId, currency) === known ? known : null;
+      }
+      return known;
     },
     toBeIssued(currency, issueDate) {
       return resolved(currency, issueDate);
     },
   };
+}
+
+/** One reminder item as `receiptLedgers` reads it. */
+interface ReminderRow {
+  itemId: string;
+  documentId: string;
+  debtorId: string;
+  held: string | null;
+  sentAt: string | null;
+  sendError: string | null;
+  postedOn: string | null;
+  /** When the posting was recorded (`dunning_posting.recorded_at`), or null. */
+  postedAt: string | null;
+  /** 1 when the letter's email was on the wire when it was posted (critic r2 MAJOR), else 0; null when not posted. */
+  emailInFlight: number | null;
+  runId: string;
+  runDate: string;
+}
+
+/** A reminder letter that counts for an invoice: the account it named (null: the invoice's own) and its order key. */
+interface ReminderLetter {
+  named: NamedAccount | null;
+  order: readonly string[];
+}
+
+/** The order key of a letter whose email attempt no record dates: after every real day and moment. */
+const UNKNOWN_ATTEMPT = '\uffff';
+
+/** Lexicographic order of two keys of equal shape. */
+function compareOrder(a: readonly string[], b: readonly string[]): number {
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i] as string;
+    const y = b[i] as string;
+    if (x !== y) return x < y ? -1 : 1;
+  }
+  return 0;
 }
 
 /**

@@ -18,6 +18,7 @@ import { isErr } from '../../lib/client';
 import { useWorkspaceId } from '../../app/workspace';
 import { ATTENTION_CHANGED_EVENT } from '../Attention/attentionSummary';
 import { parseStatementGaps, type StatementGapDto } from './statementGaps';
+import { bookToday } from '../../lib/bookDay';
 
 const NONE: ReadonlyMap<string, readonly StatementGapDto[]> = new Map();
 
@@ -37,7 +38,7 @@ export function useStatementGaps(refreshKey: string): ReadonlyMap<string, readon
   useEffect(() => {
     if (workspaceId === null) return undefined;
     let live = true;
-    const today = new Date().toISOString().slice(0, 10);
+    const today = bookToday();
     client
       .call('dashboard_tile', { workspaceId, tile: 'bank_inbox', from: today, to: today })
       .then(({ body }) => {

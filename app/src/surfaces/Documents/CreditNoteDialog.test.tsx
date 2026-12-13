@@ -16,7 +16,7 @@ import { TillClientProvider } from '../../lib/client-context';
 import { TillClient, type RestResponse, type Transport } from '../../lib/client';
 import { I18nProvider } from '../../i18n';
 import { WorkspaceProvider } from '../../app/workspace';
-import { CreditNoteDialog, clearedByDisposalOf } from './CreditNoteDialog';
+import { CreditNoteDialog, clearedByDisposalOf, uncodedLinesOf } from './CreditNoteDialog';
 import { IssueDialog } from './IssueDialog';
 import type { DocumentDto, DocumentLine } from './model';
 
@@ -272,5 +272,22 @@ describe('CreditNoteDialog, D192 point 2: a credit note on an invoice a fixed-as
     expect(await screen.findByTestId('landing')).toHaveTextContent('FA-0001 2026-07-19');
     expect(clearedByDisposalOf({ warnings: [] })).toBeNull();
     expect(clearedByDisposalOf({ warnings: [{ code: 'other' }] })).toBeNull();
+  });
+});
+
+describe('uncodedLinesOf (D270 critic F1)', () => {
+  it('reads the positions as numbers and the issue day off an issue answer', () => {
+    const body = {
+      ok: true,
+      warnings: [{ code: 'uncoded_line_not_in_vat_return', invoiceId: 'doc_1', positions: [2, '3'], issueDay: '2027-01-05', setting: 'invoices.issue_without_tax_code' }],
+    };
+    expect(uncodedLinesOf(body)).toEqual({ invoiceId: 'doc_1', positions: [2, 3], issueDay: '2027-01-05' });
+  });
+
+  it('ignores other warning codes and an answer without warnings', () => {
+    expect(uncodedLinesOf({ ok: true })).toBeNull();
+    expect(uncodedLinesOf({ warnings: [] })).toBeNull();
+    expect(uncodedLinesOf({ warnings: [{ code: 'invoice_cleared_by_disposal', assetNumber: 'FA-0001', disposalDate: '2026-07-19' }] })).toBeNull();
+    expect(uncodedLinesOf({ warnings: [{ code: 'period_spans_proposed_rate_change', position: 1 }] })).toBeNull();
   });
 });

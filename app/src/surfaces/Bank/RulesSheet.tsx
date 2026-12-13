@@ -45,6 +45,7 @@ import { RuleEditor, type EditorLeg, type RulePayload, type RuleTestResult } fro
 import { invalidReasonText, matchInWords, routeLinesOf, ruleInputOf, ruleName } from './rules';
 import { RuleAutopilotChip, RuleAutopilotSwitch, RuleWaitingChip, readCandidates, readWaitingByRule, type AutobookCandidatesOk } from './RuleAutopilot';
 import { VorlageScheduleSection } from './VorlageSchedule';
+import { bookDayOf, bookToday } from '../../lib/bookDay';
 
 export interface RulesSheetProps {
   open: boolean;
@@ -248,7 +249,7 @@ function RulesSheetPanel({ workspaceId, lookups, currency, canEdit, onClose, onC
     if (records === null) return t('bankInbox.rules.stats.loading');
     const r = records.get(rule.id);
     if (r === undefined || r.uses === 0) return t('bankInbox.rules.stats.never');
-    const used = t('bankInbox.rules.stats.used', { count: r.uses, date: r.lastUsedAt === null ? '' : formatDate(r.lastUsedAt.slice(0, 10)) });
+    const used = t('bankInbox.rules.stats.used', { count: r.uses, date: r.lastUsedAt === null ? '' : formatDate(bookDayOf(r.lastUsedAt)) });
     return r.changed > 0 ? `${used}, ${t('bankInbox.rules.stats.changed', { count: r.changed })}` : used;
   };
 
@@ -402,7 +403,7 @@ function RulesSheetPanel({ workspaceId, lookups, currency, canEdit, onClose, onC
                 vorlageId={rule.id}
                 asks={rule.legs.flatMap((l, index) => (l.amount.kind === 'ask' ? [{ index, label: l.amount.label }] : []))}
                 canEdit={canEdit}
-                today={new Date().toISOString().slice(0, 10)}
+                today={bookToday()}
               />
             )}
           </div>

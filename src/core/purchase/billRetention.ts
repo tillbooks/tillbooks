@@ -23,6 +23,7 @@ import { ROLE_ACCOUNT_NUMBER } from '../payments/accounts.js';
 import { getSetting } from '../settings/settings.js';
 import { readVendorBillRow, vendorBillEcho } from './reads.js';
 import { resolveContactRef } from '../sales/contact.js';
+import { bookToday } from '../time/day.js';
 
 const PURCHASE_SOURCE = 'purchase';
 
@@ -150,7 +151,7 @@ export function releaseBillRetention(ctx: WorkspaceContext, input: ReleaseBillRe
     .prepare('SELECT id FROM account WHERE workspace_id = ? AND number = ?')
     .get(ctx.workspaceId, ROLE_ACCOUNT_NUMBER.payable) as { id: string } | undefined;
   if (payable === undefined) return err('needs_account', { role: 'payable', number: ROLE_ACCOUNT_NUMBER.payable, reason: 'missing' });
-  const date = input.date ?? ctx.clock.now().slice(0, 10);
+  const date = input.date ?? bookToday(ctx);
   if (date < bill.bill_date) return err('invalid_input', { field: 'date', reason: 'not before the bill date', billDate: bill.bill_date });
   if (input.dueDate < date) return err('invalid_input', { field: 'dueDate', reason: 'not before the release date' });
 

@@ -46,6 +46,7 @@ import type { Result } from '../result.js';
 import { requireString, requireDate, optionalDate, optionalId } from '../ledger/inputGuards.js';
 import { parseRate, formatRate, isCurrencyCode, RATE_ONE, RATE_DECIMALS, RATE_MAX_SCALED } from './rateMath.js';
 import { assertFxMethodAdmissible } from './method.js';
+import { bookToday } from '../time/day.js';
 
 /**
  * The §H-ENUM source of truth for `exchange_rate.source` (§D0: `manual|rate_api`). `manual` is a
@@ -561,7 +562,7 @@ export function getExchangeRate(
 ): Result {
   const guard = requireString(input.currency, 'currency') ?? optionalDate(input.date, 'date');
   if (guard) return guard;
-  const date = input.date ?? ctx.clock.now().slice(0, 10);
+  const date = input.date ?? bookToday(ctx);
   const resolved = resolveFxRate(ctx, { currency: input.currency, date });
   if (!resolved.ok) return resolved;
   const r = resolved.resolved;

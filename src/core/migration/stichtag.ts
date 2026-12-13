@@ -17,6 +17,7 @@
 import type { WorkspaceContext } from '../context.js';
 import type { Result } from '../result.js';
 import { err } from '../result.js';
+import { bookToday } from '../time/day.js';
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -27,10 +28,10 @@ const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 export function isCutoverPending(ctx: WorkspaceContext, plan: { cutover_date: string | null }): boolean {
   const stichtag = plan.cutover_date;
   if (typeof stichtag !== 'string' || !ISO_DATE.test(stichtag)) return false;
-  return stichtag > ctx.clock.now().slice(0, 10);
+  return stichtag > bookToday(ctx);
 }
 
 /** The structured refusal a commit before the Stichtag returns, naming both dates (P9). */
 export function cutoverInFuture(ctx: WorkspaceContext, plan: { cutover_date: string | null }): Result {
-  return err('cutover_in_future', { cutoverDate: plan.cutover_date, today: ctx.clock.now().slice(0, 10) });
+  return err('cutover_in_future', { cutoverDate: plan.cutover_date, today: bookToday(ctx) });
 }

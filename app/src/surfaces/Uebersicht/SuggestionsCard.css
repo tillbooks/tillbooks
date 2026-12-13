@@ -757,3 +757,71 @@
   color: var(--t-text-dim);
   font-size: var(--t-font-xs);
 }
+
+/* r-home-row (12.12.2026): the one MWST line's marks after the date, one ink, warn only when overdue. */
+.uebersicht-vat-marks {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-1);
+  align-items: center;
+  min-width: 0;
+  font-size: var(--t-font-sm);
+  color: var(--t-text-dim);
+}
+
+.uebersicht-vat-marks[data-due-state='overdue'] .uebersicht-vat-mark:first-child {
+  color: var(--t-warn);
+}
+
+/* D272: the agent row under the MWST line, a read-only view of the period's drafted Vorschläge. */
+.uebersicht-vat-agent__line {
+  display: flex;
+  gap: var(--t-space-1);
+  align-items: center;
+  min-width: 0;
+  min-height: var(--t-row-h);
+}
+
+.uebersicht-vat-agent__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.uebersicht-vat-agent__list {
+  margin: 0;
+  padding: 0 0 var(--t-space-1);
+  list-style: none;
+}
+
+.uebersicht-vat-agent__item {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) max-content minmax(0, 1fr);
+  gap: var(--t-space-2);
+  align-items: center;
+  min-height: var(--t-row-h);
+  color: var(--t-text);
+  font-size: var(--t-font-sm);
+  text-decoration: none;
+}
+
+.uebersicht-vat-agent__item:hover {
+  background: var(--t-bg-soft);
+}
+
+.uebersicht-vat-agent__item:focus-visible {
+  outline: none;
+  box-shadow: var(--t-focus-ring);
+}
+
+.uebersicht-vat-agent__item > * {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.uebersicht-vat-agent__acc {
+  color: var(--t-text-dim);
+}

@@ -120,7 +120,10 @@ Before it tries the EBICS channel, the agent asks what would happen: the call wo
 - Approve the two Vorschläge. They are in the `pay` family, which is set to `ask` until a person changes it.
 - Connect EBICS. The channel needs the bank's EBICS contract (host, partner and user ids) and an INI letter
   signed on paper and posted to the bank. `bank_channel_directory` tells the agent what each Swiss bank needs;
-  the connection itself is a Vorschlag like the account was.
+  the connection itself is a Vorschlag like the account was. Once the bank has activated the access, a person
+  compares the bank's key fingerprints with the values the bank publishes and confirms them. After that
+  `bank_sync` fetches the statements, and `set_bank_sync_schedule` has TILL fetch them every day. The whole
+  route, with what TILL checks and where the keys are kept: [Connect your bank (EBICS)](/features/bank-ebics).
 
 ## What changes this recipe
 

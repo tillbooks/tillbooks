@@ -434,8 +434,9 @@ function poCostRows(ctx: WorkspaceContext, projectId: string, asOf: string | und
   params.push(ctx.workspaceId, projectId);
   let poCut = '';
   if (asOf !== undefined) {
-    poCut = ' AND substr(po.created_at, 1, 10) <= ?';
-    params.push(asOf);
+    // `created_at` is an instant: created by the end of the book day `asOf` (engine-book-day).
+    poCut = ' AND po.created_at < ?';
+    params.push(throughDayUtc(ctx, asOf));
   }
   return ctx.store.db
     .prepare(

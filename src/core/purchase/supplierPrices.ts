@@ -25,6 +25,7 @@ import { runTx, contactExists, readItemRow } from './poShared.js';
 import { getSetting } from '../settings/settings.js';
 import { resolveContactRef } from '../sales/contact.js';
 import { purchaseUnitOf, isUnitRefusal } from './poW3.js';
+import { bookToday } from '../time/day.js';
 
 export interface SupplierPriceUpsertInput {
   supplierContactId?: string;
@@ -82,7 +83,7 @@ const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 /** The day a resolution is asked for (the clock's today when absent). */
 function dayOf(ctx: WorkspaceContext, at: string | undefined): string {
-  return typeof at === 'string' && at.length > 0 ? at.slice(0, 10) : ctx.clock.now().slice(0, 10);
+  return typeof at === 'string' && at.length > 0 ? at.slice(0, 10) : bookToday(ctx);
 }
 
 /** The winning supplier row at `day` for `qty` (null = no row), under the workspace's two settings. */
@@ -399,7 +400,7 @@ export function learnSupplierPricesFromPo(ctx: WorkspaceContext, poId: string): 
     .get(ctx.workspaceId, poId) as { id: string; supplier_contact_id: string; currency: string } | undefined;
   if (po === undefined) return { learned: [] };
   // The send day is today: the PO send path calls this inside its own transaction.
-  const day = ctx.clock.now().slice(0, 10);
+  const day = bookToday(ctx);
   const lines = ctx.store.db
     .prepare('SELECT item_id, unit_price_rappen, qty FROM po_line WHERE workspace_id = ? AND po_id = ? AND item_id IS NOT NULL ORDER BY id')
     .all(ctx.workspaceId, poId) as { item_id: string; unit_price_rappen: number; qty: number }[];

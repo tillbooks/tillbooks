@@ -41,6 +41,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..', '..');
 
 const { SqliteStore } = await import(join(ROOT, 'dist/core/store/sqlite-store.js'));
+const { refuseUpgrade } = await import(join(ROOT, 'dist/core/store/generation.js'));
 const { handleRest } = await import(join(ROOT, 'dist/api/rest.js'));
 const { callTool } = await import(join(ROOT, 'dist/api/mcp.js'));
 const { resolveDbPath } = await import(join(ROOT, 'dist/api/db-path.js'));
@@ -75,7 +76,7 @@ const ids = {
     return `${prefix}_d261_${pad(n, 5)}`;
   },
 };
-const store = new SqliteStore({ location: dbPath, clock });
+const store = new SqliteStore({ location: dbPath, clock, beforeUpgrade: refuseUpgrade('A repo script') });
 const person = { store, clock, ids, actor: 'user_1' };
 const agent = { store, clock, ids, actor: AGENT_ACTOR };
 const call = (verb, input) => {

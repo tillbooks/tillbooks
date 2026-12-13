@@ -40,7 +40,9 @@ import { PrefRow } from '../MySettings/MySettings';
 import { SettingControl } from './SettingControl';
 import { numberRangeExtras, type NumberRange } from './NumberRanges';
 import { PaymentDials } from './PaymentDials';
+import { ApiTokens } from './ApiTokens';
 import { RateCards } from '../Time/RateCards';
+import { bookDayOf } from '../../lib/bookDay';
 
 export const TOAST_MS = 8000;
 
@@ -235,7 +237,9 @@ export function Row({
   const { can } = useCapabilities();
   const labelId = useId();
   const [historyOpen, setHistoryOpen] = useState(false);
-  const allowed = can(s.owningCapability);
+  // A fixed row (`hostBackupEntry`) shows a value no verb changes: no reset, no history, the control held.
+  const fixed = s.fixed === true;
+  const allowed = !fixed && can(s.owningCapability);
   const label = textOf(s.presentation.label, locale);
   const description = plainDescription(s, locale);
   // A41 ask-first, unanswered: the row's dot in the warn ink and these words first on the label's tip; the
@@ -269,13 +273,13 @@ export function Row({
           )}
           {numbers.tools}
           {onCopyLink !== undefined && <CopyLink context={label} onCopy={onCopyLink} />}
-          <IconButton icon="history" small context={label} aria-expanded={historyOpen} onClick={() => setHistoryOpen((o) => !o)} />
+          {!fixed && <IconButton icon="history" small context={label} aria-expanded={historyOpen} onClick={() => setHistoryOpen((o) => !o)} />}
         </>
       }
       mark={
         allowed ? undefined : (
-          <Tooltip content={t('settingsHub.lock.noRight')}>
-            <span className="settings-lock" tabIndex={0} aria-label={t('settingsHub.lock.noRight')}>
+          <Tooltip content={t(fixed ? 'settingsHub.lock.fixed' : 'settingsHub.lock.noRight')}>
+            <span className="settings-lock" tabIndex={0} aria-label={t(fixed ? 'settingsHub.lock.fixed' : 'settingsHub.lock.noRight')}>
               <LockGlyph size={14} />
             </span>
           </Tooltip>
@@ -363,10 +367,8 @@ function useNameOf(): NameOf {
 
 /** The day of a change in the person's own date format (`appearance.date_format`, D195), like every date. */
 function when(at: string): string {
-  const d = new Date(at);
-  if (Number.isNaN(d.getTime())) return at;
-  const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  return formatDate(day);
+  if (Number.isNaN(Date.parse(at))) return at;
+  return formatDate(bookDayOf(at)); // the book's day of the change (engine-book-day EBD-7)
 }
 
 /** The row's Änderungen: who, from what, to what, when, how. */
@@ -566,6 +568,10 @@ export function AreaRows({
   // US-A21.6 and US-A14.12: the QR auto-apply dial and the write-off threshold, settings of their own verbs.
   if (area.id === 'bank') {
     columns.push({ key: '__payment_dials', rows: 2, node: <PaymentDials /> });
+  }
+  // D264: the person's own API tokens, served instances only (the block renders nothing locally).
+  if (area.id === 'agent') {
+    columns.push({ key: '__api_tokens', rows: 2, node: <ApiTokens /> });
   }
   // UI pass 25.11.2026 (Projekte und Zeit, pick A): the Tarife moved off the Zeit page to the Zeit settings (T20).
   if (area.id === 'verkauf') {

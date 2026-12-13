@@ -2856,6 +2856,18 @@ export const SCENARIOS = {
     return { workspaceId: fx.workspaceId, runId: proposed.runId, confirmed: true, idempotencyKey: 'sdr-1' };
   },
 
+  // D254 item 5: an issued run's letter, downloaded and mailed by a person, is marked posted. The double call
+  // proves it on ROWS: one posting row per item, the memo replayed, nothing written twice. A PERSON's act (the
+  // engine refuses a governed seat human_only), so the call runs as the Studio seat.
+  mark_dunning_letter_posted: (fx) => {
+    seedOverdueInvoice(fx, 'mdp');
+    const proposed = fx.call('propose_dunning_run', { idempotencyKey: 'mdp-propose' });
+    fx.call('issue_dunning_run', { runId: proposed.runId, confirmed: true, idempotencyKey: 'mdp-issue' });
+    const run = fx.call('get_dunning_run', { runId: proposed.runId });
+    fx.deps.actor = 'studio';
+    return { workspaceId: fx.workspaceId, runId: proposed.runId, debtorId: run.debtors[0].debtorId, idempotencyKey: 'mdp-1' };
+  },
+
   // --- A19, bank accounts ------------------------------------------------------------------------
   // Master data, except for the one verb that is not: `set_bank_opening_balance` POSTS, which is why
   // it is the only one of the four whose double-call is a money assertion rather than a row-shape one.
@@ -3408,6 +3420,16 @@ export const SCENARIOS = {
     period: '2026-Q1',
     idempotencyKey: 'vmf-1',
   }),
+  // r-due-extend (12.12.2026): records an ESTV extension of an UNFILED period's filing date, so the scenario
+  // names Q2 (Q1 is the period `vat_mark_filed` seals above, in its own fixture). The write appends one
+  // `vat_due_extension` row; the gate's double call under one key must append nothing more.
+  vat_due_extend: (fx) => ({
+    workspaceId: fx.workspaceId,
+    period: '2026-Q2',
+    extendedUntil: '2026-11-30',
+    reason: 'Fristerstreckung ESTV, Verfügung vom 20.08.2026',
+    idempotencyKey: 'vde-1',
+  }),
 
   // --- A04, opening balances -------------------------------------------------------------------
   // Both A04 writes post through A02, so this is where §H-IDEMPOTENT actually bites, and the gate
@@ -3520,6 +3542,23 @@ export const SCENARIOS = {
       idempotencyKey: 'sr-invite',
     });
     return { workspaceId: fx.workspaceId, memberId: invited.memberId, role: 'viewer' };
+  },
+
+  // D264: the minter must be an accepted member, so the scenario provisions the workspace first (the
+  // first invite seats the session as owner, `seatFirstOwner`). The double-call replays the memo, which
+  // carries everything but the secret: no second row.
+  mint_api_token: (fx) => {
+    // Person only: the fixture's agent seat is refused person_only, so the scenario runs as the Studio seat.
+    fx.deps.actor = 'studio';
+    fx.call('invite_member', { email: 'mat@muster.ch', role: 'bookkeeper', idempotencyKey: 'mat-invite' });
+    return { workspaceId: fx.workspaceId, label: 'Claude Desktop', expiresInDays: 30, idempotencyKey: 'mat-1' };
+  },
+
+  revoke_api_token: (fx) => {
+    fx.deps.actor = 'studio';
+    fx.call('invite_member', { email: 'rat@muster.ch', role: 'bookkeeper', idempotencyKey: 'rat-invite' });
+    const minted = fx.call('mint_api_token', { label: 'Skript', idempotencyKey: 'rat-mint' });
+    return { workspaceId: fx.workspaceId, tokenId: minted.id };
   },
 
   revoke_member: (fx) => {
@@ -9988,6 +10027,8 @@ export const IDEMPOTENCY_KEY_EXEMPT = Object.freeze({
   unarchive_item: 'Puts one item in the active state.',
   set_role:
     "Sets one member's role to an absolute value. A replay re-asserts the same role and returns early without writing, so there is nothing an accumulation could accumulate (A24 section 4).",
+  revoke_api_token:
+    'Asserts the absolute state "this token is revoked" (a timestamp set once). A second revoke finds it revoked and answers the same without writing (D264).',
   revoke_member:
     'Asserts the absolute state "this member has no access". A second revoke finds no row and settles to the same answer rather than rejecting, because a replay of a completed revoke must answer what the first call made true (A24 section 4).',
   enable_automation_rule:

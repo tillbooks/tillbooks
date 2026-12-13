@@ -81,6 +81,8 @@ const BINARY_EXTENSIONS = new Set([
   '.mp4',
   '.mov',
   '.webm',
+  // the voice takes of the product videos (docs/distribution/**/video), audio beside the video formats
+  '.mp3',
 ]);
 
 /**

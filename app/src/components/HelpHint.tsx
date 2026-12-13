@@ -21,10 +21,12 @@
  * dismissal returns focus to the trigger, so a keyboard reader never falls off the end of the page.
  */
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 
 import { useT } from '../i18n';
 import { HelpGlyph } from './icons';
 import { Tooltip } from './Tooltip';
+import { popupFullyVisible } from '../lib/popupVisible';
 
 /** The popover keeps this much clear of every viewport edge, and this much off its trigger. */
 const VIEWPORT_MARGIN = 16;
@@ -107,7 +109,9 @@ export function HelpHint(props: HelpHintProps) {
       if (event.key === 'Escape') close(true);
     };
     const onPointerDown = (event: MouseEvent) => {
-      if (wrapRef.current !== null && !wrapRef.current.contains(event.target as Node)) {
+      // The panel may stand in the overlay layer (lifted, below), outside the wrapper: a press inside it is inside.
+      const target = event.target as Node;
+      if (wrapRef.current !== null && !wrapRef.current.contains(target) && dialogRef.current?.contains(target) !== true) {
         close(false);
       }
     };
@@ -177,13 +181,26 @@ export function HelpHint(props: HelpHintProps) {
     };
   }, [open, placement]);
 
+  // 12.12.2026 (popups always fully visible): placed, the panel may still lie under a neighbour that paints above
+  // its own card (the Übersicht's tiles, a toast). Then it moves to the overlay layer, at the same place.
+  const [lifted, setLifted] = useState(false);
+  useLayoutEffect(() => {
+    if (!open) {
+      setLifted(false);
+      return;
+    }
+    if (lifted || pos === null || placement === 'center') return;
+    const dialog = dialogRef.current;
+    if (dialog !== null && !popupFullyVisible(dialog)) setLifted(true);
+  }, [open, pos, lifted, placement]);
+
   const caveatId = `${id}-leaves-device`;
   const popover = open && (
     <span
       role="dialog"
       id={id}
       aria-label={title}
-      className={`help-popover help-${placement}`}
+      className={`help-popover help-${placement}${lifted ? ' help-popover--lifted' : ''}`}
       ref={dialogRef}
       tabIndex={-1}
       style={pos ?? undefined}
@@ -297,7 +314,7 @@ export function HelpHint(props: HelpHintProps) {
           {triggerButton}
         </Tooltip>
       )}
-      {popover}
+      {lifted && popover && typeof document !== 'undefined' ? createPortal(popover, document.body) : popover}
     </span>
   );
 }

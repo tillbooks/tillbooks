@@ -25,6 +25,7 @@ import { IconButton } from '../../components/IconButton';
 import { Status, type StatusKind } from '../../components/Status';
 import { formatCalendar } from '../../lib/format';
 import { parseAmountCh } from '../LandedCosts/parseAmount';
+import { bookToday } from '../../lib/bookDay';
 
 const STATUS_KIND: Record<string, StatusKind> = {
   draft: 'neutral',
@@ -52,7 +53,7 @@ const OWN_ERRORS = new Set([
 ]);
 
 const newKey = (): string => crypto.randomUUID();
-const today = (): string => new Date().toISOString().slice(0, 10);
+const today = (): string => bookToday();
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
 const asArray = <T,>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);

@@ -11,6 +11,7 @@
  * A03's period math.
  */
 
+import { credentialNow } from '../access/actors.js';
 import { seedExpenseCategories } from '../hr/categories.js';
 import type { SqliteStore } from '../store/sqlite-store.js';
 import type { Clock } from '../clock.js';
@@ -238,11 +239,20 @@ export function listWorkspaces(
                             JOIN user u ON u.id = m.user_id
                            WHERE m.workspace_id = w.id
                              AND u.actor_id = ?
+                             AND m.accepted_at IS NOT NULL)
+               -- D264: a personal API token sees the one workspace it was minted in, while it is live.
+               OR EXISTS (SELECT 1
+                            FROM api_token t
+                            JOIN workspace_member m ON m.workspace_id = t.workspace_id AND m.user_id = t.user_id
+                           WHERE t.workspace_id = w.id
+                             AND ('token:' || t.id) = ?
+                             AND t.revoked_at IS NULL
+                             AND t.expires_at > ?
                              AND m.accepted_at IS NOT NULL))
           AND (w.archived = 0 OR ? = 1)
         ORDER BY w.created_at DESC, w.rowid DESC`,
     )
-    .all(deps.actor ?? null, served, deps.actor ?? null, input.includeArchived === true ? 1 : 0) as {
+    .all(deps.actor ?? null, served, deps.actor ?? null, deps.actor ?? null, credentialNow(), input.includeArchived === true ? 1 : 0) as {
     id: string;
     name: string;
     legal_form: string | null;

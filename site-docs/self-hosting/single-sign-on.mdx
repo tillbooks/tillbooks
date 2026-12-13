@@ -1,0 +1,67 @@
+---
+title: "Single sign-on with Microsoft Entra ID or Google Workspace"
+description: "Let your team sign in to a self-hosted TILL with the company accounts they already have."
+---
+
+The standard recipe signs people in with passkeys through Pocket ID. If your company already runs
+Microsoft Entra ID or Google Workspace, oauth2-proxy can ask that directory instead. Pocket ID cannot
+hand a login on to another identity provider, so for single sign-on oauth2-proxy talks to Entra or
+Google directly. Nothing changes inside TILL: it still reads one fact from the proxy, the signed-in
+email, and matches it to the members you invited.
+
+<Note>
+  Single sign-on decides who may reach the door. Membership is still a TILL invite: a colleague who
+  can sign in but was never invited sees no workspace and holds nothing.
+</Note>
+
+## Microsoft Entra ID
+
+1. In Entra, register an app (single tenant). Redirect URI, type Web: `https://books.example.ch/oauth2/callback`.
+   Create a client secret.
+2. Under Enterprise applications, open the app, set **Assignment required** to Yes and assign the
+   people or the group who should reach the books.
+3. In `.env` on the server:
+   ```sh
+   OIDC_CLIENT_ID=<Application (client) ID>
+   OIDC_CLIENT_SECRET=<the secret>
+   ENTRA_TENANT_ID=<Directory (tenant) ID>
+   SSO_EMAIL_DOMAINS=example.ch
+   ENTRA_ALLOWED_GROUPS=          # optional: group object IDs, comma separated
+   ```
+4. Start with the override: `docker compose -f compose.yml -f sso/compose.entra.yml up -d`.
+
+TILL sees each person's UPN (`preferred_username`), not the `email` claim. Microsoft documents the
+`email` claim as changeable and unverified for some account types; the UPN is set by your admins.
+Invite each person in TILL with their UPN. Use this recipe only when your UPNs are real mail
+addresses, and keep their spelling stable: TILL binds a member to the exact name the proxy presented.
+Guests from other tenants carry a UPN outside your domain and are refused. When someone leaves,
+revoke them in TILL before their UPN is ever given to a new colleague, or the new colleague inherits
+the seat.
+
+## Google Workspace
+
+1. In the Google Cloud console of your Workspace organisation, set the OAuth consent screen to
+   **Internal** and create an OAuth client ID of type Web application with the redirect URI
+   `https://books.example.ch/oauth2/callback`.
+2. In `.env` on the server:
+   ```sh
+   OIDC_CLIENT_ID=<client ID>
+   OIDC_CLIENT_SECRET=<client secret>
+   SSO_EMAIL_DOMAINS=example.ch
+   ```
+3. Start with the override: `docker compose -f compose.yml -f sso/compose.google.yml up -d`.
+
+TILL sees the account's primary email. The fence is Google's `hd` claim (the Workspace domain), not
+the email address: anyone can create a personal Google account on an address like
+`anna@example.ch`, and Google calls that email verified, but only accounts your Workspace manages
+carry `hd`. The recipe admits only the domains in `SSO_EMAIL_DOMAINS` by that claim.
+
+## What stays the same
+
+- The machine lane (personal API tokens and the static agent seats) does not go through the
+  identity provider at all. Disabling someone in Entra or Google does not stop their API tokens:
+  revoke the member in TILL, which revokes their tokens with them.
+- Invites by e-mail (`invite-mail.sh`) create Pocket ID accounts, so with single sign-on you send
+  the Studio's invite link yourself; the person signs in with their company account and accepts.
+- `SSO_EMAIL_DOMAINS` is never `*` with single sign-on: the domain check is the second fence after
+  the directory's own assignment.

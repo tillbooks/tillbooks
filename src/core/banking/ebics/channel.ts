@@ -73,7 +73,7 @@ import {
   recordActivationCheck,
 } from './activationCheck.js';
 import type { ActivationCheckOutcome } from './activationCheck.js';
-import { bankShortName } from './banks.js';
+import { bankKeyHashSource, bankShortName } from './banks.js';
 import { EBICS_DEFAULT_KEY_PARAMS, EBICS_UNLIMITED_VALIDITY } from './enums.js';
 import { formatBankHashLines } from './hash-format.js';
 import { EBICS_KEY_PURPOSES } from './key-hashes.js';
@@ -103,6 +103,7 @@ import {
   readManagedConnection,
   readManagedConnectionForAccount,
 } from '../managed/index.js';
+import { bookToday } from '../../time/day.js';
 
 /** Rolls a transaction back by THROW (the tx-commit-on-err trap): a returned `{ok:false}` would commit. */
 class EbicsAbort extends Error {
@@ -194,14 +195,26 @@ function transport(ctx: WorkspaceContext): EbicsTransportPort | undefined {
 }
 
 /**
+ * What a caller is told when the keystore is locked. Locked means this process did not get the
+ * passphrase; in most cases the keys are intact (a variable that did not reach TILL, a login Keychain
+ * that is closed, a passphrase file TILL may not read). So the reason names the checks and says not to
+ * start over: re-initialising on this refusal would throw away a working bank connection.
+ */
+export const KEYSTORE_LOCKED_REASON =
+  'TILL did not get the passphrase for the keystore file, so it cannot use the keys. The keys are usually intact. ' +
+  'Check how the passphrase reaches TILL before anything else: TILL_EBICS_KEYSTORE_PASSPHRASE where the unlock mode is env, ' +
+  'an open login Keychain on a Mac, a readable passphrase file elsewhere; then restart TILL. ' +
+  'Do not retire or re-initialise the connection because of this refusal.';
+
+/**
  * The keystore's unlock state, pre-checked BEFORE a verb asks the store to generate or use key
- * material. `keystore_locked`: a passphrase-encrypted store not yet unlocked this session (never
- * regenerate: a wrong passphrase minting fresh keys would strand the live bank contract);
+ * material. `keystore_locked`: the passphrase did not reach this process (never regenerate: fresh keys
+ * over a file TILL cannot open would strand the live bank contract);
  * `keystore_unavailable`: the file is missing or corrupt.
  */
 function keystoreBlock(ctx: WorkspaceContext, extra?: Record<string, unknown>): Result | null {
   const state = keystore(ctx).state?.();
-  if (state === 'locked') return err('keystore_locked', { ...extra, reason: 'passphrase not provided this session' });
+  if (state === 'locked') return err('keystore_locked', { ...extra, reason: KEYSTORE_LOCKED_REASON });
   if (state === 'unavailable') {
     return err('keystore_unavailable', {
       ...extra,
@@ -691,7 +704,7 @@ export function connectBankChannel(
       routeAccounts(ctx, id, routeIds);
 
       const row = readConnection(ctx, id) as ConnectionRow;
-      const letter = renderIniLetterText(row, generated.hashes, companyName, at.slice(0, 10));
+      const letter = renderIniLetterText(row, generated.hashes, companyName, bookToday(ctx, at));
       const uploaded = uploadFile(ctx, {
         title: `EBICS INI-Brief ${hostId}/${partnerId}/${userId}`,
         filename: `ebics-ini-letter-${id}.txt`,
@@ -704,7 +717,7 @@ export function connectBankChannel(
       // this LINK as an audit emission for `ebics_connection`.
       const linked = linkFile(ctx, { fileId, entityId: id, entityKind: 'ebics_connection' });
       if (!linked.ok) throw new EbicsAbort(linked);
-      const retention = setFileRetention(ctx, { fileId, retentionUntil: statutoryRetentionUntil(ctx, at.slice(0, 10)) });
+      const retention = setFileRetention(ctx, { fileId, retentionUntil: statutoryRetentionUntil(ctx, bookToday(ctx, at)) });
       if (!retention.ok) throw new EbicsAbort(retention);
       ctx.store.db
         .prepare('UPDATE ebics_connection SET ini_letter_document_id = ?, updated_at = ? WHERE workspace_id = ? AND id = ?')
@@ -1218,7 +1231,7 @@ function bankKeysChangedErr(conn: ConnectionRow, extra: Record<string, unknown>)
     connectionId: conn.id,
     state: 'bank_keys_changed',
     ...extra,
-    hint: 'The bank keys changed. Fetch them (bank_channel_connect without confirmBankKeys), compare them with the current ZKB sheet, then confirm with expectedBankKeyHashes set to exactly that set.',
+    hint: 'The bank keys changed. Fetch them (bank_channel_connect without confirmBankKeys), compare them with the hash values the bank itself publishes, then confirm with expectedBankKeyHashes set to exactly that set.',
   });
 }
 
@@ -1270,7 +1283,7 @@ function fileArtifact(ctx: WorkspaceContext, conn: ConnectionRow, title: string,
   const fileId = fileById(uploaded);
   const linked = linkFile(ctx, { fileId, entityId: conn.id, entityKind: 'ebics_connection' });
   if (!linked.ok) throw new EbicsAbort(linked);
-  const retention = setFileRetention(ctx, { fileId, retentionUntil: statutoryRetentionUntil(ctx, ctx.clock.now().slice(0, 10)) });
+  const retention = setFileRetention(ctx, { fileId, retentionUntil: statutoryRetentionUntil(ctx, bookToday(ctx)) });
   if (!retention.ok) throw new EbicsAbort(retention);
   return fileId;
 }
@@ -1288,7 +1301,7 @@ function persistDownload(
   dl: { transactionId: string; containerBase64: string; files: EbicsFetchedFile[] },
 ): { members: number; newMembers: number } {
   const container = Buffer.from(dl.containerBase64, 'base64');
-  const stamp = ctx.clock.now().slice(0, 10);
+  const stamp = bookToday(ctx);
   let newMembers = 0;
   ctx.store.tx(() => {
     const containerId = fileArtifact(ctx, conn, `EBICS BTD ${STATEMENT_BTF.msgName} ${conn.host_id} ${stamp}`, `ebics-btd-${dl.transactionId}.zip`, 'application/zip', container);
@@ -1991,6 +2004,8 @@ export function getBankChannelStatus(
       // means ZKB answered HPB: a PERSON compares the hashes with the bank's sheet and confirms
       // (bank_channel_connect with confirmBankKeys); no agent and no tick may do it.
       bankName: bankShortName({ hostId: row.host_id, hostUrl: row.host_url }),
+      // Where this bank publishes its key hashes (a pointer from the directory, never a hash), or null.
+      keyHashSource: bankKeyHashSource({ hostId: row.host_id, hostUrl: row.host_url }),
       activation: activationStatus(ctx, row, ctx.clock.now()),
       pendingIniLetter: PRE_ACTIVE.includes(row.state) ? row.ini_letter_document_id : null,
       iniLetterDocumentId: row.ini_letter_document_id,

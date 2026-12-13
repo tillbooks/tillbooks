@@ -832,8 +832,9 @@ test('deadlines: on a year the 180 / 240 day rules and the GV six months on reso
   const vat = resolveDueDates(items, '2026-06-30');
   assert.equal(vat.get('f'), '2026-08-29');
   assert.equal(vat.get('g'), null);
-  assert.equal(DEADLINE_DAYS_AFTER_PERIOD_END.vat_filing_60.vat_period, 60);
-  assert.equal(DEADLINE_DAYS_AFTER_PERIOD_END.vat_payment_60.vat_period, 60);
+  // Both MWST rules resolve through vatStatutoryDueDate under `vat.due_rule` (critic of 12.12.2026).
+  assert.equal(DEADLINE_DAYS_AFTER_PERIOD_END.vat_filing_60.vat_period, 'vat:statutory');
+  assert.equal(DEADLINE_DAYS_AFTER_PERIOD_END.vat_payment_60.vat_period, 'vat:statutory');
   assert.equal(addMonths('2026-08-31', 6), '2027-02-28');
 });
 

@@ -32,6 +32,7 @@ import { isTaskBucket, isTaskStatus, TASK_STATUSES } from './enums.js';
 import type { TaskBucket, TaskStatus } from './enums.js';
 import { nextOccurrenceDay, parseTaskRecurrence } from './recurrence.js';
 import type { TaskRecurrence } from './recurrence.js';
+import { bookDayOf, bookToday, momentEndMs, momentMs, momentReached } from '../time/day.js';
 
 /**
  * Abort a write transaction with a structured cause. A better-sqlite3 `db.transaction(fn)()` commits
@@ -121,7 +122,6 @@ export function readTask(ctx: WorkspaceContext, taskId: string): TaskRow | undef
     .get(ctx.workspaceId, taskId) as TaskRow | undefined;
 }
 
-const DAY_MS = 86_400_000;
 const LIVE_STATUSES: readonly string[] = ['open', 'doing'];
 
 /** A sortable ISO day or instant: `YYYY-MM-DD` prefix and parseable. Refused, never coerced. */
@@ -131,9 +131,13 @@ function isValidInstant(value: string): boolean {
   return !Number.isNaN(parsed);
 }
 
-/** Epoch ms of an ISO day (midnight UTC) or instant. Callers have validated with `isValidInstant`. */
-function msOf(value: string): number {
-  return value.length === 10 ? Date.parse(`${value}T00:00:00Z`) : Date.parse(value);
+/**
+ * Epoch ms of a day or an instant (critic r2 R2-1): a bare day is the START of that book day, an instant the point it
+ * names (`momentMs`). Under `time.zone = UTC` this is the old `Date.parse(day + 'T00:00:00Z')` / `Date.parse(value)`.
+ * Callers have validated with `isValidInstant`.
+ */
+function msOf(ctx: WorkspaceContext, value: string): number {
+  return momentMs(ctx, value);
 }
 
 /**
@@ -141,8 +145,8 @@ function msOf(value: string): number {
  * END of its day, so "remind me at 10:00 on the day it is due" is legal against a day-granular
  * deadline. The overdue bucket agrees: a date-only due is overdue starting the NEXT day.
  */
-function dueEndMsOf(value: string): number {
-  return value.length === 10 ? msOf(value) + DAY_MS - 1 : msOf(value);
+function dueEndMsOf(ctx: WorkspaceContext, value: string): number {
+  return momentEndMs(ctx, value);
 }
 
 interface DatesCheck {
@@ -152,9 +156,9 @@ interface DatesCheck {
 /** The shared reminder-vs-clock and reminder-vs-due validation (create and update alike). */
 function checkReminder(ctx: WorkspaceContext, reminderAt: string, dueAt: string | null): DatesCheck {
   if (!isValidInstant(reminderAt)) return { error: err('invalid_input', { field: 'reminderAt' }) };
-  const now = Date.parse(ctx.clock.now());
-  if (msOf(reminderAt) < now) return { error: err('reminder_in_past', { reminderAt, now: ctx.clock.now() }) };
-  if (dueAt !== null && msOf(reminderAt) > dueEndMsOf(dueAt)) {
+  const nowIso = ctx.clock.now(); // one read: the verdict and the answer name the same instant
+  if (msOf(ctx, reminderAt) < Date.parse(nowIso)) return { error: err('reminder_in_past', { reminderAt, now: nowIso }) };
+  if (dueAt !== null && msOf(ctx, reminderAt) > dueEndMsOf(ctx, dueAt)) {
     return { error: err('reminder_after_due', { reminderAt, dueAt }) };
   }
   return {};
@@ -340,7 +344,7 @@ export function updateTask(
   if (reminderTouched && nextReminder !== null) {
     const check = checkReminder(ctx, nextReminder, nextDue);
     if (check.error !== undefined) return check.error;
-  } else if (dueTouched && nextReminder !== null && nextDue !== null && msOf(nextReminder) > dueEndMsOf(nextDue)) {
+  } else if (dueTouched && nextReminder !== null && nextDue !== null && msOf(ctx, nextReminder) > dueEndMsOf(ctx, nextDue)) {
     // Moving the deadline under an existing reminder would leave a reminder after the due date.
     return err('reminder_after_due', { reminderAt: nextReminder, dueAt: nextDue });
   }
@@ -484,8 +488,8 @@ export function completeTask(
         const nextDue = `${nextDay}${timePart}`;
         let nextReminder: string | null = null;
         if (row.reminder_at !== null) {
-          const offset = msOf(row.due_at as string) - msOf(row.reminder_at);
-          nextReminder = new Date(msOf(nextDue) - offset).toISOString();
+          const offset = msOf(ctx, row.due_at as string) - msOf(ctx, row.reminder_at);
+          nextReminder = new Date(msOf(ctx, nextDue) - offset).toISOString();
         }
         spawnedTaskId = ctx.ids.next('task');
         ctx.store.db
@@ -548,7 +552,7 @@ export function snoozeTask(
   if (typeof input.until !== 'string' || !isValidInstant(input.until)) {
     return err('invalid_input', { field: 'until' });
   }
-  if (msOf(input.until) <= Date.parse(ctx.clock.now())) {
+  if (msOf(ctx, input.until) <= Date.parse(ctx.clock.now())) {
     return err('snooze_in_past', { until: input.until, now: ctx.clock.now() });
   }
 
@@ -596,11 +600,16 @@ export function cancelTask(
   return ctx.store.tx(run);
 }
 
-/** The bucket of one row against one clock day, the SINGLE derivation `tasksList` labels rows with. */
-export function bucketOf(row: TaskRow, today: string): TaskBucket {
+/**
+ * The bucket of one row against one book day, the SINGLE derivation `tasksList` labels rows with. Critic r2 R2-1: the
+ * due day is the BOOK's day of `due_at` (`bookDayOf`): a bare day as written, an instant with its offset on the book's
+ * calendar (a `Z` due of 23:30 on 31.12 is 01.01 in a Zurich book), a wall-clock reading without an offset its
+ * written day. Under `time.zone = UTC` this is the old `due_at.slice(0, 10)`, exactly.
+ */
+export function bucketOf(ctx: WorkspaceContext, row: TaskRow, today: string): TaskBucket {
   if (row.status === 'done') return 'done';
   if (row.due_at === null) return 'upcoming';
-  const dueDay = row.due_at.slice(0, 10);
+  const dueDay = bookDayOf(ctx, row.due_at);
   if (dueDay < today) return 'overdue';
   if (dueDay === today) return 'today';
   return 'upcoming';
@@ -667,9 +676,9 @@ export function listTasks(ctx: WorkspaceContext, filter: ListTasksFilter = {}): 
     )
     .all(...params) as TaskRow[];
 
-  const today = ctx.clock.now().slice(0, 10);
+  const today = bookToday(ctx, ctx.clock.now());
   const items = rows
-    .map((row) => ({ ...mapTask(row), bucket: bucketOf(row, today) }))
+    .map((row) => ({ ...mapTask(row), bucket: bucketOf(ctx, row, today) }))
     .filter((item) => filter.bucket === undefined || item.bucket === filter.bucket);
   return ok({ tasks: items, total: items.length });
 }
@@ -684,25 +693,31 @@ export function tasksRemindersDue(ctx: WorkspaceContext, input: { asOf?: string 
   const asOf = input.asOf ?? ctx.clock.now();
   if (typeof asOf !== 'string' || !isValidInstant(asOf)) return err('invalid_input', { field: 'asOf' });
   const rows = dueReminderRows(ctx, asOf);
-  const today = asOf.slice(0, 10);
+  const today = bookDayOf(ctx, asOf);
   return ok({
     asOf,
-    items: rows.map((row) => ({ ...mapTask(row), bucket: bucketOf(row, today) })),
+    items: rows.map((row) => ({ ...mapTask(row), bucket: bucketOf(ctx, row, today) })),
   });
 }
 
 /** The shared predicate behind `tasksRemindersDue` AND the `task.due` tick source. */
 export function dueReminderRows(ctx: WorkspaceContext, asOf: string): TaskRow[] {
-  // ISO strings compare lexicographically, and a bare `YYYY-MM-DD` sorts before any instant of the
-  // same day, so a date-only reminder is due from that day's first tick on.
-  return ctx.store.db
+  // Critic r2 R2-1: `reminder_at` and `snoozed_until` hold a bare day OR an instant, as the person wrote it, so the
+  // SQL selects the live candidates and `momentReached` decides: a date-only reminder is due from the first instant
+  // of that BOOK day on (in a Zurich book at 23:30Z on 31.12 the reminder "01.01" is due), an instant from itself on.
+  // Under `time.zone = UTC` it is the old text comparison `reminder_at <= asOf`, exactly; the order is the SQL's.
+  const rows = ctx.store.db
     .prepare(
       `SELECT * FROM task
         WHERE workspace_id = ?
-          AND reminder_at IS NOT NULL AND reminder_at <= ?
+          AND reminder_at IS NOT NULL
           AND status IN ('open', 'doing')
-          AND (snoozed_until IS NULL OR snoozed_until <= ?)
         ORDER BY reminder_at, created_at`,
     )
-    .all(ctx.workspaceId, asOf, asOf) as TaskRow[];
+    .all(ctx.workspaceId) as TaskRow[];
+  return rows.filter(
+    (row) =>
+      momentReached(ctx, row.reminder_at as string, asOf) &&
+      (row.snoozed_until === null || momentReached(ctx, row.snoozed_until, asOf)),
+  );
 }

@@ -5,6 +5,7 @@
  *
  *   - E02 `upsertEmployee`            the person (name, start, end, Pensum, AHV number);
  *   - Q04 `setPayrollProfile`         the Lohnstammdaten (personnel number, birth date, permit, cantons, ...);
+ *                                     with the holiday carry-over (D268), so the switch year's balance is right;
  *   - Q02 `payrollPayoutProfileSet`   the salary IBAN.
  *
  * Every verb runs under the ACTOR'S OWN capabilities, so the import can never widen who sees what: without
@@ -39,7 +40,7 @@ import { normalizeCrudRow, crudFieldForHeader, crudAliasFieldForHeader, type App
 const rowRef = (index: number): string => `row:${index}`;
 
 /** The Lohnstammdaten fields a payroll master file may carry (Q04 field keys). */
-const PROFILE_KEYS = ['personnelNumber', 'birthDate', 'sex', 'nationality', 'permit', 'civilStatus', 'residenceCanton', 'workCanton', 'weeklyHours', 'holidayWeeks'] as const;
+const PROFILE_KEYS = ['personnelNumber', 'birthDate', 'sex', 'nationality', 'permit', 'civilStatus', 'residenceCanton', 'workCanton', 'weeklyHours', 'holidayWeeks', 'holidayCarryoverDays'] as const;
 
 export interface PayrollRefusal {
   readonly ref: string;
@@ -114,6 +115,11 @@ function profileValue(key: (typeof PROFILE_KEYS)[number], text: string): unknown
     case 'holidayWeeks': {
       const n = Number(s);
       return Number.isInteger(n) ? n : undefined;
+    }
+    // D268: the holiday days brought along (half days, may be negative: days taken in advance). Q04 validates.
+    case 'holidayCarryoverDays': {
+      // A plain decimal only: `Number()` alone would read `0x10` as 16 and `1e1` as 10.
+      return /^[+-]?\d+([.,]\d+)?$/.test(s) ? Number(s.replace(',', '.')) : undefined;
     }
     default:
       return s;

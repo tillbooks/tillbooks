@@ -28,9 +28,11 @@ import { allocateBase, RATE_ONE } from '../fx/rateMath.js';
 import { reverseOwnedEntry, DOCUMENT_REVERSAL_OWNER } from '../ledger/reverseEntry.js';
 import { buildVatLines, computeLineTax } from '../vat/applyVat.js';
 import { getSetting } from '../settings/settings.js';
+import { needsTaxCode } from '../vat/needsTaxCode.js';
 // D232 S3a: the issue-time half of the sales-line guards (US-A10.7 direction, US-A10.14 period).
 import { judgeLinePeriod, wrongVatDirection } from './lineGuards.js';
-import { transitionDocument, getDocument, assertTransition, lineSupplyDate } from './document.js';
+import { transitionDocument, getDocument, assertTransition, lineSupplyDate, ISSUE_DAY } from './document.js';
+import { bookToday } from './documentNumbering.js';
 import { stampSetBases } from './itemComponents.js';
 import type { DocumentRow, DocumentPoster, DocumentStatus } from './document.js';
 import { isValidIban, isQrIban } from '../setup/iban.js';
@@ -103,6 +105,77 @@ function archivedDefaultRevenueAccount(ctx: WorkspaceContext): string | null {
     .prepare('SELECT id, archived FROM account WHERE workspace_id = ? AND number = ?')
     .get(ctx.workspaceId, defaultRevenueAccount(ctx)) as { id: string; archived: number } | undefined;
   return row !== undefined && row.archived === 1 ? row.id : null;
+}
+
+/**
+ * D270 (owner, 12.12.2026): the `needs_tax_code` re-check ON THE ISSUE DAY. A draft written while the book was not
+ * VAT-registered carries lines without a code (none was needed then); issued after the registration date such a line
+ * posts with no code at all, and the MWST return reads only coded lines (`../vat/abrechnung.ts`), so its turnover is
+ * MISSING FROM THE RETURN (Ziffer 200), not merely untaxed. `refuse` (default, for that reason): the issue asks the one
+ * chokepoint (`../vat/needsTaxCode.ts`) on the issue day and refuses before anything is written. `allow`: the issue
+ * posts as before D270, and its result carries the warning `uncoded_line_not_in_vat_return` (critic F1).
+ */
+export const ISSUE_WITHOUT_TAX_CODE_KEY = 'invoices.issue_without_tax_code';
+
+/** D270 critic F1: the code of the warning an `allow` issue carries when the re-check would have refused. */
+export const UNCODED_LINE_NOT_IN_VAT_RETURN = 'uncoded_line_not_in_vat_return';
+
+/**
+ * The warning on an issue result (the `warnings[]` shape every sales write returns, see `withWarnings` in
+ * `document.ts`): the invoice, every uncoded line's position, the day judged and the setting that let it through.
+ */
+export interface UncodedLineWarning {
+  code: typeof UNCODED_LINE_NOT_IN_VAT_RETURN;
+  invoiceId: string;
+  positions: number[];
+  issueDay: string;
+  setting: typeof ISSUE_WITHOUT_TAX_CODE_KEY;
+}
+
+/**
+ * The ONE issue-day judgement (setting read once): `refusal` under `refuse`, `warning` under `allow`, both null when
+ * every line carries a code or the book is not VAT-registered on `issueDay`. `issueDay` is the day the issue act
+ * already read (A10's `issue_date`), never a second clock read. The refusal names the first line (`position`,
+ * `field`, as every `needs_tax_code` does), every uncoded line (`positions`), the day judged and the setting. A pure
+ * read.
+ */
+export function issueDayTaxCodeJudgement(
+  ctx: WorkspaceContext,
+  doc: Pick<DocumentRow, 'id'>,
+  lines: readonly { position: number; tax_code: string | null }[],
+  issueDay: string,
+): { refusal: Result | null; warning: UncodedLineWarning | null } {
+  const missing = needsTaxCode(ctx, lines.map((l) => ({ taxCode: l.tax_code })), { invoiceId: doc.id, issueDay }, issueDay);
+  if (missing === null) return { refusal: null, warning: null };
+  const isUncoded = (l: { tax_code: string | null }): boolean => typeof l.tax_code !== 'string' || l.tax_code.length === 0;
+  const positions = lines.filter(isUncoded).map((l) => l.position);
+  if (getSetting<string>(ctx, ISSUE_WITHOUT_TAX_CODE_KEY) === 'allow') {
+    return {
+      refusal: null,
+      warning: { code: UNCODED_LINE_NOT_IN_VAT_RETURN, invoiceId: doc.id, positions, issueDay, setting: ISSUE_WITHOUT_TAX_CODE_KEY },
+    };
+  }
+  const index = lines.findIndex(isUncoded);
+  return {
+    refusal: {
+      ...missing,
+      position: lines[index]?.position ?? index + 1,
+      field: `lines[${index}].taxCode`,
+      positions,
+      setting: ISSUE_WITHOUT_TAX_CODE_KEY,
+    } as Result,
+    warning: null,
+  };
+}
+
+/** The refusal half of `issueDayTaxCodeJudgement`, or null (under `allow` always null). */
+export function issueDayTaxCodeRefusal(
+  ctx: WorkspaceContext,
+  doc: Pick<DocumentRow, 'id'>,
+  lines: readonly { position: number; tax_code: string | null }[],
+  issueDay: string,
+): Result | null {
+  return issueDayTaxCodeJudgement(ctx, doc, lines, issueDay).refusal;
 }
 
 interface DocumentLineRow {
@@ -257,8 +330,15 @@ export function buildInvoicePosting(ctx: WorkspaceContext, doc: DocumentRow): Re
   if (debtor === undefined) return err('missing_account', { account: DEBTOR_ACCOUNT });
 
   // The issue date A10 hands over (its document-zone day, read once with the number), so the entry, the FX date and
-  // the stored `issue_date` are one day; the clock's UTC day only for a caller that passes none.
-  const entryDate = doc.issue_date ?? ctx.clock.now().slice(0, 10);
+  // the stored `issue_date` are one day; the book's day of the clock only for a direct caller that passes none
+  // (sales-book-day: never the UTC day).
+  const entryDate = doc.issue_date ?? bookToday(ctx);
+
+  // D270: a line without a VAT code is judged again on the issue day, the day the entry is dated, before anything is
+  // written (a refusal aborts the issue: no number, no entry). Every issue path runs here (Studio, agent, A12 tick).
+  // Under `allow` the issue goes on and says so (critic F1): the warning rides the poster's answer, which A10 passes on.
+  const taxCodeJudgement = issueDayTaxCodeJudgement(ctx, doc, lines, entryDate);
+  if (taxCodeJudgement.refusal !== null) return taxCodeJudgement.refusal;
 
   // D00 S4a (US-D00.18): every SET line passes the Art. 19 test here, inside the issue transaction, at its supply
   // date with its own code, and its basis is recorded on the line; a refusal aborts the issue (no number, no entry,
@@ -479,6 +559,8 @@ export function buildInvoicePosting(ctx: WorkspaceContext, doc: DocumentRow): Re
   }
   return ok({
     postedEntryId: posted.entryId,
+    // D270 critic F1: an uncoded line issued under `allow` is missing from the MWST return; the caller is told.
+    ...(taxCodeJudgement.warning !== null ? { warnings: [taxCodeJudgement.warning] } : {}),
     // §9 DoD, said out loud to the caller: what was billed, at what rate, and what the books hold.
     ...(doc.currency === workspaceBase
       ? {}
@@ -957,7 +1039,8 @@ export function buildQrBillFromLiveRows(ctx: WorkspaceContext, invoiceId: string
   //
   // The bill is dated by its own issue date, not by today, so re-rendering a bill issued before the
   // cutover keeps producing the bill that was actually sent.
-  const billDate = document.issueDate ?? ctx.clock.now().slice(0, 10);
+  // A document without an issue date (none reaches here through A10) is dated on the book's day (sales-book-day).
+  const billDate = document.issueDate ?? bookToday(ctx);
   if (isQrIban(iban) && document.currency !== QR_REFERENCE_CURRENCY && billDate >= QR_IBAN_CHF_ONLY_FROM) {
     return err('qr_iban_chf_only', {
       documentId: invoiceId,
@@ -977,7 +1060,7 @@ export function buildQrBillFromLiveRows(ctx: WorkspaceContext, invoiceId: string
     referenceType === 'QRR' ? buildQrrReference(numberSeed) : buildScorReference(numberSeed);
 
   const lines = readLines(ctx, document.id);
-  const voucherDate = document.issueDate ?? ctx.clock.now().slice(0, 10);
+  const voucherDate = billDate;
   const billingInfo =
     document.number !== null
       ? buildSwicoS1({
@@ -1308,15 +1391,22 @@ export function buildMinimalPdf(content: string, qrPayload: string | null): stri
  */
 export function issueInvoice(
   ctx: WorkspaceContext,
-  input: { invoiceId: string; idempotencyKey?: string; overrideReason?: string },
+  input: { invoiceId: string; idempotencyKey?: string; overrideReason?: string; [ISSUE_DAY]?: string },
 ): Result {
-  const transition = transitionDocument(ctx, {
-    documentId: input.invoiceId,
-    to: 'issued',
-    ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
-    // D235 W0 (inv-edit-guard): why a line made from a sales order differs from its order line (audited).
-    ...(input.overrideReason !== undefined ? { overrideReason: input.overrideReason } : {}),
-  });
+  // The A12 tick hands the day it priced on under the in-process `ISSUE_DAY` key (sales-book-day); every other
+  // caller (Studio, agent, REST) cannot set it, and the issue reads the clock once as before.
+  const handed = input[ISSUE_DAY];
+  const transition = transitionDocument(
+    ctx,
+    {
+      documentId: input.invoiceId,
+      to: 'issued',
+      ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
+      // D235 W0 (inv-edit-guard): why a line made from a sales order differs from its order line (audited).
+      ...(input.overrideReason !== undefined ? { overrideReason: input.overrideReason } : {}),
+    },
+    typeof handed === 'string' ? { issueDay: handed } : {},
+  );
   if (!transition.ok) return transition;
   // D235 W0: `sales_order.invoiced` fires when this issue brought its order to `invoiced` (an issued invoice).
   const invoicedOrder = ctx.store.db

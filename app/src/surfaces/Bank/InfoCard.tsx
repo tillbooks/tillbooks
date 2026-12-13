@@ -14,6 +14,7 @@
 import { useEffect, useId, useRef, useState, type FocusEvent, type ReactNode } from 'react';
 
 import { ChevronRightGlyph } from '../../components/icons';
+import { useKeepInView } from '../../lib/useKeepInView';
 import { InfoGlyph } from './glyphs';
 
 /** How long the card waits after the pointer left before it closes. */
@@ -36,6 +37,8 @@ export function InfoCard({ label, children, className, chip }: InfoCardProps) {
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLSpanElement | null>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
+  const card = useRef<HTMLDivElement | null>(null);
+  useKeepInView(card, open);
   // Escape returns focus to the trigger without reopening the card it just closed.
   const returning = useRef(false);
   const closeTimer = useRef<number | null>(null);
@@ -112,7 +115,7 @@ export function InfoCard({ label, children, className, chip }: InfoCardProps) {
           <InfoGlyph size={16} />
         )}
       </button>
-      <div id={cardId} className="bank-info__card" role="group" aria-label={label} hidden={!open}>
+      <div id={cardId} ref={card} className="bank-info__card" role="group" aria-label={label} hidden={!open}>
         {children}
       </div>
     </span>

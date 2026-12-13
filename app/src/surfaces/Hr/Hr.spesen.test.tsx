@@ -360,7 +360,9 @@ describe('Spesen: the row detail (sp-list-lines, sp-rep-editor, sp-rep-history)'
     expect(within(lines).getByRole('columnheader', { name: 'Vorsteuer' })).toBeInTheDocument();
     expect(within(lines).getByRole('img', { name: 'Kein Beleg' })).toBeInTheDocument();
     expect(within(lines).getByText('Vorsteuer ohne Beleg')).toBeInTheDocument();
-    expect(screen.getByText(/Zurückgegeben, boss: Beleg fehlt/)).toBeInTheDocument();
+    // An actor the roster does not name reads as a seat kind, never as its raw id (class i).
+    expect(screen.getByText(/Zurückgegeben, Unbekannte Person: Beleg fehlt/)).toBeInTheDocument();
+    expect(screen.queryByText(/boss/)).toBeNull();
   });
 
   it('a draft: add a line (category, amount, the category default VAT code), then submit', async () => {

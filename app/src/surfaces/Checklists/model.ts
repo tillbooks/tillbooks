@@ -13,6 +13,7 @@
 
 import localEn from './messages.en.json';
 import globalEn from '../../i18n/en.json';
+import { bookToday } from '../../lib/bookDay';
 
 /** Mirrors the engine's `CHECKLIST_DERIVED_ITEM_STATUSES` (runs.ts): the stored triple plus `excluded`, derived, never stored. */
 export type ItemStatus = 'open' | 'done' | 'skipped' | 'excluded';
@@ -404,11 +405,9 @@ export function periodTitle(label: string): string {
   return label;
 }
 
-/** Today as an ISO day, in the operator's own timezone rather than UTC. */
+/** Today as an ISO day, on the book's calendar (`time.zone`), never UTC (engine-book-day EBD-7). */
 export function todayIso(): string {
-  const now = new Date();
-  const local = new Date(now.getTime() - now.getTimezoneOffset() * 60_000);
-  return local.toISOString().slice(0, 10);
+  return bookToday();
 }
 
 /** The last period that has ended, the Start dialog's default (row 1.1). */

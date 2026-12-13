@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ebicsResponse xmlns="urn:org:ebics:H005" xmlns:ds="http://www.w3.org/2000/09/xmldsig#" Version="H005" Revision="1">
+  <header authenticate="true">
+    <static>
+      <TransactionID>3009C8CB1FF39CF58ED7832E6F5B70E1</TransactionID>
+      <NumSegments>2</NumSegments>
+    </static>
+    <mutable>
+      <TransactionPhase>Initialisation</TransactionPhase>
+      <SegmentNumber lastSegment="false">1</SegmentNumber>
+      <ReturnCode>000000</ReturnCode>
+      <ReportText>[EBICS_OK] OK &amp; fine</ReportText>
+    </mutable>
+  </header>
+  <AuthSignature>
+    <ds:SignedInfo>
+      <ds:CanonicalizationMethod Algorithm="http://www.w3.org/TR/2001/REC-xml-c14n-20010315"/>
+      <ds:SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"/>
+      <ds:Reference URI="#xpointer(//*[@authenticate='true'])">
+        <ds:Transforms>
+          <ds:Transform Algorithm="http://www.w3.org/TR/2001/REC-xml-c14n-20010315"/>
+        </ds:Transforms>
+        <ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>
+        <ds:DigestValue>k1bu0i84uD73pfQ0DBmnsmzI5Up2TMIzdPmzqxqEMRo=</ds:DigestValue>
+      </ds:Reference>
+    </ds:SignedInfo>
+    <ds:SignatureValue>FHPGx6TLgkTK9rSEaYfMTZjaTTTASd+XxiJnQNEA2jF2xSWorNfxVf9hvsoLRgOBzzSKbfGLIJRH9G1RvXx135otO88HIQZqyRTeaM5ys29EMO5j1BOfD2+WehondwP31n+DH/lGO1GZ4P+f7TNOiFFpDr027mxM8Diu/NxDjD5ZE7KVU/t0dmLbBXp7/AOY60CjirxZr5VrEHu/NTdpwIRDphYl3hEpqoEmiHATgFQnC8I14+iI5FPBBHBnstd0ggCa31KnlCJCjF1g+B6PiQnh7mGV23EnpSpSvTMpRbvSFBhpLsz7yZZ+TX+VRdkYfxW6w9eBeiWUGESCRndhoQ==</ds:SignatureValue>
+  </AuthSignature>
+  <body>
+    <DataTransfer>
+      <DataEncryptionInfo authenticate="true">
+        <EncryptionPubKeyDigest Version="E002" Algorithm="http://www.w3.org/2001/04/xmlenc#sha256">MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM=</EncryptionPubKeyDigest>
+        <TransactionKey>WlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpa&#13;
+        WlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpa</TransactionKey>
+      </DataEncryptionInfo>
+      <OrderData>RERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERA==</OrderData>
+    </DataTransfer>
+    <ReturnCode authenticate="true">000000</ReturnCode>
+    <TimestampBankParameter authenticate="true">2026-10-01T06:00:01.000Z</TimestampBankParameter>
+  </body>
+</ebicsResponse>

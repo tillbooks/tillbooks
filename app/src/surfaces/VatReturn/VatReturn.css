@@ -16,16 +16,22 @@
  * declaration.
  */
 
-/* `.vr` on the root `<section>` is a namespace hook and carries NO declaration on purpose, which is
-   the one place this surface departs from `.oi` / `.rp` / `.pay` (each a `flex column` with a gap).
-   Every block below already sets its own `margin-top: var(--t-space-2)`, so a column gap here would
-   double every gap on the surface. It is not a second orphan class: it is a prefix root. */
+/* `.vr` on the root `<section>` is a flex column with ONE gap token, exactly like `.oi` / `.rp` / `.pay`.
+   The gap is the whole vertical rhythm: a block never sets its own stacking `margin-top`, so a block
+   added later (the settlement finding) or a shared component dropped in (EmptyState, a refusal panel)
+   cannot touch its neighbour by forgetting one. Margins that remain inside a block are internal. */
+.vr {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+}
 
 /* --- the header ------------------------------------------------------------------------------
  * The page header is the shared `SurfaceHeader` primitive (D118 B2): the title, the inline
  * `SurfaceHelp`, the subtitle and the right-pinned action slot come from `SurfaceHeader.css`. The
- * bespoke head/title/subtitle/actions rules this surface once carried are gone. `.vr-picker-pop`
- * still positions `right: 0` against its trigger inside the primitive's right-pinned slot. */
+ * bespoke head/title/subtitle/actions rules this surface once carried are gone. The period trigger
+ * sits in the primitive's LEFT filter slot, so `.vr-picker-pop` opens `left: 0` from it, and
+ * `useKeepInView` moves it back inside the pane where the pane is narrower than the menu. */
 
 /* --- the one-line rest states (D152) ----------------------------------------------------------
  * The journey, the Abstimmung and the filed state each rest as ONE line: a glyph where a state needs
@@ -40,7 +46,7 @@
   display: flex;
   align-items: center;
   gap: var(--t-space-0-5);
-  margin: var(--t-space-2) 0 0;
+  margin: 0;
   font-size: var(--t-font-md);
   line-height: var(--t-lh-md);
 }
@@ -96,7 +102,7 @@
 
 .vr-journey {
   list-style: none;
-  margin: var(--t-space-2) 0 0;
+  margin: var(--t-space-2) 0 0; /* internal: the strip opens under its own line */
   padding: 0;
   display: flex;
   flex-wrap: wrap;
@@ -153,27 +159,6 @@
 }
 
 /* --- the payable strip ---------------------------------------------------------------------- */
-
-.vr-payable {
-  margin-top: var(--t-space-2);
-  padding: var(--t-space-2);
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--t-space-2);
-}
-
-.vr-payable-label {
-  margin: 0;
-  color: var(--t-text-dim);
-}
-
-/* The figure is `.t-money` in the markup (nowrap, tabular); this sets its size. */
-.vr-payable .vr-payable-figure {
-  margin: 0;
-  font-size: var(--t-font-2xl);
-  line-height: var(--t-lh-2xl);
-}
 
 /* --- the Abstimmung ------------------------------------------------------------------------- */
 
@@ -244,7 +229,6 @@
 /* --- the form ------------------------------------------------------------------------------- */
 
 .vr-form {
-  margin-top: var(--t-space-2);
   display: flex;
   flex-direction: column;
   gap: var(--t-space-2);
@@ -406,7 +390,7 @@
 .vr-picker-pop {
   position: absolute;
   top: calc(100% + var(--t-space-0-5));
-  right: 0;
+  left: 0;
   z-index: var(--t-z-menu);
   min-width: 20rem;
   padding: var(--t-space-1);
@@ -493,7 +477,6 @@
 
 .vr-export-refusal,
 .vr-export-check {
-  margin-top: var(--t-space-2);
   padding: var(--t-space-2);
 }
 
@@ -573,8 +556,12 @@
    row. */
 
 .vr-settle {
-  margin-top: var(--t-space-2);
   padding: var(--t-space-2);
+}
+
+/* The step inside the head card: no padding of its own, so no empty band above or beside its button. */
+.vr-settle--step {
+  padding: 0;
 }
 
 .vr-settle-head {
@@ -717,6 +704,7 @@
 /* D198: the settlement feed's pre-filing finding: a quiet panel under the Abstimmung, one line per kind,
    the sales behind a disclosure. A finding, so the warn glyph and no accent. */
 .vr-settlement {
+  padding: var(--t-space-2);
   display: flex;
   flex-direction: column;
   gap: var(--t-space-1);
@@ -762,4 +750,979 @@
 .vr-settlement-chip:focus-visible {
   outline: 2px solid var(--t-focus-ring);
   outline-offset: 2px;
+}
+
+/* --- the MWST-Abrechnung screen of 12.12.2026 (round 3) ------------------------------------------
+ * The period list on the left (`vat.return_layout: periods_left`), the compact sticky head, the checks as
+ * one line of marks, the paged drill with a receipt mark per row, and the docked receipt column. Tokens
+ * only, one ink: the accent stays off this screen; overdue and warn marks use the warn token.
+ */
+.vr-layout {
+  display: block;
+}
+
+.vr-layout--periods {
+  display: grid;
+  grid-template-columns: minmax(10rem, 13rem) minmax(0, 1fr);
+  gap: var(--t-space-3);
+  align-items: start;
+}
+
+.vr-layout > *,
+.vr-main > *,
+.vr-work > * {
+  min-width: 0;
+}
+
+.vr-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+  min-width: 0;
+}
+
+.vr--periods-left .vr-picker {
+  display: none;
+}
+
+.vr-periods {
+  position: sticky;
+  top: calc(var(--surface-header-height, 0px) + var(--t-space-1));
+}
+
+.vr-periods ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-0-5);
+}
+
+.vr-period {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 var(--t-space-1);
+  width: 100%;
+  padding: var(--t-space-1);
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: none;
+  color: var(--t-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.vr-period > * {
+  min-width: 0;
+}
+
+.vr-period:hover,
+.vr-period--current {
+  background: var(--t-bg-soft);
+}
+
+.vr-period-name {
+  display: inline-flex;
+  gap: var(--t-space-0-5);
+  align-items: center;
+  font-weight: 600;
+}
+
+.vr-period-due,
+.vr-period-amount {
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  color: var(--t-text-dim);
+}
+
+.vr-period-amount {
+  grid-column: 2;
+  grid-row: 1;
+  text-align: right;
+}
+
+.vr-period[data-due-state='overdue'] .vr-period-due {
+  color: var(--t-warn);
+}
+
+.vr-period-glyph {
+  flex: none;
+}
+
+.vr-card-head {
+  position: sticky;
+  top: var(--surface-header-height, 0px);
+  z-index: var(--t-z-sticky);
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-1) var(--t-space-2);
+  align-items: center;
+  padding: var(--t-space-1) 0;
+  background: var(--t-bg);
+}
+
+.vr-head-period {
+  font-weight: 600;
+}
+
+.vr-head-amount {
+  margin-left: auto;
+  font-weight: 600;
+}
+
+.vr-due {
+  position: relative;
+  display: inline-flex;
+  gap: var(--t-space-1);
+  align-items: center;
+  color: var(--t-text-dim);
+}
+
+.vr-due--overdue .vr-due-date {
+  color: var(--t-warn);
+}
+
+.vr-due-date {
+  display: inline-flex;
+  gap: var(--t-space-0-5);
+  align-items: center;
+}
+
+.vr-due-statutory {
+  font-size: var(--t-font-sm);
+}
+
+.vr-due-ext {
+  display: inline-flex;
+  gap: var(--t-space-0-5);
+  align-items: center;
+  min-width: 0;
+  font-size: var(--t-font-sm);
+}
+
+.vr-due-field {
+  width: 9rem;
+}
+
+.vr-due-note {
+  width: min(16rem, 40vw);
+  font-size: var(--t-font-sm);
+}
+
+.vr-due-toast {
+  display: inline-flex;
+  gap: var(--t-space-1);
+  align-items: center;
+  font-size: var(--t-font-sm);
+}
+
+.vr-due-error {
+  color: var(--t-danger);
+  font-size: var(--t-font-sm);
+}
+
+.vr-check {
+  display: inline-flex;
+  gap: var(--t-space-0-5);
+  align-items: center;
+  padding: var(--t-space-0-5) var(--t-space-1);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-full);
+  background: none;
+  color: var(--t-text);
+  font: inherit;
+  font-size: var(--t-font-sm);
+}
+
+.vr-check--ok .vr-check-glyph {
+  color: var(--t-success);
+}
+
+.vr-check--warn .vr-check-glyph {
+  color: var(--t-warn);
+}
+
+button.vr-check--warn {
+  cursor: pointer;
+}
+
+.vr-work {
+  display: block;
+}
+
+.vr-work--receipt {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(20rem, 26rem);
+  gap: var(--t-space-2);
+  align-items: start;
+}
+
+.vr-drill-tools {
+  display: flex;
+  gap: var(--t-space-2);
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: var(--t-space-1);
+  font-size: var(--t-font-sm);
+}
+
+.vr-drill-filter {
+  display: inline-flex;
+  gap: var(--t-space-0-5);
+  align-items: center;
+}
+
+.vr-drill-count {
+  color: var(--t-text-dim);
+}
+
+.vr-drill-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: var(--t-space-1);
+  align-items: center;
+  border-radius: var(--t-radius-sm);
+}
+
+.vr-drill-item > * {
+  min-width: 0;
+}
+
+.vr-drill-item:hover,
+.vr-drill-item--selected {
+  background: var(--t-bg-soft);
+}
+
+.vr-drill-list--rows .vr-drill-entry {
+  display: grid;
+  grid-template-columns: 6.5rem 7rem minmax(0, 1fr);
+  gap: var(--t-space-1);
+  width: 100%;
+  min-width: 0;
+  text-align: left;
+}
+
+.vr-drill-text,
+.vr-drill-list--rows .vr-drill-ref {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.vr-drill-next {
+  margin-top: var(--t-space-1);
+}
+
+.vr-receipt {
+  position: sticky;
+  /* Below the sticky surface header and the one-line head beside the panel, never under them. */
+  top: calc(var(--surface-header-height, 0px) + var(--t-control-h) + var(--t-space-3));
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-1);
+  max-height: calc(100vh - var(--surface-header-height, 0px) - var(--t-control-h) - 2 * var(--t-space-3));
+  overflow: auto;
+  padding: var(--t-space-2);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-elev);
+}
+
+.vr-receipt--overlay {
+  position: fixed;
+  inset: var(--t-space-3);
+  z-index: var(--t-z-overlay);
+  max-height: none;
+}
+
+.vr-receipt--inline {
+  position: static;
+  max-height: none;
+}
+
+.vr-receipt-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--t-space-1);
+  align-items: center;
+}
+
+.vr-receipt-name {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.vr-receipt-date {
+  color: var(--t-text-dim);
+  font-size: var(--t-font-sm);
+}
+
+.vr-receipt-head > * {
+  min-width: 0;
+}
+
+.vr-receipt-title {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+
+.vr-receipt-actions {
+  display: inline-flex;
+  gap: var(--t-space-0-5);
+  align-items: center;
+}
+
+/* The panel body: the facts, the preview, one Belege block, each with room above it. */
+.vr-receipt-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-2);
+  min-width: 0;
+}
+
+/* With no file yet, the dashed attach area is the empty state: the Files empty card above it would say it twice. */
+.vr-receipt .files-linked:has(.files-linked-drop) .state-panel {
+  display: none;
+}
+
+@media (max-width: 1500px) {
+  .vr-work--receipt {
+    grid-template-columns: minmax(0, 1fr) 22rem;
+  }
+}
+
+@media (max-width: 900px) {
+  .vr-layout--periods {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .vr-periods {
+    display: none;
+  }
+
+  .vr--periods-left .vr-picker {
+    display: block;
+  }
+
+  .vr-work--receipt {
+    display: block;
+  }
+
+  .vr-receipt {
+    position: fixed;
+    inset: 0;
+    z-index: var(--t-z-overlay);
+    max-height: none;
+    border-radius: 0;
+  }
+}
+
+/* The drill as the mockup's table (Datum, Beleg-Nr., Text, Gegenpartei, Betrag, Steuer, receipt mark, open icon)
+ * and its sum line. Real tracks: the amounts and the two icons have fixed minimums, the text columns yield first,
+ * and the box's container query DROPS columns when it is narrow instead of overprinting them: beside the docked
+ * panel Text and Gegenpartei go (the panel names both), on a phone the Steuer goes too. Rows take the Bank list's
+ * dense row height. */
+.vr-drill-box {
+  container: vr-drill / inline-size;
+  min-width: 0;
+}
+
+.vr-drill-grid {
+  display: grid;
+  /* Eight fixed tracks, every cell placed in its own by `data-col`, so a dropped column leaves its track empty
+     instead of shifting the next cell into it. Datum, Beleg-Nr. and the two amounts at their content width; Text
+     and Gegenpartei share the free width (Text has the smaller floor, so it is cut first). A Ziffer without a
+     Steuer box leaves the Steuer track empty, at zero width. */
+  grid-template-columns: max-content max-content minmax(4rem, 1fr) minmax(7rem, 1fr) max-content max-content 2rem 2rem;
+  column-gap: var(--t-space-1);
+  align-items: center;
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+}
+
+.vr-drill-head,
+.vr-drill-grid > .vr-drill-item {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+}
+
+.vr-drill-head {
+  height: var(--t-row-head-h);
+}
+
+.vr-drill-grid > .vr-drill-item {
+  height: var(--t-row-h);
+}
+
+.vr-drill-head > span {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--t-text-dim);
+}
+
+.vr-drill-grid .vr-num {
+  /* The form's money cells are 9rem wide (`.vr-num`); in the drill a money track is as wide as its figures, or the
+     row's icons are pushed past the table's edge beside the docked panel. */
+  width: auto;
+  text-align: right;
+}
+
+.vr-drill-grid > .vr-drill-item > [role='cell'] {
+  min-width: 0;
+  padding: 0;
+  cursor: pointer;
+}
+
+.vr-drill-grid .vr-drill-ref {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.vr-drill-grid .vr-drill-receipt,
+.vr-drill-grid .vr-drill-open {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+
+.vr-drill-grid > .vr-drill-item:hover,
+.vr-drill-grid > .vr-drill-item--selected {
+  background: var(--t-bg-soft);
+}
+
+.vr-drill-party {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--t-text-dim);
+}
+
+.vr-drill-none {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--t-text-dim);
+}
+
+.vr-drill-sum {
+  margin: var(--t-space-1) 0 0;
+  font-size: var(--t-font-sm);
+  color: var(--t-text-dim);
+}
+
+.vr-drill-grid [data-col='date'] {
+  grid-column: 1;
+}
+
+.vr-drill-grid [data-col='ref'] {
+  grid-column: 2;
+}
+
+.vr-drill-grid [data-col='text'] {
+  grid-column: 3;
+}
+
+.vr-drill-grid [data-col='party'] {
+  grid-column: 4;
+}
+
+.vr-drill-grid [data-col='amount'] {
+  grid-column: 5;
+}
+
+.vr-drill-grid [data-col='tax'] {
+  grid-column: 6;
+}
+
+.vr-drill-grid [data-col='receipt'] {
+  grid-column: 7;
+}
+
+.vr-drill-grid [data-col='open'] {
+  grid-column: 8;
+}
+
+/* One type size in the drill: the money cells take the row's size, with tabular figures. */
+.vr-drill-grid .t-money,
+.vr-drill-sum.t-money {
+  font-size: inherit;
+}
+
+@container vr-drill (max-width: 44rem) {
+  /* Text and Gegenpartei drop: the Text track is zero, the Gegenpartei track is the free room, and Datum,
+     Beleg-Nr. and both amounts keep their content width (the reference is never cut while the row has room). */
+  .vr-drill-grid {
+    grid-template-columns: max-content max-content 0 1fr max-content max-content 2rem 2rem;
+  }
+
+  .vr-drill-grid [data-col='text'],
+  .vr-drill-grid [data-col='party'] {
+    display: none;
+  }
+}
+
+@container vr-drill (max-width: 26rem) {
+  /* The phone: the Steuer drops too; the reference yields only when the row has no room left. */
+  .vr-drill-grid {
+    grid-template-columns: max-content minmax(0, max-content) 0 1fr max-content 0 2rem 2rem;
+    column-gap: var(--t-space-0-5);
+  }
+
+  .vr-drill-grid [data-col='tax'] {
+    display: none;
+  }
+}
+
+/* The ESTV look (`vat.return_form_look = estv`): parts, Ziffer boxes, Satz, boxed fields. Tokens only. */
+.vr-estv-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+}
+
+.vr-estv-table th,
+.vr-estv-table td {
+  padding: var(--t-space-0-5) var(--t-space-1);
+  text-align: left;
+  font-weight: 400;
+}
+
+.vr-estv-table thead th {
+  color: var(--t-text-dim);
+}
+
+.vr-estv-part th {
+  padding-top: var(--t-space-2);
+  font-weight: 600;
+  border-bottom: 1px solid var(--t-border);
+}
+
+.vr-estv-sub th {
+  padding-top: var(--t-space-1);
+  color: var(--t-text-dim);
+}
+
+.vr-estv-code {
+  display: inline-block;
+  min-width: 3rem;
+  padding: 0 var(--t-space-0-5);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-sm);
+  text-align: center;
+}
+
+.vr-estv-field {
+  display: inline-block;
+  min-width: 8rem;
+  min-height: 1.5em;
+  padding: 0 var(--t-space-0-5);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-sm);
+  text-align: right;
+}
+
+.vr-estv-field--none {
+  border-color: transparent;
+}
+
+.vr-estv-row--total .vr-estv-label,
+.vr-estv-row--total .vr-estv-field {
+  font-weight: 600;
+}
+
+/* The Satz beside the label shows only where the Satz track is emptied (narrow windows). */
+.vr-estv-label-rate {
+  display: none;
+}
+
+@media (max-width: 900px) {
+  /* The Satz track is emptied, never removed: a row whose label spans the Satz track (200, 289, 299) and a row
+     with a rate keep the same columns, so no box shifts under the wrong header. The rate sits with the label. */
+  .vr-estv-rate-text {
+    display: none;
+  }
+
+  .vr-estv-table .vr-estv-rate {
+    padding-inline: 0;
+  }
+
+  .vr-estv-label-rate {
+    display: inline;
+    margin-left: var(--t-space-1);
+    color: var(--t-text-dim);
+    white-space: nowrap;
+  }
+
+  .vr-estv-field {
+    min-width: 5.5rem;
+  }
+}
+
+/* Round 4 (D272, the owner's go of 12.12.2026, frame §11 and §12). The head card leads, the form follows. Tokens only. */
+.vr-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-1);
+  min-width: 0;
+  padding: var(--t-space-2);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-card);
+  background: var(--t-bg-elev);
+}
+
+.vr-card .vr-card-head {
+  position: static;
+  padding: 0;
+  background: none;
+}
+
+/* Beside the open panel: one line that never wraps; the state word yields first, chips are glyph and count. */
+.vr-minihead {
+  position: sticky;
+  top: var(--surface-header-height, 0px);
+  z-index: var(--t-z-sticky);
+  display: flex;
+  flex-wrap: nowrap;
+  gap: var(--t-space-1) var(--t-space-2);
+  align-items: center;
+  min-width: 0;
+  min-height: var(--t-control-h);
+  padding: var(--t-space-1) 0;
+  background: var(--t-bg);
+  white-space: nowrap;
+}
+
+.vr-minihead > * {
+  flex: 0 0 auto;
+}
+
+.vr-minihead .vr-due-date {
+  white-space: nowrap;
+}
+
+.vr-minihead-state {
+  flex: 0 1000 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.vr-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-1);
+  align-items: center;
+  min-width: 0;
+}
+
+.vr-chips--compact {
+  flex-wrap: nowrap;
+}
+
+/* One height per row (button-row-height convention): in the one-line head the chips sit beside the 32px calendar
+   button, so they take the btn--sm height there. */
+.vr-chips--compact .vr-chip {
+  min-height: 32px;
+}
+
+/* The header's «Weitere Aktionen» sits beside the 32px gear and the btn--sm export: the same 32px square. */
+.vr-more .btn--icon {
+  width: 32px;
+  height: 32px;
+}
+
+.vr-chip {
+  display: inline-flex;
+  gap: var(--t-space-0-5);
+  align-items: center;
+  min-height: var(--t-control-h);
+  padding: 0 var(--t-space-1);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-full);
+  background: transparent;
+  color: var(--t-text);
+  font: inherit;
+  font-size: var(--t-font-sm);
+  cursor: pointer;
+  transition: background-color var(--t-motion-hover);
+}
+
+.vr-chip:hover,
+.vr-chip[aria-pressed='true'] {
+  background: var(--t-bg-soft);
+}
+
+.vr-chip:focus-visible {
+  outline: none;
+  box-shadow: var(--t-focus-ring);
+}
+
+.vr-chip-glyph,
+.vr-zmark-glyph {
+  color: var(--t-warn);
+}
+
+/* The warn clip with its count on a Ziffer with bookings missing a receipt. */
+.vr-zmark {
+  display: inline-flex;
+  gap: var(--t-space-0-5);
+  align-items: center;
+  margin-left: var(--t-space-1);
+  font-size: var(--t-font-sm);
+}
+
+/* The whole Ziffer row is the target: hover tint, the chevron is its keyboard control. */
+.vr-row--click,
+.vr-estv-row--click {
+  cursor: pointer;
+  transition: background-color var(--t-motion-hover);
+}
+
+.vr-row--click:hover,
+.vr-estv-row--click:hover,
+.vr-row--open,
+.vr-estv-row--open {
+  background: var(--t-bg-soft);
+}
+
+.vr-row--click:focus-within,
+.vr-estv-row--click:focus-within {
+  box-shadow: var(--t-focus-ring);
+}
+
+/* The ESTV form spans its column, rows of one line with a hairline, the boxes at the right edge. */
+.vr-estv-row th,
+.vr-estv-row td {
+  height: var(--t-row-h);
+  white-space: nowrap;
+  box-shadow: inset 0 -1px 0 var(--t-border);
+}
+
+.vr-estv-label {
+  width: 100%;
+  max-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vr-estv-row--total .vr-estv-field {
+  border-color: var(--t-border-strong);
+}
+
+/* The label keeps a readable minimum (the short labels: Normal, Total Entgelte) and yields with an ellipsis past it. */
+.vr-estv-label-text {
+  display: block;
+  min-width: 6rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The warn clip with its count and the chevron sit in fixed tracks at the right edge: one gap on every row. */
+.vr-estv-mark {
+  width: 3.5rem;
+  text-align: right;
+}
+
+.vr-estv-mark .vr-zmark {
+  margin-left: 0;
+}
+
+.vr-estv-x {
+  width: 2rem;
+  text-align: center;
+}
+
+.vr-estv-x .vr-drill {
+  margin-left: 0;
+}
+
+/* Beside the docked panel the form shares the width: tighter cells and boxes, so no label is cut to a letter. */
+.vr-work--receipt .vr-estv-table th,
+.vr-work--receipt .vr-estv-table td {
+  padding-inline: var(--t-space-0-5);
+}
+
+.vr-work--receipt .vr-estv-field {
+  min-width: 6rem;
+}
+
+.vr-work--receipt .vr-estv-label-text {
+  min-width: 5.5rem;
+}
+
+@media (max-width: 640px) {
+  /* Phone: a long Ziffer name wraps instead of being cut. */
+  .vr-estv-row th,
+  .vr-estv-row td {
+    height: auto;
+    min-height: var(--t-row-h);
+  }
+
+  /* The phone: a row may take two lines. The label wraps inside its own cell (never cut, never under a box): it
+     drops the one-line squeeze, so its words set the cell's minimum and the boxes keep their width. */
+  .vr-estv-row .vr-estv-label {
+    max-width: none;
+    white-space: normal;
+  }
+
+  .vr-estv-label-text {
+    display: inline;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    hyphens: auto;
+  }
+
+  .vr-estv-field {
+    white-space: nowrap;
+  }
+
+  /* The phone: tighter cells and boxes so the row fits the width. */
+  .vr-estv-table th,
+  .vr-estv-table td {
+    padding-inline: var(--t-space-0-5);
+  }
+
+  .vr-estv-code {
+    min-width: 2.5rem;
+  }
+
+  .vr-estv-field {
+    min-width: 4.5rem;
+  }
+
+  /* The receipt marks give way on the phone: the head's chip counts them, the drill marks each booking. */
+  .vr-estv-mark,
+  .vr-estv-table thead th:nth-child(6) {
+    display: none;
+  }
+
+  /* The docked panel is a full sheet on the phone. */
+  .vr-side {
+    position: fixed;
+    inset: 0;
+    z-index: var(--t-z-overlay);
+    max-height: none;
+    border-radius: 0;
+  }
+}
+
+/* The extension popover, below the calendar icon; useKeepInView keeps it inside the pane. */
+.vr-due-pop {
+  position: absolute;
+  top: calc(100% + var(--t-space-0-5));
+  left: 0;
+  z-index: var(--t-z-menu);
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-1);
+  width: max-content;
+  padding: var(--t-space-2);
+}
+
+.vr-due-pop-field {
+  display: inline-flex;
+  gap: var(--t-space-1);
+  align-items: center;
+  font-size: var(--t-font-sm);
+}
+
+/* The booking's facts at the top of the panel. */
+.vr-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--t-space-0-5) var(--t-space-2);
+  margin: 0;
+  font-size: var(--t-font-sm);
+}
+
+.vr-facts dt {
+  color: var(--t-text-dim);
+}
+
+.vr-facts dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* One size for every fact value; money keeps its tabular figures only. */
+.vr-facts .t-money {
+  font-size: inherit;
+}
+
+.vr-receipt-pos {
+  margin-right: var(--t-space-0-5);
+  color: var(--t-text-dim);
+  white-space: nowrap;
+}
+
+/* The bookings behind the Differenz (round 4): one row per booking, opening it in the panel. */
+.vr-diff {
+  margin-top: var(--t-space-2);
+}
+
+.vr-diff-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.vr-diff-row {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) max-content;
+  gap: var(--t-space-2);
+  align-items: baseline;
+  width: 100%;
+  padding: var(--t-space-1) 0;
+  border: 0;
+  border-bottom: 1px solid var(--t-border);
+  background: none;
+  color: var(--t-text);
+  font: inherit;
+  font-size: var(--t-font-sm);
+  text-align: left;
+}
+
+button.vr-diff-row {
+  cursor: pointer;
+  transition: background-color var(--t-motion-hover) var(--t-ease-out);
+}
+
+button.vr-diff-row:hover {
+  background: var(--t-bg-soft);
+}
+
+button.vr-diff-row:focus-visible {
+  outline: none;
+  box-shadow: var(--t-focus-ring);
+}
+
+.vr-diff-row > * {
+  min-width: 0;
+}
+
+.vr-diff-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vr-diff-date,
+.vr-diff-row--rest .vr-diff-text,
+.vr-diff-more {
+  color: var(--t-text-dim);
+}
+
+.vr-diff-more {
+  margin: var(--t-space-1) 0 0;
+  font-size: var(--t-font-sm);
 }

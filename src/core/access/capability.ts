@@ -49,7 +49,7 @@ import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import type { SqliteStore } from '../store/sqlite-store.js';
 import type { CapabilityPort } from '../ports.js';
-import { AGENT_ACTOR, SERVED_STRANGER_ACTOR } from './actors.js';
+import { AGENT_ACTOR, credentialNow, isTokenActor, SERVED_MEMBER_ACTOR_PREFIX, SERVED_STRANGER_ACTOR, TOKEN_ACTOR_PREFIX } from './actors.js';
 import { isPluginCallActor } from '../plugins/callScope.js';
 import type { IdentitySource } from './actors.js';
 import type { Capability } from './capabilities.js';
@@ -109,13 +109,83 @@ export function memberFor(
     .get(workspaceId, actor) as
     | { member_id: string; user_id: string; role: string; accepted_at: string | null }
     | undefined;
-  if (row === undefined) return undefined;
+  if (row === undefined) return isTokenActor(actor) ? tokenMemberFor(store, workspaceId, actor) : undefined;
   return {
     memberId: row.member_id,
     userId: row.user_id,
     role: row.role,
     accepted: row.accepted_at !== null,
   };
+}
+
+/**
+ * D264: a personal API token's binding is its MINTER'S membership in the token's own workspace, read
+ * live on every call: the token holds exactly what the person holds there now, and nothing anywhere
+ * else (§H-TENANT: the token row must carry this workspace id). A revoked token resolves to nothing
+ * here as well as at the door, and so does an expired one (wall clock, `credentialNow`): a rule or a
+ * scheduled job a token authored stops acting the moment the token lapses, not at its next request.
+ */
+function tokenMemberFor(store: SqliteStore, workspaceId: string, actor: string): MemberBinding | undefined {
+  const row = store.db
+    .prepare(
+      `SELECT m.id AS member_id, m.user_id, m.role, m.accepted_at
+         FROM api_token t
+         JOIN workspace_member m ON m.workspace_id = t.workspace_id AND m.user_id = t.user_id
+        WHERE t.id = ? AND t.workspace_id = ? AND t.revoked_at IS NULL AND t.expires_at > ?`,
+    )
+    .get(actor.slice(TOKEN_ACTOR_PREFIX.length), workspaceId, credentialNow()) as
+    | { member_id: string; user_id: string; role: string; accepted_at: string | null }
+    | undefined;
+  if (row === undefined) return undefined;
+  return { memberId: row.member_id, userId: row.user_id, role: row.role, accepted: row.accepted_at !== null };
+}
+
+/**
+ * THE PERSON BEHIND AN ACTOR, for every "another person must" rule (four eyes, self-approval, the
+ * creator may not release). The answer is ONE key per person, `user:<user_id>`, whichever way they
+ * reached the book, because a person has several actor strings (D264 critics r1, r2):
+ *   - a personal API token `token:<id>` is its minter (its row, revoked or expired too: who it was
+ *     does not lapse);
+ *   - a served member is `member:<user_id>`;
+ *   - a locally seated person (`studio`, the first owner, a local accept) is the user row bound to
+ *     that actor (`user.actor_id`, unique): the same binding `memberFor` uses;
+ *   - a stored column may hold the user id itself.
+ * Anything that resolves to no person (a machine actor, an unknown string) is compared as itself.
+ * The key is an opaque comparison value; no tenant data leaves this function.
+ */
+// `_workspaceId` stays in the signature so every caller names the workspace it asks about; a person is
+// the same person in every workspace of the install, so no lookup needs it.
+export function principalOf(store: SqliteStore, _workspaceId: string, actor: string | null | undefined): string | null {
+  if (actor === null || actor === undefined || actor === '') return null;
+  const person = (userId: string): string => `user:${userId}`;
+  if (isTokenActor(actor)) {
+    // By the token id alone, deliberately not scoped to this workspace (critic r3): a restored copy
+    // keeps the token's `created_by` stamps but never its row (api_token is an identity table), and
+    // the minter must still be the drafter there. The answer is an opaque comparison key that leaves
+    // this function only as a boolean; no row of another workspace is read out (§H-TENANT holds
+    // for data). A token minted in another book entirely stays itself.
+    const row = store.db
+      .prepare('SELECT user_id FROM api_token WHERE id = ?')
+      .get(actor.slice(TOKEN_ACTOR_PREFIX.length)) as { user_id: string } | undefined;
+    return row === undefined ? actor : person(row.user_id);
+  }
+  // The user row whose actor this is (user.actor_id is unique across the install: one person, one
+  // bound actor). A person is a person in every workspace, also in a restored copy that holds no
+  // member rows yet; the key is opaque and only compared.
+  const bound = store.db.prepare('SELECT id FROM user WHERE actor_id = ?').get(actor) as { id: string } | undefined;
+  if (bound !== undefined) return person(bound.id);
+  // A stored column may hold the user id itself (the primary key, install-wide: also in a restored
+  // copy that holds no member rows yet).
+  const byId = store.db.prepare('SELECT id FROM user WHERE id = ?').get(actor) as { id: string } | undefined;
+  if (byId !== undefined) return person(byId.id);
+  if (actor.startsWith(SERVED_MEMBER_ACTOR_PREFIX)) return person(actor.slice(SERVED_MEMBER_ACTOR_PREFIX.length));
+  return actor;
+}
+
+/** Are `a` and `b` the same person here (see `principalOf`)? Null never matches. */
+export function samePerson(store: SqliteStore, workspaceId: string, a: string | null | undefined, b: string | null | undefined): boolean {
+  const pa = principalOf(store, workspaceId, a);
+  return pa !== null && pa === principalOf(store, workspaceId, b);
 }
 
 /**
@@ -188,6 +258,8 @@ export function parseCapabilities(json: string): readonly Capability[] {
  */
 export function isGovernedSeat(store: SqliteStore, actor: string): boolean {
   if (actor === AGENT_ACTOR) return true;
+  // D264: a personal API token is a machine acting for a person, never the person.
+  if (isTokenActor(actor)) return true;
   if (isPluginCallActor(actor)) return true;
   const row = store.db.prepare('SELECT kind FROM user WHERE actor_id = ?').get(actor) as { kind: string } | undefined;
   return row?.kind === 'agent';

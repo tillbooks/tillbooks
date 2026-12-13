@@ -15,7 +15,7 @@
  * (the padlock; propose and draft disabled without `pay`, the editors without their rights, each with
  * a visible reason).
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
@@ -26,12 +26,16 @@ import { Modal } from '../../components/Modal';
 import { Select } from '../../components/Select';
 import { Field } from '../../components/Field';
 import { Status, type StatusKind } from '../../components/Status';
+import { Tooltip } from '../../components/Tooltip';
+import { BankGlyph, CalendarGlyph, KIND_GLYPHS, type GlyphProps } from '../../components/icons';
 import { EmptyState, ErrorBanner, PermissionDenied, Skeleton } from '../../components/states';
 import { refusalText } from '../../components/states/refusalText';
 import { useCan, CAP } from '../../lib/capabilities';
 import { LiquidityChart } from './LiquidityChart';
 import { asArray, debtorEligible, defaultDebitAccountId, xmlDownloadHref, type DebtorAccountOption } from './model';
 import {
+  unknownReceiptsOf,
+  type UnknownReceiptsView,
   ACCOUNT_UNKNOWN_KINDS,
   PLAN_HORIZONS,
   PLANNED_FLOW_DIRECTIONS,
@@ -502,6 +506,8 @@ export function PaymentPlanning() {
                   })}
             </p>
           )}
+          {/* D254 item 8: the receipts of unknown account this answer did not rely on. */}
+          <UnknownReceiptsNote unknown={unknownReceiptsOf(proposeError.unknownReceipts)} currency={currency} />
           <div className="pay-plan-breach-actions">
             {typeof proposeError.suggestedFloorMinor === 'number' && (
               <button
@@ -635,6 +641,7 @@ export function PaymentPlanning() {
             </p>
           )}
           {(plan.conservative ?? []).length > 0 && <ConservativeNotes lines={plan.conservative ?? []} currency={currency} />}
+          <UnknownReceiptsNote unknown={unknownReceiptsOf(plan.unknownReceipts)} currency={currency} />
           {plan.floorBreachedByBase !== null && (
             <p className="pay-plan-warn" role="note">
               <Status
@@ -981,4 +988,57 @@ function ConservativeNotes({ lines, currency }: { lines: readonly ConservativeLi
       ))}
     </ul>
   );
+}
+
+/**
+ * D254 item 8: the receipts a plan for chosen accounts cannot place, their count and sum, and whether the plan counted
+ * them (`liquidity.plan_unknown_receipts`). Nothing when there are none. Each receipt is one row (critic minor 5): its
+ * kind as an icon, what it is on hover or focus (the shared `Tooltip`), its day and amount.
+ */
+function UnknownReceiptsNote({ unknown, currency }: { unknown: UnknownReceiptsView | null; currency: string }) {
+  const t = useT();
+  if (unknown === null || unknown.count === 0) return null;
+  const amount = formatMoney(unknown.sumMinor, currency);
+  const which = unknown.counted ? 'counted' : 'notCounted';
+  const summary =
+    unknown.count === 1
+      ? t(`pay.plan.unknownReceipts.${which}.one`, { amount })
+      : t(`pay.plan.unknownReceipts.${which}.other`, { n: unknown.count, amount });
+  return (
+    <div className="pay-plan-warn" role="note">
+      <Status kind="warn" label={summary} />
+      {unknown.receipts.length > 0 && (
+        <ul className="pay-plan-unknown-receipts" aria-label={t('pay.plan.unknownReceipts.list')}>
+          {unknown.receipts.map((r, i) => {
+            const kind = isAccountUnknownKind(r.kind) ? t(`pay.plan.accountKind.${r.kind}`) : r.kind;
+            const detail = r.label === null ? kind : t('pay.plan.unknownReceipts.detail', { kind, label: r.label });
+            const Glyph = receiptGlyph(r.kind);
+            return (
+              <li key={`${r.ref ?? 'none'}-${r.date}-${i}`}>
+                <Tooltip content={detail}>
+                  <span className="pay-plan-unknown-glyph" tabIndex={0} role="img" aria-label={detail}>
+                    <Glyph size={16} />
+                  </span>
+                </Tooltip>
+                <span>{formatDate(r.date)}</span>
+                <span className="num">{formatMoney(r.amountMinor, currency)}</span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function isAccountUnknownKind(kind: string): kind is (typeof ACCOUNT_UNKNOWN_KINDS)[number] {
+  return (ACCOUNT_UNKNOWN_KINDS as readonly string[]).includes(kind);
+}
+
+/** The icon of a receipt's kind: an invoice for a customer or recurring invoice, a calendar for a planned flow. */
+function receiptGlyph(kind: string): (props: GlyphProps) => ReactElement {
+  if (kind === 'receivable' || kind === 'recurring') return KIND_GLYPHS.sales;
+  if (kind === 'planned') return CalendarGlyph;
+  if (kind === 'vat') return KIND_GLYPHS.ledger;
+  return BankGlyph;
 }

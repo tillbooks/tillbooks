@@ -23,6 +23,7 @@ import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { IconButton } from '../../components/IconButton';
 import { ActionFeedback } from '../../components/ActionFeedback';
 import './Configuration.css';
+import { bookToday } from '../../lib/bookDay';
 
 type Text = { en: string; 'de-CH': string };
 
@@ -102,7 +103,7 @@ export function ConfigurationPage({ workspaceId }: { workspaceId: string }) {
       return;
     }
     const answer = body as unknown as { package: unknown };
-    download(`till-config-${new Date().toISOString().slice(0, 10)}.json`, `${JSON.stringify(answer.package, null, 2)}\n`);
+    download(`till-config-${bookToday()}.json`, `${JSON.stringify(answer.package, null, 2)}\n`);
   }
 
   async function preview(next: unknown, name: string) {

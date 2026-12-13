@@ -262,7 +262,7 @@ export const PREVIEW_EXCLUDED: Readonly<Record<string, string>> = {
   project_import_preview: 'its commit project_import_commit takes expectPreviewSha256 of this exact CSV and refuses preview_stale itself, and re-runs every line through project_create or create_item (D239 pj-io-import-projects)',
   time_import_preview: 'its commit time_import_commit takes expectPreviewSha256 of this exact CSV and refuses preview_stale itself, and re-runs every line through the time_log path (rates, settings, locks)',
   items_import_preview: 'its commit items_import_commit takes the stored preview by previewId and re-checks every matched item itself, refusing stale_preview per row (D00 S6)',
-  preview_recurring_invoice: 'no commit takes its input: run_due_recurring runs every due Serie on the clock day through the same decisions and drafts what the stored schedule says at that moment (an unnumbered draft unless autoIssue), so a digest of one schedule\'s next run has no call to bind',
+  preview_recurring_invoice: 'no commit takes its input: run_due_recurring runs every due Serie on the book\'s day (time.zone) through the same decisions and drafts what the stored schedule says at that moment (an unnumbered draft unless autoIssue), so a digest of one schedule\'s next run has no call to bind',
   inventory_valuation_preview: 'its commit inventory_valuation_create stores a DRAFT run, which is itself the reviewed artefact; inventory_valuation_post posts it by id and refuses stale_draft on its own',
 };
 

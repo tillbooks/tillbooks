@@ -417,8 +417,9 @@ test('deadlines: Q2/2026 resolves the filing and payment items to 2026-08-29 (pe
   assert.equal(due.get('settlement_booked'), '2026-08-29');
   assert.equal(due.get('vat_return_computed'), '2026-07-30');
   assert.equal(due.get('no_drafts'), '2026-07-30');
-  // A semester (Saldo) end: 60 days after 2026-12-31 crosses the year.
-  assert.equal(resolveDueDates(VAT_PERIOD_TEMPLATE.items, '2026-12-31').get('eportal_filed'), '2027-03-01');
+  // A semester (Saldo) end crosses the year. `vat.due_rule = earliest` (default): the month end 28.02. is earlier
+  // than period end + 60 days (01.03.), so 28.02.; Q1 to Q3 keep + 60 days (the earlier of the two there).
+  assert.equal(resolveDueDates(VAT_PERIOD_TEMPLATE.items, '2026-12-31').get('eportal_filed'), '2027-02-28');
 });
 
 // --- G15 (7.1 / 7.2) -----------------------------------------------------------------------------

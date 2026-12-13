@@ -25,6 +25,7 @@ import './Kassen.css';
 import '../phone.css';
 import { Status } from '../../../components/Status';
 import { KasseAmount } from '../Kassenbuch/KasseAmount';
+import { bookToday } from '../../../lib/bookDay';
 
 export interface KasseDto {
   id: string;
@@ -64,7 +65,7 @@ export function parseMinor(raw: string): number | null {
   return Number(match[1]) * 100 + Number((match[2] ?? '').padEnd(2, '0'));
 }
 
-const todayIso = () => new Date().toISOString().slice(0, 10);
+const todayIso = () => bookToday();
 
 export function Kassen({
   workspaceId,

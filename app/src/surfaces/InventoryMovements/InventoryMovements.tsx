@@ -54,6 +54,7 @@ import { Field } from '../../components/Field';
 import { Select } from '../../components/Select';
 import './InventoryMovements.css';
 import { parseStockQty } from '../../lib/stockInput';
+import { bookToday } from '../../lib/bookDay';
 
 // The friendly single-leg movement types the Record drawer offers. `transfer_in` / `transfer_out` are
 // only produced by the Transfer drawer, so they are not selectable here.
@@ -161,7 +162,7 @@ const emptyMove = (): MoveDraft => ({
   movementType: 'receipt',
   qty: '',
   unitCostMinor: '',
-  effectiveDate: new Date().toISOString().slice(0, 10),
+  effectiveDate: bookToday(),
   lotId: '',
   serialId: '',
   description: '',
@@ -181,7 +182,7 @@ const emptyTransfer = (): TransferDraft => ({
   toLocationId: '',
   lotId: '',
   qty: '',
-  effectiveDate: new Date().toISOString().slice(0, 10),
+  effectiveDate: bookToday(),
   description: '',
 });
 

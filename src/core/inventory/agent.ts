@@ -32,6 +32,7 @@ import { inventoryMovementList } from './movement.js';
 import { inventoryValuationPreview, itemBookValueMinor } from './valuationPolicy.js';
 import { inventoryValuationReport } from './reconciliation.js';
 import { inventoryStocktakeList } from './stocktake.js';
+import { bookToday } from '../time/day.js';
 
 /**
  * D01 §11: the quantity of an outbound movement that its linked returns cancel (a delivery-note reversal books
@@ -139,7 +140,7 @@ function warehouseExists(ctx: WorkspaceContext, id: string): boolean {
 
 /** Today (ISO day) off the injected clock: no verb reads the wall clock directly (P1). */
 function today(ctx: WorkspaceContext): string {
-  return ctx.clock.now().slice(0, 10);
+  return bookToday(ctx);
 }
 
 /** The ISO day `days` before `from` (default today); a NEGATIVE `days` is that many days AFTER. */

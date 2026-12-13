@@ -119,6 +119,31 @@ export function backgroundTestEnv(env) {
   };
 }
 
+/** The full gate's default Node heap in MB. See `gateHeapEnv`. */
+export const GATE_HEAP_MB = 4096;
+
+/**
+ * The Node heap of every full gate (`npm run gate`: blocking, background or run by hand). Node's own default is
+ * about 2 GB on an 8 GB Mac, and the Studio type check (`tsc -b`) sits right at it: on 08.12.2026 a background
+ * gate went red on "JavaScript heap out of memory" with every one of its 12'612 node tests green, while the same
+ * tree passed on the next run. Measured the same day (`tsc -b --force --extendedDiagnostics`, 716'275 lines): 2'110 MB
+ * of heap against Node's limit of 2'096 MB, so the run passes or dies by a few megabytes. The default leaves it
+ * about twice what it needs.
+ *
+ * Setting (D172): `TILL_GATE_HEAP_MB`, default `GATE_HEAP_MB`. `0` leaves Node's own default. A
+ * `--max-old-space-size` the caller already put into `NODE_OPTIONS` wins, and every other flag there is kept.
+ * @param {Record<string, string | undefined>} env
+ * @returns {Record<string, string>} the variables to lay over the gate's environment (empty = change nothing)
+ */
+export function gateHeapEnv(env) {
+  const current = (env.NODE_OPTIONS ?? '').trim();
+  if (/--max[-_]old[-_]space[-_]size/.test(current)) return {};
+  const asked = (env.TILL_GATE_HEAP_MB ?? '').trim();
+  if (asked === '0') return {};
+  const mb = /^[1-9]\d*$/.test(asked) ? asked : String(GATE_HEAP_MB);
+  return { NODE_OPTIONS: `${current} --max-old-space-size=${mb}`.trim() };
+}
+
 /** @param {'none' | 'fast' | 'full'} a @param {'none' | 'fast' | 'full'} b */
 export function stricterLane(a, b) {
   const rank = { none: 0, fast: 1, full: 2 };

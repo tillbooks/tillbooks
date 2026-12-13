@@ -26,7 +26,7 @@ import { afterBelegnummerSettingChange, refuseBelegnummerSetting } from '../ledg
 // A10 US-A10.15: the start numbers of the document series (forward only, a reason after a migration or a gap).
 import { numberStartLapsed, recordNumberStart, refuseNumberStartSetting, refuseZoneChangeBackdates } from '../sales/documentNumbering.js';
 import { capabilityFor, isGovernedSeat } from '../access/capability.js';
-import { AGENT_ACTOR } from '../access/actors.js';
+import { AGENT_ACTOR, isTokenActor } from '../access/actors.js';
 import { isPluginCallActor } from '../plugins/callScope.js';
 import { approvingActionIds } from '../agent/approving.js';
 import { briefSectionsProblem } from '../hausbuch/sections.js';
@@ -124,13 +124,15 @@ interface StoredRow {
   updated_by: string;
 }
 
-function storedRow(ctx: WorkspaceContext, key: string): StoredRow | undefined {
+function storedRow(ctx: WorkspaceContext, key: string, now?: string): StoredRow | undefined {
   const row = ctx.store.db
     .prepare('SELECT value_json, updated_at, updated_by FROM workspace_setting WHERE workspace_id = ? AND key = ?')
     .get(ctx.workspaceId, key) as StoredRow | undefined;
   // A key whose stored value holds only for a while (a start number holds for the year it was set in, A10
   // US-A10.15) reads a lapsed row as absent: the default is in force, and setting the old value again is a change.
-  if (row !== undefined && SETTING_RULES[key]?.lapsed?.(ctx, key) === true) return undefined;
+  // The lapse is judged on the act's own instant when the act passes one (critic r2 R2-2: one clock read per act).
+  const lapsed = SETTING_RULES[key]?.lapsed;
+  if (row !== undefined && lapsed !== undefined && lapsed(ctx, key, now ?? ctx.clock.now())) return undefined;
   return row;
 }
 
@@ -297,7 +299,8 @@ export function liveSettingsAreaGrant(ctx: WorkspaceContext): { areas: SettingsA
  */
 export function isSettingsAgentSeat(ctx: WorkspaceContext, actor: string): boolean {
   if (isPluginCallActor(actor)) return false;
-  if (actor === AGENT_ACTOR) return true;
+  // D264: a personal API token is a governed agent seat, never the person who minted it.
+  if (actor === AGENT_ACTOR || isTokenActor(actor)) return true;
   const row = ctx.store.db.prepare('SELECT kind FROM user WHERE actor_id = ?').get(actor) as { kind: string } | undefined;
   return row?.kind === 'agent';
 }
@@ -341,17 +344,17 @@ export interface SettingsResetInput {
  */
 interface SettingRule {
   /** `reason` is the change's own reason, trimmed ('' when none): a rule may require one (A10 US-A10.15). */
-  refuse(ctx: WorkspaceContext, key: string, value: SettingValue, reason: string): Err | null;
+  refuse(ctx: WorkspaceContext, key: string, value: SettingValue, reason: string, now: string): Err | null;
   /**
    * Runs after an accepted change (`changed: true`), inside the change's own transaction and memo. Optional
    * (G23): a key whose rule HAS one acts on its own book and is `portable: 'book'` (asserted below).
    */
-  afterChange?(ctx: WorkspaceContext, key: string): void;
+  afterChange?(ctx: WorkspaceContext, key: string, now: string): void;
   /**
    * Optional: has the stored value of `key` lapsed? A lapsed row reads as absent everywhere (the default is in
    * force, `overridden: false`), and its history rows stay. A10 US-A10.15: a start holds for its own stored year.
    */
-  lapsed?(ctx: WorkspaceContext, key: string): boolean;
+  lapsed?(ctx: WorkspaceContext, key: string, now: string): boolean;
 }
 
 const BELEGNUMMER_RULE: SettingRule = {
@@ -397,7 +400,7 @@ const GRANT_FAMILIES_RULE: SettingRule = {
 
 /** Verkauf S1a (D232, A11 US-A11.14): every account the mapping names exists here, is open, fits its currency and is CH/LI. */
 const ACCOUNT_MAPPING_RULE: SettingRule = {
-  refuse: (ctx, _key, value) => accountMappingProblem(ctx, value),
+  refuse: (ctx, _key, value, _reason, now) => accountMappingProblem(ctx, value, now),
 };
 
 /**
@@ -469,11 +472,11 @@ const SO_YEAR_END_ACCRUAL_ACCOUNT_RULE: SettingRule = {
  * year (`number_start_below_issued`), and carries a reason after a migration or past a gap (`reason_required`).
  */
 const NUMBER_START_RULE: SettingRule = {
-  refuse: (ctx, key, value, reason) => refuseNumberStartSetting(ctx, key, value, reason),
+  refuse: (ctx, key, value, reason, now) => refuseNumberStartSetting(ctx, key, value, reason, now),
   // The year a start holds for is stored when it is set, in the zone of that moment (critic r2 S1).
-  afterChange: (ctx, key) => recordNumberStart(ctx, key),
+  afterChange: (ctx, key, now) => recordNumberStart(ctx, key, now),
   // A start holds only for the year it was set in (coordinator decision 02.12.2026): a new year begins at 0001.
-  lapsed: (ctx, key) => numberStartLapsed(ctx, key),
+  lapsed: (ctx, key, now) => numberStartLapsed(ctx, key, now),
 };
 
 /**
@@ -481,7 +484,7 @@ const NUMBER_START_RULE: SettingRule = {
  * (`zone_change_backdates`), so a zone switch never dates a new document before one already issued.
  */
 const TIME_ZONE_RULE: SettingRule = {
-  refuse: (ctx, key, value) => refuseZoneChangeBackdates(ctx, key, value),
+  refuse: (ctx, key, value, _reason, now) => refuseZoneChangeBackdates(ctx, key, value, now),
 };
 
 /** The Einrichten hub: a list answer (`setup.channels`, `setup.connect`) and the steps set aside name closed values. */
@@ -542,7 +545,7 @@ for (const [key, rule] of Object.entries(SETTING_RULES)) {
  * screens every portable item with it; no portable key has an `afterChange`, so the rule is all that runs.
  */
 export function settingRuleProblem(ctx: WorkspaceContext, key: string, value: SettingValue): Err | null {
-  return SETTING_RULES[key]?.refuse(ctx, key, value, '') ?? null;
+  return SETTING_RULES[key]?.refuse(ctx, key, value, '', ctx.clock.now()) ?? null;
 }
 
 /**
@@ -627,7 +630,7 @@ export function screenSettingsChange(
   }
   const judged = verb === 'settings_set' ? (input.value as SettingValue) : def.default;
   const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
-  const refused = SETTING_RULES[def.key]?.refuse(ctx, def.key, judged, reason) ?? null;
+  const refused = SETTING_RULES[def.key]?.refuse(ctx, def.key, judged, reason, ctx.clock.now()) ?? null;
   if (refused !== null) return { refusal: refused };
   return { def };
 }
@@ -709,9 +712,12 @@ function applyChange(
   kind: 'set' | 'reset',
   next: SettingValue | undefined,
   reason: string,
-  options: { pin?: boolean; how?: ChangeProvenance; runAfterChange?: boolean } = {},
+  options: { pin?: boolean; how?: ChangeProvenance; runAfterChange?: boolean; now?: string } = {},
 ): SettingsSetOk {
-  const row = storedRow(ctx, def.key);
+  // ONE instant for the whole change (critic r2 R2-2): the rule's judgement, the lapse, the row stamps and the
+  // after-change consequence (a start number's year) all read the act's `now`, never a second clock read.
+  const now = options.now ?? ctx.clock.now();
+  const row = storedRow(ctx, def.key, now);
   const before = storedValue(def, row);
   const previousValue = before ?? def.default;
   // A reset of a setting that holds no override, or a set to the override already in force, is a no-op.
@@ -728,7 +734,6 @@ function applyChange(
   if (unchanged) {
     return { key: def.key, value: previousValue, previousValue, overridden: before !== undefined, changed: false, changeId: null };
   }
-  const now = ctx.clock.now();
   if (kind === 'set') {
     ctx.store.db
       .prepare(
@@ -769,7 +774,7 @@ function applyChange(
   ctx.audit.record({ entityKind: 'workspace_setting', entityId: def.key, action: 'update', actor: ctx.actor, at: now });
   // The key's own consequence, in this same transaction (a replay never reaches here, and an unchanged
   // value returned above): for the Belegnummer, the owed catch-up when numbering is on again.
-  if (options.runAfterChange !== false) SETTING_RULES[def.key]?.afterChange?.(ctx, def.key);
+  if (options.runAfterChange !== false) SETTING_RULES[def.key]?.afterChange?.(ctx, def.key, now);
   const value = kind === 'set' ? (next as SettingValue) : def.default;
   return { key: def.key, value, previousValue, overridden: kind === 'set', changed: true, changeId };
 }
@@ -807,10 +812,11 @@ export function settingsSet(ctx: WorkspaceContext, input: SettingsSetInput): Res
     return err('invalid_setting_value', { key: def.key, value: input.value === undefined ? null : input.value, schema: def.schema });
   }
   const next = input.value;
-  const refused = SETTING_RULES[def.key]?.refuse(ctx, def.key, next, reason) ?? null;
+  const now = ctx.clock.now(); // the act's one read (critic r2 R2-2)
+  const refused = SETTING_RULES[def.key]?.refuse(ctx, def.key, next, reason, now) ?? null;
   if (refused !== null) return refused;
   return ctx.store.rememberIdempotent(ctx.workspaceId, idempotencyKey, 'settings_set', () =>
-    ok<SettingsSetOk>(applyChange(ctx, def, 'set', next, reason)),
+    ok<SettingsSetOk>(applyChange(ctx, def, 'set', next, reason, { now })),
   );
 }
 
@@ -823,10 +829,11 @@ export function settingsReset(ctx: WorkspaceContext, input: SettingsResetInput):
   // `settingsSet` keeps); a reset leaves the default in force, so that is the value a rule judges.
   const replayed = ctx.store.recallIdempotent<Result<SettingsSetOk>>(ctx.workspaceId, idempotencyKey, 'settings_reset');
   if (replayed !== undefined) return replayed;
-  const refused = SETTING_RULES[def.key]?.refuse(ctx, def.key, def.default, reason) ?? null;
+  const now = ctx.clock.now(); // the act's one read (critic r2 R2-2)
+  const refused = SETTING_RULES[def.key]?.refuse(ctx, def.key, def.default, reason, now) ?? null;
   if (refused !== null) return refused;
   return ctx.store.rememberIdempotent(ctx.workspaceId, idempotencyKey, 'settings_reset', () =>
-    ok<SettingsSetOk>(applyChange(ctx, def, 'reset', undefined, reason)),
+    ok<SettingsSetOk>(applyChange(ctx, def, 'reset', undefined, reason, { now })),
   );
 }
 

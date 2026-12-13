@@ -15,6 +15,7 @@
 import type { WorkspaceContext } from '../context.js';
 import type { AttentionItem, QueueProvider } from '../attention/types.js';
 import { getSetting } from '../settings/index.js';
+import { bookDayOf, bookToday, momentReached } from '../time/day.js';
 
 /** The workspace setting that holds the look-ahead window (D172; 0 turns the queue off). */
 export const TASKS_DUE_WINDOW_SETTING = 'attention.tasks_due_days';
@@ -35,22 +36,24 @@ function addDaysIso(day: string, days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-function dueTasks(ctx: WorkspaceContext): DueTaskRow[] {
+function dueTasks(ctx: WorkspaceContext, now: string): DueTaskRow[] {
   const days = getSetting<number>(ctx, TASKS_DUE_WINDOW_SETTING);
   if (typeof days !== 'number' || days <= 0) return [];
-  const now = ctx.clock.now();
-  const today = now.slice(0, 10);
-  // Compared on the day: a due date with a time still belongs to its day.
+  const today = bookToday(ctx, now);
+  // Compared on the book's day (critic r2 R2-1): a due date with a time belongs to its book day, and a snooze that is
+  // a bare day lifts from the first instant of that book day on (`momentReached`). Under `time.zone = UTC` both are
+  // the old SQL `substr(due_at, 1, 10) <= horizon` and `snoozed_until <= now`, exactly.
   const horizon = addDaysIso(today, days);
-  return ctx.store.db
+  const rows = ctx.store.db
     .prepare(
-      `SELECT id, title, due_at, created_at FROM task
+      `SELECT id, title, due_at, created_at, snoozed_until FROM task
         WHERE workspace_id = ? AND status IN ('open', 'doing') AND due_at IS NOT NULL
-          AND substr(due_at, 1, 10) <= ?
-          AND (snoozed_until IS NULL OR snoozed_until <= ?)
         ORDER BY due_at, created_at, id`,
     )
-    .all(ctx.workspaceId, horizon, now) as DueTaskRow[];
+    .all(ctx.workspaceId) as (DueTaskRow & { snoozed_until: string | null })[];
+  return rows
+    .filter((r) => bookDayOf(ctx, r.due_at) <= horizon && (r.snoozed_until === null || momentReached(ctx, r.snoozed_until, now)))
+    .map((r) => ({ id: r.id, title: r.title, due_at: r.due_at, created_at: r.created_at }));
 }
 
 export const tasksDueProvider: QueueProvider = {
@@ -63,11 +66,13 @@ export const tasksDueProvider: QueueProvider = {
   dismissal: 'act_only',
   deepLinkRoute: '/tasks',
   count(ctx: WorkspaceContext): number {
-    return dueTasks(ctx).length;
+    return dueTasks(ctx, ctx.clock.now()).length;
   },
   list(ctx: WorkspaceContext, opts: { limit: number }): AttentionItem[] {
-    const today = ctx.clock.now().slice(0, 10);
-    return dueTasks(ctx)
+    // One clock read for the list: the window and the urgency are judged on one book day.
+    const now = ctx.clock.now();
+    const today = bookToday(ctx, now);
+    return dueTasks(ctx, now)
       .slice(0, opts.limit)
       .map((row) => {
         // The Aufgaben page lists every task; it takes no task parameter, so the link names none (critic r1 LOW).
@@ -80,7 +85,7 @@ export const tasksDueProvider: QueueProvider = {
           titleParams: { title: row.title },
           since: row.created_at,
           dueAt: row.due_at,
-          urgency: row.due_at.slice(0, 10) < today ? 'overdue' : 'due',
+          urgency: bookDayOf(ctx, row.due_at) < today ? 'overdue' : 'due',
           deepLink,
           decisionOptions: [{ id: 'open', verb: null, labelKey: 'attention.act.openTask', role: 'link', input: {}, deepLink }],
         } satisfies AttentionItem;

@@ -63,6 +63,7 @@ import {
   type VatMethod,
   type VatTiming,
 } from './model';
+import { bookToday } from '../../lib/bookDay';
 
 /** The archive-confirm dialog's ARIA role, held as a constant so the string never appears as a
  *  literal `role=` attribute on the JSX (the modal-role guard scans for that shape). Modal hosts it
@@ -865,7 +866,7 @@ function ConfigPanel({
             <>
               <button
                 type="button"
-                className="btn btn--secondary btn--sm"
+                className="btn btn--secondary"
                 onClick={() => {
                   setConfirmLeaveIst(false);
                   setTiming('ist');
@@ -1047,7 +1048,7 @@ function useSaldoEligibility(workspaceId: string): { state: EligibilityState; me
 function EligibilityCard({ state }: { state: EligibilityState }) {
   const t = useT();
   const { tRich } = useI18n();
-  const limits = saldoEligibilityOn(new Date().toISOString().slice(0, 10));
+  const limits = saldoEligibilityOn(bookToday());
   if (limits === null) return null; // unreachable while the clock is past 2023; stated, not assumed.
 
   return (
@@ -1842,7 +1843,7 @@ function TaxCodeRegister({
           closeLabel={t('vat.code.confirmArchiveClose')}
           footer={
             <>
-              <button type="button" className="btn btn--secondary btn--sm" onClick={() => setConfirmArchive(null)}>
+              <button type="button" className="btn btn--secondary" onClick={() => setConfirmArchive(null)}>
                 {t('vat.cancel')}
               </button>
               <button type="button" className="btn btn--danger" onClick={() => void archive(confirmArchive)}>

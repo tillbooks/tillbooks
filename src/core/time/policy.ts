@@ -9,7 +9,7 @@
  */
 
 import type { WorkspaceContext } from '../context.js';
-import { memberFor } from '../access/capability.js';
+import { memberFor, samePerson } from '../access/capability.js';
 import { getSetting } from '../settings/settings.js';
 import { err } from '../result.js';
 import type { Result } from '../result.js';
@@ -124,10 +124,17 @@ export function isOwnUser(ctx: WorkspaceContext, userId: string): boolean {
   return own === null || own.includes(userId);
 }
 
-/** Whether the caller is literally the person of the entry (four eyes): its member user or its actor. */
+/**
+ * Whether the caller is the person of the entry (four eyes): its member user, its actor, or the same
+ * person under another actor string (a personal API token is its minter, D264: `samePerson`).
+ */
 export function isSelf(ctx: WorkspaceContext, userId: string): boolean {
   const member = memberFor(ctx.store, ctx.workspaceId, ctx.actor);
-  return userId === ctx.actor || (member !== undefined && member.userId === userId);
+  return (
+    userId === ctx.actor ||
+    (member !== undefined && member.userId === userId) ||
+    samePerson(ctx.store, ctx.workspaceId, userId, ctx.actor)
+  );
 }
 
 /** Another person's entry needs `time.edit_others` (e20); one's own never does. */

@@ -20,6 +20,7 @@ import { ConsequenceLine } from '../../components/ConsequenceLine';
 import { ConfirmDialog } from './ConfirmDialog';
 import { PaymentError } from './PaymentError';
 import { allocationSummary, type Payment } from './model';
+import { bookToday } from '../../lib/bookDay';
 
 export interface ReverseDialogProps {
   payment: Payment;
@@ -30,7 +31,7 @@ export interface ReverseDialogProps {
 
 export function ReverseDialog({ payment, error, onConfirm, onCancel }: ReverseDialogProps) {
   const t = useT();
-  const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState(bookToday());
   const summary = allocationSummary(payment);
 
   return (

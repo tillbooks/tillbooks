@@ -404,7 +404,7 @@ test('§H-TENANT: another book\'s item is unknown under the flag, its contact\'s
   assert.equal(foreignSo.error, 'unknown_item');
   const foreignContact = createDocument(a.ctx, { type: 'invoice', contactId: other.listed, lines: [{ itemId: a.coded, fillFromItem: true }] });
   assert.deepEqual([foreignContact.error, foreignContact.field], ['invalid_reference', 'contactId']);
-  const preview = previewLineFill(a.ctx, { itemId: a.coded }, { legacyContactId: null, contactId: other.listed, currency: 'CHF' });
+  const preview = previewLineFill(a.ctx, { itemId: a.coded }, { legacyContactId: null, contactId: other.listed, currency: 'CHF', documentDate: a.ctx.clock.now().slice(0, 10) });
   assert.equal(preview.line.unitPriceMinor, 12000, 'the foreign contact\'s list is not read: the item base answers');
   assert.deepEqual([documentRows(a.ctx), lineRows(a.ctx)], before, 'no row in book A');
   // Book B's own fill still sees its own list.

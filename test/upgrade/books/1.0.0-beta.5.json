@@ -1,0 +1,844 @@
+{
+ "release": "1.0.0-beta.5",
+ "npmIntegrity": "sha512-L+VDRjhR2x52g8ZQlCxyknpvp6D5dhg26Et/ZPAvRaI38BJopi0BAlMCFyLArg+5O1vTfRh+erivXhod/L5QaA==",
+ "builtOn": "2026-12-10",
+ "builtBy": "scripts/upgrade/build-release-book.mjs",
+ "schemaGeneration": 19,
+ "bookDigest": "bb9b8d6e72ce5db6b6d144689b3a53879550b4c51f71c0b0a5e7d596aeadb223",
+ "sqlSha256": "f31361d5d0de9439bf05b78a098b7d4fe4204e7490c898d494cd97119a72852e",
+ "counts": {
+  "journalEntries": 3,
+  "journalLines": 11,
+  "storedSettings": 70
+ },
+ "workspaces": {
+  "demo": "ws_fde777fe-b7f0-4586-a47e-5fe9f2bda4fe",
+  "plain": "ws_3d5a6547-74d7-41d1-8003-73326d288c69",
+  "everything": "ws_9914c1b4-18bc-4341-9dcb-627d4e1c3771"
+ },
+ "ids": {
+  "contactId": "contact_2fa6a70e-99b1-431b-890c-225cd5cde326",
+  "templateId": "doctpl_df65d781-fda4-4405-9421-a695a7ea52a7",
+  "viewId": "view_9edbd118-ddf6-425d-ae95-539656579111",
+  "bankAccountId": "bank_4e16a769-a451-440b-9ff8-49fab8717363",
+  "bankRuleId": "bstd_0921c28e-d1b9-4474-82c2-cf723cfd5ae3",
+  "automationRuleId": "arule_97c7d1ad-1da3-4af5-a3c8-e9b81e9f98ae"
+ },
+ "offDefaultRefused": {},
+ "steps": [
+  {
+   "step": "demo company",
+   "verb": "create_demo_workspace",
+   "ok": true
+  },
+  {
+   "step": "untouched company",
+   "verb": "create_workspace",
+   "ok": true
+  },
+  {
+   "step": "everything company",
+   "verb": "create_workspace",
+   "ok": true
+  },
+  {
+   "step": "setting dunning.interest_from",
+   "verb": "settings_set",
+   "ok": false,
+   "skipped": "unknown_setting"
+  },
+  {
+   "step": "setting payments.write_off_account",
+   "verb": "settings_set",
+   "ok": false,
+   "skipped": "unknown_setting"
+  },
+  {
+   "step": "setting assets.pro_rata",
+   "verb": "settings_set",
+   "ok": false,
+   "skipped": "unknown_setting"
+  },
+  {
+   "step": "setting payroll.month_guard",
+   "verb": "settings_set",
+   "ok": true
+  },
+  {
+   "step": "setting invoices.issue_without_payment_part",
+   "verb": "settings_set",
+   "ok": false,
+   "skipped": "unknown_setting"
+  },
+  {
+   "step": "setting payroll.export_missing_ahv",
+   "verb": "settings_set",
+   "ok": false,
+   "skipped": "unknown_setting"
+  },
+  {
+   "step": "setting dunning.letter_date",
+   "verb": "settings_set",
+   "ok": true
+  },
+  {
+   "step": "setting assets.cross_year_sale",
+   "verb": "settings_set",
+   "ok": true
+  },
+  {
+   "step": "setting bank.contact_booking_mode",
+   "verb": "settings_set",
+   "ok": true
+  },
+  {
+   "step": "setting checklists.attention_window_days",
+   "verb": "settings_set",
+   "ok": true
+  },
+  {
+   "step": "setting payroll.nonregular_reason",
+   "verb": "settings_set",
+   "ok": true
+  },
+  {
+   "step": "settings list",
+   "verb": "settings_list",
+   "ok": true
+  },
+  {
+   "step": "every setting off its default",
+   "verb": "settings_set",
+   "ok": true,
+   "accepted": 64,
+   "refused": 0
+  },
+  {
+   "step": "contacts",
+   "verb": "list_contacts",
+   "ok": true
+  },
+  {
+   "step": "custom field",
+   "verb": "define_field",
+   "ok": true
+  },
+  {
+   "step": "custom field value",
+   "verb": "set_field_value",
+   "ok": true
+  },
+  {
+   "step": "saved view",
+   "verb": "create_saved_view",
+   "ok": true
+  },
+  {
+   "step": "document template",
+   "verb": "create_document_template",
+   "ok": true
+  },
+  {
+   "step": "document template edit",
+   "verb": "update_document_template",
+   "ok": true
+  },
+  {
+   "step": "document template default",
+   "verb": "set_default_document_template",
+   "ok": true
+  },
+  {
+   "step": "accounts",
+   "verb": "list_accounts",
+   "ok": true
+  },
+  {
+   "step": "bank account",
+   "verb": "create_bank_account",
+   "ok": true
+  },
+  {
+   "step": "camt import",
+   "verb": "import_camt",
+   "ok": true
+  },
+  {
+   "step": "bank lines",
+   "verb": "list_reconciliation",
+   "ok": true
+  },
+  {
+   "step": "bank rule",
+   "verb": "set_bank_standard",
+   "ok": true
+  },
+  {
+   "step": "automation rule",
+   "verb": "create_automation_rule",
+   "ok": true
+  },
+  {
+   "step": "automation fires",
+   "verb": "create_contact",
+   "ok": true
+  },
+  {
+   "step": "form layout",
+   "verb": "forms_set",
+   "ok": false,
+   "skipped": "verb not in this release"
+  },
+  {
+   "step": "person preference",
+   "verb": "prefs_set",
+   "ok": true
+  },
+  {
+   "step": "posted entry",
+   "verb": "post_entry",
+   "ok": true
+  },
+  {
+   "step": "read trialBalance",
+   "verb": "trial_balance",
+   "ok": true
+  },
+  {
+   "step": "read journal",
+   "verb": "list_journal",
+   "ok": true
+  },
+  {
+   "step": "read fieldDefs",
+   "verb": "list_field_defs",
+   "ok": true
+  },
+  {
+   "step": "read savedViews",
+   "verb": "list_saved_views",
+   "ok": true
+  },
+  {
+   "step": "read template",
+   "verb": "get_document_template",
+   "ok": true
+  },
+  {
+   "step": "read bankStandards",
+   "verb": "list_bank_standards",
+   "ok": true
+  },
+  {
+   "step": "read automationRules",
+   "verb": "list_automation_rules",
+   "ok": true
+  },
+  {
+   "step": "read form",
+   "verb": "forms_get",
+   "ok": false,
+   "skipped": "verb not in this release"
+  },
+  {
+   "step": "read automationRuns",
+   "verb": "list_automation_runs",
+   "ok": true
+  },
+  {
+   "step": "read tasks",
+   "verb": "tasks_list",
+   "ok": true
+  },
+  {
+   "step": "read fieldValues",
+   "verb": "list_field_values",
+   "ok": true
+  },
+  {
+   "step": "read preference",
+   "verb": "prefs_get",
+   "ok": true
+  },
+  {
+   "step": "read configPackage",
+   "verb": "config_export",
+   "ok": false,
+   "skipped": "verb not in this release"
+  }
+ ],
+ "settings": {
+  "plain": {
+   "checklists.attention_window_days": 14,
+   "payroll.month_guard": "refuse",
+   "payroll.nonregular_reason": "correction",
+   "assets.proceeds_check": "refuse",
+   "assets.proceeds_booking": "clear_via_document",
+   "assets.cross_year_sale": "post_abgrenzung",
+   "dunning.refreeze": "re-issue",
+   "dunning.letter_date": "run_date",
+   "bank.buchungsregel_mode": "bulk",
+   "bank.bulk_learned_min": 5,
+   "bank.row_approve": "direct",
+   "bank.buchungsregel_ignore_mode": "suggest",
+   "bank.buchungsregel_computed_mode": "suggest",
+   "bank.fx_mode": "propose_split",
+   "bank.cross_format_duplicates": "ask",
+   "bank.csv_fill_balance_tie": "required",
+   "bank.csv_fill_duplicates": "skip_proven",
+   "bank.csv_fill_fed_accounts": "allow",
+   "bank.derive_counterparty": "on",
+   "bank.fee_texts": "Account maintenance; Account maintenance fee; Kontoführung; Kontoführungsgebühr; Frais de tenue de compte; Fee for <bank> Visa Debit Card no. <card>; Fee for <bank> Debit Card no. <card>; Annual fee <bank> Visa Debit Card no. <card>; Gebühr für <bank> Visa Debit Karte Nr. <card>; Gebühr für <bank> Debitkarte Nr. <card>; Jahresgebühr <bank> Debitkarte Nr. <card>; Frais pour <bank> carte de débit Visa no <card>",
+   "bank.fee_account": "",
+   "bank.contact_booking_mode": "guthaben",
+   "bank.anzahlung_customer_account": "2030",
+   "bank.anzahlung_supplier_account": "1190",
+   "bank.anzahlung_fx_mode": "fixed",
+   "bank.anzahlung_vat": false,
+   "bank.anzahlung_vat_code": "UST81",
+   "bank.anzahlung_vat_refund": "reverse",
+   "rules.miner": "on",
+   "rules.miner_min_repeats": 3,
+   "rules.miner_lookback_days": 365,
+   "rules.miner_max_open": 10,
+   "rules.health_changed_of_last5": 2,
+   "rules.autobook": "offer",
+   "rules.vorlage_agent_open_max": 3,
+   "rules.autobook_offer_after": 5,
+   "rules.autobook_amount_headroom": 150,
+   "rules.autobook_suspend_on_change": "on",
+   "rules.autobook_scope": "new_lines",
+   "rules.autobook_derived_keys": "all",
+   "rules.autobook_requires_beleg": "off",
+   "recurring.auto_generate": "draft",
+   "ledger.belegnummer_mode": "continue_migrated",
+   "ledger.belegnummer_start": 1,
+   "ledger.belegnummer_prefix": "",
+   "ledger.belegnummer_split_voucher": "share",
+   "attention.approval_batch_mode": "tick",
+   "files.source_roots": "~/.claude/uploads;~/TILL/Belegeingang",
+   "files.duplicate_beleg": "confirm",
+   "files.capture_on_attach": "close",
+   "files.drop_link_hours": 24,
+   "files.drop_link_keep_days": 30,
+   "files.belegeingang_folder": "~/TILL/Belegeingang",
+   "files.belegeingang_scan": "on",
+   "files.belegeingang_after": "move",
+   "belege.match_mode": "suggest",
+   "belege.match_date_window_days": 7,
+   "belege.match_fx_tolerance_pct": 3,
+   "belege.match_vendor_prefix": "suggest",
+   "belege.vat_delta_tolerance_rappen": 5,
+   "belege.autobook_figure_trust": "confirmed",
+   "belege.assigned_move": "refuse",
+   "belege.drop_on_open_line": "assign",
+   "belege.undated_lookback_days": 120,
+   "belege.qr_trust_folder": "on",
+   "hausbuch.brief_sections": "accounts,vatCodes,bankAccounts,rules,notes,counts",
+   "idempotency.hash_free_text": "exclude",
+   "ledger.account_numbers": "accept",
+   "mcp.unknown_fields_agent": "warn",
+   "mcp.unknown_fields_studio": "warn",
+   "agent.batch_max_items": 200,
+   "agent.undo_hints": "on",
+   "mail.mbox_client_guard": "refuse"
+  },
+  "demoStored": {
+   "checklists.attention_window_days": 30,
+   "payroll.month_guard": "warn",
+   "payroll.nonregular_reason": "all",
+   "assets.cross_year_sale": "refuse",
+   "dunning.letter_date": "today",
+   "bank.contact_booking_mode": "anzahlung"
+  },
+  "everythingStored": {
+   "checklists.attention_window_days": 15,
+   "payroll.month_guard": "warn",
+   "payroll.nonregular_reason": "none",
+   "assets.proceeds_check": "warn",
+   "assets.proceeds_booking": "book_proceeds",
+   "assets.cross_year_sale": "refuse",
+   "dunning.refreeze": "hold",
+   "dunning.letter_date": "today",
+   "bank.buchungsregel_mode": "suggest",
+   "bank.bulk_learned_min": 6,
+   "bank.row_approve": "review",
+   "bank.buchungsregel_ignore_mode": "bulk",
+   "bank.buchungsregel_computed_mode": "bulk",
+   "bank.fx_mode": "prefill_split",
+   "bank.cross_format_duplicates": "auto_strong",
+   "bank.csv_fill_balance_tie": "warn",
+   "bank.csv_fill_duplicates": "ask",
+   "bank.csv_fill_fed_accounts": "refuse",
+   "bank.derive_counterparty": "off",
+   "bank.contact_booking_mode": "anzahlung",
+   "bank.anzahlung_fx_mode": "foreign",
+   "bank.anzahlung_vat": true,
+   "bank.anzahlung_vat_refund": "refuse",
+   "rules.miner": "off",
+   "rules.miner_min_repeats": 4,
+   "rules.miner_lookback_days": 366,
+   "rules.miner_max_open": 11,
+   "rules.health_changed_of_last5": 3,
+   "rules.autobook": "off",
+   "rules.vorlage_agent_open_max": 4,
+   "rules.autobook_offer_after": 6,
+   "rules.autobook_amount_headroom": 151,
+   "rules.autobook_suspend_on_change": "off",
+   "rules.autobook_scope": "open_lines",
+   "rules.autobook_derived_keys": "bank_fees",
+   "rules.autobook_requires_beleg": "on",
+   "recurring.auto_generate": "honour_auto_issue",
+   "ledger.belegnummer_mode": "from_start",
+   "ledger.belegnummer_start": 2,
+   "ledger.belegnummer_split_voucher": "suffix",
+   "attention.approval_batch_mode": "single",
+   "files.duplicate_beleg": "allow",
+   "files.capture_on_attach": "keep",
+   "files.drop_link_hours": 25,
+   "files.drop_link_keep_days": 31,
+   "files.belegeingang_scan": "off",
+   "files.belegeingang_after": "keep",
+   "belege.match_mode": "off",
+   "belege.match_date_window_days": 8,
+   "belege.match_fx_tolerance_pct": 4,
+   "belege.match_vendor_prefix": "engine",
+   "belege.vat_delta_tolerance_rappen": 6,
+   "belege.autobook_figure_trust": "agent",
+   "belege.assigned_move": "move",
+   "belege.drop_on_open_line": "assign_if_stated",
+   "belege.undated_lookback_days": 121,
+   "belege.qr_trust_folder": "off",
+   "idempotency.hash_free_text": "include",
+   "ledger.account_numbers": "ids_only",
+   "mcp.unknown_fields_agent": "refuse",
+   "mcp.unknown_fields_studio": "refuse",
+   "agent.batch_max_items": 201,
+   "agent.undo_hints": "off",
+   "mail.mbox_client_guard": "refuse_running"
+  }
+ },
+ "answers": {
+  "trialBalance": {
+   "status": 200,
+   "period": {
+    "start": "2026-01-01",
+    "end": "2026-12-31"
+   },
+   "baseCurrency": "CHF",
+   "groupBy": "kmu",
+   "rows": [
+    {
+     "account": {
+      "id": "acc_cc98cf1c-6d00-4903-8695-0c9d3e108681",
+      "number": "1000",
+      "name": "Kassenbestand",
+      "type": "asset"
+     },
+     "kmuClass": "1",
+     "openingMinor": 0,
+     "debitMinor": 0,
+     "creditMinor": 4860,
+     "closingMinor": -4860
+    },
+    {
+     "account": {
+      "id": "acc_8db083dc-9d4c-4059-800b-eaf605b21ab7",
+      "number": "1100",
+      "name": "Forderungen aus Lieferungen und Leistungen",
+      "type": "asset"
+     },
+     "kmuClass": "1",
+     "openingMinor": 0,
+     "debitMinor": 398889,
+     "creditMinor": 0,
+     "closingMinor": 398889
+    },
+    {
+     "account": {
+      "id": "acc_7ec1cf44-30ef-4708-ac87-4de9fe23945e",
+      "number": "2200",
+      "name": "Geschuldete MWST auf Erlösen",
+      "type": "liability"
+     },
+     "kmuClass": "2",
+     "openingMinor": 0,
+     "debitMinor": 0,
+     "creditMinor": 29889,
+     "closingMinor": -29889
+    },
+    {
+     "account": {
+      "id": "acc_92974ca6-6b6a-4c88-ab6c-29bc56c17fa8",
+      "number": "3200",
+      "name": "Erlöse aus Handelswaren",
+      "type": "income"
+     },
+     "kmuClass": "3",
+     "openingMinor": 0,
+     "debitMinor": 0,
+     "creditMinor": 369000,
+     "closingMinor": -369000
+    },
+    {
+     "account": {
+      "id": "acc_a748ae46-10a6-4acd-8563-cc1e70633a4a",
+      "number": "6500",
+      "name": "Verwaltungs- und Bürokosten",
+      "type": "expense"
+     },
+     "kmuClass": "6",
+     "openingMinor": 0,
+     "debitMinor": 4860,
+     "creditMinor": 0,
+     "closingMinor": 4860
+    }
+   ],
+   "groups": [
+    {
+     "key": "1",
+     "labels": {
+      "de": "Aktiven",
+      "fr": "Actifs",
+      "it": "Attivi",
+      "en": "Assets"
+     },
+     "accounts": [
+      "1000",
+      "1100"
+     ],
+     "debitMinor": 398889,
+     "creditMinor": 4860,
+     "closingMinor": 394029
+    },
+    {
+     "key": "2",
+     "labels": {
+      "de": "Passiven",
+      "fr": "Passifs",
+      "it": "Passivi",
+      "en": "Liabilities and equity"
+     },
+     "accounts": [
+      "2200"
+     ],
+     "debitMinor": 0,
+     "creditMinor": 29889,
+     "closingMinor": -29889
+    },
+    {
+     "key": "3",
+     "labels": {
+      "de": "Betrieblicher Ertrag",
+      "fr": "Produits d'exploitation",
+      "it": "Ricavi d'esercizio",
+      "en": "Operating income"
+     },
+     "accounts": [
+      "3200"
+     ],
+     "debitMinor": 0,
+     "creditMinor": 369000,
+     "closingMinor": -369000
+    },
+    {
+     "key": "6",
+     "labels": {
+      "de": "Übriger betrieblicher Aufwand",
+      "fr": "Autres charges d'exploitation",
+      "it": "Altri costi d'esercizio",
+      "en": "Other operating expenses"
+     },
+     "accounts": [
+      "6500"
+     ],
+     "debitMinor": 4860,
+     "creditMinor": 0,
+     "closingMinor": 4860
+    }
+   ],
+   "totals": {
+    "openingMinor": 0,
+    "debitMinor": 403749,
+    "creditMinor": 403749,
+    "closingMinor": 0
+   },
+   "noActivity": false,
+   "reconciles": true,
+   "reconciliation": {
+    "debitEqualsCredit": true,
+    "closingTiesToLedger": true,
+    "everyAccountRenderedOnce": true
+   },
+   "ok": true
+  },
+  "journal": {
+   "status": 200,
+   "entries": [
+    {
+     "id": "entry_f5bf34ef-9527-4a35-abf5-94c3d22d8e5c",
+     "workspaceId": "ws_fde777fe-b7f0-4586-a47e-5fe9f2bda4fe",
+     "date": "2026-12-10",
+     "ref": null,
+     "description": "Büromaterial bar",
+     "status": "posted",
+     "reversesEntryId": null,
+     "idempotencyKey": "book-entry",
+     "source": "manual",
+     "createdBy": "studio",
+     "createdAt": "2026-12-10T12:27:50.260Z",
+     "number": "3",
+     "total": 4860,
+     "currency": "CHF"
+    },
+    {
+     "id": "entry_60d73a2d-9e76-4318-8ce3-7073a75533bd",
+     "workspaceId": "ws_fde777fe-b7f0-4586-a47e-5fe9f2bda4fe",
+     "date": "2026-12-10",
+     "ref": "R-2026-0002",
+     "description": "Rechnung R-2026-0002",
+     "status": "posted",
+     "reversesEntryId": null,
+     "idempotencyKey": "invoice-post-doc_08a21937-c970-472d-a50e-7c0a3a6de304-ipk_d476b83c-6a49-4da3-907e-286caa1cd71e",
+     "source": "invoice",
+     "createdBy": "studio",
+     "createdAt": "2026-12-10T12:27:49.641Z",
+     "number": "2",
+     "total": 48645,
+     "currency": "CHF"
+    },
+    {
+     "id": "entry_5a30e585-735d-44cb-8406-c89f806df610",
+     "workspaceId": "ws_fde777fe-b7f0-4586-a47e-5fe9f2bda4fe",
+     "date": "2026-12-10",
+     "ref": "R-2026-0001",
+     "description": "Rechnung R-2026-0001",
+     "status": "posted",
+     "reversesEntryId": null,
+     "idempotencyKey": "invoice-post-doc_59a52144-3b9f-41eb-a977-84b28c1addaa-ipk_b1359275-b243-4a69-9232-ebd76e6842a9",
+     "source": "invoice",
+     "createdBy": "studio",
+     "createdAt": "2026-12-10T12:27:49.630Z",
+     "number": "1",
+     "total": 350244,
+     "currency": "CHF"
+    }
+   ],
+   "ok": true
+  },
+  "fieldDefs": {
+   "status": 200,
+   "entityKind": "contact",
+   "fieldDefs": [
+    {
+     "fieldDefId": "cfd_8ab8cdd9-a596-48d2-bb12-4a4d1e6aa7bd",
+     "entityKind": "contact",
+     "key": "kundensegment",
+     "labelI18n": {
+      "de-CH": "Kundensegment",
+      "en": "Customer segment"
+     },
+     "type": "text",
+     "options": null,
+     "required": false,
+     "defaultValue": null,
+     "sort": 0,
+     "archived": false,
+     "draft": false
+    }
+   ],
+   "ok": true
+  },
+  "savedViews": {
+   "status": 200,
+   "entityKind": "contact",
+   "savedViews": [
+    {
+     "viewId": "view_9edbd118-ddf6-425d-ae95-539656579111",
+     "entityKind": "contact",
+     "name": "Stammkundschaft Zürich",
+     "shared": true,
+     "ownerActor": null,
+     "filters": {
+      "partyRole": "customer"
+     },
+     "sort": [],
+     "columns": [],
+     "layout": "table",
+     "isDefault": false
+    }
+   ],
+   "ok": true
+  },
+  "template": {
+   "status": 200,
+   "template": {
+    "templateId": "doctpl_df65d781-fda4-4405-9421-a695a7ea52a7",
+    "documentKind": "invoice",
+    "name": "Rechnung Werkstatt",
+    "lineItemColumns": [],
+    "footerI18n": {
+     "de-CH": "Besten Dank für den Auftrag. Zahlbar innert 20 Tagen netto."
+    },
+    "languageMode": "fixed",
+    "fixedLocale": "de-CH",
+    "isDefault": true,
+    "archived": false,
+    "logoFileId": null,
+    "createdAt": "2026-12-10T12:27:50.166Z",
+    "updatedAt": "2026-12-10T12:27:50.176Z"
+   },
+   "ok": true
+  },
+  "bankStandards": {
+   "status": 200,
+   "standards": [
+    {
+     "id": "bstd_0921c28e-d1b9-4474-82c2-cf723cfd5ae3",
+     "scope": "bank",
+     "outcome": "legs",
+     "counterpartyKey": "iban:CH5604835012345678009",
+     "counterpartyLabel": "Papeterie Lindenhof AG",
+     "direction": "out",
+     "label": "Büromaterial",
+     "matchText": null,
+     "viaAccountId": null,
+     "viaAccountNumber": null,
+     "viaAccountName": null,
+     "legs": [
+      {
+       "accountId": "acc_a748ae46-10a6-4acd-8563-cc1e70633a4a",
+       "taxCode": null,
+       "amount": {
+        "kind": "rest"
+       },
+       "accountNumber": "6500",
+       "accountName": "Verwaltungs- und Bürokosten"
+      }
+     ],
+     "invalidReason": null,
+     "ignoreReason": null,
+     "ignoreNote": null,
+     "followUpStandardId": null,
+     "followUpLabel": null,
+     "accountId": "acc_a748ae46-10a6-4acd-8563-cc1e70633a4a",
+     "accountNumber": "6500",
+     "accountName": "Verwaltungs- und Bürokosten",
+     "taxCode": null,
+     "setBy": "studio",
+     "setAt": "2026-12-10T12:27:50.226Z"
+    }
+   ],
+   "ok": true
+  },
+  "automationRules": {
+   "rules": [
+    {
+     "ruleId": "arule_97c7d1ad-1da3-4af5-a3c8-e9b81e9f98ae",
+     "name": "Neue Kundschaft begrüssen",
+     "trigger": {
+      "event": "contact.created",
+      "entityKind": "contact",
+      "schedule": false
+     },
+     "condition": null,
+     "action": {
+      "tool": "tasks_create",
+      "inputTemplate": {
+       "title": "Willkommensbrief senden",
+       "assigneeUserId": "studio",
+       "idempotencyKey": "welcome-{{result.contact.id}}"
+      }
+     },
+     "withheld": null,
+     "enabled": true,
+     "archived": false,
+     "createdBy": "studio",
+     "lastFiredAt": null,
+     "createdAt": "2026-12-10T12:27:50.232Z",
+     "updatedAt": "2026-12-10T12:27:50.232Z"
+    }
+   ]
+  },
+  "form": null,
+  "automationRuns": {
+   "status": 200,
+   "runs": [
+    {
+     "runId": "arun_9fd7502a-d580-442c-a414-604bf770f5ef",
+     "ruleId": "arule_97c7d1ad-1da3-4af5-a3c8-e9b81e9f98ae",
+     "ruleName": "Neue Kundschaft begrüssen",
+     "event": "contact.created",
+     "eventRef": "contact.created:contact_d91870d8-4ec5-42f0-9210-f5de1c18c294:book-new-customer",
+     "status": "ok",
+     "actionTool": "tasks_create",
+     "actionInput": {
+      "title": "Willkommensbrief senden",
+      "assigneeUserId": "studio",
+      "idempotencyKey": "auto:arule_97c7d1ad-1da3-4af5-a3c8-e9b81e9f98ae:da81061631a0f4fe",
+      "workspaceId": "ws_fde777fe-b7f0-4586-a47e-5fe9f2bda4fe"
+     },
+     "withheld": null,
+     "errorCode": null,
+     "actor": "studio",
+     "redeliveries": 0,
+     "startedAt": "2026-12-10T12:27:50.241Z",
+     "finishedAt": "2026-12-10T12:27:50.249Z"
+    }
+   ],
+   "limit": 50,
+   "ok": true
+  },
+  "tasks": {
+   "status": 200,
+   "tasks": [
+    {
+     "id": "task_b6693087-9523-4527-b253-1ac5128a1e57",
+     "title": "Willkommensbrief senden",
+     "notes": null,
+     "assigneeUserId": "studio",
+     "createdByUserId": "studio",
+     "dueAt": null,
+     "reminderAt": null,
+     "snoozedUntil": null,
+     "status": "open",
+     "entityKind": null,
+     "entityId": null,
+     "recurrenceRule": null,
+     "recurrenceParentId": null,
+     "completedAt": null,
+     "createdAt": "2026-12-10T12:27:50.246Z",
+     "updatedAt": "2026-12-10T12:27:50.246Z",
+     "bucket": "upcoming"
+    }
+   ],
+   "total": 1,
+   "ok": true
+  },
+  "fieldValues": {
+   "status": 200,
+   "entityKind": "contact",
+   "entityId": "contact_2fa6a70e-99b1-431b-890c-225cd5cde326",
+   "values": [
+    {
+     "fieldDefId": "cfd_8ab8cdd9-a596-48d2-bb12-4a4d1e6aa7bd",
+     "key": "kundensegment",
+     "type": "text",
+     "labelI18n": {
+      "de-CH": "Kundensegment",
+      "en": "Customer segment"
+     },
+     "value": "Stammkundschaft",
+     "archived": false,
+     "draft": false,
+     "updatedAt": "2026-12-10T12:27:50.156Z"
+    }
+   ],
+   "ok": true
+  },
+  "preference": {
+   "value": "dark"
+  },
+  "configPackage": null
+ }
+}

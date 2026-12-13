@@ -26,7 +26,7 @@
  * sentence, no reason asked (D203 point 5: the change log keeps who and when); an ignored row is struck through
  * and stays.
  */
-import { useCallback, useEffect, useId, useRef, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactElement } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 
 import { useI18n, formatMoney, formatDate } from '../../i18n';
@@ -63,6 +63,7 @@ import { TableIntake, type DayView } from './TableIntake';
 import { KpiTiles, Breakdowns, type TurnoverSummary, type ToBook } from './Figures';
 import { UmsatzRules } from './Rules';
 import './Umsatz.css';
+import { bookDayOf, bookToday } from '../../lib/bookDay';
 
 /** One row of `settlement_review` (the engine's `ReviewRow`). */
 export interface ReviewRow {
@@ -251,6 +252,18 @@ const CONFIG_STATES = new Set(['settlement_source_missing', 'settlement_template
 const unitOf = (unit: string | undefined): PeriodUnit => (unit === 'month' || unit === 'year' ? unit : 'quarter');
 type PeriodUnit = 'month' | 'quarter' | 'year';
 
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/** `?from=&to=` as a review period (a quarter when it is one, else a custom range), or null. */
+export function periodFromSearch(search: string): { from: string; to: string; unit: string } | null {
+  const q = new URLSearchParams(search);
+  const from = q.get('from');
+  const to = q.get('to');
+  if (from === null || to === null || !ISO_DAY.test(from) || !ISO_DAY.test(to) || to < from) return null;
+  const quarter = periodAround(from, 'quarter');
+  return { from, to, unit: quarter.from === from && quarter.to === to ? 'quarter' : 'custom' };
+}
+
 /** The period of `unit` around a day (the engine's `periodAround`). */
 export function periodAround(day: string, unit: string): { from: string; to: string } {
   const y = Number(day.slice(0, 4));
@@ -299,8 +312,10 @@ export function UmsatzPage({ workspaceId }: { workspaceId: string }) {
   const [tableDays, setTableDays] = useState<DayView[]>([]);
   const [confirmEdgeDays, setConfirmEdgeDays] = useState<string[]>([]);
   const [fileDays, setFileDays] = useState<{ first: string; last: string } | null>(null);
-  // The period the person picked; until then the review's own (the setting settlement.review_period).
-  const [period, setPeriod] = useState<{ from: string; to: string; unit: string } | null>(null);
+  // The period the person picked; until then the URL's (`?from=&to=`, the MWST feed chip lands here with its
+  // quarter), else the review's own (the setting settlement.review_period).
+  const urlPeriod = useMemo(() => periodFromSearch(search), [search]);
+  const [period, setPeriod] = useState<{ from: string; to: string; unit: string } | null>(urlPeriod);
   const [compare, setCompare] = useState<'previous_period' | 'previous_year'>('previous_period');
   const [review, setReview] = useState<Review | null>(null);
   const [summary, setSummary] = useState<TurnoverSummary | null>(null);
@@ -321,14 +336,14 @@ export function UmsatzPage({ workspaceId }: { workspaceId: string }) {
     setTableDays((prev) => (prev.length === 0 ? prev : []));
     setConfirmEdgeDays((prev) => (prev.length === 0 ? prev : []));
     setFileDays(null);
-    setPeriod(null);
+    setPeriod(urlPeriod);
     setReview(null);
     setSummary(null);
     setDetail(null);
     setDone(null);
     setActionError(null);
     setOnlyToBook(false);
-  }, [workspaceId]);
+  }, [workspaceId, urlPeriod]);
 
   const loadSeq = useRef(0);
   const load = useCallback(async () => {
@@ -766,9 +781,9 @@ export function UmsatzPage({ workspaceId }: { workspaceId: string }) {
   );
 }
 
-/** Today in Zurich, as the engine reads it (`zurichParts`), for a page whose review was refused. */
+/** Today on the book's calendar, as the engine reads it, for a page whose review was refused (engine-book-day EBD-7). */
 function todayIso(): string {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Zurich', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  return bookToday();
 }
 
 /**
@@ -1019,7 +1034,7 @@ function EventRow({
 function inclusionWho(t: (key: string, vars?: Record<string, string | number>) => string, row: ReviewRow): string {
   const i = row.inclusion;
   if (i.actor === null || i.at === null) return '';
-  return t('umsatz.answeredBy', { who: i.actor, at: formatDate(i.at.slice(0, 10)) });
+  return t('umsatz.answeredBy', { who: i.actor, at: formatDate(bookDayOf(i.at)) });
 }
 
 /** A platform fee in basis points as a rate (990: 9.9 %). */

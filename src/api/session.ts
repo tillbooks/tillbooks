@@ -77,7 +77,9 @@
 
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 
-import { AGENT_ACTOR, SEATED_ACTORS, SERVED_STRANGER_ACTOR, servedMemberActor } from '../core/access/index.js';
+import { AGENT_ACTOR, SEATED_ACTORS, SERVED_STRANGER_ACTOR, servedMemberActor, verifyApiToken } from '../core/access/index.js';
+import type { IncomingHttpHeaders } from 'node:http';
+import { extractApiToken, extractSubject, type ServedModeConfig } from './served-mode.js';
 import type { SqliteStore } from '../core/store/sqlite-store.js';
 import type { IdentitySource } from './served-mode.js';
 
@@ -272,4 +274,87 @@ export function resolveServedActor(store: SqliteStore, subject: string): ServedI
     return { subject, actor: SERVED_STRANGER_ACTOR, identitySource: 'served_subject', known: false };
   }
   return { subject, actor: servedMemberActor(row.id), identitySource: 'served_subject', known: true };
+}
+
+/** D264: why the served door refused a request before any identity was resolved. */
+export interface ServedRefusal {
+  readonly refused: true;
+  readonly status: 401;
+  readonly error: 'missing_subject' | 'invalid_token' | 'ambiguous_identity';
+  readonly reason?: string;
+  readonly message: string;
+}
+
+/**
+ * THE SERVED DOOR, for every face (REST, MCP): the identity one served request carries, or the refusal.
+ *
+ * 1. A personal API token (`Authorization: Bearer tillpat_...`, D264) resolves to the token's own
+ *    governed actor `token:<id>`, which is also its session subject (so an MCP session pinned to one
+ *    token refuses another as `subject_changed`). Checked on EVERY request: a revoked or expired token
+ *    stops at its next call. A request carrying a token AND a subject header is refused
+ *    `ambiguous_identity`: the shipped proxy never sends both, so both means a misrouted or forged
+ *    request, and neither one may silently win.
+ * 2. Otherwise the proxy-attested subject (M01), or `missing_subject`.
+ *
+ * `identitySource` stays `served_subject` for a token: it IS served, and the unprovisioned-workspace
+ * grant (`capability.ts` step 1) must never reach it.
+ */
+export function resolveServedRequest(
+  store: SqliteStore,
+  headers: IncomingHttpHeaders,
+  config: ServedModeConfig,
+  nowIso: string = new Date().toISOString(),
+): ServedIdentity | ServedRefusal {
+  const token = extractApiToken(headers, config);
+  const subject = extractSubject(headers, config);
+  if (token !== null) {
+    if (subject !== null) {
+      return {
+        refused: true,
+        status: 401,
+        error: 'ambiguous_identity',
+        message: 'A request carries an API token or a signed-in subject, never both.',
+      };
+    }
+    const check = verifyApiToken(store, token, nowIso);
+    if (!check.ok) {
+      return {
+        refused: true,
+        status: 401,
+        error: 'invalid_token',
+        reason: check.reason === 'malformed' ? 'unknown' : check.reason,
+        message: 'This API token is not valid here (unknown, revoked or expired). Mint a new one in the Studio.',
+      };
+    }
+    return { subject: check.actor, actor: check.actor, identitySource: 'served_subject', known: true };
+  }
+  if (subject === null) {
+    return {
+      refused: true,
+      status: 401,
+      error: 'missing_subject',
+      message: 'Served mode is on: every request must carry the proxy-attested subject header or an API token.',
+    };
+  }
+  return resolveServedActor(store, subject);
+}
+
+/**
+ * D264: the key the per-subject rate limit charges a served request to. A token is charged to its id
+ * only once it VERIFIES: the id is the public half of a token, so charging an unverified one would let
+ * anyone who saw an id drain that agent's bucket with garbage secrets. An unverified token is charged
+ * to nothing here (the per-IP bucket, checked first, still binds it) and the door refuses it.
+ */
+export function servedRateKey(
+  store: SqliteStore,
+  headers: IncomingHttpHeaders,
+  config: ServedModeConfig,
+  nowIso: string = new Date().toISOString(),
+): string | null {
+  const token = extractApiToken(headers, config);
+  if (token !== null) {
+    const check = verifyApiToken(store, token, nowIso);
+    return check.ok ? check.actor : null;
+  }
+  return extractSubject(headers, config);
 }

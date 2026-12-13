@@ -59,7 +59,7 @@ export function DeleteDialog({
       closeLabel={t('env.delete_dialog.cancel')}
       footer={
         <>
-          <button type="button" className="btn btn--secondary btn--sm" onClick={onClose}>
+          <button type="button" className="btn btn--secondary" onClick={onClose}>
             {t('env.delete_dialog.cancel')}
           </button>
           <button type="button" className="btn btn--danger" onClick={() => void confirm()} disabled={busy}>

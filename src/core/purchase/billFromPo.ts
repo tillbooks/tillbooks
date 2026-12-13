@@ -37,6 +37,7 @@ import { createVendorBill } from './vendorBill.js';
 import { getSetting } from '../settings/settings.js';
 import { linkBillToPo, openQtyOf, reservedByBills } from '../procurement/threeWayMatch.js';
 import type { Reserved } from '../procurement/threeWayMatch.js';
+import { bookToday } from '../time/day.js';
 
 export interface PoBillDraftInput {
   poId?: string;
@@ -164,7 +165,7 @@ export function poBillDraft(ctx: WorkspaceContext, input: PoBillDraftInput): Res
     .filter((o) => o.qty > 0);
   if (open.length === 0) return err('nothing_received', { poId, reason: receiptIds.length > 0 ? 'receipts_fully_billed' : 'nothing_open' });
 
-  const billDate = input.billDate ?? ctx.clock.now().slice(0, 10);
+  const billDate = input.billDate ?? bookToday(ctx);
 
   // One bill per VAT code (decision e5), and per project under `purchasing.bill_project_split = split` (ek-use-project).
   // The received part of each line is taken from its open receipt lines, oldest first, each with the VAT code it

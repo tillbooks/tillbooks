@@ -35,13 +35,14 @@
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
-import { AGENT_ACTOR, SERVED_MEMBER_ACTOR_PREFIX } from '../access/actors.js';
+import { AGENT_ACTOR, isTokenActor, SERVED_MEMBER_ACTOR_PREFIX } from '../access/actors.js';
 import { isGovernedSeat } from '../access/capability.js';
 import { computeFxRevaluation } from '../fx/index.js';
-import { methodsGoverning } from '../vat/index.js';
+import { methodsGoverning, currentExtensions, vatFilingDueDate } from '../vat/index.js';
 import { checklistTemplate, CHECKLIST_TEMPLATE_IDS } from './canon/index.js';
 import { YEAR_CLOSE_TEMPLATE_ID } from './canon/yearClose.js';
-import { resolveDueDates } from './deadlines.js';
+import { deadlineRuleOf, resolveDueDates } from './deadlines.js';
+import { vatDueDateFor, vatDueRuleOf } from '../vat/dueRule.js';
 import { evaluateCheck, type CheckResult } from './checks.js';
 import { readMemoOf, verbEvidenceOf, verbInputValueOf, pointerIsEmpty, type ReadMemo, type VerbEvidence } from './anchor.js';
 import { evaluateProbe, type ProbeResult } from './probes.js';
@@ -59,6 +60,7 @@ import {
   type ChecklistTemplateItem,
   type ChecklistSignoffKind,
 } from './types.js';
+import { bookDayOf } from '../time/day.js';
 
 // --- §H-ENUM single sources ----------------------------------------------------------------------
 
@@ -292,7 +294,7 @@ function loadLiveSignoffs(ctx: WorkspaceContext, runId: string): Map<string, Sig
  */
 function describeActor(ctx: WorkspaceContext, actor: string | null): { kind: ChecklistActorKind; name: string | null } {
   if (actor === null || actor === '') return { kind: 'unknown', name: null };
-  if (actor === AGENT_ACTOR) return { kind: 'agent', name: null };
+  if (actor === AGENT_ACTOR || isTokenActor(actor)) return { kind: 'agent', name: null };
   if (actor === 'studio') return { kind: 'studio', name: null };
   const user = ctx.store.db
     .prepare('SELECT display_name, email, kind FROM user WHERE actor_id = ? LIMIT 1')
@@ -306,6 +308,31 @@ function describeActor(ctx: WorkspaceContext, actor: string | null): { kind: Che
 
 function periodOf(run: RunRow): ChecklistPeriod {
   return { label: run.period_label, periodStart: run.period_start, periodEnd: run.period_end };
+}
+
+/**
+ * THE ONE READER OF A MWST ITEM'S DUE DATE (critic of 12.12.2026, round 2: a stored copy of a date drifted from
+ * its source). A run stores every item's date at start (`checklistStart`, append-only habits: never updated), but
+ * for the two statutory MWST rules the stored date is never the answer. Every view of a run goes through
+ * `deriveRun`, so this derivation is what `checklist_get`, `checklist_list`, the attention provider (urgency,
+ * sorting, `oneVatRowPerPeriod`), the MCP prompt and the Studio all read:
+ *  - `vat_payment_60` (own or inherited through `dueLikeItemId`): the statutory date under the CURRENT
+ *    `vat.due_rule` (`vatDueDateFor`), never an extension (the payment is not extended; interest runs from it);
+ *  - `vat_filing_60`: the filing date in force, `vatFilingDueDate(statutory, extension)`, the same function
+ *    `vat_periods.filingDueDate` uses.
+ * Every other item keeps its stored date (pacing offsets, the fiscal-year rules). Matched by RULE, never by date.
+ */
+function liveVatDueDates(ctx: WorkspaceContext, template: ChecklistTemplate, run: RunRow): ReadonlyMap<string, string> {
+  const out = new Map<string, string>();
+  if (template.periodKind !== 'vat_period') return out;
+  const statutory = vatDueDateFor(ctx, run.period_end);
+  const filing = vatFilingDueDate(statutory, currentExtensions(ctx).get(run.period_label)?.extendedUntil ?? null);
+  for (const item of template.items) {
+    const rule = deadlineRuleOf(template.items, item.itemId);
+    if (rule === 'vat_payment_60') out.set(item.itemId, statutory);
+    else if (rule === 'vat_filing_60') out.set(item.itemId, filing);
+  }
+  return out;
 }
 
 function templateOf(run: RunRow): ChecklistTemplate {
@@ -394,6 +421,7 @@ export function deriveRun(ctx: WorkspaceContext, run: RunRow): ChecklistRunView 
   const template = templateOf(run);
   const period = periodOf(run);
   const rows = loadItems(ctx, run.id);
+  const liveDue = liveVatDueDates(ctx, template, run);
   const signoffs = loadLiveSignoffs(ctx, run.id);
   const memo: ReadMemo = readMemoOf(ctx, template, period);
   const anchor = memo.anchor;
@@ -549,7 +577,7 @@ export function deriveRun(ctx: WorkspaceContext, run: RunRow): ChecklistRunView 
       signoffKind: item.signoffKind ?? null,
       requiresEvidenceRef: item.requiresEvidenceRef === true,
       prerequisiteItemIds: prerequisites,
-      dueAt: row.due_at,
+      dueAt: liveDue.get(row.item_id) ?? row.due_at,
       undeletable: item.undeletable === true,
       status,
       storedStatus: row.status,
@@ -842,7 +870,7 @@ export function checklistStart(ctx: WorkspaceContext, input: ChecklistStartInput
          VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?)`,
       )
       .run(runId, ctx.workspaceId, template.templateId, match.label, match.periodStart, match.periodEnd, createdBy, key, now);
-    const due = resolveDueDates(template.items, match.periodEnd, template.periodKind);
+    const due = resolveDueDates(template.items, match.periodEnd, template.periodKind, vatDueRuleOf(ctx));
     const insert = ctx.store.db.prepare(
       `INSERT INTO checklist_run_item (id, workspace_id, run_id, item_id, position, owner_kind, due_at, status, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)`,
@@ -1140,7 +1168,8 @@ export function checklistItemComplete(ctx: WorkspaceContext, input: ChecklistIte
       }
       if (kind === 'filed_attestation') {
         const exportItem = view.items.find((i) => i.itemId === template.prerequisiteItemId);
-        const exportedAt = exportItem?.completedAt?.slice(0, 10) ?? null;
+        const exportedAtInstant = exportItem?.completedAt ?? null;
+        const exportedAt = exportedAtInstant !== null ? bookDayOf(ctx, exportedAtInstant) : null;
         if (exportedAt !== null && date < exportedAt) {
           return err('attestation_before_export', { itemId: item.itemId, attestedOn: date, exportedAt });
         }
@@ -1152,7 +1181,8 @@ export function checklistItemComplete(ctx: WorkspaceContext, input: ChecklistIte
       // cutover workspace closes a year whose GV already happened); D204: its reason is optional. Bound
       // to the anchor like every acknowledgement.
       const statementsItem = view.items.find((i) => i.signoffKind === 'statements_signoff');
-      const signedAt = statementsItem?.signoff?.createdAt.slice(0, 10) ?? null;
+      const signedAtInstant = statementsItem?.signoff?.createdAt;
+      const signedAt = signedAtInstant !== undefined ? bookDayOf(ctx, signedAtInstant) : null;
       const reason = typeof evidence.reason === 'string' && evidence.reason.trim().length > 0 ? evidence.reason.trim() : null;
       const ref = reason === null ? date : `${date}:${reason}`;
       const signoffId = insertSignoff(ctx, run, item.runItemId, kind, ref, memo.anchor.hash, now);

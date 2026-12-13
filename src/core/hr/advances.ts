@@ -23,6 +23,7 @@ import { recordPayment, PAYMENT_INTENTS } from '../payments/payment.js';
 import { baseCurrencyOf } from '../fx/rates.js';
 import { getSetting } from '../settings/settings.js';
 import { readEmployeeRow, ownEmployeeId, holds } from './reads.js';
+import { bookToday } from '../time/day.js';
 
 // The tables live in `schema.ts` (`HR_ADVANCE_SCHEMA_SQL`), beside the rest of E02's DDL.
 
@@ -145,7 +146,7 @@ export function payAdvance(ctx: WorkspaceContext, input: AdvancePayInput): Resul
   if ('ok' in bank) return bank;
   const payable = payableAccount(ctx);
   if ('ok' in payable) return payable;
-  const date = typeof input.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input.date) ? input.date : ctx.clock.now().slice(0, 10);
+  const date = typeof input.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input.date) ? input.date : bookToday(ctx);
   const periodOpen = ctx.periods.assertOpen(date);
   if (!periodOpen.ok) return periodOpen;
   const note = typeof input.note === 'string' && input.note.trim() !== '' ? input.note.trim() : null;

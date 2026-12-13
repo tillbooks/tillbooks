@@ -12,6 +12,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useClient } from '../../lib/client-context';
 import { isErr } from '../../lib/client';
 import type { JourneyRun } from './JourneyStrip';
+import { bookDayOf } from '../../lib/bookDay';
 
 const TEMPLATE_ID = 'vat_period';
 const EXPORT_ITEM_ID = 'ech0217_exported';
@@ -89,7 +90,7 @@ export function useChecklistRun(workspaceId: string | null, periodStart: string 
     const attested = items.find((i) => i.itemId === ATTEST_ITEM_ID);
     settle({
       runId: match.runId,
-      exportedAt: exported?.status === 'done' && typeof exported.completedAt === 'string' ? exported.completedAt.slice(0, 10) : null,
+      exportedAt: exported?.status === 'done' && typeof exported.completedAt === 'string' ? bookDayOf(exported.completedAt) : null,
       attestedAt: attested?.status === 'done' && attested.signoff !== null ? attested.signoff.evidenceRef : null,
       attestedBy:
         attested?.status === 'done' && attested.signoff !== null

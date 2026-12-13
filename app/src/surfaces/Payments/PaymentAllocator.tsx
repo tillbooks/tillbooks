@@ -78,6 +78,7 @@ import { PaymentError, paymentErrorMessage, blockerAsErr } from './PaymentError'
 import { PostConfirmDialog } from './PostConfirmDialog';
 import { ConfirmDialog } from './ConfirmDialog';
 import './Payments.css';
+import { bookToday } from '../../lib/bookDay';
 
 /**
  * US-A14.11: whether `bank.anzahlung_vat` is on, so the Werkbank asks "Guthaben oder Anzahlung?". Read once per
@@ -160,7 +161,7 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
   // The money side. Typed, not fetched, so it renders immediately with no loading state of its own.
   const [direction, setDirection] = useState(prefill?.direction ?? 'incoming');
   const [amount, setAmount] = useState(prefill?.amount ?? '');
-  const [date, setDate] = useState(prefill?.date ?? new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState(prefill?.date ?? bookToday());
   const [reference, setReference] = useState(prefill?.reference ?? '');
   /**
    * The Konto a PERSON chose (or the entry point named). Empty means "nobody chose": the Konto then

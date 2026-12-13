@@ -1,51 +1,64 @@
 /**
- * The host live-wire seam (D108). The MIT core ships a structurally complete EBICS client whose
- * transport SEAM degrades honestly (`needs_bank_transport`) instead of opening a socket; the actual
- * bank wire is a RUNTIME concern that lives in a PRIVATE package (`@tillbooks/ebics-wire`). This
- * module is the one place the packaged `till` CLI / Studio attaches that private wire, WITHOUT the
- * core ever importing it.
+ * The host live-wire seam (D108, D266). The core ships a structurally complete EBICS client whose
+ * transport SEAM degrades honestly (`needs_bank_transport`) instead of opening a socket. The bank wire
+ * itself is `src/ebics-wire`, a module of this package that imports nothing from the core. This file is
+ * the one place the packaged `till` CLI / Studio attaches a wire, WITHOUT the core importing it.
  *
- * How the attachment stays MIT-safe and D108-clean:
- *  - The private package is NEVER named by a static import here. It is reached ONLY through the
- *    operator-set `TILL_EBICS_RUNTIME` module specifier and a runtime `import()`. In the OSS build
- *    the env is unset, the import never happens, and every EBICS network step degrades exactly as it
- *    does today. So this file carries no private code and opens no socket.
+ * Which wire, one operator setting (`TILL_EBICS_RUNTIME`):
+ *  - unset: the wire that ships with TILL (the default since D266);
+ *  - `off`: no wire at all. Every EBICS network step degrades as `needs_bank_transport`, no keystore is
+ *    opened and no socket to a bank can be opened by this process;
+ *  - anything else: a module specifier the operator names (their own build of the wire), loaded instead.
+ *
+ * How the attachment stays clean:
+ *  - No wire is named by a static import here. It is reached ONLY through a runtime `import()`, behind
+ *    the contract-version check, so this is the one door (`test/style/ebics-wire-seam.test.mjs`).
  *  - The core keeps custody: the signing keystore is the core's own `fileEbicsKeystore` (local crypto,
- *    private material never leaves it, consistent with D29). The private module supplies ONLY the live
- *    socket wire, which is exactly the line D108 draws.
- *  - A set-but-broken runtime is LOUD, not silent: if the operator asked for a live wire and it cannot
- *    be built (missing module, missing keystore path, unexpected exports), this throws rather than
- *    quietly falling back to offline. A live contract silently degrading to "offline" is the failure
- *    mode we most want to avoid.
+ *    private material never leaves it, consistent with D29). The wire supplies ONLY the live socket.
+ *  - A broken wire is LOUD, not silent: if the wire cannot be built (missing module, unexpected exports,
+ *    a keystore that does not open with the passphrase it was given), this throws rather than quietly
+ *    falling back to offline. A live contract silently degrading to "offline" is the failure mode we
+ *    most want to avoid.
  *
  * The `fetchBankKeys` composition (design 4.2 option a). The core's `createEbicsHttpsTransport`
  * degrades HPB even when wired, because parsing the bank's returned public keys into fingerprints is
  * runtime work. So the live transport delegates every method to `createEbicsHttpsTransport({ wire })`
- * EXCEPT `fetchBankKeys`, which it overrides with the private package's HPB parser. The core's
- * pin/compare logic is untouched: the runtime only produces hashes, the core decides trust.
+ * EXCEPT `fetchBankKeys`, which it overrides with the wire's HPB parser. The core's pin/compare logic
+ * is untouched: the wire only produces hashes, the core decides trust.
  *
- * A36, the core's duties toward the wire (wire `docs/design-decisions.md` A36-7, W2):
+ * A36, the core's duties toward the wire (`docs/ebics-wire/design-decisions.md` A36-7, W2):
  *  - CONTRACT VERSION 2, EXACTLY. The module must export `WIRE_CONTRACT_VERSION === 2` (a number,
  *    strictly equal). A missing export, an older or newer wire, or the string '2' is refused at boot:
- *    a `main`-branch wire satisfies the old duck-typed shape and verifies nothing (design D-1).
+ *    an older wire satisfies the old duck-typed shape and verifies nothing (design D-1).
  *  - THE UNTRUSTED-BYTES FOLDER. `untrustedDir` is `<keystore file>.untrusted`, beside the keystore,
  *    never inside E00, the SQLite folder or a backup set: where the wire keeps the raw bytes of the last
  *    20 refused answers, to tell a verifier bug from interference (§4.2).
- *  - EVERY HASH HPB RETURNS. The bank's certificate hashes (what the owner compares against ZKB's "H005
- *    mit Zertifikat" row) and classic key hashes travel into the pin beside the SPKI fingerprints; the
+ *  - EVERY HASH HPB RETURNS. The bank's certificate hashes (what a person compares against the bank's
+ *    published sheet) and classic key hashes travel into the pin beside the SPKI fingerprints; the
  *    wire's pin gate compares every hash the pin holds.
- *  - THE PASSPHRASE. The launcher reads it from the macOS login Keychain into
- *    `TILL_EBICS_KEYSTORE_PASSPHRASE`; it is deleted from this process's environment once the keystore
- *    is unlocked, which keeps it from later child processes but NOT from `ps -E` for this process. No
- *    secrecy is claimed: OD-2 leaves no signing key behind it (§4.2).
+ *  - THE KEYSTORE FILE. `TILL_EBICS_KEYSTORE_PATH`, else `<support dir>/ebics/keystore.v1` for the
+ *    bundled wire. A wire the operator names still has to name the path (unchanged).
+ *  - THE PASSPHRASE (D266). `TILL_EBICS_KEYSTORE_PASSPHRASE` wins: it is deleted from this process's
+ *    environment once read, which keeps it from later child processes but NOT from `ps -E` for this
+ *    process. Without it, the passphrase is one TILL makes and keeps on the device
+ *    (`ebics-keystore-unlock.ts`: the macOS Keychain, else a file beside the keystore), stored the
+ *    moment before the first key is written and not earlier. No secrecy beyond that is claimed: OD-2
+ *    leaves no order-signing key in the keystore (§4.2).
  *  - An extra TLS anchor (`TILL_EBICS_CA_FILE`) exists for the local mock bank only: a wire built with
  *    one refuses every host that is not loopback (`extra_trust_anchor_refused`, §4.6).
  */
 
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
-import { fileEbicsKeystore, type PassphraseProvider } from '../core/banking/ebics/keystore-file.js';
+import {
+  fileEbicsKeystore,
+  KEYSTORE_CHANGED_ELSEWHERE,
+  type FileEbicsKeystore,
+  type PassphraseProvider,
+} from '../core/banking/ebics/keystore-file.js';
 import { createEbicsHttpsTransport, type EbicsWire } from '../core/banking/ebics/transport-https.js';
+import { noteConnectionUse } from '../core/egress/connections.js';
 import type {
   EbicsConnectionRef,
   EbicsKeyHashes,
@@ -53,19 +66,36 @@ import type {
   EbicsSigningKeystore,
   EbicsTransportPort,
 } from '../core/context.js';
+import { resolveSupportDir } from './db-path.js';
+import {
+  devicePassphraseStore,
+  EBICS_KEYSTORE_UNLOCK_ENV,
+  generateKeystorePassphrase,
+  resolveUnlockMode,
+  type DevicePassphraseStore,
+  type DeviceUnlockMode,
+} from './ebics-keystore-unlock.js';
 
-/** The env var naming the private wire module (its built entry, or the package name once published).
- *  Unset -> no live wire, honest degrade (the OSS default). */
+/** Which wire to attach: unset = the bundled one, `off` = none, anything else = that module. */
 export const EBICS_RUNTIME_ENV = 'TILL_EBICS_RUNTIME';
-/** The passphrase-encrypted keystore file the live wire signs and decrypts with. Required when live. */
+/** The value of `TILL_EBICS_RUNTIME` that attaches no wire. */
+export const EBICS_RUNTIME_OFF = 'off';
+/** The wire that ships with TILL, as a module specifier (resolved beside this file in the build). */
+export const BUNDLED_EBICS_WIRE = new URL('../ebics-wire/index.js', import.meta.url).href;
+/** The passphrase-encrypted keystore file the live wire signs and decrypts with. */
 export const EBICS_KEYSTORE_PATH_ENV = 'TILL_EBICS_KEYSTORE_PATH';
 /**
- * The keystore passphrase for a headless (server) unlock. Sensitive. It is effectively REQUIRED for a
- * working live wire under `till serve` / `till up`: those entrypoints have no interactive prompt, so
- * without it the store stays locked and every channel verb refuses `keystore_locked`. (An interactive
- * `till` command could instead drive the keystore's own `unlock()`; none does today.)
+ * The keystore passphrase, for an operator who keeps it in their own secret store. Sensitive. It wins
+ * over the passphrase TILL keeps on the device, and with `TILL_EBICS_KEYSTORE_UNLOCK=env` it is the only
+ * source: without it the store then stays locked and every channel verb refuses `keystore_locked`.
  */
 export const EBICS_KEYSTORE_PASSPHRASE_ENV = 'TILL_EBICS_KEYSTORE_PASSPHRASE';
+export { EBICS_KEYSTORE_UNLOCK_ENV };
+
+/** The keystore file of the bundled wire when the operator names none. */
+export function defaultEbicsKeystorePath(env: NodeJS.ProcessEnv = process.env): string {
+  return join(resolveSupportDir(env), 'ebics', 'keystore.v1');
+}
 /** A PEM file whose certificate is ADDED as an extra TLS trust anchor (a private/test CA). Optional;
  *  production leaves it unset and rides the platform anchors. It only ever ADDS trust: verification is
  *  never disabled. */
@@ -74,8 +104,8 @@ export const EBICS_CA_FILE_ENV = 'TILL_EBICS_CA_FILE';
 /** The wire/core contract version this core speaks (A36, download only). The module must export it. */
 export const EBICS_WIRE_CONTRACT_VERSION = 2;
 
-/** The public shape the `TILL_EBICS_RUNTIME` module must expose. This is a CONTRACT the host module
- *  fulfils (the `@tillbooks/ebics-wire` surface), declared structurally so no static import is needed. */
+/** The public shape a wire module must expose. This is a CONTRACT the module fulfils (the surface of
+ *  `src/ebics-wire`), declared structurally so no static import is needed. */
 export interface HostWireModule {
   WIRE_CONTRACT_VERSION: number;
   createEbicsWire(opts: {
@@ -107,9 +137,10 @@ export interface HostEbicsPorts {
   ebicsKeystore?: EbicsKeystorePort;
   /**
    * D142: how to build the SAME live wire again in another thread (the `till up` sync worker), read
-   * once at boot. It carries the keystore passphrase IN MEMORY (the process already holds it, in the
+   * once at boot. An environment passphrase travels IN MEMORY (the process already holds it, in the
    * keystore's provider): the worker receives it through `workerData`, never through the environment,
-   * which this module cleared. Absent exactly when no live wire is configured.
+   * which this module cleared. A device-kept passphrase does not travel at all: the worker reads the
+   * same place again (`unlock`). Absent exactly when no wire is attached.
    */
   recipe?: EbicsRuntimeRecipe;
 }
@@ -118,7 +149,10 @@ export interface HostEbicsPorts {
 export interface EbicsRuntimeRecipe {
   specifier: string;
   keystorePath: string;
+  /** The passphrase from the environment. When present it is the only source. */
   passphrase?: string;
+  /** Where TILL keeps the passphrase on this device, when the environment gave none. */
+  unlock?: DeviceUnlockMode;
   caFile?: string;
 }
 
@@ -126,8 +160,9 @@ function requireEnv(name: string): string {
   const value = process.env[name];
   if (value === undefined || value.trim() === '') {
     throw new Error(
-      `${EBICS_RUNTIME_ENV} is set (a live EBICS wire was requested) but ${name} is not. ` +
-        `Set ${name}, or unset ${EBICS_RUNTIME_ENV} to run offline.`,
+      `${EBICS_RUNTIME_ENV} names a wire module but ${name} is not set. ` +
+        `Set ${name}, unset ${EBICS_RUNTIME_ENV} to use the wire that ships with TILL, ` +
+        `or set ${EBICS_RUNTIME_ENV}=${EBICS_RUNTIME_OFF} to run without a bank wire.`,
     );
   }
   return value;
@@ -150,16 +185,16 @@ function isHostWireModule(mod: unknown): mod is HostWireModule {
 export function assertWireContract(mod: unknown, specifier: string): asserts mod is HostWireModule {
   if (!isHostWireModule(mod)) {
     throw new Error(
-      `The module named by ${EBICS_RUNTIME_ENV} ("${specifier}") does not export ` +
-        `createEbicsWire + createEbicsTransport. It is not a compatible @tillbooks/ebics-wire build.`,
+      `The EBICS wire module ("${specifier}") does not export ` +
+        `createEbicsWire + createEbicsTransport. It is not a compatible EBICS wire build.`,
     );
   }
   const version = (mod as { WIRE_CONTRACT_VERSION?: unknown }).WIRE_CONTRACT_VERSION;
   if (typeof version !== 'number' || version !== EBICS_WIRE_CONTRACT_VERSION) {
     throw new Error(
-      `The module named by ${EBICS_RUNTIME_ENV} ("${specifier}") declares wire contract ` +
+      `The EBICS wire module ("${specifier}") declares wire contract ` +
         `${version === undefined ? 'none' : JSON.stringify(version)}; this TILL needs exactly ${EBICS_WIRE_CONTRACT_VERSION} ` +
-        `(A36, download only, every answer authenticated). Build the matching @tillbooks/ebics-wire.`,
+        `(A36, download only, every answer authenticated). Use the wire that ships with this TILL.`,
     );
   }
 }
@@ -170,48 +205,137 @@ export function untrustedDirFor(keystorePath: string): string {
 }
 
 /**
- * Resolve the host's live EBICS wire, or return `{}` when none is configured.
+ * Resolve the host's live EBICS wire, or return `{}` when it is switched off.
  *
- * Unset `TILL_EBICS_RUNTIME` -> `{}` (offline, honest degrade). Set -> build the core file keystore,
- * dynamically load the private wire module, compose the live transport, and return both ports. A
- * misconfiguration throws (a requested live wire must not silently become offline).
+ * `TILL_EBICS_RUNTIME` unset -> the wire that ships with TILL, its keystore under the support folder.
+ * `off` -> `{}` (no wire, honest degrade). Anything else -> that module, with the keystore path the
+ * operator names. A misconfiguration throws (a requested live wire must not silently become offline).
+ *
+ * Nothing is created here: no folder, no keystore file, no stored passphrase. Those appear when a person
+ * first generates keys for a bank connection (`deviceUnlockedKeystore`).
  */
 export async function resolveEbicsRuntime(): Promise<HostEbicsPorts> {
-  const specifier = process.env[EBICS_RUNTIME_ENV];
-  if (specifier === undefined || specifier.trim() === '') return {};
+  const raw = process.env[EBICS_RUNTIME_ENV]?.trim() ?? '';
+  if (raw.toLowerCase() === EBICS_RUNTIME_OFF) return {};
+  const external = raw !== '';
+  const specifier = external ? raw : BUNDLED_EBICS_WIRE;
 
-  const keystorePath = requireEnv(EBICS_KEYSTORE_PATH_ENV);
-  const passphrase = process.env[EBICS_KEYSTORE_PASSPHRASE_ENV];
+  const configuredPath = process.env[EBICS_KEYSTORE_PATH_ENV]?.trim() ?? '';
+  const keystorePath = external ? requireEnv(EBICS_KEYSTORE_PATH_ENV) : configuredPath !== '' ? configuredPath : defaultEbicsKeystorePath();
+  const envPassphrase = process.env[EBICS_KEYSTORE_PASSPHRASE_ENV];
+  const passphrase = envPassphrase !== undefined && envPassphrase !== '' ? envPassphrase : undefined;
+  const mode = resolveUnlockMode(process.env[EBICS_KEYSTORE_UNLOCK_ENV], { external });
   const caFile = process.env[EBICS_CA_FILE_ENV];
   const recipe: EbicsRuntimeRecipe = {
     specifier,
     keystorePath,
-    ...(passphrase !== undefined && passphrase !== '' ? { passphrase } : {}),
+    ...(passphrase !== undefined ? { passphrase } : mode !== 'env' ? { unlock: mode } : {}),
     ...(caFile !== undefined && caFile.trim() !== '' ? { caFile } : {}),
   };
-  // A headless server (`till serve` / `till up`) has no prompt, so the env passphrase is how the store
-  // is unlocked up front for the wire to sign/decrypt. It is deleted before anything else can read or
-  // inherit it (later child processes and the D142 sync worker, which receives the recipe instead).
-  // `ps -E` still shows this process's initial environment, so no secrecy is claimed (A36 §4.2).
+  // The environment passphrase is deleted before anything else can read or inherit it (later child
+  // processes and the D142 sync worker, which receives the recipe instead). `ps -E` still shows this
+  // process's initial environment, so no secrecy is claimed (A36 §4.2).
   if (recipe.passphrase !== undefined) delete process.env[EBICS_KEYSTORE_PASSPHRASE_ENV];
   return { ...(await buildEbicsPorts(recipe)), recipe };
 }
 
+/** How long a "locked" answer stands before the device is asked again. */
+const LOCKED_RECHECK_MS = 15_000;
+
 /**
- * Build the live ports from a recipe: the core file keystore (unlocked with the recipe's passphrase),
- * the private wire module, the composed transport. The boot path above and the D142 sync worker both
- * build through here, so the worker's wire is the boot wire, rule for rule.
+ * The keystore whose passphrase TILL keeps on the device (D266).
  *
- * Without a passphrase the store stays `locked` and every channel verb refuses loudly at call time
- * (`keystore_locked`, US-A36.2). With one, a failure to open is a throw (loud, not deferred): `unlock`
- * returns true for a not-yet-created file (the first ceremony), so a false result means a real problem,
- * and it never mints fresh keys over an existing file.
+ *  - A stored passphrase opens the keystore, as an environment passphrase would.
+ *  - Nothing stored and no keystore file: a fresh store. A passphrase is made in memory and is written
+ *    to the device the moment BEFORE the first key is generated, so a keystore file never exists without
+ *    its passphrase, and a TILL that never connects a bank never stores anything.
+ *  - Nothing stored but a keystore file is there (a file copied from another machine, a deleted
+ *    Keychain item): `locked`. Never a new passphrase, never new keys over that file.
+ *  - The place cannot be read (a locked login Keychain): `locked` as well, for the same reason.
+ *
+ * A stored passphrase is never overwritten. If another process stored one first, `generate` refuses with
+ * `keystore_changed_elsewhere` (the keystore's own refusal for "this is no longer the file I read") and
+ * takes the stored passphrase, so the attempt after that one works.
+ */
+export function deviceUnlockedKeystore(keystorePath: string, store: DevicePassphraseStore): FileEbicsKeystore {
+  let pending: string | null = null;
+  let committed = false;
+  let lockedSince = Number.NEGATIVE_INFINITY;
+  const provider: PassphraseProvider = () => {
+    // A locked store is asked for its state on every status read. Do not run the Keychain command for
+    // each of them: an answer of "locked" stands for a short while.
+    if (Date.now() - lockedSince < LOCKED_RECHECK_MS) return null;
+    let stored: string | null;
+    try {
+      stored = store.read();
+    } catch {
+      lockedSince = Date.now();
+      return null;
+    }
+    if (stored !== null) {
+      committed = true;
+      return stored;
+    }
+    if (existsSync(keystorePath)) {
+      lockedSince = Date.now();
+      return null;
+    }
+    pending ??= generateKeystorePassphrase();
+    return pending;
+  };
+  const inner = fileEbicsKeystore(keystorePath, provider);
+  const commit = (): void => {
+    if (committed || pending === null) return;
+    if (store.create(pending) === 'created') {
+      committed = true;
+      return;
+    }
+    // Another process stored its passphrase first. This attempt is refused, as before. The passphrase
+    // made here was never written anywhere, so it is dropped and the store is opened with the stored
+    // one: the next attempt then works, also when the other process has since removed the keystore
+    // file (connect, then retire). If the stored one cannot be read now, nothing changes here and the
+    // next attempt is refused the same way, so no keystore is ever written under a passphrase that is
+    // stored nowhere.
+    let stored: string | null = null;
+    try {
+      stored = store.read();
+    } catch {
+      stored = null;
+    }
+    if (stored !== null) {
+      pending = null;
+      committed = true;
+      inner.unlock(stored);
+    }
+    throw new Error(KEYSTORE_CHANGED_ELSEWHERE);
+  };
+  return {
+    ...inner,
+    generate(input) {
+      // `state()` consults the provider when the store is not open yet, so `pending` is settled here.
+      if (inner.state?.() === 'ready') commit();
+      return inner.generate(input);
+    },
+  };
+}
+
+/**
+ * Build the live ports from a recipe: the core file keystore, the wire module, the composed transport.
+ * The boot path above and the D142 sync worker both build through here, so the worker's wire is the
+ * boot wire, rule for rule.
+ *
+ * The keystore opens one of three ways. With an environment passphrase it is unlocked at once, and a
+ * failure to open is a throw (loud, not deferred): `unlock` returns true for a not-yet-created file
+ * (the first ceremony), so a false result means a real problem, and it never mints fresh keys over an
+ * existing file. With a device-kept passphrase it opens on first use (`deviceUnlockedKeystore`).
+ * With neither it stays `locked` and every channel verb refuses loudly at call time (`keystore_locked`,
+ * US-A36.2).
  */
 export async function buildEbicsPorts(recipe: EbicsRuntimeRecipe): Promise<Pick<HostEbicsPorts, 'ebicsTransport' | 'ebicsKeystore'>> {
   const { specifier, keystorePath, passphrase } = recipe;
-  const passphraseProvider: PassphraseProvider | undefined = passphrase !== undefined ? () => passphrase : undefined;
-  const keystore = fileEbicsKeystore(keystorePath, passphraseProvider);
+  let keystore: FileEbicsKeystore;
   if (passphrase !== undefined) {
+    keystore = fileEbicsKeystore(keystorePath, () => passphrase);
     if (!keystore.unlock(passphrase)) {
       const why =
         keystore.state?.() === 'unavailable'
@@ -222,6 +346,14 @@ export async function buildEbicsPorts(recipe: EbicsRuntimeRecipe): Promise<Pick<
           `The file is left untouched (a wrong passphrase never mints fresh keys).`,
       );
     }
+  } else if (recipe.unlock !== undefined) {
+    // TILL's own `ebics` folder is closed to other users; a folder the user named is left as it is.
+    const store = devicePassphraseStore(recipe.unlock, keystorePath, {
+      tightenFolder: keystorePath === defaultEbicsKeystorePath(),
+    });
+    keystore = deviceUnlockedKeystore(keystorePath, store);
+  } else {
+    keystore = fileEbicsKeystore(keystorePath);
   }
 
   let mod: unknown;
@@ -229,7 +361,7 @@ export async function buildEbicsPorts(recipe: EbicsRuntimeRecipe): Promise<Pick<
     mod = await import(specifier);
   } catch (cause) {
     throw new Error(
-      `Failed to load the EBICS wire module named by ${EBICS_RUNTIME_ENV} ("${specifier}"): ` +
+      `Failed to load the EBICS wire module ("${specifier}"): ` +
         `${cause instanceof Error ? cause.message : String(cause)}`,
       { cause },
     );
@@ -238,9 +370,22 @@ export async function buildEbicsPorts(recipe: EbicsRuntimeRecipe): Promise<Pick<
 
   const tls = readTlsOptions(recipe.caFile);
   const untrustedDir = untrustedDirFor(keystorePath);
-  const wire = mod.createEbicsWire(tls !== undefined ? { keystore, tls, untrustedDir } : { keystore, untrustedDir });
+  const wire = notedWire(mod.createEbicsWire(tls !== undefined ? { keystore, tls, untrustedDir } : { keystore, untrustedDir }));
   const ebicsTransport = composeLiveTransport(wire, mod);
   return { ebicsTransport, ebicsKeystore: keystore };
+}
+
+/**
+ * E07: the live wire, with its note to the standing egress indicator. Every EBICS order is one call
+ * of the wire, and the wire's socket lives in a worker thread, where the indicator's socket count
+ * cannot see it. So the bank's host is noted here, right before each order goes to the wire. The
+ * degrade path has no wire and therefore notes nothing: no request, no note.
+ */
+export function notedWire(wire: EbicsWire): EbicsWire {
+  return (req) => {
+    noteConnectionUse('bank', req.connection?.hostUrl);
+    return wire(req);
+  };
 }
 
 /** Read the optional extra TLS trust anchor, or undefined (platform anchors only). Never disables verification. */
@@ -252,10 +397,10 @@ function readTlsOptions(caFile: string | undefined): { ca: Array<string | Uint8A
 
 /**
  * Compose the full `EbicsTransportPort`: the core seam handles every method with the live `wire`, and
- * `fetchBankKeys` is overridden with the private package's HPB parser (design 4.2 option a). Banks
+ * `fetchBankKeys` is overridden with the wire's HPB parser (design 4.2 option a). Banks
  * publish only X002 (authentication) and E002 (encryption) on HPB, so `electronicSignature` has no
  * bank value and is carried as an empty string. The certificate hashes and classic key hashes are KEPT
- * (W2): they are what the owner compares against ZKB's sheet, and the pin carries them.
+ * (W2): they are what a person compares against the bank's sheet, and the pin carries them.
  */
 export function composeLiveTransport(wire: EbicsWire, mod: HostWireModule): EbicsTransportPort {
   const base = createEbicsHttpsTransport({ wire });

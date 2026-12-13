@@ -2,7 +2,7 @@
  * A33 + A36, the EBICS bank-channel panel on Bankkonten (spec A36 §5). One panel below the account
  * register that carries the whole local channel lifecycle, DOWNLOAD ONLY: connect (the key ceremony,
  * the INI letter, the legs and their refusals in words), the two-step bank-key review (the bank's
- * hashes printed 8 pairs per line as on ZKB's sheet, then the confirm that pins exactly that set), the
+ * hashes printed 8 pairs per line as banks print them, then the confirm that pins exactly that set), the
  * statement fetch, per account the newest statement in the books and every statement still waiting
  * with its message, the eBanking pickup note, the order log, and retire / the LOCAL block. There is no
  * cadence and no upload control (D-A36.10, D-A36.11). Every write goes through an A24 `pay` gate in
@@ -17,7 +17,7 @@ import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
 import { useWorkspaceId } from '../../app/workspace';
 import { useCan, CAP } from '../../lib/capabilities';
-import { useT, formatDate, formatMoney } from '../../i18n';
+import { useT, useI18n, formatDate, formatMoney } from '../../i18n';
 import { Skeleton, ErrorBanner, refusalText } from '../../components/states';
 import { Select } from '../../components/Select';
 import { ActionFeedback } from '../../components/ActionFeedback';
@@ -25,7 +25,7 @@ import { OverflowMenu } from '../../components/OverflowMenu';
 import { IconButton } from '../../components/IconButton';
 import { maskIban, type BankAccount } from './model';
 import { AutoSyncControl, type AutoSyncDto } from './AutoSyncControl';
-import { channelRefusal, jumpsOfSync, numberJumpText, type NumberJump } from './channelWording';
+import { bankParams, channelRefusal, jumpsOfSync, numberJumpText, type NumberJump } from './channelWording';
 import { gapsSummary, parseStatementGaps } from '../Bank/statementGaps';
 
 interface OrderDto {
@@ -71,7 +71,7 @@ interface PendingStatementDto {
   details?: Record<string, unknown>;
 }
 
-/** The bank's key hashes as HPB returned them (`EbicsKeyHashes`), and the lines ZKB's sheet prints. */
+/** The bank's key hashes as HPB returned them (`EbicsKeyHashes`), and the lines as banks print them. */
 interface BankKeyHashesDto {
   electronicSignature: string;
   authentication: string;
@@ -116,6 +116,10 @@ interface ChannelDto {
   scopes?: string[];
   bankConsentExpiresAt?: string | null;
   state: string;
+  /** EBICS only: the bank's short name (directory entry, else the host ID), for every sentence that names the bank. */
+  bankName?: string | null;
+  /** EBICS only: where this bank publishes its key hashes (a pointer from the directory, never a hash). */
+  keyHashSource?: { en: string; 'de-CH': string } | null;
   accounts: {
     bankAccountId: string;
     iban: string | null;
@@ -176,22 +180,6 @@ const STATE_GLYPH: Record<string, string> = {
   suspended: '⊘',
 };
 
-/** The FeedbackDialog focus-trap contract, repeated here for the keystore unlock dialog: Escape
- * closes, Tab cycles inside the panel. Two dialogs in `app/src` now share this exact shape; a third
- * would be the point to lift it into a hook, not before. */
-const FOCUSABLE = [
-  'a[href]',
-  'button:not([disabled])',
-  'input:not([disabled])',
-  'select:not([disabled])',
-  'textarea:not([disabled])',
-  '[tabindex]:not([tabindex="-1"])',
-].join(',');
-
-function focusablesIn(node: HTMLElement): HTMLElement[] {
-  return Array.from(node.querySelectorAll<HTMLElement>(FOCUSABLE));
-}
-
 export interface EbicsChannelPanelProps {
   accounts: BankAccount[];
   /** A36 §4.7 (D150): open the repair dialog for one gap ("Lücke schliessen"). */
@@ -209,9 +197,17 @@ export function EbicsChannelPanel({ accounts, onRepairGap }: EbicsChannelPanelPr
   // the error into `[]` made a read failure render identically to "no channel yet", with no retry: an
   // error must show the error banner (with a retry), and `channel.empty` is reserved for a true empty.
   const [loadError, setLoadError] = useState<Err | null>(null);
+  const channelsRef = useRef<ChannelDto[] | null>(null);
+  channelsRef.current = channels;
+  const bankOfConnection = useCallback(
+    (connectionId: string): string | null => channelsRef.current?.find((c) => c.connectionId === connectionId)?.bankName ?? null,
+    [],
+  );
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Err | null>(null);
-  // The bank-key review (§3 step 6). `keysMatch` is the explicit "matches ZKB's sheet" checkbox;
+  // The bank the notice speaks of (a channel's `bankName`, or the bank picked in the connect form).
+  const [noticeBank, setNoticeBank] = useState<string | null>(null);
+  // The bank-key review (§3 step 6). `keysMatch` is the explicit "matches what the bank publishes" checkbox;
   // confirm stays disabled until it is ticked, and every fresh fetch clears it.
   const [keyReview, setKeyReview] = useState<KeyReview | null>(null);
   const [keysMatch, setKeysMatch] = useState(false);
@@ -232,10 +228,6 @@ export function EbicsChannelPanel({ accounts, onRepairGap }: EbicsChannelPanelPr
   const [bankOpen, setBankOpen] = useState(false);
   const [bankActive, setBankActive] = useState(-1);
   const [selectedBank, setSelectedBank] = useState<BankDirectoryEntry | null>(null);
-  // A36 §5: the keystore unlock prompt. `unlockOpener` is the button that opened it, so focus
-  // returns there on close (WCAG 2.2, the FeedbackDialog contract).
-  const [unlockOpen, setUnlockOpen] = useState(false);
-  const [unlockOpener, setUnlockOpener] = useState<HTMLElement | null>(null);
   // A37: the managed (bLink) connect form. Distinct from the EBICS ceremony form: a managed connect
   // needs only a bank reference, a scope choice (PSS optional), and the account to route.
   const [managedOpen, setManagedOpen] = useState(false);
@@ -278,14 +270,22 @@ export function EbicsChannelPanel({ accounts, onRepairGap }: EbicsChannelPanelPr
       idempotencyKey: `a33-connect-${form.hostId}-${form.partnerId}-${form.userId}`,
     });
     setBusy(false);
+    const pickedBank = selectedBank?.names[0] ?? null;
     if (isErr(body)) {
+      setNoticeBank(pickedBank);
       setNotice(body);
       void load();
       return;
     }
+    // G4: the connection exists and its keys are generated, but with the bank connection switched off
+    // on this TILL nothing was transmitted. Say so at once; never let the card read as "on their way".
+    if ((body as Record<string, unknown>).transmitted === false && (body as Record<string, unknown>).reason === 'needs_bank_transport') {
+      setNoticeBank(pickedBank);
+      setNotice({ ok: false, error: 'needs_bank_transport' });
+    }
     setConnectOpen(false);
     void load();
-  }, [client, workspaceId, form, load]);
+  }, [client, workspaceId, form, load, selectedBank]);
 
   // A37: open a managed (bLink) consent. With the cloud tier off the engine returns cloud_tier, which
   // the panel renders as the honest OP4 explainer (channel.notice.cloudTier); no local lie. On success
@@ -349,7 +349,7 @@ export function EbicsChannelPanel({ accounts, onRepairGap }: EbicsChannelPanelPr
 
   // Step 1: advance the connection WITHOUT confirmBankKeys. For a connection the bank has not
   // activated yet this resends the unconfirmed INI/HIA legs first; then HPB. The engine returns the
-  // bank's hashes (and the lines ZKB's sheet prints) and pins nothing.
+  // bank's hashes (and the lines as banks print them) and pins nothing.
   const fetchBankKeys = useCallback(
     async (connectionId: string) => {
       if (workspaceId === null) return;
@@ -433,6 +433,7 @@ export function EbicsChannelPanel({ accounts, onRepairGap }: EbicsChannelPanelPr
       });
       setBusy(false);
       if (isErr(body)) {
+        setNoticeBank(bankOfConnection(connectionId));
         setNotice(body);
       } else {
         const statements = ((body as Record<string, unknown>).statements as { final?: boolean; outcome?: string; notice?: unknown; jump?: unknown }[] | undefined) ?? [];
@@ -460,7 +461,10 @@ export function EbicsChannelPanel({ accounts, onRepairGap }: EbicsChannelPanelPr
         idempotencyKey: `a33-${mode}-${connectionId}`,
       });
       setBusy(false);
-      if (isErr(body)) setNotice(body);
+      if (isErr(body)) {
+        setNoticeBank(bankOfConnection(connectionId));
+        setNotice(body);
+      }
       void load();
     },
     [client, workspaceId, load],
@@ -487,22 +491,11 @@ export function EbicsChannelPanel({ accounts, onRepairGap }: EbicsChannelPanelPr
     setBankQuery(bank.names[0] ?? bank.bic);
     setBankOpen(false);
     setBankActive(-1);
-    // hostUrl/hostId are null in the v1 directory (spec §4: a bank issues them on the signed EBICS
-    // contract, never guessed here), so this is a no-op today and a real prefill the day a public
-    // source confirms one. Fields the bank did not supply stay exactly as the operator typed them.
+    // hostUrl/hostId are filled only where the bank itself publishes them (ZKB today); every other entry
+    // is null, so nothing is prefilled for it. Fields the bank did not supply stay as the operator typed
+    // them, and a prefilled field stays editable.
     setForm((f) => ({ ...f, url: bank.hostUrl ?? f.url, hostId: bank.hostId ?? f.hostId }));
   };
-
-  // A36 §5: there is deliberately NO MCP unlock verb (a passphrase is a human secret and never
-  // travels over MCP, spec §5). This is a host-level prompt stub: a real host wires its own secure
-  // prompt here (a native dialog, an OS keychain prompt) and calls the keystore's own unlock, which
-  // this Studio build has no access to. The dialog below still WORKS as UI (focus trap, labelled,
-  // Escape/Tab), it just has nothing real to call yet.
-  // TODO(A36 host integration): replace this no-op with the host's real passphrase-unlock callback.
-  const unlockKeystore = useCallback((_passphrase: string) => {
-    setUnlockOpen(false);
-    unlockOpener?.focus();
-  }, [unlockOpener]);
 
   if (channels === null) {
     return (
@@ -541,7 +534,7 @@ export function EbicsChannelPanel({ accounts, onRepairGap }: EbicsChannelPanelPr
       )}
 
       {notice !== null && (
-        <ActionFeedback tone="info" role="alert" className="bank-channel-notice" message={channelRefusal(t, notice)} />
+        <ActionFeedback tone="info" role="alert" className="bank-channel-notice" message={channelRefusal(t, notice, noticeBank)} />
       )}
 
       <ul className="bank-channel-list">
@@ -565,6 +558,11 @@ export function EbicsChannelPanel({ accounts, onRepairGap }: EbicsChannelPanelPr
           }
           const reviewHere = keyReview?.connectionId === c.connectionId ? keyReview : null;
           const refusal = c.ceremony?.refusal ?? null;
+          const bank = c.bankName ?? null;
+          // The bank in this card's sentences ("ZKB", else the host ID, else "your bank").
+          const tb = (key: string, extra?: Record<string, string | number>) => t(key, { ...bankParams(t, bank), ...extra });
+          // G4: both legs never left this TILL (the bank connection is off): not "on their way".
+          const neverSent = c.ceremony?.ini === 'unsent' && c.ceremony?.hia === 'unsent';
           return (
           <li key={c.connectionId} className="bank-channel-item">
             <div className="bank-channel-head">
@@ -630,31 +628,25 @@ export function EbicsChannelPanel({ accounts, onRepairGap }: EbicsChannelPanelPr
             {/* A keystore that needs the person (locked, unavailable, or memory-only so keys die on a
                 restart) stays in view; a healthy one is only a fact in Details. */}
             {c.keystore !== undefined && keystoreNeedsAttention(c.keystore) && (
-              <KeystoreCard
-                keystore={c.keystore}
-                onUnlock={(opener) => {
-                  setUnlockOpener(opener);
-                  setUnlockOpen(true);
-                }}
-              />
+              <KeystoreCard keystore={c.keystore} />
             )}
 
             {refusal === 'init_refused' && (
-              <p className="bank-channel-warn" role="alert">{t('channel.initRefused')}</p>
+              <p className="bank-channel-warn" role="alert">{tb('channel.initRefused')}</p>
             )}
             {refusal === 'certificate_refused' && (
               <p className="bank-channel-warn" role="alert">
-                {t('channel.certificateRefused', { code: certificateCode(c) })}
+                {tb('channel.certificateRefused', { code: certificateCode(c) })}
               </p>
             )}
             {(c.state === 'keys_generated' || c.state === 'ini_sent') && refusal === null && (
-              <p className="bank-channel-note">{t('channel.iniSent')}</p>
+              <p className="bank-channel-note">{tb(neverSent ? 'channel.notSent' : 'channel.iniSent')}</p>
             )}
-            {c.state === 'pending_bank_activation' && <p className="bank-channel-note">{t('channel.letterWaiting')}</p>}
-            {c.state === 'bank_keys_changed' && <p className="bank-channel-warn">{t('channel.bankKeysChanged')}</p>}
+            {c.state === 'pending_bank_activation' && <p className="bank-channel-note">{tb('channel.letterWaiting')}</p>}
+            {c.state === 'bank_keys_changed' && <p className="bank-channel-warn">{tb('channel.bankKeysChanged')}</p>}
             {c.state === 'blocked' && (
               <p className="bank-channel-warn">
-                {t('channel.blockLocal')} {t('channel.blockExit')}
+                {tb('channel.blockLocal')} {tb('channel.blockExit')}
               </p>
             )}
 
@@ -666,6 +658,8 @@ export function EbicsChannelPanel({ accounts, onRepairGap }: EbicsChannelPanelPr
               reviewHere !== null ? (
                 <BankKeyReview
                   review={reviewHere}
+                  bank={bank}
+                  hashSource={c.keyHashSource ?? null}
                   matches={keysMatch}
                   onMatchesChange={setKeysMatch}
                   onConfirm={(ready) => void confirmReviewedKeys(ready)}
@@ -696,7 +690,7 @@ export function EbicsChannelPanel({ accounts, onRepairGap }: EbicsChannelPanelPr
               />
             )}
             {c.state === 'active' && workspaceId !== null && (
-              <AutoSyncControl workspaceId={workspaceId} connectionId={c.connectionId} autoSync={c.autoSync} canPay={canPay} onSaved={() => void load()} />
+              <AutoSyncControl workspaceId={workspaceId} connectionId={c.connectionId} bankName={bank} autoSync={c.autoSync} canPay={canPay} onSaved={() => void load()} />
             )}
 
             {(c.pendingStatements ?? []).length > 0 && (
@@ -734,7 +728,7 @@ export function EbicsChannelPanel({ accounts, onRepairGap }: EbicsChannelPanelPr
                 {c.state === 'active' && (
                   <>
                     <dt>{t('channel.detailsEbanking')}</dt>
-                    <dd>{t('channel.ebankingPickup')}</dd>
+                    <dd>{t(bank === 'ZKB' ? 'channel.ebankingPickup' : 'channel.ebankingPickupOther')}</dd>
                   </>
                 )}
               </dl>
@@ -756,7 +750,7 @@ export function EbicsChannelPanel({ accounts, onRepairGap }: EbicsChannelPanelPr
               {canPay && c.state !== 'retired' && (
                 disconnectConfirm?.connectionId === c.connectionId ? (
                   <div className="bank-channel-disconnect-confirm" role="group" aria-label={t(disconnectConfirm.mode === 'block' ? 'channel.disconnectBlock' : 'channel.disconnectRetire')}>
-                    <p className="bank-channel-warn">{t(disconnectConfirm.mode === 'block' ? 'channel.disconnectBlockConfirm' : 'channel.disconnectRetireConfirm')}</p>
+                    <p className="bank-channel-warn">{t(disconnectConfirm.mode === 'block' ? 'channel.disconnectBlockConfirm' : 'channel.disconnectRetireConfirm', bankParams(t, bank))}</p>
                     <div className="bank-channel-disconnect">
                       <button
                         type="button"
@@ -925,16 +919,6 @@ export function EbicsChannelPanel({ accounts, onRepairGap }: EbicsChannelPanelPr
             </button>
           </form>
         ) : null)}
-
-      {unlockOpen && (
-        <KeystoreUnlockDialog
-          onClose={() => {
-            setUnlockOpen(false);
-            unlockOpener?.focus();
-          }}
-          onUnlock={unlockKeystore}
-        />
-      )}
     </section>
   );
 }
@@ -1173,30 +1157,21 @@ function keystoreNeedsAttention(keystore: KeystoreDto): boolean {
 
 /**
  * A36 §5, the keystore health card: kind + state, glyph plus text (never colour alone). `locked`
- * offers the unlock prompt; `unavailable` names the two recoveries (re-initialise or restore from
- * backup, neither destroys the bank contract); a `memory` keystore carries the not-persistent notice
- * as a wizard-level heads-up, never a refusal (spec §5).
+ * says TILL could not get its stored passphrase back (there is nothing to type and no unlock
+ * control); `unavailable` names the two recoveries (re-initialise or restore from backup, neither
+ * destroys the bank contract); a `memory` keystore carries the not-persistent notice as a
+ * wizard-level heads-up, never a refusal (spec §5).
  */
-function KeystoreCard({ keystore, onUnlock }: { keystore: KeystoreDto; onUnlock: (opener: HTMLElement) => void }) {
+function KeystoreCard({ keystore }: { keystore: KeystoreDto }) {
   const t = useT();
-  const buttonRef = useRef<HTMLButtonElement>(null);
   const kindLabel = KNOWN_KEYSTORE_KINDS.has(keystore.kind) ? t(`channel.keystore.kind.${keystore.kind}`) : keystore.kind;
   return (
     <div className="bank-channel-keystore">
       <span className="bank-channel-keystore-title">{t('channel.keystore.title')}:</span> {kindLabel}
       {keystore.state === 'locked' && (
-        <span className="bank-channel-keystore-locked">
-          {' · '}
-          {t('channel.keystore.locked')}{' '}
-          <button
-            type="button"
-            ref={buttonRef}
-            className="btn btn--secondary btn--sm"
-            onClick={() => buttonRef.current !== null && onUnlock(buttonRef.current)}
-          >
-            {t('channel.keystore.unlock')}
-          </button>
-        </span>
+        <p className="bank-channel-keystore-unavailable" role="alert">
+          {t('channel.keystore.locked')}
+        </p>
       )}
       {keystore.state === 'unavailable' && (
         <p className="bank-channel-keystore-unavailable" role="alert">
@@ -1210,101 +1185,20 @@ function KeystoreCard({ keystore, onUnlock }: { keystore: KeystoreDto; onUnlock:
   );
 }
 
-/**
- * A36 §5, the keystore unlock prompt. The passphrase is a HUMAN secret entered here and NEVER
- * travels over MCP: there is deliberately no unlock verb, so this is a host-level prompt stub the
- * real host replaces (see the TODO on `unlockKeystore` in the panel above). The dialog contract
- * itself (labelled, modal, focus-trapped, Escape closes, Tab cycles, focus returns to the opener) is
- * real and copied from `FeedbackDialog`, the one other modal in this Studio.
- */
-function KeystoreUnlockDialog({ onClose, onUnlock }: { onClose: () => void; onUnlock: (passphrase: string) => void }) {
-  const t = useT();
-  const titleId = useId();
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const [passphrase, setPassphrase] = useState('');
-
-  useEffect(() => {
-    dialogRef.current?.focus();
-  }, []);
-
-  useEffect(() => {
-    const node = dialogRef.current;
-    if (node === null) return undefined;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        onClose();
-        return;
-      }
-      if (event.key !== 'Tab') return;
-      const items = focusablesIn(node);
-      if (items.length === 0) return;
-      const first = items[0] as HTMLElement;
-      const last = items[items.length - 1] as HTMLElement;
-      const index = items.indexOf(document.activeElement as HTMLElement);
-      if (index === -1) {
-        event.preventDefault();
-        (event.shiftKey ? last : first).focus();
-        return;
-      }
-      if (event.shiftKey && index === 0) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && index === items.length - 1) {
-        event.preventDefault();
-        first.focus();
-      }
-    };
-    document.addEventListener('keydown', onKey, true);
-    return () => document.removeEventListener('keydown', onKey, true);
-  }, [onClose]);
-
-  return (
-    <div className="bank-channel-dialog-overlay" role="presentation" onClick={onClose}>
-      <div
-        className="bank-channel-dialog panel"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        tabIndex={-1}
-        ref={dialogRef}
-        onClick={(event) => event.stopPropagation()}
-      >
-        <h2 id={titleId}>{t('channel.keystore.unlock')}</h2>
-        <label>
-          {t('channel.keystore.unlock')}
-          <input
-            className="field"
-            type="password"
-            value={passphrase}
-            onChange={(e) => setPassphrase(e.target.value)}
-          />
-        </label>
-        <div className="bank-channel-dialog-actions">
-          <button type="button" className="btn btn--ghost" onClick={onClose}>
-            {t('bank.cancel')}
-          </button>
-          <button type="button" className="btn btn--primary" disabled={passphrase === ''} onClick={() => onUnlock(passphrase)}>
-            {t('channel.keystore.unlock')}
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-/** The bank keys HPB returns, in the order ZKB's sheet lists them (X002, then E002). */
+/** The bank keys HPB returns, in the order banks list them (X002, then E002). */
 const BANK_KEY_PURPOSES = ['authentication', 'encryption'] as const;
 
 /**
  * §3 step 6, the bank-key review: the bank's hashes as HPB returned them, each printed exactly like
- * ZKB's sheet (uppercase byte pairs, 8 per line, formatted by the engine) in a monospace, selectable
+ * the bank's sheet (uppercase byte pairs, 8 per line, formatted by the engine) in a monospace, selectable
  * block. Per key it shows the certificate hash (the "H005 mit Zertifikat" row) and the classic key hash
  * when the transport reported them; only when it reported neither does the SPKI fingerprint stand in,
- * labelled as such. Confirm is enabled only after the explicit "matches ZKB's sheet" checkbox.
+ * labelled as such. Confirm is enabled only after the explicit "these values match" checkbox.
  */
 function BankKeyReview({
   review,
+  bank,
+  hashSource,
   matches,
   onMatchesChange,
   onConfirm,
@@ -1312,13 +1206,18 @@ function BankKeyReview({
   onClose,
 }: {
   review: KeyReview;
+  /** The channel's bank name; null says "your bank". */
+  bank: string | null;
+  /** Where the directory knows this bank publishes its hashes (a pointer, never a hash value). */
+  hashSource: { en: string; 'de-CH': string } | null;
   matches: boolean;
   onMatchesChange: (matches: boolean) => void;
   onConfirm: (ready: Extract<KeyReview, { phase: 'ready' }>) => void;
   onRetry: () => void;
   onClose: () => void;
 }) {
-  const t = useT();
+  const { t: tPlain, locale } = useI18n();
+  const t = (key: string, extra?: Record<string, string | number>) => tPlain(key, { ...bankParams(tPlain, bank), ...extra });
   const titleId = useId();
   const checkId = useId();
 
@@ -1336,7 +1235,7 @@ function BankKeyReview({
           tone="info"
           role="alert"
           className="bank-channel-notice"
-          message={review.error.error === 'needs_bank_transport' ? t('channel.keyReview.needsTransport') : channelRefusal(t, review.error)}
+          message={review.error.error === 'needs_bank_transport' ? t('channel.keyReview.needsTransport') : channelRefusal(tPlain, review.error, bank)}
         />
         <div className="bank-channel-disconnect">
           <button type="button" className="btn btn--secondary btn--sm" onClick={onRetry}>
@@ -1369,6 +1268,7 @@ function BankKeyReview({
         {t('channel.wizard.confirmKeys')}
       </h3>
       <p className="bank-channel-keyreview-intro">{t('channel.keyReview.intro')}</p>
+      {hashSource !== null && <p className="bank-channel-keyreview-source">{hashSource[locale === 'en' ? 'en' : 'de-CH']}</p>}
       {BANK_KEY_PURPOSES.map((purpose) => {
         const set = lines[purpose];
         const rows: { label: string; lines: string[] }[] = [];
@@ -1400,7 +1300,7 @@ function BankKeyReview({
         {t('channel.keyReview.matches')}
       </label>
       {review.error !== null && (
-        <ActionFeedback tone="info" role="alert" className="bank-channel-notice" message={channelRefusal(t, review.error)} />
+        <ActionFeedback tone="info" role="alert" className="bank-channel-notice" message={channelRefusal(tPlain, review.error, bank)} />
       )}
       <div className="bank-channel-disconnect">
         <button

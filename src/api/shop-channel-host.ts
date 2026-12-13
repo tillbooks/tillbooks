@@ -547,10 +547,27 @@ export function createShopChannelPort(deps: {
   run?: (job: ShopCallJob) => ShopCallAnswer;
   upload?: (job: ShopUploadJob) => ShopUploadCallAnswer;
   now?: () => number;
+  /**
+   * E07: told the address right before a request starts (the store's API, or the staged upload target),
+   * so the host can say on the standing indicator that this connection was used. The requests run in a
+   * child, where the indicator's socket count cannot see them. Injected, because this module imports
+   * nothing but Node and types; `outbound-host-ports.ts` passes it. Must not throw.
+   */
+  onRequest?: (address: string) => void;
 }): ShopChannelPort {
   const store = deps.secretStore;
-  const run = deps.run ?? ((job: ShopCallJob) => childShopCall(job));
-  const upload = deps.upload ?? ((job: ShopUploadJob) => childShopUpload(job));
+  const runJob = deps.run ?? ((job: ShopCallJob) => childShopCall(job));
+  const uploadJob = deps.upload ?? ((job: ShopUploadJob) => childShopUpload(job));
+  const onRequest = deps.onRequest;
+  // Every request this port starts passes one of these two, so the note cannot be skipped by a new verb.
+  const run = (job: ShopCallJob): ShopCallAnswer => {
+    onRequest?.(job.graphqlUrl);
+    return runJob(job);
+  };
+  const upload = (job: ShopUploadJob): ShopUploadCallAnswer => {
+    onRequest?.(job.url);
+    return uploadJob(job);
+  };
   const now = deps.now ?? Date.now;
   // The token cache: this process's memory only, keyed by locator AND store, so a token only goes back to
   // the store that issued it. A legacy admin token is never cached: it is the stored secret itself.
@@ -686,16 +703,16 @@ export function createShopChannelPort(deps: {
 }
 
 /** The macOS host port: Keychain plus child processes. */
-export function keychainShopChannelPort(): ShopChannelPort {
-  return createShopChannelPort({ secretStore: keychainShopSecretStore() });
+export function keychainShopChannelPort(onRequest?: (address: string) => void): ShopChannelPort {
+  return createShopChannelPort({ secretStore: keychainShopSecretStore(), ...(onRequest !== undefined ? { onRequest } : {}) });
 }
 
 /** The words that switch the port off (critic N1 m6), in any letter case and with surrounding blanks. */
 const OFF_WORDS = new Set(['off', '0', 'false', 'no']);
 
 /** The port this host wires, or undefined (not macOS, or `TILL_SHOP_CHANNEL` set to off, 0, false or no). */
-export function resolveShopChannelPort(): ShopChannelPort | undefined {
+export function resolveShopChannelPort(onRequest?: (address: string) => void): ShopChannelPort | undefined {
   if (OFF_WORDS.has(String(process.env['TILL_SHOP_CHANNEL'] ?? '').trim().toLowerCase())) return undefined;
   if (process.platform !== 'darwin') return undefined;
-  return keychainShopChannelPort();
+  return keychainShopChannelPort(onRequest);
 }

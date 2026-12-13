@@ -27,8 +27,11 @@ import {
   archiveRole,
   defineRole,
   inviteMember,
+  listApiTokens,
   listMembers,
   listRoles,
+  mintApiToken,
+  revokeApiToken,
   revokeMember,
   setRole,
   whoami,
@@ -53,11 +56,12 @@ export interface PermissionActionHelpers {
   ctxSchema(props?: Record<string, unknown>, required?: string[]): JsonSchema;
   depsSchema(props: Record<string, unknown>, required: string[]): JsonSchema;
   STR: { readonly type: 'string' };
+  INT: { readonly type: 'integer' };
 }
 
 /** The A24 verbs, in append order. */
 export function permissionActions(h: PermissionActionHelpers): readonly ActionDef[] {
-  const { ctxAction, depsAction, ctxSchema, depsSchema, STR } = h;
+  const { ctxAction, depsAction, ctxSchema, depsSchema, STR, INT } = h;
   const CAPABILITY_LIST = { type: 'array', items: STR } as const;
 
   return [
@@ -130,6 +134,29 @@ export function permissionActions(h: PermissionActionHelpers): readonly ActionDe
       'Soft-flag a custom role so it stops being offered. Never a delete, so historical attributions still resolve, and refused while any member still holds it (role_in_use).',
       ctxSchema({ roleId: STR, idempotencyKey: STR }, ['roleId', 'idempotencyKey']),
       (ctx, input) => archiveRole(ctx, input),
+    ),
+    // D264: personal API tokens. A person mints a bearer token for an agent or MCP client in this
+    // workspace; the token acts as its own governed seat with the person's live rights here.
+    ctxAction(
+      'mint_api_token',
+      'write:reversible:access',
+      'Mint a personal API token for an agent or MCP client in this workspace. The token acts as its own agent seat (token:<id>) with exactly your rights here, read live, under the approval dial; it never reaches another workspace. The secret is in this answer only (token), stored hashed, never shown again: a replay under the same idempotencyKey answers token:null. expiresInDays 1 to the setting access.api_token_max_days (access.api_token_default_days, 90, when omitted); the setting access.api_tokens off refuses tokens_off. A person only: an agent seat cannot mint (person_only). Revoke with revoke_api_token.',
+      ctxSchema({ label: STR, expiresInDays: INT, idempotencyKey: STR }, ['label', 'idempotencyKey']),
+      (ctx, input) => mintApiToken(ctx, input),
+    ),
+    ctxAction(
+      'list_api_tokens',
+      'read',
+      'List your own API tokens in this workspace (label, created, expires, last used, state active/expired/revoked), newest first, plus the token settings here (maxDays, defaultDays, enabled). all: true lists every member\'s tokens with their userId and needs manage_members. Never a secret. A person only.',
+      ctxSchema({ all: { type: 'boolean' } }),
+      (ctx, input) => listApiTokens(ctx, input),
+    ),
+    ctxAction(
+      'revoke_api_token',
+      'write:correctable:access',
+      'Revoke one of your own API tokens, or, with manage_members, any member\'s token in this workspace (a leaked token without revoking the person). It stops working on its next request, an open MCP session included. A second revoke answers the same. The token row stays (revoked) so the audit trail keeps its name.',
+      ctxSchema({ tokenId: STR }, ['tokenId']),
+      (ctx, input) => revokeApiToken(ctx, input),
     ),
   ];
 }

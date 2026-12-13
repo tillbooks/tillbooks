@@ -38,6 +38,7 @@ import { HelpHint } from '../../components/HelpHint';
 import { IconButton } from '../../components/IconButton';
 import { Modal } from '../../components/Modal';
 import { docsUrl } from '../../lib/guidance';
+import { bookThisYear, bookToday } from '../../lib/bookDay';
 
 /** The A23 archive confirm is consequential. Held as a value, the DataBackup precedent, so the
  *  modal-role source guard never sees a literal role attribute. */
@@ -343,11 +344,11 @@ export function HostingJourney({ workspaceId }: { workspaceId: string }) {
       setComparing(true);
       setMismatch(false);
       setCompareTotal(null);
-      const year = new Date().getFullYear();
+      const year = bookThisYear();
       const resp = await client.call('trial_balance', {
         workspaceId,
         periodStart: `${year}-01-01`,
-        periodEnd: new Date().toISOString().slice(0, 10),
+        periodEnd: bookToday(),
       });
       if (isErr(resp.body)) {
         setActionError(resp.body);

@@ -28,6 +28,7 @@ import { preferredSupplierFor, resolveSupplierPrice } from '../purchase/supplier
 import { itemOnHand, onHandFor } from '../stock/shared.js';
 import { getSetting } from '../settings/settings.js';
 import { requisitionUpsert } from './requisition.js';
+import { bookToday } from '../time/day.js';
 
 // --- Commit-on-ok transaction (the requisition module's shape) -------------------------------------
 
@@ -146,8 +147,7 @@ export function reorderQuantity(input: {
 }
 
 /** Every reorder line of the workspace (unfiltered), dismissed ones flagged. */
-export function reorderLines(ctx: WorkspaceContext): ReorderLine[] {
-  const today = ctx.clock.now().slice(0, 10);
+export function reorderLines(ctx: WorkspaceContext, today: string = bookToday(ctx)): ReorderLine[] {
   const byLocation = getSetting<boolean>(ctx, 'purchasing.reorder_by_location') === true;
   const toMax = getSetting<boolean>(ctx, 'purchasing.reorder_to_max') === true;
   const mto = getSetting<boolean>(ctx, 'purchasing.buy_on_order') === true;
@@ -244,7 +244,7 @@ export interface DraftFromCandidatesInput {
 }
 
 /** Draft one PO per (supplier, currency) from the given reorder lines. Inside the caller's transaction. */
-function draftGroups(ctx: WorkspaceContext, lines: ReorderLine[], key: string | undefined, quantities: Record<string, number>): Result {
+function draftGroups(ctx: WorkspaceContext, lines: ReorderLine[], key: string | undefined, quantities: Record<string, number>, day: string = bookToday(ctx)): Result {
   const groups = new Map<string, ReorderLine[]>();
   for (const l of lines) {
     if (l.supplierContactId === null) continue;
@@ -272,7 +272,7 @@ function draftGroups(ctx: WorkspaceContext, lines: ReorderLine[], key: string | 
         lines: poLines,
         note: 'Nachbestellung',
         sourceDocumentType: 'reorder',
-        sourceDocumentId: `${supplier}:${ctx.clock.now().slice(0, 10)}`,
+        sourceDocumentId: `${supplier}:${day}`,
         ...(subKey ? { idempotencyKey: subKey } : {}),
       }),
     );
@@ -288,7 +288,8 @@ function draftGroups(ctx: WorkspaceContext, lines: ReorderLine[], key: string | 
 
 export function poDraftFromCandidates(ctx: WorkspaceContext, input: DraftFromCandidatesInput): Result {
   const run = (): Result => {
-    let lines = reorderLines(ctx).filter((l) => !l.dismissed);
+    const day = bookToday(ctx); // ONE book day for the candidates and the drafts (critic EBD-3 sweep)
+    let lines = reorderLines(ctx, day).filter((l) => !l.dismissed);
     if (typeof input.supplierContactId === 'string' && input.supplierContactId.length > 0) {
       lines = lines.filter((l) => l.supplierContactId === input.supplierContactId);
     }
@@ -296,7 +297,7 @@ export function poDraftFromCandidates(ctx: WorkspaceContext, input: DraftFromCan
       const wanted = new Set(input.itemIds);
       lines = lines.filter((l) => wanted.has(l.itemId));
     }
-    return draftGroups(ctx, lines, input.idempotencyKey, input.quantities ?? {});
+    return draftGroups(ctx, lines, input.idempotencyKey, input.quantities ?? {}, day);
   };
   return runTx(ctx, 'po_draft_from_candidates', input.idempotencyKey, run);
 }
@@ -447,11 +448,11 @@ export interface RunDueInput {
  * nothing. Self-keyed: a re-run on the same day writes nothing new.
  */
 export function procurementRunDue(ctx: WorkspaceContext, _input: RunDueInput = {}): Result {
-  const day = ctx.clock.now().slice(0, 10);
+  const day = bookToday(ctx);
   const drafted: string[] = [];
   const raised: string[] = [];
   if (getSetting<string>(ctx, 'purchasing.reorder_auto') === 'draft') {
-    const lines = reorderLines(ctx).filter((l) => !l.dismissed && l.supplierContactId !== null);
+    const lines = reorderLines(ctx, day).filter((l) => !l.dismissed && l.supplierContactId !== null);
     const bySupplier = new Map<string, ReorderLine[]>();
     for (const l of lines) bySupplier.set(l.supplierContactId as string, [...(bySupplier.get(l.supplierContactId as string) ?? []), l]);
     for (const [supplier, ls] of bySupplier) {
@@ -459,7 +460,7 @@ export function procurementRunDue(ctx: WorkspaceContext, _input: RunDueInput = {
       const seen = ctx.store.db.prepare('SELECT 1 AS one FROM reorder_auto_run WHERE workspace_id = ? AND run_key = ?').get(ctx.workspaceId, runKey);
       if (seen !== undefined) continue;
       const res = runTx(ctx, 'procurement_run_due', undefined, () => {
-        const r = draftGroups(ctx, ls, `auto:${runKey}`, {});
+        const r = draftGroups(ctx, ls, `auto:${runKey}`, {}, day);
         if (!r.ok) return r;
         const poId = (r as unknown as { reorderDraftedPoId: string | null }).reorderDraftedPoId;
         ctx.store.db

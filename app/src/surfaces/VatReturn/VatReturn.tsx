@@ -35,21 +35,28 @@
  * `vat_periods` with 2026-H1/H2 and then refuses the return with the same code.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
 import { isErr } from '../../lib/client';
 import { useWorkspaceId } from '../../app/workspace';
 import { useT, formatMoney } from '../../i18n';
 import { SurfaceHelp } from '../../components/SurfaceHelp';
-import { SurfaceHeader } from '../../components/SurfaceHeader';
+import { SurfaceHeader, backState } from '../../components/SurfaceHeader';
 import { OverflowMenu } from '../../components/OverflowMenu';
 import { IconButton } from '../../components/IconButton';
 import { EmptyState, ErrorBanner, NoWorkspaceState, Skeleton } from '../../components/states';
 import { useCan, CAP } from '../../lib/capabilities';
+import { usePref } from '../../lib/prefs';
+import { PageViewMenu } from '../../components/PageViewMenu';
 import { EntryDrawer } from '../Journal/EntryDrawer';
-import { SettlementFinding } from './SettlementFinding';
 import { Abstimmung } from './Abstimmung';
-import { FormLineTable, type DrillEntry, type DrillState } from './FormLineTable';
+import { DifferenceRows } from './DifferenceRows';
+import { FormLineTable, type DrillActions, type DrillEntry, type DrillState } from './FormLineTable';
+import { ProblemChips, type ChipFacts, type ChipId } from './ProblemChips';
+import { DueDate } from './DueDate';
+import { PeriodList } from './PeriodList';
+import { ReceiptPanel, type ReceiptOpen } from './ReceiptPanel';
 import { JourneyLine } from './JourneyLine';
 import { useChecklistRun } from './useChecklistRun';
 import { MarkFiledDialog } from './MarkFiledDialog';
@@ -60,6 +67,7 @@ import { useVatExport, VatExportButton, VatExportOutcome } from './VatExport';
 import { LockGlyph } from './glyphs';
 import {
   bridgeOf,
+  parseVatPeriodChecks,
   parseVatPeriods,
   parseVatReturn,
   periodTitle,
@@ -69,12 +77,17 @@ import {
   todayIso,
   type Refusal,
   type VatPeriod,
+  type VatPeriodChecksView,
   type VatReturnView,
 } from './model';
 import './VatReturn.css';
 
-/** The drill-down cap. Twenty rows is a scan; a thousand is a second screen wearing a disclosure. */
-const DRILL_CAP = 20;
+/** One drill page (r-all-rows): `vat_period_checks` pages the Ziffer's bookings, «Mehr» loads the next. */
+const DRILL_PAGE = 50;
+
+/** The six person settings of the screen (src/core/customization/prefDefs/vat.ts). */
+/** The gear's six rows in the page's order (D272): Perioden, Ziffern, Formular, Bezeichnung, Schritte, Beleg. */
+const VIEW_KEYS = ['vat.return_layout', 'vat.return_form_rows', 'vat.return_form_look', 'vat.return_form_labels', 'vat.return_steps', 'vat.return_receipt_open'];
 
 /**
  * ONE WORKSPACE, ONE MOUNT (critic F1 of the D152 pass). Every piece of state below belongs to the
@@ -116,7 +129,10 @@ function VatReturnSurface() {
    * hand over the route to /vat.
    */
   const [periodsRefusal, setPeriodsRefusal] = useState<Refusal | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
+  // `?period=` (the way back from the Bank drill-down, D272) names the period to open; otherwise the newest ended.
+  const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const [selected, setSelected] = useState<string | null>(() => searchParams.get('period'));
 
   const [view, setView] = useState<VatReturnView | null>(null);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
@@ -127,6 +143,24 @@ function VatReturnSurface() {
   const [expanded, setExpanded] = useState<string | null>(null);
   const [drill, setDrill] = useState<DrillState | null>(null);
   const [openEntryId, setOpenEntryId] = useState<string | null>(null);
+  // The MWST-Abrechnung screen of 12.12.2026: the receipt column, the filter, the checks, the amounts.
+  const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
+  /** A booking opened from outside the drill (a Differenz row): the panel shows it while it stays selected. */
+  const [pinnedEntry, setPinnedEntry] = useState<DrillEntry | null>(null);
+  const [onlyMissing, setOnlyMissing] = useState(false);
+  const [receiptNonce, setReceiptNonce] = useState(0);
+  const [checks, setChecks] = useState<VatPeriodChecksView | null>(null);
+  const [amounts, setAmounts] = useState<ReadonlyMap<string, number>>(new Map());
+  const [layoutPref] = usePref<string>('vat.return_layout');
+  const [formRowsPref] = usePref<string>('vat.return_form_rows');
+  const [stepsPref] = usePref<string>('vat.return_steps');
+  const [receiptPref] = usePref<string>('vat.return_receipt_open');
+  const [formLookPref] = usePref<string>('vat.return_form_look');
+  const [formLabelsPref] = usePref<string>('vat.return_form_labels');
+  // D272: the chip whose docked panel is open (Differenz, feed deviations, rounding); the receipt has its own state.
+  const [side, setSide] = useState<'diff' | 'round' | null>(null);
+  const periodsLeft = (layoutPref ?? 'periods_left') === 'periods_left';
+  const receiptMode: ReceiptOpen = receiptPref === 'overlay' || receiptPref === 'inline' ? receiptPref : 'panel';
 
   const [confirming, setConfirming] = useState(false);
   const [filingPending, setFilingPending] = useState(false);
@@ -176,6 +210,8 @@ function VatReturnSurface() {
       return;
     }
     setPeriods(parsed.periods);
+    // A `?period=` that this year does not have falls back to the newest ended period.
+    setSelected((current) => (current !== null && !parsed.periods.some((p) => p.label === current) ? null : current));
     // Land on the most recent period that has ENDED, which is the one a filer opens this screen to
     // file. Falling back to the first is what a workspace mid-January gets, and it is right there
     // too: nothing has ended yet.
@@ -240,51 +276,333 @@ function VatReturnSurface() {
     void loadReturn();
   }, [loadReturn]);
 
-  // --- S3, the drill-down ----------------------------------------------------------------------
+  // --- the checks (r-check-belege, r-check-bank) ---------------------------------------------------
+  const checksToken = useRef(0);
+  const loadChecks = useCallback(async () => {
+    const token = (checksToken.current += 1);
+    if (workspaceId === null || period === null) return;
+    const { body } = await client.call('vat_period_checks', { workspaceId, periodStart: period.periodStart, periodEnd: period.periodEnd });
+    if (token !== checksToken.current) return;
+    setChecks(isErr(body) ? null : parseVatPeriodChecks(body));
+  }, [client, workspaceId, period]);
+
+  useEffect(() => {
+    setChecks(null);
+    void loadChecks();
+  }, [loadChecks]);
+
+  // --- r-list-amount: the amount per period in the list, one `vat_return` read per ended period ------------
+  // The selected period is NOT read again here: its amount is the open return's own (the effect below), so a
+  // period is read once. `selectedRef` keeps the selection out of this effect's deps: switching periods must not
+  // re-read the whole list.
+  // Another workspace's amounts never show under this one.
+  useEffect(() => {
+    setAmounts(new Map());
+  }, [workspaceId]);
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
+  useEffect(() => {
+    if (workspaceId === null || !periodsLeft) return undefined;
+    let live = true;
+    const today = todayIso();
+    void Promise.all(
+      periods
+        .filter((p) => p.periodEnd < today && p.label !== selectedRef.current)
+        .map(async (p) => {
+          const { body } = await client.call('vat_return', { workspaceId, periodStart: p.periodStart, periodEnd: p.periodEnd });
+          const parsed = isErr(body) ? null : parseVatReturn(body);
+          return parsed === null ? null : ([p.label, parsed.payableMinor - parsed.creditMinor] as const);
+        }),
+    ).then((pairs) => {
+      if (!live) return;
+      setAmounts((prev) => {
+        const next = new Map(prev);
+        for (const pair of pairs) if (pair !== null) next.set(pair[0], pair[1]);
+        return next;
+      });
+    });
+    return () => {
+      live = false;
+    };
+  }, [client, workspaceId, periods, periodsLeft]);
+
+  // The open return's amount is the list's amount for its period (an ended one), without a second read.
+  useEffect(() => {
+    if (view === null || period === null || view.periodStart !== period.periodStart || period.periodEnd >= todayIso()) return;
+    const amount = view.payableMinor - view.creditMinor;
+    setAmounts((prev) => {
+      if (prev.get(period.label) === amount) return prev;
+      const next = new Map(prev);
+      next.set(period.label, amount);
+      return next;
+    });
+  }, [period, view]);
+
+  // --- S3, the drill-down, paged (r-all-rows) ----------------------------------------------------
+  const readDrill = useCallback(
+    async (code: string, offset: number, missingOnly: boolean) => {
+      if (workspaceId === null || period === null) return null;
+      const { body } = await client.call('vat_period_checks', {
+        workspaceId,
+        periodStart: period.periodStart,
+        periodEnd: period.periodEnd,
+        code,
+        offset,
+        limit: DRILL_PAGE,
+        withoutReceiptOnly: missingOnly,
+      });
+      if (isErr(body)) return null;
+      return parseVatPeriodChecks(body)?.drill ?? null;
+    },
+    [client, workspaceId, period],
+  );
+
+  const openZiffer = useCallback(
+    async (code: string, missingOnly: boolean) => {
+      const token = (drillToken.current += 1);
+      setExpanded(code);
+      setDrill({ loading: true, failed: false, entries: [], total: 0, onlyMissing: missingOnly });
+      const page = await readDrill(code, 0, missingOnly);
+      // Overtaken by a newer read: `undefined`, distinct from a failed read (`null`) and from an empty page.
+      if (token !== drillToken.current) return undefined;
+      if (page === null) {
+        setDrill({ loading: false, failed: true, entries: [], total: 0, onlyMissing: missingOnly });
+        return null;
+      }
+      setDrill({ loading: false, failed: false, entries: page.rows, total: page.total, onlyMissing: missingOnly, sum: page.sum });
+      return page.rows;
+    },
+    [readDrill],
+  );
+
   const toggleZiffer = useCallback(
     async (code: string) => {
-      const token = (drillToken.current += 1);
       if (expanded === code) {
+        drillToken.current += 1;
         setExpanded(null);
         setDrill(null);
+        setSelectedEntryId(null);
         return;
       }
-      setExpanded(code);
-      const line = view?.lines.find((l) => l.code === code);
-      const ids = (line?.entryIds ?? []).slice(0, DRILL_CAP);
-      setDrill({ loading: true, failed: false, entries: [], total: line?.entryIds.length ?? 0 });
-      if (workspaceId === null || ids.length === 0) {
-        setDrill({ loading: false, failed: false, entries: [], total: 0 });
-        return;
-      }
-      const responses = await Promise.all(
-        ids.map((entryId) => client.call('get_entry', { workspaceId, entryId })),
-      );
-      if (token !== drillToken.current) return;
-      const entries: DrillEntry[] = [];
-      let anyFailed = false;
-      for (const { body } of responses) {
-        if (isErr(body)) {
-          anyFailed = true;
-          continue;
-        }
-        const entry = (body as { entry?: Record<string, unknown> }).entry;
-        if (entry === undefined) continue;
-        entries.push({
-          id: String(entry.id ?? ''),
-          date: String(entry.date ?? ''),
-          ref: typeof entry.ref === 'string' ? entry.ref : null,
-          description: typeof entry.description === 'string' ? entry.description : null,
-        });
-      }
-      setDrill({
-        loading: false,
-        failed: anyFailed && entries.length === 0,
-        entries,
-        total: line?.entryIds.length ?? entries.length,
-      });
+      setSelectedEntryId(null);
+      await openZiffer(code, onlyMissing);
     },
-    [client, expanded, view, workspaceId],
+    [expanded, onlyMissing, openZiffer],
+  );
+
+  const loadMore = useCallback(async () => {
+    if (expanded === null || drill === null) return;
+    const token = drillToken.current;
+    setDrill({ ...drill, loadingMore: true });
+    const page = await readDrill(expanded, drill.entries.length, drill.onlyMissing === true);
+    if (token !== drillToken.current) return;
+    setDrill((cur) =>
+      cur === null
+        ? cur
+        : { ...cur, loadingMore: false, entries: page === null ? cur.entries : [...cur.entries, ...page.rows], total: page?.total ?? cur.total, sum: page?.sum ?? cur.sum },
+    );
+  }, [drill, expanded, readDrill]);
+
+  const drillActions: DrillActions = {
+    selectedId: selectedEntryId,
+    onSelect: (entryId) => {
+      setSide(null);
+      setSelectedEntryId((cur) => (cur === entryId ? null : entryId));
+    },
+    onMore: () => void loadMore(),
+  };
+  const selectedEntry =
+    drill?.entries.find((e) => e.id === selectedEntryId) ?? (pinnedEntry !== null && pinnedEntry.id === selectedEntryId ? pinnedEntry : null);
+
+  // --- D272: the bookings without a receipt, in form order -----------------------------------------
+  const missingSet = useMemo(() => new Set(checks?.withoutReceipt.entryIds ?? []), [checks]);
+  /**
+   * The return as the form draws it: a turnover Ziffer's bookings narrowed to its drill set (`checks.ziffern`), so
+   * its count mark, its walk and its drill all read the same bookings. An intersection, so checks of another period
+   * can only narrow, never add.
+   */
+  const formView = useMemo(() => {
+    if (view === null || checks === null) return view;
+    const sets = checks.ziffern;
+    return {
+      ...view,
+      lines: view.lines.map((l) => {
+        const own = sets[l.code];
+        if (own === undefined || own.length === l.entryIds.length) return l;
+        const keep = new Set(own);
+        return { ...l, entryIds: l.entryIds.filter((id) => keep.has(id)) };
+      }),
+    };
+  }, [view, checks]);
+  /**
+   * The Ziffern with a booking missing its receipt, in the order the form draws them. ONE BOOKING IS WALKED ONCE
+   * (round 4): a booking two Ziffern carry (the Bezugsteuer in 383 and in 400) belongs to the first, so `ids` holds
+   * only the bookings no earlier Ziffer has, and the counts add up to the engine's deduped `withoutReceipt.count`.
+   */
+  const missingCodes = useMemo(() => {
+    if (formView === null || missingSet.size === 0) return [] as { code: string; count: number; ids: ReadonlySet<string> }[];
+    const order = renderForm(formView).flatMap((sec) => [...sec.rows, ...sec.subRows]);
+    const out: { code: string; count: number; ids: ReadonlySet<string> }[] = [];
+    const walked = new Set<string>();
+    for (const row of order) {
+      // Never a total: Ziffer 200 and the declared sums repeat bookings their detail lines already carry.
+      if (row.legacy === true || row.declared === true || row.code === '200' || out.some((o) => o.code === row.code)) continue;
+      const ids = new Set(row.entryIds.filter((id) => missingSet.has(id) && !walked.has(id)));
+      for (const id of ids) walked.add(id);
+      if (ids.size > 0) out.push({ code: row.code, count: ids.size, ids });
+    }
+    return out;
+  }, [formView, missingSet]);
+
+  /** A Ziffer's own bookings in the walk: with the chip on, only those no earlier Ziffer already walked. */
+  const ownRows = useCallback(
+    <T extends { id: string }>(code: string | null, rows: readonly T[]): T[] => {
+      if (!onlyMissing) return [...rows];
+      const own = missingCodes.find((m) => m.code === code)?.ids;
+      return own === undefined ? [] : rows.filter((r) => own.has(r.id));
+    },
+    [missingCodes, onlyMissing],
+  );
+  const walkRows = useMemo(() => (drill === null ? [] : ownRows(expanded, drill.entries)), [drill, expanded, ownRows]);
+
+  /** The booking's place in the walk: the Ziffer's list, or (with the chip on) every booking without a receipt. */
+  const position = useMemo(() => {
+    if (drill === null || selectedEntryId === null) return null;
+    const at = walkRows.findIndex((e) => e.id === selectedEntryId);
+    if (at < 0) return null;
+    if (!onlyMissing) return { index: at, total: drill.total };
+    let before = 0;
+    for (const m of missingCodes) {
+      if (m.code === expanded) break;
+      before += m.count;
+    }
+    // The same deduped set as the chip: the engine's count, never a per-Ziffer sum that counts a booking twice.
+    return { index: before + at, total: checks?.withoutReceipt.count ?? missingCodes.reduce((a, m) => a + m.count, 0) };
+  }, [checks, drill, expanded, missingCodes, onlyMissing, selectedEntryId, walkRows]);
+
+  /** Opens a Ziffer's bookings without a receipt and selects its first (or, walking back, its last) own one. */
+  const openMissingIn = useCallback(
+    async (code: string, last = false) => {
+      const rows = await openZiffer(code, true);
+      // A newer read owns the drill: nothing to select here, and the caller must not walk on past it.
+      if (rows === undefined) return true;
+      const own = rows === null ? [] : ownRows(code, rows);
+      if (own.length === 0) return false;
+      setSelectedEntryId(own[last ? own.length - 1 : 0]!.id);
+      return true;
+    },
+    [openZiffer, ownRows],
+  );
+
+  /**
+   * One step in the walk (the panel's arrows, the arrow keys): the next booking in the open Ziffer, and with the
+   * «ohne Beleg» chip on, across Ziffern in form order ("1 von 6" counts all of them).
+   */
+  const walk = useCallback(
+    (dir: 1 | -1) => {
+      if (drill === null || selectedEntryId === null) return;
+      const at = walkRows.findIndex((e) => e.id === selectedEntryId);
+      const next = at < 0 ? undefined : walkRows[at + dir];
+      if (next !== undefined) {
+        setSelectedEntryId(next.id);
+        document.querySelector<HTMLElement>(`.vr-drill-entry[data-entry="${CSS.escape(next.id)}"]`)?.focus();
+        return;
+      }
+      if (!onlyMissing) return;
+      const here = missingCodes.findIndex((m) => m.code === expanded);
+      const target = missingCodes[here + dir];
+      if (target !== undefined) void openMissingIn(target.code, dir === -1);
+    },
+    [drill, expanded, missingCodes, onlyMissing, openMissingIn, selectedEntryId, walkRows],
+  );
+
+  // r-keys: the arrow keys walk the bookings while the receipt is open; Escape closes it.
+  useEffect(() => {
+    if (selectedEntryId === null || drill === null) return undefined;
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target !== null && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+      if (event.key === 'Escape') {
+        setSelectedEntryId(null);
+        return;
+      }
+      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+      event.preventDefault();
+      walk(event.key === 'ArrowDown' ? 1 : -1);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [drill, selectedEntryId, walk]);
+
+  /**
+   * A file was attached (the existing attachment upload of Bank and Journal, `LinkedFiles`): the checks recount at
+   * once, so the chip and the Ziffer's clip update. With the chip on, the booking leaves the list and the next one
+   * without a receipt is selected; at zero the chip goes and the form is whole again.
+   */
+  const receiptChanged = useCallback(() => {
+    setReceiptNonce((n) => n + 1);
+    void loadChecks();
+    if (expanded === null || drill === null) return;
+    const id = selectedEntryId;
+    if (!onlyMissing) {
+      setDrill({ ...drill, entries: drill.entries.map((e) => (e.id === id ? { ...e, receiptCount: (e.receiptCount ?? 0) + 1, needsReceipt: false } : e)) });
+      return;
+    }
+    const at = Math.max(0, walkRows.findIndex((e) => e.id === id));
+    const code = expanded;
+    void (async () => {
+      const rows = await openZiffer(code, true);
+      if (rows === undefined) return; // overtaken: a newer read owns the drill
+      const own = rows === null ? [] : ownRows(code, rows).filter((r) => r.id !== id);
+      if (own.length > 0) {
+        setSelectedEntryId(own[Math.min(at, own.length - 1)]!.id);
+        return;
+      }
+      const here = missingCodes.findIndex((m) => m.code === code);
+      for (const m of missingCodes.slice(here + 1)) if (await openMissingIn(m.code)) return;
+      drillToken.current += 1;
+      setOnlyMissing(false);
+      setExpanded(null);
+      setDrill(null);
+      setSelectedEntryId(null);
+    })();
+  }, [drill, expanded, loadChecks, missingCodes, onlyMissing, openMissingIn, openZiffer, ownRows, selectedEntryId, walkRows]);
+
+  /** Where each chip ends: the place its problem is fixed (D272, frame §11.3). */
+  const onChip = useCallback(
+    (id: ChipId) => {
+      if (id === 'bank') {
+        if (period === null) return;
+        const q = new URLSearchParams({ tab: 'open', from: period.periodStart, to: period.periodEnd });
+        navigate(`/bank?${q.toString()}`, { state: backState(`/mwst?period=${encodeURIComponent(period.label)}`, `MWST ${periodTitle(period.label)}`) });
+        return;
+      }
+      // The feed's deviations are resolved in the Umsatz review (A42/A43: book, ignore, handled outside), not here.
+      if (id === 'feed') {
+        if (period === null) return;
+        const q = new URLSearchParams({ from: period.periodStart, to: period.periodEnd });
+        navigate(`/umsatz?${q.toString()}`, { state: backState(`/mwst?period=${encodeURIComponent(period.label)}`, `MWST ${periodTitle(period.label)}`) });
+        return;
+      }
+      if (id === 'miss') {
+        setSide(null);
+        if (onlyMissing) {
+          drillToken.current += 1;
+          setOnlyMissing(false);
+          setExpanded(null);
+          setDrill(null);
+          setSelectedEntryId(null);
+          return;
+        }
+        setOnlyMissing(true);
+        const first = missingCodes[0];
+        if (first !== undefined) void openMissingIn(first.code);
+        return;
+      }
+      setSelectedEntryId(null);
+      setSide((cur) => (cur === id ? null : id));
+    },
+    [missingCodes, navigate, onlyMissing, openMissingIn, period],
   );
 
   // --- filing ----------------------------------------------------------------------------------
@@ -330,6 +648,17 @@ function VatReturnSurface() {
     onExported: checklist.completeExport,
   });
 
+  const selectPeriod = (label: string) => {
+    // A drill still loading for the period being left must not open under the new one.
+    drillToken.current += 1;
+    setSelected(label);
+    setExpanded(null);
+    setDrill(null);
+    setSelectedEntryId(null);
+    setSide(null);
+    setOnlyMissing(false);
+  };
+
   if (workspaceId === null) return <NoWorkspaceState />;
 
   const bridge = view === null ? null : bridgeOf(view);
@@ -356,14 +685,28 @@ function VatReturnSurface() {
   const attestedForPeriod = (checklist.run?.attestedAt ?? null) !== null;
   const offerFiling = !filed && view !== null && canFile && status !== 'open';
   const filingInHeader = offerFiling && (exportedForPeriod || attestedForPeriod);
-  const sections = view === null ? [] : renderForm(view);
+  const sections = formView === null ? [] : renderForm(formView);
 
   // Only ever ONE of these is set. The two reads are sequential and the second cannot start until
   // the first named a period, so the return's own refusal is preferred purely for reading order.
   const shownRefusal = refusal ?? periodsRefusal;
 
+  // D272: the problems the chips draw, each only when it exists.
+  const feed = view?.settlement ?? null;
+  const chipFacts: ChipFacts = {
+    missing: checks?.withoutReceipt.count ?? 0,
+    bookings: checks?.bookings ?? 0,
+    openBankLines: checks?.openBankLines ?? 0,
+    differenceMinor: bridge !== null && bridge.kind === 'open' ? bridge.unexplainedMinor : 0,
+    feedDeviations: feed === null ? 0 : feed.missingCount + feed.doubleCount + feed.amendedCount + feed.overrideCheckCount,
+    roundingMinor: exportState.crossCheck?.differenceMinor ?? null,
+  };
+  const pressedChip: ChipId | null = onlyMissing ? 'miss' : side;
+  // The docked panel (the receipt as a panel, or a chip's panel) keeps the form on screen beside it.
+  const panelOpen = side !== null || (selectedEntry !== null && receiptMode === 'panel');
+
   return (
-    <section className="vr">
+    <section className={periodsLeft ? 'vr vr--periods-left' : 'vr'}>
       <SurfaceHeader
         title={t('vat.return.title')}
         subtitle={
@@ -376,23 +719,20 @@ function VatReturnSurface() {
         }
         help={<SurfaceHelp surface="VatReturn" />}
         toolbar={
+          // The picker stays in both layouts: beside the period list CSS shows it only on a narrow window,
+          // where the list folds away (the phone keeps one period button).
           <PeriodPicker
             periods={periods}
             loading={periodsLoading}
             failed={periodsFailed}
             selected={selected}
-            onSelect={(label) => {
-              // A drill still loading for the period being left must not open under the new one.
-              drillToken.current += 1;
-              setSelected(label);
-              setExpanded(null);
-              setDrill(null);
-            }}
+            onSelect={(label) => selectPeriod(label)}
             onRetry={() => void loadPeriods()}
           />
         }
         actions={
           <>
+            <PageViewMenu keys={VIEW_KEYS} allHref="/my-settings?area=vat" icon="customize" name={t('vat.return.view')} />
             {/* `.btn--secondary` and NOT `.btn--primary`, per owner decision W3: this applies an
                 irreversible A03 hard lock, and the solid accent fill belongs to the export beside it. */}
             {filingInHeader && (
@@ -402,6 +742,7 @@ function VatReturnSurface() {
             )}
             {offerFiling && !filingInHeader && (
               <OverflowMenu
+                className="vr-more"
                 label={t('vat.return.markFiledMore')}
                 items={[{ key: 'markFiled', label: t('vat.return.markFiled'), onSelect: openFiling }]}
               />
@@ -416,6 +757,11 @@ function VatReturnSurface() {
         }
       />
 
+      <div className={periodsLeft ? 'vr-layout vr-layout--periods' : 'vr-layout'}>
+      {periodsLeft && (
+        <PeriodList periods={periods} selected={selected} amounts={amounts} currency={currency} onSelect={selectPeriod} />
+      )}
+      <div className="vr-main">
       {/* The outcome renders in the body rather than under the toolbar: a refusal that names an ESTV
           Ziffer and a next step needs the full measure to be read, not a right-aligned column. */}
       <VatExportOutcome
@@ -446,15 +792,61 @@ function VatReturnSurface() {
         </p>
       )}
 
-      <JourneyLine
-        computed={view !== null}
-        checked={bridge !== null && (bridge.kind === 'match' || bridge.kind === 'notApplicable')}
-        exportedNow={exportState.exported}
-        marked={filed}
-        running={status === 'open'}
-        run={checklist.run}
-        settlement={settlementState}
-      />
+      {/* D272: the head card (period, due date, amount, the six steps, the problem chips), then the form. With the
+          docked panel open it folds to one line that never wraps (period, state glyph, date, chips, amount). */}
+      {period !== null && panelOpen && (
+        <div className="vr-minihead">
+          <span className="vr-head-period">{periodTitle(period.label)}</span>
+          {filed && <LockGlyph className="vr-minihead-state" />}
+          <DueDate workspaceId={workspaceId} period={period} canExtend={canFile} compact onChanged={() => void loadPeriods()} />
+          <ProblemChips facts={chipFacts} currency={currency} pressed={pressedChip} compact onChip={onChip} />
+          {view !== null && (
+            <span className="vr-head-amount t-money">{formatMoney(view.payableMinor - view.creditMinor, currency)}</span>
+          )}
+        </div>
+      )}
+      {period !== null && !panelOpen && (
+        <div className="vr-card">
+          <div className="vr-card-head">
+            <span className="vr-head-period">{periodTitle(period.label)}</span>
+            <DueDate workspaceId={workspaceId} period={period} canExtend={canFile} onChanged={() => void loadPeriods()} />
+            {view !== null && (
+              <span className="vr-head-amount t-money">
+                {formatMoney(view.creditMinor > 0 ? view.creditMinor : view.payableMinor, currency)}
+              </span>
+            )}
+          </div>
+
+          {stepsPref !== 'folded' && (
+            <JourneyLine
+              computed={view !== null}
+              checked={bridge !== null && (bridge.kind === 'match' || bridge.kind === 'notApplicable')}
+              exportedNow={exportState.exported}
+              marked={filed}
+              running={status === 'open'}
+              run={checklist.run}
+              settlement={settlementState}
+            />
+          )}
+
+          {/* Step 6, the MWST-Saldierung (A38): the one click of the step, no Saldierung block on the page. */}
+          {shownRefusal === null && view !== null && (
+            <Settlement
+              key={period.label}
+              variant="step"
+              workspaceId={workspaceId}
+              period={period.label}
+              filed={filed}
+              currency={currency}
+              canPost={canPost}
+              onOpenEntry={(entryId) => setOpenEntryId(entryId)}
+              onState={setSettlementState}
+            />
+          )}
+
+          {view !== null && <ProblemChips facts={chipFacts} currency={currency} pressed={pressedChip} onChip={onChip} />}
+        </div>
+      )}
 
       {failed && <ErrorBanner onRetry={() => void loadReturn()} />}
 
@@ -472,56 +864,91 @@ function VatReturnSurface() {
 
       {!loading && !periodsLoading && shownRefusal === null && view !== null && (
         <>
-          <div className="vr-payable panel">
-            <p className="vr-payable-label">
-              {view.creditMinor > 0 ? t('vat.return.credit') : t('vat.return.payable')}
-            </p>
-            <p className="vr-payable-figure t-money">
-              {formatMoney(view.creditMinor > 0 ? view.creditMinor : view.payableMinor, currency)}
-            </p>
-          </div>
-
-          {bridge !== null && (
-            <Abstimmung
-              bridge={bridge}
-              currency={currency}
-              onInvestigate={() => void toggleZiffer(firstDrillable(view))}
-            />
-          )}
-
-          {view.settlement !== null && <SettlementFinding finding={view.settlement} currency={currency} />}
-
           {view.empty && (
             <EmptyState title={t('vat.return.empty')} hint={t('vat.return.emptyHint')} action={{ label: t('vat.return.emptyCta'), to: '/journal' }} />
           )}
 
-          <FormLineTable
-            sections={sections}
-            currency={currency}
-            expanded={expanded}
-            drill={drill}
-            onToggle={(code) => void toggleZiffer(code)}
-            onOpenEntry={(entryId) => setOpenEntryId(entryId)}
-            saldo={view.method === 'saldo'}
-          />
-
-          {/* A38 §6 (D129 leg 2): the MWST-Saldierung under the period. The same verb the year_close
-              checklist's vat_settled row calls; its face outside any run. Keyed on the period so a
-              period change remounts the panel with a fresh read. */}
-          {period !== null && (
-            <Settlement
-              key={period.label}
-              workspaceId={workspaceId}
-              period={period.label}
-              filed={filed}
+          <div className={panelOpen ? 'vr-work vr-work--receipt' : 'vr-work'}>
+            <FormLineTable
+              sections={sections}
               currency={currency}
-              canPost={canPost}
+              expanded={expanded}
+              drill={drill}
+              onToggle={(code) => void toggleZiffer(code)}
               onOpenEntry={(entryId) => setOpenEntryId(entryId)}
-              onState={setSettlementState}
+              saldo={view.method === 'saldo'}
+              actions={drillActions}
+              formRows={formRowsPref === 'all' ? 'all' : 'with_value'}
+              look={formLookPref === 'list' ? 'list' : 'estv'}
+              rates={new Map(view.lines.map((l) => [l.code, l.rateBp] as const))}
+              labels={formLabelsPref === 'official' ? 'official' : 'short'}
+              missing={missingSet}
+              onlyMissing={onlyMissing}
             />
-          )}
+            {side !== null && (
+              <aside className="vr-receipt vr-receipt--panel vr-side" aria-label={t(`vat.return.side.${side}`, { period: periodTitle(period?.label ?? '') })}>
+                <header className="vr-receipt-head">
+                  <span className="vr-receipt-title">{t(`vat.return.side.${side}`, { period: periodTitle(period?.label ?? '') })}</span>
+                  <span className="vr-receipt-actions">
+                    <IconButton icon="close" small context={t('vat.return.receipt.keys')} onClick={() => setSide(null)} />
+                  </span>
+                </header>
+                <div className="vr-receipt-body">
+                  {side === 'diff' && bridge !== null && (
+                    <Abstimmung bridge={bridge} currency={currency} onInvestigate={() => void toggleZiffer(firstDrillable(view))} />
+                  )}
+                  {side === 'diff' && checks?.difference != null && (
+                    <DifferenceRows
+                      difference={checks.difference}
+                      currency={currency}
+                      onOpen={(row) => {
+                        setPinnedEntry({ id: row.id, date: row.date, ref: row.ref, description: row.description });
+                        setSide(null);
+                        setSelectedEntryId(row.id);
+                      }}
+                    />
+                  )}
+                  {side === 'round' && exportState.crossCheck !== null && (
+                    <>
+                      <dl className="vr-facts">
+                        <dt>{t('vat.return.side.roundEstv')}</dt>
+                        <dd className="t-money">{formatMoney(exportState.crossCheck.recomputedTaxMinor, currency)}</dd>
+                        <dt>{t('vat.return.side.roundBooks')}</dt>
+                        <dd className="t-money">{formatMoney(exportState.crossCheck.engineTaxMinor, currency)}</dd>
+                        <dt>{t('vat.return.side.roundDiff')}</dt>
+                        <dd className="t-money">{formatMoney(exportState.crossCheck.differenceMinor, currency)}</dd>
+                      </dl>
+                      <button type="button" className="btn btn--ghost btn--sm" onClick={() => void toggleZiffer('303')}>
+                        {t('vat.return.side.roundOpen')}
+                      </button>
+                    </>
+                  )}
+                </div>
+              </aside>
+            )}
+            {selectedEntry !== null && (
+              <ReceiptPanel
+                key={selectedEntry.id}
+                workspaceId={workspaceId}
+                entry={selectedEntry}
+                mode={receiptMode}
+                reloadKey={receiptNonce}
+                onChanged={receiptChanged}
+                onOpenEntry={(entryId) => setOpenEntryId(entryId)}
+                onClose={() => setSelectedEntryId(null)}
+                ziffer={expanded}
+                currency={currency}
+                position={position}
+                onWalk={walk}
+              />
+            )}
+          </div>
+
         </>
       )}
+
+      </div>
+      </div>
 
       {confirming && view !== null && period !== null && (
         <MarkFiledDialog

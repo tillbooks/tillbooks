@@ -32,6 +32,7 @@ import { DataTable, type DataTableColumn } from '../../components/DataTable';
 import { useCalendarFormat } from '../../lib/format';
 import './FixedAssets.css';
 import { ASSET_SETTINGS_HREF } from './assetSettings';
+import { bookThisMonth } from '../../lib/bookDay';
 
 const newKey = () => crypto.randomUUID();
 // K-71: format through the shared `formatMoney` so de-CH thousands grouping is applied once, in one
@@ -42,8 +43,7 @@ const PERIOD_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 /** The current month as `YYYY-MM`, the default period to preview. */
 function currentPeriod(): string {
-  const d = new Date();
-  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+  return bookThisMonth();
 }
 
 interface AssetLite {

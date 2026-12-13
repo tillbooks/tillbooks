@@ -25,6 +25,7 @@ import { listClaims, approveClaim, claimNeedsNotClaimantConfirm } from './claims
 import type { ClaimListInput } from './claims.js';
 import { plannedOffsetAfter } from './advances.js';
 import { formulaSafe } from '../tabular/formulaSafe.js';
+import { bookToday } from '../time/day.js';
 
 // --- CSV export -----------------------------------------------------------------------------------
 
@@ -58,7 +59,7 @@ export function exportClaims(ctx: WorkspaceContext, input: ClaimListInput): Resu
       );
     }
   }
-  const stamp = ctx.clock.now().slice(0, 10);
+  const stamp = bookToday(ctx);
   return ok({ filename: `spesen-${stamp}.csv`, mime: 'text/csv', currency: baseCurrencyOf(ctx), rows: out.length - 1, csv: `${out.join('\r\n')}\r\n` });
 }
 

@@ -20,6 +20,8 @@
  * AND the statutory reference. Permission-denied renders A24's padlock naming the capability.
  */
 import { useCallback, useEffect, useRef, useState, type SVGProps } from 'react';
+
+import { useKeepInView } from '../../lib/useKeepInView';
 import { optionalReason, useAskReason } from '../../lib/useAskReason';
 
 /** D204 point 5: the year a purge of `from`..`to` (YYYY-MM) is confirmed with; null until both are periods. */
@@ -140,6 +142,8 @@ export function ArchiveTab({ workspaceId }: { workspaceId: string }) {
   const [periods, setPeriods] = useState<ArchivePeriod[] | null>(null);
   const [periodsDenied, setPeriodsDenied] = useState(false);
   const [purgeOpen, setPurgeOpen] = useState(false);
+  const purgeRef = useRef<HTMLDivElement | null>(null);
+  useKeepInView(purgeRef, purgeOpen);
   const [purgeForm, setPurgeForm] = useState({ from: '', to: '', year: '', reason: '' });
   const askReason = useAskReason();
   // D204 point 5: the year (or `2012-2013` for a range over two years) the person types to confirm.
@@ -325,7 +329,7 @@ export function ArchiveTab({ workspaceId }: { workspaceId: string }) {
                     ]}
                   />
                   {purgeOpen && (
-                    <div className="journal-archive-purge panel" role="group" aria-label={t('archive.purge.action')}>
+                    <div ref={purgeRef} className="journal-archive-purge panel" role="group" aria-label={t('archive.purge.action')}>
                       <label className="journal-field">
                         {t('archive.purge.fromPeriod')}
                         <input

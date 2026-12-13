@@ -1,3 +1,4 @@
+import { bookToday } from '../../lib/bookDay';
 /**
  * The A08 read-model types and the pure helpers the Auswertungen surface renders through.
  *
@@ -675,8 +676,7 @@ export function dayBefore(isoDate: string): string {
 
 /** Today as an ISO date. Used for the default period end, never for a figure. */
 export function todayIso(now: Date = new Date()): string {
-  const pad = (n: number): string => String(n).padStart(2, '0');
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  return bookToday(now); // the book's day (engine-book-day EBD-7)
 }
 
 /**

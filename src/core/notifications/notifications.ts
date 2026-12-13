@@ -36,6 +36,7 @@ import {
   WILDCARD_EVENT,
 } from './enums.js';
 import type { NotificationChannel, DigestCadence } from './enums.js';
+import { bookDayOf, fromDayUtc, isCalendarDay, momentEndMs, momentMs, throughDayUtc } from '../time/day.js';
 
 // --- Rows and views ----------------------------------------------------------------------------
 
@@ -75,7 +76,7 @@ export interface InboxItemView {
   day: string;
 }
 
-function mapItem(row: InboxItemRow): InboxItemView {
+function mapItem(ctx: WorkspaceContext, row: InboxItemRow): InboxItemView {
   let params: Record<string, unknown> = {};
   try {
     const parsed: unknown = JSON.parse(row.summary_params);
@@ -99,7 +100,7 @@ function mapItem(row: InboxItemRow): InboxItemView {
     createdAt: row.created_at,
     readAt: row.read_at,
     archivedAt: row.archived_at,
-    day: row.created_at.slice(0, 10),
+    day: bookDayOf(ctx, row.created_at),
   };
 }
 
@@ -143,12 +144,18 @@ function isValidInstant(value: string): boolean {
   return !Number.isNaN(parsed);
 }
 
-/** Widen a date-only window edge to the instant it means; a full instant passes through. */
-function windowStart(value: string): string {
-  return value.length === 10 ? `${value}T00:00:00.000Z` : value;
+/**
+ * Widen a date-only window edge to the instant it means; a full instant passes through. Critic r2 R2-1: the day is a
+ * BOOK day, so its edges are the first and last millisecond of that day in `time.zone`, not of the UTC day. Under
+ * `time.zone = UTC` (and for a value that is no calendar day) the old `T00:00:00.000Z` / `T23:59:59.999Z`, exactly.
+ */
+function windowStart(ctx: WorkspaceContext, value: string): string {
+  if (value.length !== 10) return value;
+  return isCalendarDay(value) ? new Date(momentMs(ctx, value)).toISOString() : `${value}T00:00:00.000Z`;
 }
-function windowEnd(value: string): string {
-  return value.length === 10 ? `${value}T23:59:59.999Z` : value;
+function windowEnd(ctx: WorkspaceContext, value: string): string {
+  if (value.length !== 10) return value;
+  return isCalendarDay(value) ? new Date(momentEndMs(ctx, value)).toISOString() : `${value}T23:59:59.999Z`;
 }
 
 /**
@@ -310,7 +317,7 @@ export function deliverNotification(ctx: WorkspaceContext, input: DeliverNotific
     const row = ctx.store.db
       .prepare('SELECT * FROM inbox_item WHERE workspace_id = ? AND id = ?')
       .get(ctx.workspaceId, id) as InboxItemRow;
-    return ok<DeliverNotificationOk>({ delivered: true, notificationId: id, reason: null, item: mapItem(row) });
+    return ok<DeliverNotificationOk>({ delivered: true, notificationId: id, reason: null, item: mapItem(ctx, row) });
   };
 
   return ctx.store.rememberIdempotent(ctx.workspaceId, input.idempotencyKey, 'notifications_deliver', run);
@@ -359,8 +366,9 @@ export function listInbox(ctx: WorkspaceContext, input: ListInboxInput): Result<
     params.push(filter.status);
   }
   if (filter.bucket !== undefined) {
-    sql += " AND substr(created_at, 1, 10) = ?";
-    params.push(filter.bucket);
+    // The bucket is a book day (engine-book-day): the item's instant within that day's UTC bounds.
+    sql += ' AND created_at >= ? AND created_at < ?';
+    params.push(fromDayUtc(ctx, filter.bucket), throughDayUtc(ctx, filter.bucket));
   }
   sql += ' ORDER BY created_at DESC, id DESC';
   const rows = ctx.store.db.prepare(sql).all(...params) as InboxItemRow[];
@@ -369,7 +377,7 @@ export function listInbox(ctx: WorkspaceContext, input: ListInboxInput): Result<
     .prepare("SELECT COUNT(*) AS n FROM inbox_item WHERE workspace_id = ? AND user_id = ? AND status = 'unread'")
     .get(ctx.workspaceId, input.userId) as { n: number };
 
-  return ok<ListInboxOk>({ items: rows.map(mapItem), unreadCount: unread.n });
+  return ok<ListInboxOk>({ items: rows.map((r) => mapItem(ctx, r)), unreadCount: unread.n });
 }
 
 // --- mark read / mark all read / archive -------------------------------------------------------
@@ -609,8 +617,8 @@ export function runDigest(ctx: WorkspaceContext, input: RunDigestInput): Result<
   if (typeof input.periodEnd !== 'string' || !isValidInstant(input.periodEnd)) {
     return err('invalid_input', { field: 'periodEnd' });
   }
-  const start = windowStart(input.periodStart);
-  const end = windowEnd(input.periodEnd);
+  const start = windowStart(ctx, input.periodStart);
+  const end = windowEnd(ctx, input.periodEnd);
   if (start > end) return err('invalid_input', { field: 'periodEnd' });
   if (typeof input.idempotencyKey !== 'string' || input.idempotencyKey.length === 0) {
     return err('invalid_input', { field: 'idempotencyKey' });

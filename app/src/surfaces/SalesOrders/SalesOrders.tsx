@@ -25,6 +25,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
+import { bookDayOf } from '../../lib/bookDay';
 import { CAP, useCapabilities } from '../../lib/capabilities';
 import { useWorkspaceId } from '../../app/workspace';
 import { formatDate, formatMoney, useI18n, useT } from '../../i18n';
@@ -1588,7 +1589,7 @@ function OrdersWork({ tab }: { tab: 'orders' | 'notes' }) {
             <ol className="so-history">
               {history.map((e, i) => (
                 <li key={`${e.event}-${i}`}>
-                  <span className="so-dim t-num">{formatDate(e.at.slice(0, 10))}</span>
+                  <span className="so-dim t-num">{formatDate(bookDayOf(e.at))}</span>
                   <span>{t(`so.history.event.${HISTORY_EVENTS.has(e.event) ? e.event : 'other'}`)}</span>
                   {e.ref !== null && e.ref !== undefined && <span className="t-num">{e.ref}</span>}
                   {e.actor !== null && <span className="so-dim">{e.actor}</span>}

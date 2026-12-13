@@ -72,6 +72,7 @@ import { runDueRecurring } from '../core/recurring/index.js';
 import type { ActionInvoker } from '../core/automation/index.js';
 import { setSchedulerStatus } from './runtime-state.js';
 import { makeContext } from '../core/context.js';
+import { inWorkspaceScope } from '../core/egress/connections.js';
 import { err } from '../core/result.js';
 import type { Result } from '../core/result.js';
 import type { ActivationCheckReport } from '../core/banking/ebics/index.js';
@@ -374,6 +375,10 @@ export function createScheduler(deps: ApiDeps, opts: SchedulerOptions = {}): Sch
     // D143 critic F1: yield a macrotask first, so nothing below ever runs inside the caller's stack
     // (`start()`, `tickOnce()`): the tick is armed, the caller returns, then the branch runs.
     await new Promise<void>((resolve) => setImmediate(resolve));
+    // The upgrade hold (D263 unit 3): no bank download while the book is held. The bank would hand the
+    // lines over and take its receipt, and the booking would then be refused at the store: lines lost.
+    // `start()`'s catch-up runs through here too, so a held start fetches nothing.
+    if (deps.store.isHeld?.() === true) return reports;
     const action = getAction('bank_sync');
     if (action === undefined) return reports;
     for (const workspaceId of listWorkspaceIds(deps)) {
@@ -468,7 +473,8 @@ export function createScheduler(deps: ApiDeps, opts: SchedulerOptions = {}): Sch
             }
             if (!answer.ok) continue;
           } else {
-            checked = checkBankActivation(probeCtx, { connectionId: conn.id, now: at });
+            // E07: an engine call, not a verb, so it names its workspace for the connection note itself.
+            checked = inWorkspaceScope(workspaceId, () => checkBankActivation(probeCtx, { connectionId: conn.id, now: at }));
           }
           if (checked !== null) reports.push({ workspaceId, connectionId: conn.id, activationCheck: checked });
         } catch (e) {
@@ -538,6 +544,8 @@ export function createScheduler(deps: ApiDeps, opts: SchedulerOptions = {}): Sch
   }
 
   function tickOnce(asOf?: string): number {
+    // The upgrade hold: a held book runs no cadence; the first tick after the release catches up.
+    if (deps.store.isHeld?.() === true) return 0;
     const ids = listWorkspaceIds(deps);
     for (const id of ids) runDue(id, asOf);
     if (opts.belegeingang !== false) belegeingangTickOnce();

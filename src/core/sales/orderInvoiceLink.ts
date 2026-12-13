@@ -28,6 +28,7 @@ import { getSetting } from '../settings/index.js';
 import { normalRateBpOn } from '../vat/rateEras.js';
 import { NORMAL_RATE_BP } from '../vat/enums.js';
 import type { SoLineRow } from './salesOrders.js';
+import { bookToday } from '../time/day.js';
 
 /** D235 W1 (US-D03.26, inv-policy): the workspace key naming what an order line may bill. */
 export const INVOICING_POLICY_SETTING = 'sales_orders.invoicing_policy';
@@ -84,7 +85,7 @@ function orderChargeWeights(ctx: WorkspaceContext, lines: readonly SoLineRow[]):
     weights.set(l.tax_code ?? '', (weights.get(l.tax_code ?? '') ?? 0) + Math.round((l.qty * l.unit_price_rappen) / 1000));
   }
   const mixed = [...weights.keys()].filter((k) => k !== '').length > 1;
-  const normal = mixed && shippingVatSplit(ctx) === 'normal_rate' ? normalRateCode(ctx, ctx.clock.now().slice(0, 10)) : null;
+  const normal = mixed && shippingVatSplit(ctx) === 'normal_rate' ? normalRateCode(ctx, bookToday(ctx)) : null;
   return { weights, normal };
 }
 

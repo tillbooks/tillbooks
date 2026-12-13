@@ -325,7 +325,15 @@ function workspaceAsNormalised(ctx: WorkspaceContext): { settings: Map<string, S
   const rows = ctx.store.db.prepare('SELECT key, value_json FROM workspace_setting WHERE workspace_id = ? ORDER BY key').all(ctx.workspaceId) as { key: string; value_json: string }[];
   for (const row of rows) {
     const def = settingDef(row.key);
-    if (def === undefined || def.portable !== undefined) continue;
+    if (def === undefined) {
+      // A value still stored under a retired name (U2: the row is kept, no build reads it). The file
+      // cannot carry the value, so the export names it instead of leaving it out in silence. This holds
+      // for every retired key, with or without a successor: today the only one has none, and a rename
+      // (`renameSetting`, which no migration calls yet) would have moved the row before we get here.
+      if (RETIRED_SETTINGS.some((r) => r.key === row.key)) skipped.push({ path: `settings.${row.key}`, why: 'retired' });
+      continue;
+    }
+    if (def.portable !== undefined) continue;
     let v: unknown;
     try {
       v = JSON.parse(row.value_json);

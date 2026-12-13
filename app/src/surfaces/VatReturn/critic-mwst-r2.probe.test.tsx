@@ -10,6 +10,7 @@ import { I18nProvider } from '../../i18n';
 import { TillClientProvider } from '../../lib/client-context';
 import { TillClient, type Transport, type RestResponse } from '../../lib/client';
 import { WorkspaceProvider, useWorkspace } from '../../app/workspace';
+import { PrefsProvider, PrefsStore } from '../../lib/prefs';
 import { VatReturn } from './VatReturn';
 
 import returnFixture from './vat-return.fixture.json';
@@ -33,14 +34,20 @@ function Switcher() {
   return null;
 }
 function mount(transport: Transport) {
+  // The probes were written against every Ziffer in the list look: state it (the defaults are with_value, estv).
+  const prefs = new PrefsStore(null, null, { useCache: false });
+  prefs.seed('vat.return_form_rows', 'all');
+  prefs.seed('vat.return_form_look', 'list');
   return render(
     <TillClientProvider client={new TillClient(transport)}>
       <I18nProvider>
         <WorkspaceProvider initialId="ws_1">
-          <MemoryRouter initialEntries={['/mwst']}>
-            <Switcher />
-            <VatReturn />
-          </MemoryRouter>
+          <PrefsProvider store={prefs}>
+            <MemoryRouter initialEntries={['/mwst']}>
+              <Switcher />
+              <VatReturn />
+            </MemoryRouter>
+          </PrefsProvider>
         </WorkspaceProvider>
       </I18nProvider>
     </TillClientProvider>,
@@ -238,7 +245,7 @@ describe('R2: the request tokens the author added but no test pins', () => {
       await new Promise((r) => setTimeout(r, 50));
     });
     expect(screen.getByRole('button', { name: 'Zeitraum: Q1/2026' })).toBeInTheDocument();
-    const payable = [...document.querySelectorAll('.vr-payable')].map((e) => e.textContent ?? '').join(' ');
+    const payable = [...document.querySelectorAll('.vr-head-amount')].map((e) => e.textContent ?? '').join(' ');
     expect(payable).toMatch(/CHF 0\.00/);
     expect(payable).not.toMatch(/1'596\.20/);
   });

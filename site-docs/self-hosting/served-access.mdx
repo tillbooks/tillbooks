@@ -4,7 +4,8 @@ description: "Run TILL for a team by putting an authenticating reverse proxy in 
 ---
 
 <Note>
-  TILL never becomes an identity provider. It stores no password, mints no token, and speaks no OIDC.
+  TILL never becomes an identity provider. It stores no password and speaks no OIDC; the only secrets it
+  mints are personal API tokens a signed-in member creates for an agent (D264).
   Authentication happens in a reverse proxy in front of TILL. TILL reads exactly one fact from that
   proxy, the authenticated subject, and maps it onto the members you already invited.
 </Note>

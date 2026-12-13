@@ -25,6 +25,7 @@ import type { Result } from '../result.js';
 import type { AttentionItem, QueueProvider } from '../attention/types.js';
 import { getSetting } from '../settings/settings.js';
 import { assetDepreciationRunCreate } from './depreciationRun.js';
+import { bookToday } from '../time/day.js';
 
 export const AUTO_RUN_SETTING = 'assets.auto_run';
 
@@ -81,7 +82,7 @@ export function assetDepreciationRunPrepare(ctx: WorkspaceContext, input: RunPre
   if (replayed !== undefined) return replayed;
 
   if (getSetting<boolean>(ctx, AUTO_RUN_SETTING) !== true) return err('setting_off', { setting: AUTO_RUN_SETTING });
-  const now = ctx.clock.now().slice(0, 10);
+  const now = bookToday(ctx);
   if (input.asOf !== undefined && (typeof input.asOf !== 'string' || !ISO_DAY.test(input.asOf))) {
     return err('invalid_input', { field: 'asOf' });
   }

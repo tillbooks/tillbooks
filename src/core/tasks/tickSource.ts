@@ -23,13 +23,15 @@ import type { WorkspaceContext } from '../context.js';
 import type { TickSource } from '../automation/tick.js';
 import type { AutomationEvent, RuleRow } from '../automation/fire.js';
 import { dueReminderRows, mapTask } from './tasks.js';
+import { momentAfter } from '../time/day.js';
 
 export const taskDueTickSource: TickSource = {
   events: ['task.due'],
 
   due(ctx: WorkspaceContext, _rule: RuleRow, _lastFiredAt: string | null, asOf: string): AutomationEvent[] {
     return dueReminderRows(ctx, asOf).map((row) => {
-      const effectiveAt = row.snoozed_until !== null && row.snoozed_until > (row.reminder_at as string)
+      // The later of the two moments, each a bare day or an instant (critic r2 R2-1: `momentAfter`, text under UTC).
+      const effectiveAt = row.snoozed_until !== null && momentAfter(ctx, row.snoozed_until, row.reminder_at as string)
         ? row.snoozed_until
         : (row.reminder_at as string);
       const task = mapTask(row);

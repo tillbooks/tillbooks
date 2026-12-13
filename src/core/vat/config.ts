@@ -70,6 +70,7 @@ import {
   type SaldoActivityRow,
   type SaldoDeclarationBasis,
 } from './saldoGenerations.js';
+import { bookToday } from '../time/day.js';
 
 /** MWSTV Art. 87's cap, and the day it stopped binding (AS 2024 485, in force 01.01.2025). */
 const SALDO_RATE_CAP_BEFORE_2025 = 2;
@@ -912,7 +913,7 @@ export function getVatConfig(ctx: WorkspaceContext): Result {
 
   // The approval in force TODAY, which is what a settings screen is asking about. A period's approval
   // is a different question and `vat_return` answers it from the period's own dates.
-  const today = ctx.clock.now().slice(0, 10);
+  const today = bookToday(ctx);
   const current = openGeneration(ctx);
 
   // §H-FX: the MWSTV Art. 45 conversion basis is MWST configuration too, so it is REPORTED where the

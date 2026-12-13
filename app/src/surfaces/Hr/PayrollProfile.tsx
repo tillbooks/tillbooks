@@ -20,6 +20,7 @@ import { IconButton } from '../../components/IconButton';
 import { Field } from '../../components/Field';
 import { EmptyState, ErrorBanner, refusalText } from '../../components/states';
 import { Status } from '../../components/Status';
+import { bookThisYear } from '../../lib/bookDay';
 
 const newKey = () => crypto.randomUUID();
 
@@ -144,7 +145,7 @@ export function PayrollProfile({ onAddPeople }: { onAddPeople?: () => void } = {
   const [split, setSplit] = useState<ListRow[]>([]);
   const [savedLists, setSavedLists] = useState<{ children: string; split: string }>({ children: '[]', split: '[]' });
   const [absEdit, setAbsEdit] = useState<Record<string, { pay: string; inc: string }>>({});
-  const year = new Date().getFullYear();
+  const year = bookThisYear();
 
   useEffect(() => {
     if (workspaceId === null) return;

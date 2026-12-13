@@ -47,14 +47,23 @@ const settle = async () => {
   }
 };
 
-async function renderShell(path: string, prefs: Record<string, PrefValue> = {}) {
+/** D271: the engine's per-queue counts; the Bankzeilen count is the `bank_lines_waiting` queue's. */
+const QUEUES = [
+  { queueId: 'bank_lines_waiting', labelKey: 'attention.queue.bankLinesWaiting', area: 'bank', count: 134 },
+  { queueId: 'dunning_due', labelKey: 'attention.queue.dunning', area: 'sales', count: 4 },
+];
+
+async function renderShell(path: string, prefs: Record<string, PrefValue> = {}, summary: { routes?: unknown[]; queues?: unknown[]; openTotal?: number } = {}) {
   const engine = fakePrefsEngine();
   for (const [key, value] of Object.entries(prefs)) engine.put('ws_1', key, value);
   const prefsTransport = engine.transport;
   const transport: Transport = async (action, input): Promise<RestResponse> => {
     if (action === 'list_workspaces') return { status: 200, body: workspacesFixture as unknown as RestResponse['body'] };
     if (action === 'attention_summary') {
-      return { status: 200, body: { ok: true, computedAt: '2026-11-22T10:00:00.000Z', visibleQueues: 3, total: 138, incomplete: false, queues: [], routes: ROUTES, top: [], failed: [] } };
+      return { status: 200, body: { ok: true, computedAt: '2026-11-22T10:00:00.000Z', visibleQueues: 3, total: 138, incomplete: false, queues: summary.queues ?? QUEUES, routes: summary.routes ?? ROUTES, top: [], failed: [] } };
+    }
+    if (action === 'list_bank_inbox') {
+      return { status: 200, body: { ok: true, lines: [], nextCursor: null, total: summary.openTotal ?? 0, summary: [] } as unknown as RestResponse['body'] };
     }
     if (action.startsWith('prefs_')) return prefsTransport(action, input);
     return { status: 404, body: { ok: false, error: 'unknown_action' } };
@@ -109,7 +118,7 @@ describe('D222: nav.group_cue, the pages of an open group show they belong to it
 describe('D222: nav.counts, what waits for a page stands beside it', () => {
   it('by default (all) a page shows the engine count of its route, a folded group the counts of its pages', async () => {
     const view = await renderShell('/bank');
-    expect(leaf(view.container, 'bank-inbox')?.querySelector('.rail-count')?.textContent).toBe('134');
+    expect(leaf(view.container, 'bank-inbox')?.querySelector('.rail-count__figure')?.textContent).toBe('134');
     // Verkauf is folded on the Bank page: Mahnwesen's 4 shows on the group's row, beside the chevron.
     const sales = group(view.container, 'sales');
     expect(sales?.getAttribute('aria-expanded')).toBe('false');
@@ -130,14 +139,14 @@ describe('D222: nav.counts, what waits for a page stands beside it', () => {
 
   it('nav.folded_count = none keeps the page counts and drops the group sum', async () => {
     const view = await renderShell('/bank', { 'nav.folded_count': 'none' });
-    expect(leaf(view.container, 'bank-inbox')?.querySelector('.rail-count')?.textContent).toBe('134');
+    expect(leaf(view.container, 'bank-inbox')?.querySelector('.rail-count__figure')?.textContent).toBe('134');
     expect(group(view.container, 'sales')?.querySelector('.rail-count')).toBeNull();
   });
 
   it('a favourite shows its count once: in the open Favoriten list, not again on its menu row', async () => {
     const view = await renderShell('/bank', { 'nav.favourites': [{ navId: 'bank-inbox' }] });
     const favRow = view.container.querySelector('.rail-fav-list [data-fav-navid="bank-inbox"]') as HTMLElement;
-    expect(favRow.querySelector('.rail-count')?.textContent).toBe('134');
+    expect(favRow.querySelector('.rail-count__figure')?.textContent).toBe('134');
     expect(leaf(view.container, 'bank-inbox')?.querySelector('.rail-count')).toBeNull();
   });
 });
@@ -219,7 +228,7 @@ describe('D222: nav.phone, the bar at the bottom of the phone', () => {
     const bar = view.container.querySelector('.phone-bar') as HTMLElement;
     expect(bar).not.toBeNull();
     expect([...bar.querySelectorAll('.phone-bar-word')].map((w) => w.textContent)).toEqual(['Übersicht', 'Pendenzen', 'Bankzeilen', 'Suchen', 'Menü']);
-    expect(bar.querySelector('a[href="/bank"] .rail-count')?.textContent).toBe('134');
+    expect(bar.querySelector('a[href="/bank"] .rail-count__figure')?.textContent).toBe('134');
     expect(view.container.querySelector('.frame')?.classList.contains('frame--phone-bar')).toBe(true);
   });
 
@@ -228,5 +237,33 @@ describe('D222: nav.phone, the bar at the bottom of the phone', () => {
     const view = await renderShell('/overview', { 'nav.phone': 'drawer' });
     expect(view.container.querySelector('.phone-bar')).toBeNull();
     expect(view.container.querySelector('.frame')?.classList.contains('frame--phone-bar')).toBe(false);
+  });
+});
+
+describe('D271: the Bankzeilen count is the Bank page\'s first group, its words on hover', () => {
+  it('needs_you (the default): the engine\'s waiting-lines queue, not the page\'s notes added, named on hover', async () => {
+    // The page's route also carries 3 notes (a QR match, the autopilot's digest): they are not lines without an account.
+    const view = await renderShell('/bank', {}, { routes: [{ route: '/bank', count: 137 }], queues: [{ queueId: 'bank_lines_waiting', count: 134 }, { queueId: 'qr_match', count: 3 }] });
+    const count = leaf(view.container, 'bank-inbox')?.querySelector('.rail-count');
+    expect(count?.querySelector('.rail-count__figure')?.textContent).toBe('134');
+    expect(count?.getAttribute('aria-label')).toBe('134 Bankzeilen brauchen dich: ohne Konto, ohne Vorschlag');
+  });
+
+  it('needs_you with no waiting line shows no count, never a zero', async () => {
+    const view = await renderShell('/bank', {}, { routes: [{ route: '/bank', count: 3 }], queues: [{ queueId: 'qr_match', count: 3 }] });
+    expect(leaf(view.container, 'bank-inbox')?.querySelector('.rail-count')).toBeNull();
+  });
+
+  it('open: every open bank line (the engine\'s open total), named on hover', async () => {
+    const view = await renderShell('/bank', { 'nav.bank_count': 'open' }, { openTotal: 171 });
+    const count = leaf(view.container, 'bank-inbox')?.querySelector('.rail-count');
+    expect(count?.querySelector('.rail-count__figure')?.textContent).toBe('171');
+    expect(count?.getAttribute('aria-label')).toBe('171 Bankzeilen offen');
+  });
+
+  it('another page keeps its plain count and words', async () => {
+    const view = await renderShell('/bank', { 'nav.favourites': [{ navId: 'dunning' }] });
+    const fav = view.container.querySelector('.rail-fav-list [data-fav-navid="dunning"] .rail-count');
+    expect(fav?.getAttribute('aria-label')).toBe('4 warten');
   });
 });

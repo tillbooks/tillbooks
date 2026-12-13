@@ -23,6 +23,7 @@ import { getSetting } from '../settings/settings.js';
 import { resolveContactRef } from '../sales/contact.js';
 import { vatRegisteredOn } from '../vat/needsTaxCode.js';
 import { createVendorBill, recordExpense, validatePaymentReference } from './vendorBill.js';
+import { bookToday } from '../time/day.js';
 
 const CADENCES = ['monthly', 'quarterly', 'yearly'] as const;
 type Cadence = (typeof CADENCES)[number];
@@ -208,7 +209,7 @@ export function pauseBillSeries(ctx: WorkspaceContext, input: { billSeriesId: st
   if (s.status === 'ended') return err('invalid_input', { field: 'billSeriesId', reason: 'ended' });
   if (input.pause && s.status === 'paused') return err('already_paused', { billSeriesId: s.id });
   if (!input.pause && s.status === 'active') return err('not_paused', { billSeriesId: s.id });
-  const today = ctx.clock.now().slice(0, 10);
+  const today = bookToday(ctx);
   return ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'pause_bill_series', () => {
     if (input.pause) {
       ctx.store.db.prepare("UPDATE bill_series SET status = 'paused', paused_from = ?, resumed_on = NULL WHERE workspace_id = ? AND id = ?").run(today, ctx.workspaceId, s.id);
@@ -266,7 +267,7 @@ export function runDueBillSeries(ctx: WorkspaceContext, input: { idempotencyKey:
   const scopedKey = JSON.stringify(['run_due_bill_series', input.idempotencyKey]);
   const replayed = ctx.store.recallIdempotent<Result>(ctx.workspaceId, scopedKey, 'run_due_bill_series');
   if (replayed !== undefined) return replayed;
-  const today = ctx.clock.now().slice(0, 10);
+  const today = bookToday(ctx);
   const lead = getSetting<number>(ctx, 'bills.recurring_lead_days') ?? 0;
   const until = addDays(today, lead);
   const catchUp = getSetting<string>(ctx, 'bills.recurring_catch_up') ?? 'ask';

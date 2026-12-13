@@ -1,7 +1,7 @@
 name: Question
 description: Ask how TILL works or how to do something with it.
 title: "[question] "
-labels: [question]
+labels: [question, needs-triage]
 body:
   - type: textarea
     id: question

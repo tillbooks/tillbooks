@@ -31,6 +31,8 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdir
 import { dirname, join, resolve } from 'node:path';
 
 import { ok, err, type Result } from '../result.js';
+import { upgradeOfThrowawayCopy } from '../store/generation.js';
+import { backupBeforeUpgrade, PreUpgradeBackupError } from '../store/pre-upgrade-backup.js';
 import { SqliteStore, applyDurableSync, fsyncDirectory, fsyncFile, isBusyError } from '../store/sqlite-store.js';
 import { ledgerFilePresent } from './ledgerGuard.js';
 import { SCHEMA_GENERATION } from '../store/schema.js';
@@ -220,6 +222,14 @@ export interface SwapOptions {
    * it (`env_create`, the probes) such a target is refused with `target_not_a_ledger`.
    */
   readonly replaceUnreadable?: boolean;
+  /**
+   * Called once, after the old target is quiesced (no other connection, its WAL folded into its main
+   * file) and before anything of it is removed or replaced. A mandate copy saves the target's book
+   * here when the swap is also its upgrade. Throwing refuses the swap; the target is as it was. What
+   * it saved stays even if the rename then fails: a copy of a book that was not replaced, harmless.
+   * The target is quiesced once more after it returns, so a connection opened meanwhile refuses the swap.
+   */
+  readonly beforeReplace?: () => void;
 }
 
 /**
@@ -247,11 +257,20 @@ export function swapInto(building: string, target: string, options: SwapOptions 
   if (walHasContent(building)) throw new LandscapeSwapError('building_wal_not_folded');
   for (const suffix of ['-wal', '-shm']) rmSync(building + suffix, { force: true });
   if (existsSync(target)) {
+    let quiesced = false;
     try {
       quiesceTarget(target);
+      quiesced = true;
     } catch (e) {
       const unreadable = e instanceof LandscapeSwapError && e.reason === 'target_not_a_ledger';
       if (!(unreadable && options.replaceUnreadable === true)) throw e;
+    }
+    if (options.beforeReplace !== undefined) {
+      options.beforeReplace();
+      // What `beforeReplace` does takes time (a whole copy of the target). A TILL that opened the target
+      // meanwhile would be swapped over, so the target is quiesced again right before the rename: the
+      // gap is back to what it was without the hook (critic R4 N15).
+      if (quiesced) quiesceTarget(target);
     }
   }
   for (const suffix of ['-wal', '-shm']) rmSync(target + suffix, { force: true });
@@ -459,6 +478,11 @@ interface CopyRunResult {
   /** A36: how many copied EBICS connections were retired (a copy never fetches from the bank). */
   readonly ebicsConnectionsRetired: number;
   /**
+   * The copy of the target's book saved before this copy upgraded it (a mandate copy into a book an
+   * older TILL wrote), as a path; null when the target was not older, or the person chose no copy.
+   */
+  readonly targetCopyBeforeUpgrade: string | null;
+  /**
    * D161.2 (critic F2): how many portal links in the copy wait for a new hand-over. The restore lands
    * every live grant a draft; with the secrets neutralised (the default) the token hashes are random,
    * so no held link can open the copy at all and the count is 0.
@@ -560,13 +584,17 @@ function runCopy(deps: LandscapeDeps, srcEnv: Environment, tgtEnv: Environment, 
   let srcStore: SqliteStore | undefined;
   let buildingStore: SqliteStore | undefined;
   let swapped = false;
+  /** The generation of the target's book when this copy is also its upgrade; null otherwise. */
+  let targetGenerationBefore = null as number | null;
+  /** Where the copy of the target's book went, when one was saved before the swap. */
+  let targetCopyBeforeUpgrade = null as string | null;
 
   try {
     mkdirSync(bundleDir, { recursive: true });
 
     // PHASE 1 snapshot: byte-copy the source (never mutate it), open a throwaway store over the copy.
     copyDbFiles(srcEnv.db_path, srcCopyPath);
-    srcStore = new SqliteStore({ location: srcCopyPath });
+    srcStore = new SqliteStore({ location: srcCopyPath, beforeUpgrade: upgradeOfThrowawayCopy });
     // D253 rebuild: no temp file on disk carries a page of the real books (sorts, temp b-trees stay in memory).
     srcStore.db.pragma('temp_store = MEMORY');
     srcStore.checkpoint();
@@ -599,7 +627,17 @@ function runCopy(deps: LandscapeDeps, srcEnv: Environment, tgtEnv: Environment, 
     if (opts.scope.kind === 'mandate' && ledgerFilePresent(tgtEnv.db_path)) {
       copyDbFiles(tgtEnv.db_path, building);
     }
-    buildingStore = new SqliteStore({ location: building });
+    // A mandate copy builds on a byte copy of the TARGET's book and swaps it in. When that book was
+    // written by an older TILL, opening the build file upgrades it, so the swap below is the target's
+    // upgrade. Here the open only notes the generation; the copy of the target's book is taken right
+    // before the swap replaces it (`beforeReplace`), so a copy that fails for another reason leaves no
+    // copy behind. A fresh build file never asks.
+    buildingStore = new SqliteStore({
+      location: building,
+      beforeUpgrade: ({ generation }) => {
+        targetGenerationBefore = generation;
+      },
+    });
     buildingStore.db.pragma('temp_store = MEMORY');
     buildingStore.checkpoint();
 
@@ -743,7 +781,20 @@ function runCopy(deps: LandscapeDeps, srcEnv: Environment, tgtEnv: Environment, 
 
     // An instance copy replaces the whole target, so it is a rebuild: a target that is not a ledger
     // at all is replaced. A mandate copy merges into the target and never reaches here with one.
-    swapInto(building, tgtEnv.db_path, { replaceUnreadable: opts.scope.kind === 'instance' });
+    const olderTarget = targetGenerationBefore;
+    swapInto(building, tgtEnv.db_path, {
+      replaceUnreadable: opts.scope.kind === 'instance',
+      ...(olderTarget !== null
+        ? {
+            // The copy before an upgrade (`store/pre-upgrade-backup.ts`): the target's book as it is now,
+            // into the target environment's own backup folder. No copy, no swap (the default choice).
+            beforeReplace: (): void => {
+              const saved = backupBeforeUpgrade(tgtEnv.db_path, olderTarget, { backupDir: tgtEnv.backup_dir });
+              if (saved.taken) targetCopyBeforeUpgrade = saved.path;
+            },
+          }
+        : {}),
+    });
     swapped = true;
 
     const targetSizeBytes = (() => {
@@ -763,6 +814,7 @@ function runCopy(deps: LandscapeDeps, srcEnv: Environment, tgtEnv: Environment, 
       publishReset,
       ebicsConnectionsRetired,
       portalLinksAwaitingHandover: opts.retainSecrets ? portalLinksAwaitingHandover : 0,
+      targetCopyBeforeUpgrade,
     };
     return ok({ run: runResult });
   } catch (e) {
@@ -774,6 +826,11 @@ function runCopy(deps: LandscapeDeps, srcEnv: Environment, tgtEnv: Environment, 
     }
     if (e instanceof MaskWriteError) {
       return err('copy_mask_failed', { table: e.table, columns: e.columns, reason: e.reason });
+    }
+    if (e instanceof PreUpgradeBackupError) {
+      // The target's book is older and its copy could not be saved: nothing was swapped. The folder and
+      // the cause are fields of their own, so a face can say them in its own sentence (critic R4 N13).
+      return err('copy_target_backup_failed', { target: tgtEnv.name, folder: e.folder, cause: e.detail, message: e.message });
     }
     throw e;
   } finally {
@@ -1136,6 +1193,8 @@ export function envCopy(deps: LandscapeDeps, input: CopyInput): Result {
     copied: true,
     source: sourceName,
     target: targetName,
+    // Only when this copy upgraded an older target: where the copy of that book was saved first.
+    ...(run.targetCopyBeforeUpgrade !== null ? { targetCopyBeforeUpgrade: run.targetCopyBeforeUpgrade } : {}),
     scope: scope.kind === 'mandate' ? `mandate:${scope.workspaceId}` : 'instance',
     sanitize,
     secrets: secretsAction(retainSecrets),

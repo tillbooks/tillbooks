@@ -41,6 +41,7 @@ import {
   type ItemView,
   type RunView,
 } from './model';
+import { bookDayOf } from '../../lib/bookDay';
 
 /** One domain-verb call; `input` may depend on the previous call's body (create, then post). */
 export interface ActCall {
@@ -122,9 +123,10 @@ export function RunDetail({ run, workspaceId, canManage, canFile, canPost, canPe
   }, [run.nextItemId]);
   const today = todayIso();
   const exportItem = run.items.find((i) => i.itemId === EXPORT_ITEM_ID) ?? null;
-  const exportedAt = exportItem?.status === 'done' && exportItem.completedAt !== null ? exportItem.completedAt.slice(0, 10) : null;
+  const exportedAt = exportItem?.status === 'done' && exportItem.completedAt !== null ? bookDayOf(exportItem.completedAt) : null;
   const statementsItem = run.items.find((i) => i.signoffKind === 'statements_signoff') ?? null;
-  const signedAt = statementsItem?.signoff?.createdAt.slice(0, 10) ?? null;
+  const signedCreatedAt = statementsItem?.signoff?.createdAt;
+  const signedAt = signedCreatedAt === undefined ? null : bookDayOf(signedCreatedAt);
   const refusalFor = (itemId: string | null): string | null => (refusal !== null && refusal.itemId === itemId ? refusal.code : null);
   const closeDialog = () => setDialog(null);
   const toggle = (itemId: string) =>
@@ -528,7 +530,7 @@ export function RunDetail({ run, workspaceId, canManage, canFile, canPost, canPe
       </p>
       {autostart !== null && (
         <p className="chk-detail-provenance" data-testid="chk-provenance">
-          {t('checklists.detail.autostarted', { rule: t(`checklists.template.${autostart}`), date: run.createdAt === null ? '' : formatDate(run.createdAt.slice(0, 10)) })} <Link className="link-inline" to="/automations">{t('checklists.detail.automations')}</Link>
+          {t('checklists.detail.autostarted', { rule: t(`checklists.template.${autostart}`), date: run.createdAt === null ? '' : formatDate(bookDayOf(run.createdAt)) })} <Link className="link-inline" to="/automations">{t('checklists.detail.automations')}</Link>
         </p>
       )}
       {run.status === 'abandoned' && run.abandonReason !== null && (

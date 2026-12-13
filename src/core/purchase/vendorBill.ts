@@ -39,7 +39,7 @@
 import { writeRetention, retentionOf, retentionAccount, liveRetentionRelease } from './billRetention.js';
 import { priceLines, storedLines, linesAsInput, writeLines } from './vendorBillLines.js';
 import type { VendorBillLineInput, PricedLine, LinesFigures } from './vendorBillLines.js';
-import { isGovernedSeat } from '../access/capability.js';
+import { isGovernedSeat, samePerson } from '../access/capability.js';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
@@ -68,6 +68,7 @@ import { followItemCostOnBillPost } from './itemCostFollow.js';
 import { vatRegisteredOn } from '../vat/needsTaxCode.js';
 import { getSetting } from '../settings/settings.js';
 import { isValidQrrReference, isValidScorReference } from '../payments/reference.js';
+import { bookToday } from '../time/day.js';
 
 /** 2000 Kreditoren, from A14's one role map. A17 states no account number of its own. */
 const PAYABLE_ACCOUNT = ROLE_ACCOUNT_NUMBER.payable;
@@ -1443,7 +1444,7 @@ export function voidVendorBill(ctx: WorkspaceContext, input: VoidVendorBillInput
     });
   }
 
-  const date = input.date ?? ctx.clock.now().slice(0, 10);
+  const date = input.date ?? bookToday(ctx);
 
   return runGuarded(() =>
     ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'void_vendor_bill', () => {
@@ -1897,7 +1898,7 @@ export function writeOffMigratedVendorBill(ctx: WorkspaceContext, input: WriteOf
   const basePayable = bill.base_payable_minor ?? bill.payable_minor;
   const openBase = bill.payable_minor === 0 ? 0 : basePayable - Math.round((basePayable * paid) / bill.payable_minor);
   if (openBase <= 0) return err('nothing_open', { vendorBillId: bill.id, hint: 'the bill is settled; nothing is left to write off' });
-  const date = input.date ?? ctx.clock.now().slice(0, 10);
+  const date = input.date ?? bookToday(ctx);
 
   return runGuarded(() =>
     ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'write_off_migrated_vendor_bill', () => {
@@ -1946,7 +1947,7 @@ export function approveVendorBill(ctx: WorkspaceContext, input: ApproveVendorBil
   const bill = readVendorBillRow(ctx, input.vendorBillId);
   if (bill === undefined) return err('not_found', { vendorBillId: input.vendorBillId });
   if (bill.status !== 'draft') return err('not_a_draft', { vendorBillId: bill.id, status: bill.status });
-  if (bill.created_by === ctx.actor) return err('approval_by_drafter', { vendorBillId: bill.id, hint: 'another person approves this bill' });
+  if (samePerson(ctx.store, ctx.workspaceId, bill.created_by, ctx.actor)) return err('approval_by_drafter', { vendorBillId: bill.id, hint: 'another person approves this bill' });
   return runGuarded(() =>
     ctx.store.rememberIdempotent(ctx.workspaceId, scopedKey, 'approve_vendor_bill', () => {
       const at = ctx.clock.now();

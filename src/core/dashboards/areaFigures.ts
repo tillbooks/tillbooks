@@ -52,6 +52,7 @@ import { reviewStatus } from '../review/index.js';
 import { assetNbvSummary, assetReconciliationCheck } from '../assets/index.js';
 import { countStocktakeSessions, inventoryAlerts, inventoryValuationStatus } from '../inventory/index.js';
 import { countClaims } from '../hr/index.js';
+import { bookToday } from '../time/day.js';
 
 // ------------------------------------------------------------------------------------------------
 // The answer's shape
@@ -527,7 +528,7 @@ function baseCurrencyOf(ctx: WorkspaceContext): string {
  */
 export function areaFigures(ctx: WorkspaceContext, input: AreaFiguresInput, readers: AreaFigureReaders): Result {
   if (!isArea(input.area)) return err('unknown_area', { area: input.area, known: [...AREA_FIGURE_AREAS] });
-  const asOf = input.asOf ?? ctx.clock.now().slice(0, 10);
+  const asOf = input.asOf ?? bookToday(ctx);
   if (typeof asOf !== 'string' || !isRealDay(asOf)) return err('invalid_input', { field: 'asOf', expected: 'YYYY-MM-DD' });
 
   const env: Env = {

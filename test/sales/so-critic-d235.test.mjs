@@ -91,8 +91,43 @@ test('M1: a charge line whose VAT code is not one its goods give it needs the au
     assert.equal(iss.ok, false, `code ${code}`);
     assert.equal(iss.error, 'order_line_differs', `code ${code}`);
     assert.equal(iss.deviations.find((d) => d.field === 'taxCode').invoice, code);
+    if (code === null) {
+      // D270: the D235 reason answers "this line differs from its order line", never "this turnover may miss the MWST
+      // return". The order guard runs first (A10's transition, before the poster), so the reason clears it and the
+      // issue-day judgement refuses next under the default `refuse`; nothing is written either time.
+      const uncoded = w.run('issue_invoice', { invoiceId: d1.invoiceId, overrideReason: 'Export, Versand separat', idempotencyKey: w.key('iss') });
+      assert.equal(uncoded.ok, false, JSON.stringify(uncoded));
+      assert.equal(uncoded.error, 'needs_tax_code');
+      assert.deepEqual(uncoded.positions, [2]);
+      assert.equal(uncoded.setting, 'invoices.issue_without_tax_code');
+      // Under `allow` the same call issues and says the freight's turnover is missing from the MWST return.
+      w.store.db
+        .prepare("INSERT OR REPLACE INTO workspace_setting (workspace_id, key, value_json, updated_at, updated_by) VALUES (?, 'invoices.issue_without_tax_code', '\"allow\"', '2026-07-16T00:00:00.000Z', 'owner')")
+        .run(w.workspaceId);
+      const allowed = w.must('issue_invoice', { invoiceId: d1.invoiceId, overrideReason: 'Export, Versand separat', idempotencyKey: w.key('iss') });
+      assert.deepEqual(allowed.warnings?.map((x) => [x.code, x.positions]), [['uncoded_line_not_in_vat_return', [2]]]);
+      continue;
+    }
     w.must('issue_invoice', { invoiceId: d1.invoiceId, overrideReason: 'Export, Versand separat', idempotencyKey: w.key('iss') });
   }
+});
+
+test('D270: an uncoded charge line leaves a way out: the goods code clears both the order guard and the issue-day check', () => {
+  const w = book();
+  const id = confirmedOrder(w, [{ description: 'Werkzeug', quantityMilli: 1000, unitPriceMinor: 30000, taxCode: 'UST81' }, FREIGHT]);
+  const d1 = w.must('sales_order_invoice', { salesOrderId: id, idempotencyKey: w.key('i') });
+  const lines = (code) =>
+    invoiceLines(w, d1.invoiceId).map((l) => ({
+      description: l.description,
+      quantityMilli: l.quantity_milli,
+      unitPriceMinor: l.unit_price_minor,
+      ...(l.description === 'Versand' ? (code === null ? {} : { taxCode: code }) : { taxCode: l.tax_code }),
+    }));
+  w.must('update_document', { documentId: d1.invoiceId, patch: { lines: lines(null) } });
+  assert.equal(w.run('issue_invoice', { invoiceId: d1.invoiceId, idempotencyKey: w.key('iss') }).error, 'order_line_differs');
+  w.must('update_document', { documentId: d1.invoiceId, patch: { lines: lines('UST81') } });
+  const issued = w.must('issue_invoice', { invoiceId: d1.invoiceId, idempotencyKey: w.key('iss') });
+  assert.equal(issued.warnings, undefined);
 });
 
 test('M1: a charge line at its goods code issues without a reason', () => {

@@ -170,6 +170,8 @@ interface Classified {
   willConflict: Array<{ ref: string; reason: string }>;
   errors: string[];
   sample: ParsedRow[];
+  /** D268: what a setting decided without refusing (`row:N:code`); the preview lists them as warnings. */
+  notes?: string[];
 }
 
 function classify(ctx: WorkspaceContext, plan: PlanRow, step: StepRow, rows: readonly ParsedRow[]): Classified {
@@ -200,6 +202,7 @@ function classify(ctx: WorkspaceContext, plan: PlanRow, step: StepRow, rows: rea
       else out.willConflict.push({ ref: r.ref, reason: r.reason ?? 'exists_differs' });
     }
     out.errors.push(...refusalStrings(c));
+    if (c.notes !== undefined && c.notes.length > 0) out.notes = [...c.notes];
     return out;
   }
 
@@ -312,6 +315,7 @@ export function previewStep(ctx: WorkspaceContext, input: { planId: unknown; ste
     willSkip += c.willSkip;
     for (const cf of c.willConflict) willConflict.push({ ref: offsetRef(cf.ref, rowOffset), reason: cf.reason });
     for (const e of c.errors) errors.push(offsetErr(e, rowOffset));
+    for (const n of c.notes ?? []) warnings.push(offsetErr(n, rowOffset));
     // The classifier's sample, not the raw batch: a class may redact it (payroll_master masks AHV and IBAN).
     if (sample.length < 10) sample.push(...c.sample.slice(0, 10 - sample.length));
     rowOffset += batch.rows.length;

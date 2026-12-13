@@ -145,7 +145,22 @@ test('A07 fixtures: a period carries `filed` and no status word (design finding 
   for (const period of PERIODS.periods) {
     // `method` (critic R3-M1, 14.10.2026): in a MWSTV Art. 81 Abs. 2 switch year each period names the
     // method it is filed under. It is a fact of the calendar, not a status word.
-    assert.deepEqual(Object.keys(period).sort(), ['filed', 'label', 'method', 'months', 'periodEnd', 'periodStart']);
+    // The due-date facts (A07 §11.1, US-A07.7, D272): the statutory date, the date in force with an extension
+    // (`filingDueDate`), the extension itself, the day interest runs from and the deadline state, all derived when
+    // read. Dates and a deadline state, never the period's status word: the Studio still derives that.
+    assert.deepEqual(Object.keys(period).sort(), [
+      'dueState',
+      'extension',
+      'filed',
+      'filingDueDate',
+      'interestFrom',
+      'label',
+      'method',
+      'months',
+      'periodEnd',
+      'periodStart',
+      'statutoryDueDate',
+    ]);
     assert.equal('status' in period, false, 'the engine now sends a status word: move the derivation out of the Studio');
   }
 });

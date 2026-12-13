@@ -403,6 +403,33 @@
   color: var(--t-text-dim);
 }
 
+/* D254 item 8 (critic minor 5): the receipts of unknown account, one row each: the kind's icon (its words on hover
+   or focus), the day and the amount, dim ink like the note above it. */
+.pay-plan-unknown-receipts {
+  margin: var(--t-space-1) 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--t-space-1);
+}
+
+.pay-plan-unknown-receipts li {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-2);
+}
+
+.pay-plan-unknown-glyph {
+  display: inline-flex;
+  border-radius: var(--t-radius-sm);
+}
+
+.pay-plan-unknown-glyph:focus-visible {
+  outline: none;
+  box-shadow: var(--t-focus-ring);
+}
+
 .pay-plan-list {
   margin: 0;
   padding: 0;

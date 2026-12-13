@@ -9,6 +9,7 @@ import { err } from '../../result.js';
 import type { Err } from '../../result.js';
 import { cashSetting } from '../settings.js';
 import type { Tender } from '../tenders.js';
+import { bookToday } from '../../time/day.js';
 
 export const POS_SOURCE = 'pos';
 /** The owner token of a sale's entry (`reverseEntry.ts` OWNED_REVERSAL_SOURCES.pos). */
@@ -35,7 +36,7 @@ export function guardedPos<T>(body: () => T): T | Err {
   }
 }
 
-export const today = (ctx: WorkspaceContext): string => ctx.clock.now().slice(0, 10);
+export const today = (ctx: WorkspaceContext): string => bookToday(ctx);
 
 export function isIsoDay(v: unknown): v is string {
   return typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`));

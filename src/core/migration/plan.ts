@@ -31,6 +31,7 @@ import { deleteOwnedTestmandant, owningPlan } from './testmandant.js';
 import { unlinkPlanTestmandant } from './trialReset.js';
 import { applySavedView } from '../customization/views.js';
 import { listVatPeriods } from '../vat/index.js';
+import { bookToday } from '../time/day.js';
 
 // --- §H-ENUM: the closed sets, each single-sourced here (no CHECK in schema.ts, the §D0 convention) ---
 
@@ -925,7 +926,7 @@ export function readiness(ctx: WorkspaceContext, input: { planId: unknown }): Re
       });
     }
     if (manifestRow.source_access_until !== null && ISO_DATE.test(manifestRow.source_access_until)) {
-      const today = ctx.clock.now().slice(0, 10);
+      const today = bookToday(ctx);
       const daysRemaining = Math.round(
         (Date.parse(`${manifestRow.source_access_until}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86_400_000,
       );

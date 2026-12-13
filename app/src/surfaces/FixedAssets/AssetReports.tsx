@@ -47,6 +47,7 @@ import { SurfaceHelp } from '../../components/SurfaceHelp';
 import { DataTable, type DataTableColumn, type DataTableFooterCell } from '../../components/DataTable';
 import { Tabs } from '../../components/Tabs';
 import './FixedAssets.css';
+import { bookThisMonth, bookThisYear } from '../../lib/bookDay';
 
 const num = (v: unknown): number => (typeof v === 'number' ? v : 0);
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
@@ -78,15 +79,15 @@ const TABS: ReportTab[] = [
 ];
 
 /** This month `YYYY-MM`, the forecast selector's default from. */
-const thisPeriod = (): string => new Date().toISOString().slice(0, 7);
+const thisPeriod = (): string => bookThisMonth();
 /** `n` months forward of a `YYYY-MM`. */
 function addMonths(period: string, months: number): string {
   const [y, m] = period.split('-').map(Number);
   const d = new Date(Date.UTC(y ?? 1970, (m ?? 1) - 1 + months, 1));
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
 }
-const yearStart = (): string => `${new Date().getUTCFullYear()}-01-01`;
-const yearEnd = (): string => `${new Date().getUTCFullYear()}-12-31`;
+const yearStart = (): string => `${bookThisYear()}-01-01`;
+const yearEnd = (): string => `${bookThisYear()}-12-31`;
 
 /**
  * K-16: a report's filters apply live, 250ms after the last change (the Journal's rhythm), where each
@@ -251,7 +252,7 @@ function useSettingValue(key: string): unknown {
 const useSettingOn = (key: string): boolean => useSettingValue(key) === true;
 
 /** The year field the yearly reports share; the last full year by default is not assumed: this year. */
-const thisYear = (): string => String(new Date().getUTCFullYear());
+const thisYear = (): string => String(bookThisYear());
 
 /**
  * A report body: the filter row, then the shared DataTable which owns loading, empty, error and the

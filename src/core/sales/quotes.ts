@@ -51,6 +51,7 @@ import type { DocumentLineInput, DocumentLineCopySource } from './document.js';
 import { computeLineTax } from '../vat/applyVat.js';
 // D00 S1: the one line filler replaced C02's own `resolveLines` (legacy mode is that code, moved unchanged).
 import { fillLines, anyLineFills } from './lineFill.js';
+import { bookToday, documentDayOf } from './documentNumbering.js';
 import type { FilledLine, LineFillInput, LineFillScope } from './lineFill.js';
 import { documentCurrencyFor } from './contact.js';
 import { logActivity } from './contactActivity.js';
@@ -80,9 +81,12 @@ export type QuoteLineInput = LineFillInput & { optional?: boolean };
 
 // --- Helpers -----------------------------------------------------------------------------------
 
-/** The bare day (YYYY-MM-DD) of the injected clock. */
+/**
+ * The quote's "today": the book's calendar day (YYYY-MM-DD) in its `time.zone` (D172; `UTC` keeps the old cut), from
+ * the injected clock. Validity (OR Art. 3), expiry and the VAT basis of an unissued quote all read it (sales-book-day).
+ */
 function today(ctx: WorkspaceContext): string {
-  return ctx.clock.now().slice(0, 10);
+  return bookToday(ctx);
 }
 
 /** The hash stored for an accept token: the token itself is returned once and never persisted. */
@@ -186,8 +190,11 @@ function vatOf(
   return sum;
 }
 
-/** The figures of one quote (S5.5, S5.10), read from its frozen lines; never stored. §H-TENANT. */
-export function quoteFigures(ctx: WorkspaceContext, quoteId: string): QuoteFigures | undefined {
+/**
+ * The figures of one quote (S5.5, S5.10), read from its frozen lines; never stored. §H-TENANT. `day` is the act's
+ * one book day (critic r1 on sales-book-day: a verb that answers a view reads the clock once); a bare read takes today.
+ */
+export function quoteFigures(ctx: WorkspaceContext, quoteId: string, day: string = today(ctx)): QuoteFigures | undefined {
   const row = ctx.store.db
     .prepare(
       "SELECT status, total_minor, issue_date, supply_date, accepted_selection FROM document WHERE workspace_id = ? AND id = ? AND type = 'quote'",
@@ -202,7 +209,7 @@ export function quoteFigures(ctx: WorkspaceContext, quoteId: string): QuoteFigur
   const required = lines.filter((l) => l.optional !== 1);
   const options = lines.filter((l) => l.optional === 1);
   const preview = row.issue_date === null;
-  const basis = row.issue_date ?? today(ctx);
+  const basis = row.issue_date ?? day;
   const offeredVat = vatOf(ctx, required, row.supply_date, basis);
   const figures: QuoteFigures = {
     offeredTotalMinor: row.total_minor,
@@ -221,7 +228,8 @@ export function quoteFigures(ctx: WorkspaceContext, quoteId: string): QuoteFigur
   if (acceptedAt !== undefined) {
     const picked = new Set(acceptedSelectionOf(row.accepted_selection).pickedOptions);
     const chosen = lines.filter((l) => l.optional !== 1 || picked.has(l.position));
-    const acceptedBasis = acceptedAt.at.slice(0, 10);
+    // The accept instant cut on the book's calendar (sales-book-day), the day the accepted figures are priced on.
+    const acceptedBasis = documentDayOf(ctx, acceptedAt.at);
     const net = chosen.reduce((sum, l) => sum + l.line_total_minor, 0);
     const vat = vatOf(ctx, chosen, row.supply_date, acceptedBasis);
     figures.accepted = {
@@ -266,7 +274,7 @@ function isExpiredOnRead(status: string, validUntil: string | null, day: string)
  * A15/A16 "überfällig is computed at read" rule so a list never shows a past-validity offer as still
  * open, without writing to the row (the sweep does the durable transition).
  */
-function quoteViewOf(ctx: WorkspaceContext, id: string): Result {
+function quoteViewOf(ctx: WorkspaceContext, id: string, day: string = today(ctx)): Result {
   const base = getDocument(ctx, { documentId: id });
   if (!base.ok) return base;
   const cols = readQuoteColumns(ctx, id);
@@ -275,7 +283,7 @@ function quoteViewOf(ctx: WorkspaceContext, id: string): Result {
   return ok({
     ...(base as unknown as Record<string, unknown>),
     // S5.5 / S5.10: what the customer was offered and what he accepted, derived from the frozen lines.
-    figures: quoteFigures(ctx, id),
+    figures: quoteFigures(ctx, id, day),
     document: {
       ...document,
       validUntil: cols.valid_until,
@@ -287,7 +295,7 @@ function quoteViewOf(ctx: WorkspaceContext, id: string): Result {
       acceptedBy: cols.accepted_by,
       declineReason: cols.decline_reason,
       hasAcceptToken: cols.accept_token_hash !== null,
-      expired: isExpiredOnRead(String(document.status), cols.valid_until, today(ctx)),
+      expired: isExpiredOnRead(String(document.status), cols.valid_until, day),
     },
   });
 }
@@ -412,7 +420,10 @@ export interface CreateQuoteInput {
 }
 
 export function createQuote(ctx: WorkspaceContext, input: CreateQuoteInput): Result {
-  if (typeof input.validUntil === 'string' && input.validUntil.length > 0 && input.validUntil < today(ctx)) {
+  // ONE read of the act's day (critic r1 F3 on sales-book-day): the validity check, the price day and the answer's
+  // view are all this book day, so a create at local midnight cannot judge one day and price on the next.
+  const day = today(ctx);
+  if (typeof input.validUntil === 'string' && input.validUntil.length > 0 && input.validUntil < day) {
     return err('validity_in_past', { validUntil: input.validUntil });
   }
   const contactErr = contactRefusal(ctx, input.contactId);
@@ -428,6 +439,8 @@ export function createQuote(ctx: WorkspaceContext, input: CreateQuoteInput): Res
     // will carry, which createDocument resolves from the contact (US-C00.10), never the base currency.
     currency: input.currency ?? documentCurrencyFor(ctx, input.contactId ?? null),
     supplyDate: null,
+    // A quote is dated when A10 issues it (`documentDayOf`): its lines price on the day it would be issued on now.
+    documentDate: day,
   });
   if (!resolvedLines.ok) return resolvedLines;
   const lines = (resolvedLines as unknown as { lines: DocumentLineInput[] }).lines;
@@ -447,7 +460,7 @@ export function createQuote(ctx: WorkspaceContext, input: CreateQuoteInput): Res
       intro: input.intro ?? null,
       outro: input.outro ?? null,
     });
-    return quoteViewOf(ctx, id);
+    return quoteViewOf(ctx, id, day);
   };
 
   return runTx(ctx, 'quotes_create', input.idempotencyKey, run);
@@ -470,7 +483,9 @@ export function updateQuote(ctx: WorkspaceContext, input: UpdateQuoteInput): Res
   const cols = readQuoteColumns(ctx, input.quoteId);
   if (cols === undefined) return err('not_found', { quoteId: input.quoteId });
   const patch = input.patch ?? {};
-  if (typeof patch.validUntil === 'string' && patch.validUntil.length > 0 && patch.validUntil < today(ctx)) {
+  // ONE read of the act's day (critic r1 F3): the validity check, the re-price day and the answer's view.
+  const day = today(ctx);
+  if (typeof patch.validUntil === 'string' && patch.validUntil.length > 0 && patch.validUntil < day) {
     return err('validity_in_past', { validUntil: patch.validUntil });
   }
 
@@ -495,6 +510,7 @@ export function updateQuote(ctx: WorkspaceContext, input: UpdateQuoteInput): Res
       contactId: patch.contactId !== undefined ? (patch.contactId ?? null) : stored.contact_id,
       currency: patch.currency ?? stored.currency,
       supplyDate: stored.supply_date ?? null,
+      documentDate: day,
     });
     if (!res.ok) return res;
     resolvedLines = (res as unknown as { lines: DocumentLineInput[] }).lines;
@@ -518,7 +534,7 @@ export function updateQuote(ctx: WorkspaceContext, input: UpdateQuoteInput): Res
       intro: patch.intro,
       outro: patch.outro,
     });
-    return quoteViewOf(ctx, input.quoteId);
+    return quoteViewOf(ctx, input.quoteId, day);
   };
 
   return runTx(ctx, 'quotes_update', input.idempotencyKey, run);
@@ -553,11 +569,15 @@ export function sendQuote(ctx: WorkspaceContext, input: SendQuoteInput): Result 
     const coded = ctx.store.db
       .prepare('SELECT tax_code AS taxCode FROM document_line WHERE workspace_id = ? AND document_id = ? ORDER BY position')
       .all(ctx.workspaceId, input.quoteId) as { taxCode: string | null }[];
-    const missingCode = needsTaxCode(ctx, coded, { quoteId: input.quoteId });
+    // ONE read of the send instant (the book's day, sales-book-day; critic r1 sweep): the registration check, the issue
+    // date, both status rows and the answer's view are this instant and its book day. The transitions read no clock.
+    const sendAt = ctx.clock.now();
+    const sendDay = bookToday(ctx, sendAt);
+    const missingCode = needsTaxCode(ctx, coded, { quoteId: input.quoteId }, sendDay);
     if (missingCode) return missingCode;
 
     // (a) issue: assigns the gap-free O-number; the no-op poster posts nothing.
-    const issued = transitionDocument(ctx, { documentId: input.quoteId, to: 'issued' });
+    const issued = transitionDocument(ctx, { documentId: input.quoteId, to: 'issued' }, { at: sendAt });
     if (!issued.ok) return issued;
 
     // (c) mint the single-use accept token; only the hash is stored on the row (OP4, revDSG).
@@ -567,7 +587,7 @@ export function sendQuote(ctx: WorkspaceContext, input: SendQuoteInput): Result 
       .run(hashToken(token), ctx.workspaceId, input.quoteId);
 
     // (d) sent.
-    const sent = transitionDocument(ctx, { documentId: input.quoteId, to: 'sent' });
+    const sent = transitionDocument(ctx, { documentId: input.quoteId, to: 'sent' }, { at: sendAt });
     if (!sent.ok) return sent;
 
     // (e) OP5 log (best-effort).
@@ -593,7 +613,7 @@ export function sendQuote(ctx: WorkspaceContext, input: SendQuoteInput): Result 
     // OP4: the OSS core produces the local artifact + the accept link and stops. Sending is the
     // cloud tier; G05's dispatch delegate is not built (W10), so we degrade gracefully rather than
     // crash: a structured, honest `transmitted:false`.
-    const view = quoteViewOf(ctx, input.quoteId);
+    const view = quoteViewOf(ctx, input.quoteId, sendDay);
     if (!view.ok) return view;
     return ok({
       ...(view as unknown as Record<string, unknown>),
@@ -655,8 +675,13 @@ export function acceptQuote(ctx: WorkspaceContext, input: AcceptQuoteInput): Res
     if (!before.ok) return before;
     const doc = (before as unknown as { document: { status: string; contactId: string | null } }).document;
 
+    // ONE accept instant (critic r1 F4 on sales-book-day): the binding-window check judges its book day, and the
+    // `accepted` status row is stamped with the same instant, so the accepted VAT basis (`quoteFigures`, the book
+    // day of that row) is the day the window was judged on.
+    const acceptAt = ctx.clock.now();
+    const acceptDay = bookToday(ctx, acceptAt);
     // OR Art. 3: acceptance after the binding window has closed is refused.
-    if (typeof cols.valid_until === 'string' && cols.valid_until.length > 0 && cols.valid_until < today(ctx)) {
+    if (typeof cols.valid_until === 'string' && cols.valid_until.length > 0 && cols.valid_until < acceptDay) {
       return err('quote_expired', { quoteId, validUntil: cols.valid_until });
     }
 
@@ -666,7 +691,7 @@ export function acceptQuote(ctx: WorkspaceContext, input: AcceptQuoteInput): Res
     if (!picks.ok) return picks;
     const pickedOptions = (picks as unknown as { pickedOptions: number[] }).pickedOptions;
 
-    const accepted = transitionDocument(ctx, { documentId: quoteId, to: 'accepted' });
+    const accepted = transitionDocument(ctx, { documentId: quoteId, to: 'accepted' }, { at: acceptAt });
     if (!accepted.ok) return accepted;
 
     // S5.5: the selection is stored ONCE, in the accept transaction; the `IS NULL` guard means no later
@@ -682,7 +707,7 @@ export function acceptQuote(ctx: WorkspaceContext, input: AcceptQuoteInput): Res
       .run(acceptedBy, ctx.workspaceId, quoteId);
 
     logQuoteActivity(ctx, doc.contactId, 'Offerte angenommen.');
-    return quoteViewOf(ctx, quoteId);
+    return quoteViewOf(ctx, quoteId, acceptDay);
   };
 
   return runTx(ctx, 'quotes_accept', quoteMemoKey(input), run);

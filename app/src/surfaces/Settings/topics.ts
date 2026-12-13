@@ -95,6 +95,7 @@ export const TOPIC_TABLE: readonly TopicMember[] = [
   pref('seiten', 'projects'),
   pref('seiten', 'time'),
   pref('seiten', 'billing'),
+  pref('seiten', 'vat'),
   area('firma', 'firma'),
   area('buchhaltung', 'buchhaltung'),
   area('buchhaltung', 'mwst'),
