@@ -25,7 +25,7 @@
  * reported as a warning while v2.3 is the pinned version.
  */
 
-import { firstDisallowedQrChar, isValidQrrReference, isValidScorReference } from '../../sales/qrbill.js';
+import { firstDisallowedQrChar, isAllZeroQrrReference, isValidQrrReference, isValidScorReference } from '../../sales/qrbill.js';
 import { isValidIban, isQrIban } from '../../setup/iban.js';
 import { amountToRappen, parseSwicoS1, type ParsedField, type ParseNote } from '../captureParse.js';
 import { ISO_3166_ALPHA2 } from './iso3166.js';
@@ -67,6 +67,7 @@ export const QR_DECODE_ISSUE_CODES = [
   'reference_missing',
   'qrr_format',
   'qrr_check_digit',
+  'qrr_all_zeros',
   'scor_format',
   'scor_check_digit',
   'non_reference_present',
@@ -414,6 +415,8 @@ export function decodeSwissQrBill(supplied: string): QrDecodeResult {
     } else if (tp === 'QRR') {
       if (!/^\d{27}$/.test(refRaw)) {
         error('qrr_format', 'RmtInf.Ref', lineOf(E.REF), 'A QR reference is exactly 27 digits, without spaces.');
+      } else if (isAllZeroQrrReference(refRaw)) {
+        error('qrr_all_zeros', 'RmtInf.Ref', lineOf(E.REF), 'A QR reference must not consist of zeros only (SIX IG v2.3); the bank will not accept it.');
       } else if (!isValidQrrReference(refRaw)) {
         error('qrr_check_digit', 'RmtInf.Ref', lineOf(E.REF), 'The check digit of the QR reference is wrong (modulo 10 recursive, the 27th digit).');
       } else {

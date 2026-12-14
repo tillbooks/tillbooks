@@ -68,6 +68,7 @@ import { followItemCostOnBillPost } from './itemCostFollow.js';
 import { vatRegisteredOn } from '../vat/needsTaxCode.js';
 import { getSetting } from '../settings/settings.js';
 import { isValidQrrReference, isValidScorReference } from '../payments/reference.js';
+import { isAllZeroQrrReference } from '../sales/qrbill.js';
 import { bookToday } from '../time/day.js';
 
 /** 2000 Kreditoren, from A14's one role map. A17 states no account number of its own. */
@@ -361,9 +362,11 @@ export function validatePaymentReference(
       field: 'paymentReference',
       kind,
       reference,
-      reason: kind === 'qrr' ? 'qrr_check_digit' : 'scor_check_digit',
+      reason: kind === 'qrr' ? (isAllZeroQrrReference(compact) ? 'qrr_all_zeros' : 'qrr_check_digit') : 'scor_check_digit',
       hint: kind === 'qrr'
-        ? 'a QR reference has 27 digits and a check digit; copy it from the payment part again'
+        ? isAllZeroQrrReference(compact)
+          ? 'a QR reference of zeros only is not allowed (SIX IG v2.3); ask the supplier for the bill again'
+          : 'a QR reference has 27 digits and a check digit; copy it from the payment part again'
         : 'an RF creditor reference (ISO 11649) failed its check digits; copy it from the bill again',
     });
   }

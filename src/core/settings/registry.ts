@@ -496,8 +496,22 @@ export const SETTINGS: readonly SettingDef[] = [
     area: { id: 'Q02', label: { en: 'Net wages', 'de-CH': 'Nettolöhne' } },
     label: { en: 'Bank holidays', 'de-CH': 'Bankfeiertage' },
     description: {
-      en: 'Empty (default): only a Saturday or Sunday moves the pay day. A comma-separated list of MM-DD (every year) or YYYY-MM-DD days that the pay day also skips, to the next bank day.',
-      'de-CH': 'Leer (Standard): nur ein Samstag oder Sonntag verschiebt den Zahltag. Eine Liste von MM-TT (jedes Jahr) oder JJJJ-MM-TT, durch Komma getrennt, die der Zahltag ebenfalls überspringt, auf den nächsten Bankwerktag.',
+      en: 'Empty (default): no days of your own. A comma-separated list of MM-DD (every year) or YYYY-MM-DD days that the pay day also skips, to the next bank day, on top of the weekend and the pay day calendar.',
+      'de-CH': 'Leer (Standard): keine eigenen Tage. Eine Liste von MM-TT (jedes Jahr) oder JJJJ-MM-TT, durch Komma getrennt, die der Zahltag ebenfalls überspringt, auf den nächsten Bankwerktag, zusätzlich zum Wochenende und zum Kalender des Zahltags.',
+    },
+  },
+  {
+    key: 'payroll.pay_day_calendar',
+    schema: { type: 'enum', values: ['sic', 'own_list'] },
+    default: 'sic',
+    owningCapability: 'post',
+    dialCapability: 'pay',
+    humanOnly: true,
+    area: { id: 'Q02', label: { en: 'Net wages', 'de-CH': 'Nettolöhne' } },
+    label: { en: 'Pay day calendar', 'de-CH': 'Kalender des Zahltags' },
+    description: {
+      en: 'sic (default): the pay day also skips the days SIX SIC does not clear (1 and 2 January, Good Friday, Easter Monday, 1 May, Ascension, Whit Monday, 1 August, 25 and 26 December), to the next bank day. own_list: only the weekend and your bank holidays move it (a workspace that existed when its book was upgraded to this version keeps this).',
+      'de-CH': 'sic (Standard): der Zahltag überspringt auch die Tage, an denen SIX SIC nicht abwickelt (1. und 2. Januar, Karfreitag, Ostermontag, 1. Mai, Auffahrt, Pfingstmontag, 1. August, 25. und 26. Dezember), auf den nächsten Bankwerktag. own_list: nur das Wochenende und deine Bankfeiertage verschieben ihn (ein Arbeitsbereich, der beim Update seines Buchs auf diese Version schon bestand, behält das).',
     },
   },
   {
@@ -7755,6 +7769,8 @@ export const SETTING_DEFAULT_CHANGES: readonly SettingDefaultChange[] = [
   { key: 'vendors.iban_change_confirm', from: 'direct', to: 'confirm', decision: 'D237', generation: 30 },
   // D253 item 5: today a payroll hand-off goes out with an empty AHV number; a new book refuses it and names the person.
   { key: 'payroll.export_missing_ahv', from: 'allow', to: 'refuse', decision: 'D253', generation: 32 },
+  // D273: today the pay day moves off weekends and the workspace's own list only; a new book also skips SIC closing days.
+  { key: 'payroll.pay_day_calendar', from: 'own_list', to: 'sic', decision: 'D273', generation: 33 },
 ];
 
 /** Throws on a malformed U2/U3 ledger; runs at module load and is exported for the guard suites. */

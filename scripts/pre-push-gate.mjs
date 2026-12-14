@@ -39,6 +39,10 @@
  * download check: `block` by default, `warn` lets the push through with a warning, `off` skips it), and
  * the test tunables TILL_TEST_TIMEOUT_MS, TILL_TEST_CONCURRENCY, TILL_TEST_WALL_MS.
  *
+ * The temp volume (2026-12-13): a full gate refuses to start when the volume holding the temp folder has
+ * less than TILL_GATE_MIN_FREE_GB free (default 5, 0 = off), and the node tests run in one private temp
+ * root that `scripts/run-node-tests.mjs` removes (TILL_TEST_KEEP_TMP=1 keeps it). See scripts/lib/test-tmp.mjs.
+ *
  * Bypass (bootstrap, or a deliberate known-red push): git push --no-verify
  */
 
@@ -59,6 +63,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { depsIntact, provideDeps } from './lib/gate-deps.mjs';
+import { checkFreeSpace } from './lib/test-tmp.mjs';
 import { DOWNLOAD_CHECK_SETTING, RELEASE_FILE, downloadCheckMode, siteFlip } from './lib/release-download.mjs';
 import {
   DEVELOP_REF,
@@ -462,6 +467,12 @@ function runFast(paths, tip) {
 /** The full gate, blocking, under the lock. Exactly the gate this hook always ran. */
 /** @param {Set<string>} kinds @param {string} tip */
 function runFull(kinds, tip) {
+  // Refuse a nearly full disk BEFORE queueing for the lock: behind another session's gate the wait is tens of minutes.
+  const space = checkFreeSpace();
+  if (!space.ok) {
+    console.error(`pre-push: ${space.message}`);
+    return false;
+  }
   return withLock('full gate (push)', () => {
     // `npm run gate` records `gate` itself through `postgate`.
     // The blocking gate gets the same patient test limits as the background one (D245): under parallel sessions a
@@ -575,6 +586,13 @@ function background(sha) {
       markGreen(target);
       return 0;
     }
+    // A nearly full disk is not a verdict on the commit: untested, not red (see the same check in --with-lock).
+    const space = checkFreeSpace();
+    if (!space.ok) {
+      console.error(`background gate: ${space.message}`);
+      markUntested(target, space.message);
+      return 2;
+    }
     writeStatus({ state: 'running', sha: target, subject: subjectOf(target), log: process.env.TILL_GATE_LOG ?? '' });
     console.log(`background gate: ${subjectOf(target)}`);
     const dir = mkdtempSync(join(tmpdir(), 'till-gate-'));
@@ -598,7 +616,10 @@ function background(sha) {
       }
       // D245: nobody waits on the background run, so it takes the patient load settings unless the pusher
       // set its own. With the 120 s default a loaded box turned slow suites into a false RED (23.11.2026).
+      // The free space was checked above, before the checkout: the nested gate must not refuse a second time, or a
+      // disk that dipped below the threshold meanwhile would turn the commit RED instead of untested.
       const options = { cwd: dir, env: backgroundTestEnv(process.env) };
+      options.env = { ...options.env, TILL_GATE_MIN_FREE_GB: '0' };
       const gateOk =
         phase('npm run gate', 'npm', ['run', 'gate'], options) &&
         phase('web build', 'npm', ['run', 'build', '--prefix', 'web'], options) &&
@@ -721,6 +742,13 @@ function main() {
   if (argv[0] === '--with-lock') {
     const [cmd, ...args] = argv.slice(1);
     if (!cmd) return 2;
+    // A nearly full disk killed a gate halfway twice (03.11 and 13.12.2026, ENOSPC in mkdtemp): refuse up front,
+    // before taking the lock, with the free space and the folder to clean. TILL_GATE_MIN_FREE_GB, default 5, 0 = off.
+    const space = checkFreeSpace();
+    if (!space.ok) {
+      console.error(`pre-push: ${space.message}`);
+      return 1;
+    }
     // Every full gate passes through here, so this is the one place that gives it its heap (TILL_GATE_HEAP_MB).
     const env = { ...cleanEnv(), ...gateHeapEnv(process.env) };
     return withLock(`${cmd} ${args.join(' ')}`, () => spawnSync(cmd, args, { cwd: ROOT, stdio: 'inherit', env }).status ?? 1);

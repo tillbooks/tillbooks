@@ -156,6 +156,7 @@
       "needs_fx_rate": "The rate for {pair} on {date} is missing.",
       "permission_denied": "You do not have permission to post payments.",
       "reference_check_digit": "The check digit does not match. Check the reference again.",
+      "qrr_all_zeros": "A QR reference of zeros only is not allowed.",
       "reference_unknown": "This reference belongs to no open item in this workspace.",
       "currency_mismatch": "A payment in {payCur} cannot settle a document in {docCur}.",
       "intent_required": "The payment was sent without an explicit intent, so nothing was posted.",

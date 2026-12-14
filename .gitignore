@@ -26,6 +26,8 @@ data/
 !src/core/data/
 # ...and G04's engine tests at `test/data/`, swallowed by the same unanchored `data/` rule.
 !test/data/
+# ...and the QR-bill tool's public postcode list at `web/public/data/` (swisstopo, US-QR.9).
+!web/public/data/
 app/.dev-data/
 *.tsbuildinfo
 

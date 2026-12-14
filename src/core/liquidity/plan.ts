@@ -34,8 +34,7 @@ import { ok, err } from '../result.js';
 import type { Err, Result } from '../result.js';
 import { requireString } from '../ledger/inputGuards.js';
 import { getSetting } from '../settings/settings.js';
-import { createPaymentBatch, liveBatchOfBill } from '../banking/pain001.js';
-import { classifyReference } from '../payments/reference.js';
+import { billRunRefusal, createPaymentBatch, type BillRunRefusalCode, type CreatePaymentBatchInput } from '../banking/pain001.js';
 import { getBankAccount } from '../banking/bankAccounts.js';
 import { canonicalInputs, dailyBalances, gatherFlows, payableDefaultFlow, readFlowParams, readOpenPayables } from './flows.js';
 import type { ConservativeLine, ExcludedFlow, FlowEvent, FlowModel, FlowParams, FlowParamsInput, OpenPayable } from './flows.js';
@@ -66,10 +65,26 @@ export const NOT_DRAFTED_REASONS = [
   'needs_creditor_iban',
   'needs_qrr_reference',
   'invalid_reference',
+  'invalid_scor_reference',
   'unsupported_currency',
   'already_batched',
   'no_longer_open',
+  'match_variance_held',
+  'creditor_name_missing',
+  'bill_on_hold',
+  'direct_debit_supplier',
+  'vendor_on_hold',
+  'iban_change_pending',
+  'iban_unconfirmed',
+  'text_too_long',
+  'text_outside_charset',
+  'invalid_creditor_address',
 ] as const;
+export type NotDraftedReason = (typeof NOT_DRAFTED_REASONS)[number];
+/** Compile-time: every reason the run refuses one bill for (BILL_RUN_REFUSALS) is a reason a line is not drafted. */
+type _EveryRunRefusalIsANotDraftedReason = BillRunRefusalCode extends NotDraftedReason ? true : never;
+const _everyRunRefusalIsANotDraftedReason: _EveryRunRefusalIsANotDraftedReason = true;
+void _everyRunRefusalIsANotDraftedReason;
 
 export const PLAN_UNKNOWN_RECEIPTS_KEY = 'liquidity.plan_unknown_receipts';
 
@@ -634,27 +649,12 @@ export interface DraftPlanBatchesInput {
 }
 
 /**
- * The currencies an A18 run can pay (SIX payment type D: CHF and EUR). A18 keeps its own set private and
- * refuses anything else with `unsupported_currency` at the door; this mirror only sorts such a line into
- * `notDrafted` instead of letting A18's refusal abort every run of the draft.
+ * Why A18 would refuse to batch this open bill today, or null: A18's OWN per-bill rules (`billRunRefusal`, the
+ * function `prepareBatchItems` builds its items with), read WITHOUT A18's list ceiling (critic H2). Never a copy:
+ * a line this calls draftable and the run then refuses would roll back every run of the plan draft.
  */
-const A18_BATCHABLE_CURRENCIES: ReadonlySet<string> = new Set(['CHF', 'EUR']);
-
-/**
- * Why A18 would refuse to batch this open bill today, or null (A18's own rules in `prepareBatchItems`,
- * read here WITHOUT A18's list ceiling, critic H2): in a live run, an unsupported currency, no creditor
- * IBAN, a QR-IBAN without a valid QRR, or a QRR on a plain IBAN.
- */
-function a18Refusal(ctx: WorkspaceContext, bill: OpenPayable): (typeof NOT_DRAFTED_REASONS)[number] | null {
-  if (liveBatchOfBill(ctx, bill.id) !== null) return 'already_batched';
-  if (!A18_BATCHABLE_CURRENCIES.has(bill.currency)) return 'unsupported_currency';
-  const profile = ctx.store.db
-    .prepare('SELECT is_qr_iban FROM creditor_bank_profile WHERE workspace_id = ? AND contact_id = ?')
-    .get(ctx.workspaceId, bill.vendorId) as { is_qr_iban: number } | undefined;
-  if (profile === undefined) return 'needs_creditor_iban';
-  const classified = classifyReference(bill.vendorReference ?? undefined);
-  if (profile.is_qr_iban === 1) return classified.kind === 'qrr' && classified.valid ? null : 'needs_qrr_reference';
-  return classified.kind === 'qrr' ? 'invalid_reference' : null;
+function a18Refusal(ctx: WorkspaceContext, bill: OpenPayable): NotDraftedReason | null {
+  return billRunRefusal(ctx, bill.id)?.code ?? null;
 }
 
 /** A refusal raised inside the memoised write, so it rolls the whole draft back and is never memoised. */
@@ -717,6 +717,16 @@ function isOwnPlanRun(
     .sort();
   const wanted = [...asked.itemIds].sort();
   return bills.length === wanted.length && bills.every((b, i) => b === wanted[i]);
+}
+
+/** The same run, each bill named with the run's own date (`items`), for `creditor_payments.date_per_bill = on`. */
+function withItemDates(a: { bankAccountId: string; itemIds: string[]; executionDate: string; idempotencyKey: string }): CreatePaymentBatchInput {
+  return {
+    bankAccountId: a.bankAccountId,
+    items: a.itemIds.map((vendorBillId) => ({ vendorBillId, executionDate: a.executionDate })),
+    executionDate: a.executionDate,
+    idempotencyKey: a.idempotencyKey,
+  };
 }
 
 /** Turn a proposal into A18 draft payment runs, one per execution date (US-A40.5). */
@@ -783,11 +793,11 @@ export function draftPlanBatches(ctx: WorkspaceContext, input: DraftPlanBatchesI
         )
         .all(ctx.workspaceId, row.id) as { id: string; vendor_bill_id: string; pay_date: string; skonto_minor: number; cash_minor: number }[];
 
-      const notDrafted: { vendorBillId: string; payDate: string; reason: (typeof NOT_DRAFTED_REASONS)[number] }[] = [];
+      const notDrafted: { vendorBillId: string; payDate: string; reason: NotDraftedReason }[] = [];
       const byDate = new Map<string, { lineId: string; billId: string }[]>();
       for (const l of lines) {
         const bill = open.get(l.vendor_bill_id);
-        let reason: (typeof NOT_DRAFTED_REASONS)[number] | null = null;
+        let reason: NotDraftedReason | null = null;
         if (l.skonto_minor > 0) reason = 'skonto_needs_reduced_amount';
         else if (bill === undefined) reason = 'no_longer_open';
         else reason = a18Refusal(ctx, bill);
@@ -810,6 +820,7 @@ export function draftPlanBatches(ctx: WorkspaceContext, input: DraftPlanBatchesI
         batchIdempotencyKey: string;
       }[] = [];
       const setBatch = ctx.store.db.prepare('UPDATE payment_plan_line SET batch_id = ? WHERE workspace_id = ? AND id = ?');
+      const perBillDates = getSetting<string>(ctx, 'creditor_payments.date_per_bill') === 'on';
       for (const date of [...byDate.keys()].sort()) {
         const group = byDate.get(date) as { lineId: string; billId: string }[];
         const a18Input = {
@@ -818,11 +829,16 @@ export function draftPlanBatches(ctx: WorkspaceContext, input: DraftPlanBatchesI
           executionDate: date,
           idempotencyKey: `${input.idempotencyKey}:${date}`,
         };
+        // D237 (kr-pay-date-per-bill): under `creditor_payments.date_per_bill = on` an item named only by its id
+        // takes its bill's due date when that is later, which may be a closing day the run refuses for that one
+        // bill (`not_a_banking_day` under `non_banking_day = refuse`, rolling back every run) or moves past the
+        // date the plan proved the floor on. So each item names the plan's own date, a clearing day by
+        // construction. Off (the default), a run has one date and refuses an item date, so the ids go as before.
         // K1: the run's key is DERIVED from the draft's own key, so A18 runs in this composite's own
         // idempotency scope: a `create_payment_batch` made first under `K:<date>` used to be replayed
         // here and adopted as the plan's run. (A18's raw key is also unique on `payment_batch`, so such a
         // squat now refuses `idempotency_key_conflict` and the draft rolls back, never adopts.)
-        const created = ctx.store.innerWrite('liquidity_plan_draft_batches', () => createPaymentBatch(ctx, a18Input));
+        const created = ctx.store.innerWrite('liquidity_plan_draft_batches', () => createPaymentBatch(ctx, perBillDates ? withItemDates(a18Input) : a18Input));
         if (!created.ok) throw new DraftAbort(created);
         const batchId = created.batchId as string;
         // ...and the run is READ BACK: this key, this debit account, this date, exactly this group's bills.

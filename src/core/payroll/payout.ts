@@ -22,6 +22,7 @@ import { ok, err } from '../result.js';
 import type { Result } from '../result.js';
 import { validateIban, getBankAccount } from '../banking/bankAccounts.js';
 import { buildPain001Xml, validatePain001 } from '../banking/pain001.js';
+import { isBankingDay } from '../banking/bankingCalendar.js';
 import type { FrozenBatch } from '../banking/pain001.js';
 import { compactReference, mintFrozenReference, isBlankName } from '../banking/pain001Refs.js';
 import { postEntryInternalChecked } from '../ledger/innerPosting.js';
@@ -430,7 +431,7 @@ function renderChecked(frozen: FrozenBatch, expectedTotal: number): string {
 
 // --- The pay date (lo-pay-date) --------------------------------------------------------------------
 
-/** Saturday or Sunday moves to the next Monday. Bank holidays are the workspace's own list (`nextBankDay`). */
+/** Saturday or Sunday moves to the next Monday. Closing days and the workspace's own list: `nextBankDay`. */
 export function nextWeekday(date: string): string {
   const d = new Date(`${date}T00:00:00Z`);
   const dow = d.getUTCDay();
@@ -440,9 +441,9 @@ export function nextWeekday(date: string): string {
 }
 
 /**
- * `payroll.bank_holidays`: the days no bank executes, comma-separated, each `MM-DD` (every year) or `YYYY-MM-DD`
- * (that year only). Empty (the default) keeps weekends only. TILL ships no calendar: bank holidays differ by canton
- * and bank, so the workspace names its own.
+ * `payroll.bank_holidays`: more days no bank executes, comma-separated, each `MM-DD` (every year) or `YYYY-MM-DD`
+ * (that year only), on top of the weekend and, under `payroll.pay_day_calendar = sic`, the SIC closing days. A
+ * cantonal or bank holiday differs by canton and bank, so the workspace names its own; empty is the default.
  */
 export function parseBankHolidays(raw: unknown): { recurring: Set<string>; dated: Set<string> } | null {
   const recurring = new Set<string>();
@@ -456,11 +457,19 @@ export function parseBankHolidays(raw: unknown): { recurring: Set<string>; dated
   return { recurring, dated };
 }
 
-/** The next day on or after `date` that is neither a weekend nor a listed bank holiday. */
-export function nextBankDay(date: string, holidays: { recurring: Set<string>; dated: Set<string> }): string {
+/** `payroll.pay_day_calendar`: `sic` also skips the SIC closing days (`bankingCalendar.ts`, the one list). */
+export type PayDayCalendar = 'sic' | 'own_list';
+
+/**
+ * The next day on or after `date` that is not a weekend, not a listed bank holiday and, under `sic`, a day SIX SIC
+ * clears: a salary file is CHF, and SIC does not execute on its closing days (D273).
+ */
+export function nextBankDay(date: string, holidays: { recurring: Set<string>; dated: Set<string> }, calendar: PayDayCalendar): string {
+  const closed = (day: string): boolean =>
+    holidays.dated.has(day) || holidays.recurring.has(day.slice(5)) || (calendar === 'sic' && !isBankingDay('SIC', day));
   let d = nextWeekday(date);
   // A bounded walk: a year of listed days cannot hold more than 366 entries.
-  for (let i = 0; i < 400 && (holidays.dated.has(d) || holidays.recurring.has(d.slice(5))); i += 1) {
+  for (let i = 0; i < 400 && closed(d); i += 1) {
     const next = new Date(`${d}T00:00:00Z`);
     next.setUTCDate(next.getUTCDate() + 1);
     d = nextWeekday(next.toISOString().slice(0, 10));
@@ -468,13 +477,14 @@ export function nextBankDay(date: string, holidays: { recurring: Set<string>; da
   return d;
 }
 
-/** Day `payroll.pay_day` of the run month, clamped to the month end, on the next bank day. */
+/** Day `payroll.pay_day` of the run month, clamped to the month end, on the next bank day of `payroll.pay_day_calendar`. */
 export function payDateFor(ctx: WorkspaceContext, runMonth: string): string {
   const day = getSetting<number>(ctx, 'payroll.pay_day');
   const [y, m] = runMonth.split('-').map(Number) as [number, number];
   const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
   const holidays = parseBankHolidays(getSetting<string>(ctx, 'payroll.bank_holidays')) ?? { recurring: new Set<string>(), dated: new Set<string>() };
-  return nextBankDay(`${runMonth}-${String(Math.min(day, last)).padStart(2, '0')}`, holidays);
+  const calendar: PayDayCalendar = getSetting<string>(ctx, 'payroll.pay_day_calendar') === 'own_list' ? 'own_list' : 'sic';
+  return nextBankDay(`${runMonth}-${String(Math.min(day, last)).padStart(2, '0')}`, holidays, calendar);
 }
 
 // --- Advances (lo-pay-advance) -------------------------------------------------------------------------

@@ -98,6 +98,10 @@ test('QRR / SCOR check digits come from A11, and a failing one is flagged not dr
   assert.equal(ref.value, tampered);
   assert.equal(ref.confidence, 'medium');
   assert.ok(parsed.notes.some((n) => n.key === 'reference' && n.reason === 'reference_check_digit'));
+  // The all-zero QRR has a right check digit but SIX forbids it (IG v2.3 ch. 2.12.1): flagged by its own name.
+  const zeros = parseSpcPayload(spcPayload({ reference: '0'.repeat(27) }));
+  assert.equal(zeros.fields.find((f) => f.key === 'reference').confidence, 'medium');
+  assert.ok(zeros.notes.some((n) => n.key === 'reference' && n.reason === 'qrr_all_zeros'), JSON.stringify(zeros.notes));
 
   const scor = buildScorReference('RECHNUNG10201409');
   assert.equal(isValidScorReference(scor), true);

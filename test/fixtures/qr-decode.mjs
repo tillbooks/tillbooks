@@ -169,6 +169,9 @@ function parseTransform(value) {
  * so a rasterizer that read only the rectangle's own coordinates would paint the symbol at module
  * scale in the top-left corner of the graphic and decode a canvas that has nothing to do with the
  * artifact. Both stacks are therefore kept, and pushed and popped together with the elements.
+ *
+ * @param {string} svg
+ * @param {{ moduleSizeMm?: number, pixelsPerModule?: number }} [options] `moduleSizeMm` is required at run time.
  */
 export function rasterizeSvgRects(svg, { moduleSizeMm, pixelsPerModule = PIXELS_PER_MODULE } = {}) {
   if (typeof moduleSizeMm !== 'number') throw new Error('moduleSizeMm_required');

@@ -6,9 +6,8 @@ handle `tillbooks` (W23) and all three were confirmed live on 30.07.2026.
 **Every claim here matches the website.** That is the point of the file: a visitor who finds a profile
 before finding the site must meet the same product.
 
-**Updated 30.09.2026 for the public beta, on 10.10.2026 for the D156 positioning** (the agent-first
-ERP), **and on 18.11.2026 for the LinkedIn and X launch** (19.11. to 04.12.2026, the calendar is
-[docs/distribution/linkedin-launch-2026-11.md](../../docs/distribution/linkedin-launch-2026-11.md)).
+**Updated 30.09.2026 for the public beta, on 10.10.2026 for the D156 positioning**, **on 18.11.2026 for the LinkedIn and X launch** (19.11. to 04.12.2026, the calendar is
+[docs/distribution/linkedin-launch-2026-11.md](../../docs/distribution/linkedin-launch-2026-11.md)), **and on 13.12.2026 for the ERP lead without a uniqueness claim** (D181 retired the definite "agent-first" line, because MCP-native competitors exist).
 Paste the X and LinkedIn fields below before the first launch post on 19.11.2026; the package is on
 npm (`tillbooks@beta`). The retired false claims are absent, no market claim is made, and no price for
 TILL appears anywhere.
@@ -25,8 +24,9 @@ estimated.
 
 The assets were regenerated on 30.07.2026 because they still carried the pre-D58 tagline while the
 site hero carried the new one, which meant a profile and the site made two different claims about what
-TILL is. They were regenerated again on 10.10.2026 with the D156 line, "The agent-first ERP for Swiss
-SMEs.", for the same reason.
+TILL is. They were regenerated again on 10.10.2026 with the D156 line, for the same reason. The banner and
+avatar carry no tagline since 13.12.2026; the text fields lead with "free, open-source ERP for Swiss
+SMEs", the category of the D181 hero.
 
 | Platform | Field | File | Size |
 |---|---|---|---|
@@ -51,7 +51,7 @@ directly or use a private window.
 | Field | Value | Count |
 |---|---|---|
 | Name | `TILL · Swiss open-source ERP` | 28 / 50 |
-| Bio | `The agent-first ERP for Swiss SMEs. Free and open source (MIT). Your agent does the work, you approve. Every function an MCP tool, your data one local file.` | 156 / 160 |
+| Bio | `Free, open-source ERP for Swiss SMEs: QR-bill invoices, books, MWST, bank, stock. Runs on your own computer, works with your AI agent. MIT licensed.` | 148 / 160 |
 | Location | `Switzerland` | 11 / 30 |
 | Website | `https://tillbooks.ch` | |
 
@@ -91,7 +91,7 @@ Website and industry are already set.
 
 | Field | Value | Count |
 |---|---|---|
-| Tagline | `The agent-first ERP for Swiss SMEs. Open source (MIT), local first, every function an MCP tool.` | 95 / 120 |
+| Tagline | `Free, open-source ERP for Swiss SMEs. MIT licensed, local first, works with your AI agent.` | 90 / 120 |
 | Website | `https://tillbooks.ch` | |
 | Industry | `Software Development` | |
 | Company size | `1 employee` (already set) | |
@@ -99,9 +99,9 @@ Website and industry are already set.
 
 ### About
 
-Paste as one block. 1'476 of LinkedIn's 2'000 characters.
+Paste as one block. 1'452 of LinkedIn's 2'000 characters.
 
-> TILL (Trusted Independent Ledger Library) is the agent-first ERP for Swiss SMEs: sales,
+> TILL (Trusted Independent Ledger Library) is a free, open-source ERP for Swiss SMEs: sales,
 > purchasing, payments, stock, projects, books and MWST. It is open source, and you own the file it
 > keeps your books in: a single SQLite file on your own machine, which you can copy, back up and read
 > with standard tools without asking anyone for permission.
@@ -127,10 +127,10 @@ Paste as one block. 1'476 of LinkedIn's 2'000 characters.
 
 ### About, German
 
-Use this one if the audience is Swiss. 1'591 of 2'000 characters.
+Use this one if the audience is Swiss. 1'574 of 2'000 characters.
 
-> TILL (Trusted Independent Ledger Library) ist das ERP für Schweizer KMU, das zuerst für KI-Agenten
-> gebaut ist: Verkauf, Einkauf, Zahlungen, Lager, Projekte, Buchhaltung und MWST. Es ist quelloffen,
+> TILL (Trusted Independent Ledger Library) ist ein quelloffenes ERP für Schweizer KMU, gebaut für
+> die Arbeit mit KI-Agenten: Verkauf, Einkauf, Zahlungen, Lager, Projekte, Buchhaltung und MWST. Es ist quelloffen,
 > und die Datei mit deinen Büchern gehört dir: eine einzige SQLite-Datei auf deinem Rechner, die du
 > kopieren, sichern und mit Standardwerkzeugen lesen kannst, ohne jemanden um Erlaubnis zu fragen.
 >
@@ -196,13 +196,13 @@ The reasoning is in [docs/distribution/name-differentiation-2026-12.md](../../do
 German first, because the films are German; one English line for the developer audience. The first
 line names the long form and the domain, because YouTube shows it in search results.
 
-> TILL (Trusted Independent Ledger Library) ist das Open-Source-ERP für Schweizer KMU, zuerst für KI-Agenten gebaut. Von tillbooks.ch.
+> TILL (Trusted Independent Ledger Library) ist ein Open-Source-ERP für Schweizer KMU, gebaut für die Arbeit mit KI-Agenten. Von tillbooks.ch.
 >
 > Verkauf, Einkauf, Zahlungen, Lager, Projekte, Buchhaltung und MWST: Dein KI-Agent bereitet vor, du gibst frei. Standardmässig wartet er auf dein OK, bevor er etwas bucht, Geld bewegt oder Zugriff gewährt. Deine Daten liegen als eine Datei auf deinem Rechner, nicht bei uns.
 >
 > Für die Schweiz gebaut: QR-Rechnung, MWST-Abrechnung, Kontenrahmen KMU, camt und pain nach ISO 20022. Gratis unter MIT-Lizenz, ohne Grenze bei Benutzern, Firmen oder Buchungen. Öffentliche Beta seit September 2026.
 >
-> English: the agent-first ERP for Swiss SMEs. Free and open source (MIT), local first. Your agent does the work, you approve.
+> English: a free, open-source ERP for Swiss SMEs (MIT), local first. Your agent prepares the work, you decide what gets booked.
 >
 > Loslegen: https://tillbooks.ch/de/starten/
 > Quellcode: https://github.com/tillbooks/tillbooks

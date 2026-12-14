@@ -117,6 +117,14 @@ test('kr-pay-exec-date: a past date is refused; a Sunday or Good Friday moves to
   const refused = createPaymentBatch(t2.ctx, { bankAccountId: t2.bankAccountId, itemIds: [b2.vendorBillId], executionDate: '2026-08-01', idempotencyKey: 'ex-3' });
   assert.equal(refused.error, 'not_a_banking_day');
   assert.equal(refused.nextBankingDay, '2026-08-03');
+  // Labour Day closes SIC (SIX schedule of clearing days): a CHF run on Monday 1 May 2028 is refused here...
+  const mayRefused = createPaymentBatch(t2.ctx, { bankAccountId: t2.bankAccountId, itemIds: [b2.vendorBillId], executionDate: '2028-05-01', idempotencyKey: 'ex-4' });
+  assert.equal(mayRefused.error, 'not_a_banking_day');
+  assert.equal(mayRefused.nextBankingDay, '2028-05-02');
+  // ...and moved to the next banking day under the default, the same day the liquidity plan would never propose.
+  const { t: t3, bill: b3 } = ready('ex-may');
+  const may = must(createPaymentBatch(t3.ctx, { bankAccountId: t3.bankAccountId, itemIds: [b3.vendorBillId], executionDate: '2028-05-01', idempotencyKey: 'ex-5' }));
+  assert.deepEqual(may.executionDateMoved, { from: '2028-05-01', to: '2028-05-02', system: 'SIC' });
 });
 
 test('kr-pay-debit-ccy: a EUR run from a CHF account is refused until the conversion is confirmed', () => {

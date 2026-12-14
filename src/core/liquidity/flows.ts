@@ -1294,6 +1294,9 @@ export interface OpenPayable {
   payableMinor: number;
   openMinor: number;
   vendorReference: string | null;
+  /** D237: the payment reference stated on the bill (capture or person), which a payment run sends first. */
+  paymentReferenceKind: string | null;
+  paymentReference: string | null;
 }
 
 /**
@@ -1304,7 +1307,8 @@ export interface OpenPayable {
 export function readOpenPayables(ctx: WorkspaceContext): OpenPayable[] {
   const rows = ctx.store.db
     .prepare(
-      `SELECT id, contact_id, bill_date, due_date, currency, payable_minor, vendor_reference
+      `SELECT id, contact_id, bill_date, due_date, currency, payable_minor, vendor_reference,
+              payment_reference_kind, payment_reference
          FROM vendor_bill WHERE workspace_id = ? AND status = 'posted' ORDER BY bill_date, id`,
     )
     .all(ctx.workspaceId) as {
@@ -1315,6 +1319,8 @@ export function readOpenPayables(ctx: WorkspaceContext): OpenPayable[] {
     currency: string;
     payable_minor: number;
     vendor_reference: string | null;
+    payment_reference_kind: string | null;
+    payment_reference: string | null;
   }[];
   const out: OpenPayable[] = [];
   for (const r of rows) {
@@ -1331,6 +1337,8 @@ export function readOpenPayables(ctx: WorkspaceContext): OpenPayable[] {
       payableMinor: r.payable_minor,
       openMinor,
       vendorReference: r.vendor_reference,
+      paymentReferenceKind: r.payment_reference_kind,
+      paymentReference: r.payment_reference,
     });
   }
   return out;

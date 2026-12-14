@@ -7,6 +7,44 @@ compatibility promise yet, so back up before every upgrade.
 
 ## [Unreleased]
 
+## [1.0.0-beta.10] - 2026-12-14
+
+Payments are stricter about Swiss references and banking days: an all-zero QR reference is refused
+everywhere, 1 May is a SIC closing day, and the liquidity plan drafts its payment runs by the run's own
+rules. A database upgrade: the schema generation moves from 32 to 33. It stores one setting for every
+book you already have, so its salary pay day stays as it was, and TILL saves a copy of the book first.
+
+### Added
+
+- The QR-bill builder writes every Swico S1 billing tag: the customer reference `/20/`, the VAT date
+  `/31/` (one day or a period) and the import VAT `/33/`; the invoice number `/10/` only when there is
+  one. A QR-bill with the amount 0.00 is accepted only as the notification SIX allows ("NICHT ZUR
+  ZAHLUNG VERWENDEN" and its translations). The QR-bill on your invoices is unchanged.
+
+### Changed
+
+- The salary pay day of a new book also skips the days SIX SIC does not clear, such as 1 May, Good Friday
+  and Christmas, and moves to the next banking day, as a supplier payment run already does (D273). A book
+  you already have keeps its pay day as it was; you switch it under Lohn, «Kalender des Zahltags». The
+  schema generation moves to 33.
+
+### Fixed
+
+- An all-zero QR reference is refused. Twenty-seven zeros have a valid check digit, so it passed every
+  check, but SIX forbids it and banks reject it. Issuing a QR-bill, reading a supplier's QR-bill and the
+  payment run now refuse it, and the run checks a reference stored before this version again when it
+  drafts.
+- SIX SIC is closed on 1 May. A CHF payment run dated 1 May moves to the next banking day, or is
+  refused under `creditor_payments.non_banking_day = refuse`, as on every other closing day. The
+  liquidity plan reads the same calendar, so the two can no longer disagree.
+- The liquidity plan checks each bill by the payment run's own rules. Before, it could call a bill
+  payable that the run then refused, and that one bill rolled back every run of the plan's draft. With
+  `creditor_payments.date_per_bill = on`, the draft also passes each bill the date the plan chose.
+- The open payables list, the payment run and the liquidity plan judge a bill's stated payment
+  reference by one rule. A bill stated with a valid QR reference no longer looks unpayable in the list,
+  and a stated RF reference with a wrong check digit is refused by name instead of being sent as free
+  text.
+
 ## [1.0.0-beta.9] - 2026-12-13
 
 The MWST-Abrechnung starts at the ESTV form, the Bank list shows its open lines in two stacks with one

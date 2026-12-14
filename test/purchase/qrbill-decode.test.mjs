@@ -180,6 +180,8 @@ const ELEMENT = [
   ['reference_type', { 27: 'ESR' }, 28],
   ['qrr_format', { 28: '12345' }, 29],
   ['qrr_check_digit', { 28: `${buildQrrReference('4711').slice(0, 26)}${(Number(buildQrrReference('4711').slice(26)) + 1) % 10}` }, 29],
+  // SIX forbids a QR reference of zeros only (IG v2.3 delta guide), though its check digit is right (13.12.2026).
+  ['qrr_all_zeros', { 28: '0'.repeat(27) }, 29],
   ['reference_missing', { 28: '' }, 29],
   ['qr_iban_requires_qrr', { 27: 'SCOR', 28: buildScorReference('A1') }, 28],
   ['qr_iban_requires_qrr', { 27: 'NON', 28: '' }, 28],

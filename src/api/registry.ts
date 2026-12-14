@@ -1101,7 +1101,11 @@ function ctxAction<N extends string, T extends OkFields = OkFields>(
  * (`workspaceId`, `bankAccountId`, `itemIds`, `executionDate`, `idempotencyKey`, each batch entry of the
  * draft carries them) and A18's own result `{ batchId, batch }`, the batch echo read back through A18's
  * `getPaymentBatch` in the same synchronous call, so a rule on `input.executionDate` or on
- * `result.batch.*` fires for a drafted run exactly as for one made on the Zahlungslauf tab.
+ * `result.batch.*` fires for a drafted run exactly as for one made on the Zahlungslauf tab. One deliberate
+ * difference: under `creditor_payments.date_per_bill = on` the draft calls A18 with `items` (each named with
+ * the run's own date, so no bill moves to its due date), and the event still carries the equivalent `itemIds`,
+ * so a rule on `input.itemIds` keeps firing for a drafted run; every item date equals `input.executionDate`,
+ * and `result.batch.items[]` carries the dates as stored.
  */
 const DELEGATED_EMISSIONS: Readonly<
   Record<
