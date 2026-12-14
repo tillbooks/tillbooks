@@ -18,6 +18,7 @@
  */
 
 import {
+  isAllZeroQrrReference,
   isValidQrrReference,
   isValidScorReference,
 } from '../sales/qrbill.js';
@@ -173,7 +174,7 @@ export function parseSpcPayload(payload: string): ParsedPayload {
       fields.push({ key: 'reference', value: refType === 'SCOR' ? reference.toUpperCase() : reference, provenance: 'qr', confidence: 'high' });
     } else {
       fields.push({ key: 'reference', value: refType === 'SCOR' ? reference.toUpperCase() : reference, provenance: 'qr', confidence: 'medium' });
-      notes.push({ key: 'reference', reason: 'reference_check_digit' });
+      notes.push({ key: 'reference', reason: refType === 'QRR' && isAllZeroQrrReference(reference) ? 'qrr_all_zeros' : 'reference_check_digit' });
     }
   }
 

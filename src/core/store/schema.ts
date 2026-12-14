@@ -1160,7 +1160,11 @@ export const ADDITIVE_INDEXES: readonly { name: string; ddl: string }[] = [
 // AHV numbers refuses a person without one in a new book; every workspace that exists when the book migrates keeps
 // today's behaviour (`allow`, the field goes out empty) as a stored row. Row-level only. An older build must not open
 // such a book: it would hand off with an empty AHV number in a book whose new workspaces refuse. See `u3Pin`.
-export const SCHEMA_GENERATION = 32;
+// Generation 33 (D273, 14.12.2026): the U3 pin of `payroll.pay_day_calendar`. The salary pay day of a new book also
+// skips the SIC closing days (`bankingCalendar.ts`); every workspace that exists when the book migrates keeps today's
+// behaviour (`own_list`: the weekend and `payroll.bank_holidays` only) as a stored row. Row-level only. An older
+// build must not open such a book: it would ignore the setting and date a new book's salary file on a closed day.
+export const SCHEMA_GENERATION = 33;
 
 const CORE_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS workspace (

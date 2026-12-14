@@ -229,6 +229,7 @@
   "payroll.advance_deducted_by_provider": false,
   "payroll.advance_account": "1140",
   "payroll.bank_holidays": "",
+  "payroll.pay_day_calendar": "own_list",
   "payroll.spesen_with_salary": "off",
   "payments.money_accounts": "registered",
   "cash.require_party": "warn",

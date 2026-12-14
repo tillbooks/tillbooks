@@ -131,8 +131,8 @@ test('d167 is generation 11 and d170 is generation 12, registered in that order;
   });
 });
 
-/** Generations 30 (D237) and 32 (D253 item 5) pin vendors.iban_change_confirm = direct and payroll.export_missing_ahv = allow in every existing workspace: one setting row and one change row each. Not a loss, not part of this migration. */
-const GEN30_PIN_ROWS = { workspace_setting: 2, workspace_setting_change: 2 };
+/** Generations 30 (D237), 32 (D253 item 5) and 33 (D273) pin vendors.iban_change_confirm = direct, payroll.export_missing_ahv = allow and payroll.pay_day_calendar = own_list in every existing workspace: one setting row and one change row each. Not a loss, not part of this migration. */
+const GEN30_PIN_ROWS = { workspace_setting: 3, workspace_setting_change: 3 };
 
 test('(a) a live generation-10 book runs the d167 seed, then d170, in one open, and loses nothing', () => {
   excuseClaimInvariant();

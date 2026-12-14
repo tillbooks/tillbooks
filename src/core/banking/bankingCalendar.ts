@@ -6,18 +6,23 @@
  * to the next banking day (or is refused, `creditor_payments.non_banking_day`).
  *
  * The closing days, besides Saturday and Sunday:
- *  - SIC (SIX Interbank Clearing): 1 and 2 January, Good Friday, Easter Monday, Ascension Day, Whit Monday,
- *    1 August, 25 and 26 December.
+ *  - SIC (SIX Interbank Clearing): 1 and 2 January, Good Friday, Easter Monday, 1 May, Ascension Day, Whit
+ *    Monday, 1 August, 25 and 26 December. 24 and 31 December are processing days.
  *  - TARGET2: 1 January, Good Friday, Easter Monday, 1 May, 25 and 26 December (ECB, the TARGET closing days).
- * Recorded as an open point for the money critic: the SIC list was taken from the SIX holiday calendar as
- * published for the current year and is the set SIX has kept for years; a bank may close on more days
- * (a cantonal holiday), which it then shifts itself.
+ * Sources: SIX, "Schedule of clearing days 2027" (six-group.com, banking-services/interbank-clearing,
+ * sic/banking-holidays.pdf, 28.09.2026; every day above, 1 May included, with 24 and 31 December clearing
+ * days), and the ECB T2 page for TARGET2. 1 May was missing from the SIC list here until 13.12.2026, while
+ * A40 had it. A bank may close on more days (a cantonal holiday), which it then shifts itself.
+ *
+ * THIS IS THE ONE LIST. The liquidity plan's clearing days (src/core/liquidity/calendar.ts) read the SIC days
+ * from here, so the day a plan proposes and the day a run accepts can never disagree. Every TARGET2 closing day
+ * is also a SIC closing day, so a plan dated on SIC clearing days is a banking day for a EUR run as well.
  *
  * Pure functions over ISO dates, no clock and no store.
  */
 
 /** Easter Sunday of a Gregorian year (the anonymous Gregorian algorithm), as a UTC date. */
-function easterSunday(year: number): Date {
+function easterSundayDate(year: number): Date {
   const a = year % 19;
   const b = Math.floor(year / 100);
   const c = year % 100;
@@ -39,6 +44,11 @@ function iso(d: Date): string {
   return d.toISOString().slice(0, 10);
 }
 
+/** Easter Sunday of `year` as an ISO date (`YYYY-MM-DD`). */
+export function easterSunday(year: number): string {
+  return iso(easterSundayDate(year));
+}
+
 function plusDays(d: Date, n: number): Date {
   return new Date(d.getTime() + n * 86_400_000);
 }
@@ -52,7 +62,7 @@ export function settlementSystemFor(currency: string): SettlementSystem {
 
 /** The closing days (not weekends) of `system` in `year`, as ISO dates. */
 export function closingDays(system: SettlementSystem, year: number): ReadonlySet<string> {
-  const easter = easterSunday(year);
+  const easter = easterSundayDate(year);
   const goodFriday = iso(plusDays(easter, -2));
   const easterMonday = iso(plusDays(easter, 1));
   const y = String(year).padStart(4, '0');
@@ -64,6 +74,7 @@ export function closingDays(system: SettlementSystem, year: number): ReadonlySet
     `${y}-01-02`,
     goodFriday,
     easterMonday,
+    `${y}-05-01`,
     iso(plusDays(easter, 39)), // Ascension Day
     iso(plusDays(easter, 50)), // Whit Monday
     `${y}-08-01`,

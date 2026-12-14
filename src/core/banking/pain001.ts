@@ -63,11 +63,12 @@
 import { baseCurrencyOf } from '../fx/rates.js';
 import type { WorkspaceContext } from '../context.js';
 import { ok, err } from '../result.js';
-import type { Result } from '../result.js';
+import type { Err, Result } from '../result.js';
 import { requireString, requireDate, optionalDate, optionalId } from '../ledger/inputGuards.js';
 import { getBankAccount, validateIban } from './bankAccounts.js';
 import { listVendorBills, getVendorBill } from '../purchase/index.js';
-import { classifyReference, isValidQrrReference, isValidScorReference } from '../payments/reference.js';
+import { billReferenceRefusal, classifyBillReference, isValidQrrReference, isValidScorReference, type BillReferenceFields } from '../payments/reference.js';
+import { isAllZeroQrrReference } from '../sales/qrbill.js';
 import { recordPayment, PAYMENT_INTENTS } from '../payments/index.js';
 import { purchaseSkontoVatMinor, planRefusal } from '../payments/payment.js';
 import { getCompanyProfile } from '../setup/companyProfile.js';
@@ -516,7 +517,8 @@ export function listPayableOpenItems(ctx: WorkspaceContext, input: ListPayableOp
   const items = bills.map((b) => {
     const vendorId = b.vendorId as string;
     const profile = readCreditorProfile(ctx, vendorId);
-    const classified = classifyReference((b.vendorReference as string | null) ?? undefined);
+    // D237: the stated reference first, the same rule the draft applies (classifyBillReference).
+    const classified = classifyBillReference(b as BillReferenceFields);
     return {
       billId: b.id as string,
       vendorId,
@@ -558,7 +560,11 @@ export function listPayableOpenItems(ctx: WorkspaceContext, input: ListPayableOp
  * a hold on the supplier under `creditor_payments.vendor_hold = honor`, an IBAN change waiting for a
  * person, an unconfirmed first IBAN.
  */
-function payBlock(ctx: WorkspaceContext, b: Record<string, unknown>, profile: CreditorProfileRow | undefined): string | null {
+function payBlock(
+  ctx: WorkspaceContext,
+  b: Record<string, unknown>,
+  profile: CreditorProfileRow | undefined,
+): 'bill_on_hold' | 'direct_debit_supplier' | 'vendor_on_hold' | 'iban_change_pending' | 'iban_unconfirmed' | null {
   if (typeof b.holdReason === 'string' && b.holdReason.length > 0) return 'bill_on_hold';
   if (profile === undefined) return null;
   if (profile.direct_debit === 1) return 'direct_debit_supplier';
@@ -641,17 +647,10 @@ function prepareBatchItems(
   for (const { billId, amountMinor: askedAmount, skontoMinor: askedSkonto, skontoReason, executionDate: itemDate } of selection) {
     const executionDate = itemDate ?? runExecutionDate;
     let askedMinor = askedAmount;
-    const got = getVendorBill(ctx, { vendorBillId: billId });
-    if (!got.ok) return err('not_found', { vendorBillId: billId });
-    const bill = got.vendorBill as Record<string, unknown>;
-
-    if (bill.status !== 'posted') {
-      return err('not_payable', { vendorBillId: billId, reason: 'not_posted', status: bill.status });
-    }
+    const open = openBillOf(ctx, billId);
+    if ('refusal' in open) return open.refusal.result;
+    const bill = open.bill;
     const openMinor = bill.openMinor as number;
-    if (openMinor <= 0) {
-      return err('not_payable', { vendorBillId: billId, reason: 'already_settled' });
-    }
     // D237 / A48 (kr-pay-skonto): the transfer pays the open amount less the net Skonto and its Vorsteuer; the
     // plan A14 will book at mark paid is checked now (window, terms, full settlement), so a run never carries a
     // Skonto its settlement would refuse.
@@ -686,132 +685,224 @@ function prepareBatchItems(
     else if (batchCurrency !== currency) {
       return err('mixed_currency', { expected: batchCurrency, found: currency, vendorBillId: billId });
     }
-    if (!BATCHABLE_CURRENCIES.has(currency)) {
-      return err('unsupported_currency', { vendorBillId: billId, currency, allowed: [...BATCHABLE_CURRENCIES] });
-    }
-
-    const existingBatch = liveBatchFor(ctx, billId);
-    if (existingBatch !== null) {
-      return err('already_batched', { vendorBillId: billId, batchId: existingBatch });
-    }
-    const held = matchHoldRefusal(ctx.store.db, ctx.workspaceId, billId); if (held !== undefined) return held; // D236 ek-use-pay-gate (match slice)
-
-    const vendorId = bill.vendorId as string;
-    // D148 (G04 critic merge note): the creditor name is snapshotted into the file the bank receives, so
-    // a vendor without one is REFUSED here. The old renderer fell back to the vendor's database id, and a
-    // surrogate id must never reach a bank as a creditor name (a restore would also rewrite it).
-    const creditorName = resolveContactRef(ctx, vendorId)?.name ?? null;
-    if (creditorName === null || isBlankName(creditorName)) {
-      return err('creditor_name_missing', {
-        vendorBillId: billId,
-        vendorId,
-        reason: 'vendor_unnamed',
-        hint: 'give this vendor a name in the contacts before batching this bill',
-      });
-    }
-    const profile = readCreditorProfile(ctx, vendorId);
-    if (profile === undefined) {
-      return err('needs_creditor_iban', {
-        vendorBillId: billId,
-        vendorId,
-        hint: 'call set_creditor_bank_profile with this vendor and their IBAN before batching this bill',
-      });
-    }
-    const blocked = payBlock(ctx, bill, profile);
-    if (blocked !== null) {
-      return err(blocked, {
-        vendorBillId: billId,
-        vendorId,
-        ...(blocked === 'bill_on_hold' ? { holdReason: bill.holdReason } : {}),
-        ...(blocked === 'vendor_on_hold' ? { holdReason: profile.payment_hold_reason } : {}),
-        ...(blocked === 'iban_change_pending' ? { pendingIban: profile.pending_iban, hint: 'confirm or reject the new IBAN (confirm_creditor_iban) first' } : {}),
-        ...(blocked === 'iban_unconfirmed' ? { hint: 'confirm the supplier IBAN (confirm_creditor_iban) first' } : {}),
-        ...(blocked === 'direct_debit_supplier' ? { hint: 'this supplier collects by direct debit; the bank line settles the bill' } : {}),
-      });
-    }
-    const isQrIban = profile.is_qr_iban === 1;
-
-    // D237 (kr-use-capture-ref, kr-pay-invalid-scor): the bill's own payment reference wins (the capture or a
-    // person stated it and it was checked then); a bill written before D237 classifies its invoice number as
-    // it always did, but a string shaped like an RF reference that fails its check digits is refused, never
-    // sent as free text where the supplier cannot match it.
-    const statedKind = bill.paymentReferenceKind as string | null;
-    const message = (bill.paymentMessage as string | null) ?? null;
-    const classified = statedKind === 'qrr' || statedKind === 'scor'
-      ? { kind: statedKind, valid: true, value: bill.paymentReference as string }
-      : statedKind === 'none'
-        ? { kind: 'none' as const, valid: true, value: null }
-        : classifyReference((bill.vendorReference as string | null) ?? undefined);
-    if (statedKind === null && classified.kind === 'scor' && !classified.valid) {
-      return err('invalid_scor_reference', {
-        vendorBillId: billId,
-        reference: bill.vendorReference,
-        hint: 'the RF reference fails its check digits: correct it (update_vendor_bill_reference) from the paper bill',
-      });
-    }
-    if (statedKind === null && classified.kind === 'none' && typeof bill.vendorReference === 'string' && /^RF\d{2}/i.test(bill.vendorReference.replace(/\s+/g, ''))) {
-      return err('invalid_scor_reference', {
-        vendorBillId: billId,
-        reference: bill.vendorReference,
-        hint: 'this looks like an RF creditor reference but is not a valid one: correct it (update_vendor_bill_reference)',
-      });
-    }
-    let referenceKind: 'qrr' | 'scor' | 'none';
-    let referenceValue: string | null;
-    if (isQrIban) {
-      // SIX IG (pain.001) CH16/CH17: a QR-IBAN creditor account MUST carry a QRR reference and MUST
-      // NOT carry unstructured remittance. Nothing here invents one.
-      if (classified.kind !== 'qrr' || !classified.valid) {
-        return err('needs_qrr_reference', {
-          vendorBillId: billId,
-          hint: "this bill's vendorReference is not a valid QRR; record it as the 27-digit reference printed on the paper QR-bill",
-        });
-      }
-      referenceKind = 'qrr';
-      referenceValue = classified.value;
-    } else if (classified.kind === 'scor' && classified.valid) {
-      referenceKind = 'scor';
-      referenceValue = classified.value;
-    } else if (classified.kind === 'qrr') {
-      // A QRR reference is only legal against a QR-IBAN (SIX IG CH16). Refused rather than downgraded.
-      return err('invalid_reference', { vendorBillId: billId, reason: 'qrr_reference_on_plain_iban' });
-    } else {
-      referenceKind = 'none';
-      // SIX IG: Ustrd is max 140 characters, one occurrence. D237: the QR-bill's message first, else the
-      // invoice number, as it always was.
-      const text = message ?? (bill.vendorReference as string | null) ?? null;
-      referenceValue = text === null ? null : text.slice(0, 140);
-    }
-    const textRule = getSetting<string>(ctx, 'creditor_payments.text_outside_charset');
-    const name = paymentText(creditorName, 70, textRule);
-    if ('refused' in name) return err('text_outside_charset', { vendorBillId: billId, field: 'creditorName', text: creditorName, ...name.refused });
-    const ustrd = referenceKind === 'none' && referenceValue !== null ? paymentText(referenceValue, 140, textRule) : null;
-    if (ustrd !== null && 'refused' in ustrd) return err('text_outside_charset', { vendorBillId: billId, field: 'message', text: referenceValue, ...ustrd.refused });
-    const addtl = referenceKind !== 'none' && message !== null ? paymentText(message, 140, textRule) : null;
-    if (addtl !== null && 'refused' in addtl) return err('text_outside_charset', { vendorBillId: billId, field: 'message', text: message, ...addtl.refused });
-
-    const address = creditorAddressOf(ctx, vendorId, textRule);
-    if (address !== null && 'refused' in address) return err(address.refused.error as string, { vendorBillId: billId, vendorId, ...address.refused });
+    // D237: every rule that refuses ONE bill whatever else the run holds is one function (payeeOfBill), the
+    // same the liquidity plan's draft asks (billRunRefusal), so a line it calls draftable is never refused here.
+    const payee = payeeOfBill(ctx, billId, bill);
+    if ('refusal' in payee) return payee.refusal.result;
     prepared.push({
-      creditorAddress: address,
+      ...payee,
       executionDate: itemDate ?? null,
       billId,
-      vendorId,
-      message: addtl !== null && 'text' in addtl ? addtl.text : null,
       openMinor,
       amountMinor: askedMinor ?? openMinor,
       skontoMinor,
       skontoReason,
       currency,
-      creditorIban: profile.iban,
-      isQrIban,
-      referenceKind,
-      referenceValue: ustrd !== null && 'text' in ustrd ? ustrd.text : referenceValue,
-      creditorName: name.text,
     });
   }
 
   return prepared;
+}
+
+/**
+ * §H-ENUM: why a payment run refuses ONE bill whatever else the run holds. The codes are the per-bill rules of
+ * `prepareBatchItems`, named for the liquidity plan's `notDrafted` (A40): `no_longer_open` (not found, not
+ * posted, nothing open), the D237 pay blocks, the D236 match hold, the creditor name, IBAN and reference rules,
+ * and the SPS text and address rules (`text_too_long` whatever `creditor_payments.text_outside_charset` says,
+ * `text_outside_charset` under `refuse`, `invalid_creditor_address` for any refused part of the address). The
+ * run-level checks (the part paid, the Skonto plan, a second currency in one run, the run's date) are not here.
+ * Under `creditor_payments.date_per_bill = on` an item's own date is checked per bill in `createPaymentBatch`; the
+ * liquidity plan's draft names each item's date (the plan's, a clearing day), so that check never refuses it.
+ */
+export const BILL_RUN_REFUSALS = [
+  'no_longer_open',
+  'unsupported_currency',
+  'already_batched',
+  'match_variance_held',
+  'creditor_name_missing',
+  'needs_creditor_iban',
+  'bill_on_hold',
+  'direct_debit_supplier',
+  'vendor_on_hold',
+  'iban_change_pending',
+  'iban_unconfirmed',
+  'invalid_scor_reference',
+  'needs_qrr_reference',
+  'invalid_reference',
+  'text_too_long',
+  'text_outside_charset',
+  'invalid_creditor_address',
+] as const;
+export type BillRunRefusalCode = (typeof BILL_RUN_REFUSALS)[number];
+
+/** One bill refused: the code a reader sorts by, and the very refusal `create_payment_batch` returns for it. */
+export interface BillRunRefusal {
+  code: BillRunRefusalCode;
+  result: Err;
+}
+
+/** What the file carries for one bill's creditor, once every per-bill rule passed. */
+type PreparedPayee = Pick<PreparedItem, 'vendorId' | 'creditorName' | 'creditorAddress' | 'creditorIban' | 'isQrIban' | 'referenceKind' | 'referenceValue' | 'message'>;
+
+const refuse = (code: BillRunRefusalCode, result: Err): { refusal: BillRunRefusal } => ({ refusal: { code, result } });
+
+/** A paymentText refusal by its kind: too long (any setting) or a character outside the SPS set (`refuse`). */
+const textCode = (refused: Record<string, unknown>): BillRunRefusalCode => (refused.reason === 'too_long' ? 'text_too_long' : 'text_outside_charset');
+
+/** The bill as A17 reads it, if a run may still pay it: found, posted, something open. */
+function openBillOf(ctx: WorkspaceContext, billId: string): { bill: Record<string, unknown> } | { refusal: BillRunRefusal } {
+  const got = getVendorBill(ctx, { vendorBillId: billId });
+  if (!got.ok) return refuse('no_longer_open', err('not_found', { vendorBillId: billId }));
+  const bill = got.vendorBill as Record<string, unknown>;
+  if (bill.status !== 'posted') {
+    return refuse('no_longer_open', err('not_payable', { vendorBillId: billId, reason: 'not_posted', status: bill.status }));
+  }
+  if ((bill.openMinor as number) <= 0) {
+    return refuse('no_longer_open', err('not_payable', { vendorBillId: billId, reason: 'already_settled' }));
+  }
+  return { bill };
+}
+
+/**
+ * The per-bill rules of a payment run (D237, D236, D148): the bill's creditor as the file carries it, or why the
+ * run refuses this bill whatever else it holds. ONE function, read by `prepareBatchItems` (to build the run) and
+ * by `billRunRefusal` (the liquidity plan's draft, A40), so the two never disagree on a bill.
+ */
+function payeeOfBill(ctx: WorkspaceContext, billId: string, bill: Record<string, unknown>): PreparedPayee | { refusal: BillRunRefusal } {
+  const currency = bill.currency as string;
+  if (!BATCHABLE_CURRENCIES.has(currency)) {
+    return refuse('unsupported_currency', err('unsupported_currency', { vendorBillId: billId, currency, allowed: [...BATCHABLE_CURRENCIES] }));
+  }
+
+  const existingBatch = liveBatchFor(ctx, billId);
+  if (existingBatch !== null) {
+    return refuse('already_batched', err('already_batched', { vendorBillId: billId, batchId: existingBatch }));
+  }
+  const held = matchHoldRefusal(ctx.store.db, ctx.workspaceId, billId); // D236 ek-use-pay-gate (match slice)
+  if (held !== undefined) return refuse('match_variance_held', held);
+
+  const vendorId = bill.vendorId as string;
+  // D148 (G04 critic merge note): the creditor name is snapshotted into the file the bank receives, so
+  // a vendor without one is REFUSED here. The old renderer fell back to the vendor's database id, and a
+  // surrogate id must never reach a bank as a creditor name (a restore would also rewrite it).
+  const creditorName = resolveContactRef(ctx, vendorId)?.name ?? null;
+  if (creditorName === null || isBlankName(creditorName)) {
+    return refuse('creditor_name_missing', err('creditor_name_missing', {
+      vendorBillId: billId,
+      vendorId,
+      reason: 'vendor_unnamed',
+      hint: 'give this vendor a name in the contacts before batching this bill',
+    }));
+  }
+  const profile = readCreditorProfile(ctx, vendorId);
+  if (profile === undefined) {
+    return refuse('needs_creditor_iban', err('needs_creditor_iban', {
+      vendorBillId: billId,
+      vendorId,
+      hint: 'call set_creditor_bank_profile with this vendor and their IBAN before batching this bill',
+    }));
+  }
+  const blocked = payBlock(ctx, bill, profile);
+  if (blocked !== null) {
+    return refuse(blocked, err(blocked, {
+      vendorBillId: billId,
+      vendorId,
+      ...(blocked === 'bill_on_hold' ? { holdReason: bill.holdReason } : {}),
+      ...(blocked === 'vendor_on_hold' ? { holdReason: profile.payment_hold_reason } : {}),
+      ...(blocked === 'iban_change_pending' ? { pendingIban: profile.pending_iban, hint: 'confirm or reject the new IBAN (confirm_creditor_iban) first' } : {}),
+      ...(blocked === 'iban_unconfirmed' ? { hint: 'confirm the supplier IBAN (confirm_creditor_iban) first' } : {}),
+      ...(blocked === 'direct_debit_supplier' ? { hint: 'this supplier collects by direct debit; the bank line settles the bill' } : {}),
+    }));
+  }
+  const isQrIban = profile.is_qr_iban === 1;
+
+  // D237 (kr-use-capture-ref, kr-pay-invalid-scor): the bill's own payment reference wins (the capture or a
+  // person stated it and it was checked then); a bill written before D237 classifies its invoice number as
+  // it always did. Whether the reference is refused is ONE rule (billReferenceRefusal): an RF reference
+  // failing its check digits is never sent as free text.
+  const message = (bill.paymentMessage as string | null) ?? null;
+  // A stated reference is checked again (classifyBillReference): one stored before 13.12.2026 may be the
+  // all-zero QRR SIX forbids (IG v2.3 ch. 2.12.1), which generate_pain001 would refuse only after release.
+  const refused = billReferenceRefusal(bill as BillReferenceFields, isQrIban);
+  const classified = refused?.classified ?? classifyBillReference(bill as BillReferenceFields);
+  if (refused?.code === 'invalid_scor_reference') {
+    return refuse('invalid_scor_reference', err('invalid_scor_reference', {
+      vendorBillId: billId,
+      reference: classified.value ?? bill.vendorReference,
+      hint: 'the RF reference fails its check digits: correct it (update_vendor_bill_reference) from the paper bill',
+    }));
+  }
+  let referenceKind: 'qrr' | 'scor' | 'none';
+  let referenceValue: string | null;
+  if (isQrIban) {
+    // SIX IG (pain.001) CH16/CH17: a QR-IBAN creditor account MUST carry a QRR reference and MUST
+    // NOT carry unstructured remittance. Nothing here invents one.
+    if (refused?.code === 'needs_qrr_reference') {
+      const zeros = classified.kind === 'qrr' && isAllZeroQrrReference(classified.value ?? '');
+      return refuse('needs_qrr_reference', err('needs_qrr_reference', {
+        vendorBillId: billId,
+        ...(zeros ? { reason: 'qrr_all_zeros' } : {}),
+        hint: zeros
+          ? 'the stored QR reference is zeros only, which SIX does not allow (IG v2.3); ask the supplier for the bill again and correct it (update_vendor_bill_reference)'
+          : "this bill's vendorReference is not a valid QRR; record it as the 27-digit reference printed on the paper QR-bill",
+      }));
+    }
+    referenceKind = 'qrr';
+    referenceValue = classified.value;
+  } else if (classified.kind === 'scor' && classified.valid) {
+    referenceKind = 'scor';
+    referenceValue = classified.value;
+  } else if (refused?.code === 'invalid_reference') {
+    // A QRR reference is only legal against a QR-IBAN (SIX IG CH16). Refused rather than downgraded.
+    return refuse('invalid_reference', err('invalid_reference', { vendorBillId: billId, reason: 'qrr_reference_on_plain_iban' }));
+  } else {
+    referenceKind = 'none';
+    // SIX IG: Ustrd is max 140 characters, one occurrence. D237: the QR-bill's message first, else the
+    // invoice number, as it always was.
+    const text = message ?? (bill.vendorReference as string | null) ?? null;
+    referenceValue = text === null ? null : text.slice(0, 140);
+  }
+  const textRule = getSetting<string>(ctx, 'creditor_payments.text_outside_charset');
+  const name = paymentText(creditorName, 70, textRule);
+  if ('refused' in name) {
+    return refuse(textCode(name.refused), err('text_outside_charset', { vendorBillId: billId, field: 'creditorName', text: creditorName, ...name.refused }));
+  }
+  const ustrd = referenceKind === 'none' && referenceValue !== null ? paymentText(referenceValue, 140, textRule) : null;
+  if (ustrd !== null && 'refused' in ustrd) {
+    return refuse(textCode(ustrd.refused), err('text_outside_charset', { vendorBillId: billId, field: 'message', text: referenceValue, ...ustrd.refused }));
+  }
+  const addtl = referenceKind !== 'none' && message !== null ? paymentText(message, 140, textRule) : null;
+  if (addtl !== null && 'refused' in addtl) {
+    return refuse(textCode(addtl.refused), err('text_outside_charset', { vendorBillId: billId, field: 'message', text: message, ...addtl.refused }));
+  }
+
+  const address = creditorAddressOf(ctx, vendorId, textRule);
+  if (address !== null && 'refused' in address) {
+    return refuse('invalid_creditor_address', err(address.refused.error as string, { vendorBillId: billId, vendorId, ...address.refused }));
+  }
+  return {
+    vendorId,
+    creditorName: name.text,
+    creditorAddress: address,
+    creditorIban: profile.iban,
+    isQrIban,
+    referenceKind,
+    referenceValue: ustrd !== null && 'text' in ustrd ? ustrd.text : referenceValue,
+    message: addtl !== null && 'text' in addtl ? addtl.text : null,
+  };
+}
+
+/**
+ * D237 / A40: would a payment run refuse this bill whatever else it holds, and why (null: the run takes it).
+ * The liquidity plan's draft asks this before it calls `create_payment_batch`, so a line it drafts is never
+ * refused by the run, which would roll back every run of the plan draft. It reads what the run reads, through
+ * the very function the run builds its items with (`payeeOfBill`), so the two cannot drift apart.
+ */
+export function billRunRefusal(ctx: WorkspaceContext, billId: string): BillRunRefusal | null {
+  const open = openBillOf(ctx, billId);
+  if ('refusal' in open) return open.refusal;
+  const payee = payeeOfBill(ctx, billId, open.bill);
+  return 'refusal' in payee ? payee.refusal : null;
 }
 
 /**

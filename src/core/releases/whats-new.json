@@ -2,6 +2,62 @@
   "$comment": "What's new (spec O00, D199): shown once in the Studio after an update and on tillbooks.ch/changelog. One entry per released version, newest first; the first entry may be the one \"unreleased\" entry (no date) for develop builds, renamed to the version when it is released. Each entry holds 2 to 4 items: kind (new, improved or fixed), icon (a name from RELEASE_ICONS in notes.ts), a title of at most 40 characters with no final period, a body of ONE sentence of at most 110 characters ending in a period, both in en and de-CH (du, real umlauts, ss never the sharp s), no em dashes, through the humanizer. Optional go: a Studio route such as /journal. node ops/release.mjs bump refuses a version without an entry, and test/releases/whats-new.test.mjs fails when the running version has none.",
   "releases": [
     {
+      "version": "1.0.0-beta.10",
+      "date": "2026-12-14",
+      "items": [
+        {
+          "kind": "fixed",
+          "icon": "bank",
+          "title": {
+            "en": "No all-zero QR reference",
+            "de-CH": "Keine QR-Referenz aus lauter Nullen"
+          },
+          "body": {
+            "en": "SIX forbids a QR reference of only zeros; issuing, reading a bill and the payment run now refuse it.",
+            "de-CH": "SIX verbietet eine QR-Referenz aus lauter Nullen; Ausstellen, Einlesen und der Zahllauf lehnen sie ab."
+          },
+          "go": "/payments"
+        },
+        {
+          "kind": "fixed",
+          "icon": "bank",
+          "title": {
+            "en": "1 May is a bank holiday",
+            "de-CH": "Der 1. Mai ist kein Bankwerktag"
+          },
+          "body": {
+            "en": "SIX SIC is closed on 1 May, so a payment run dated that day moves to the next banking day.",
+            "de-CH": "SIX SIC ist am Tag der Arbeit zu, darum rückt ein Zahllauf an diesem Tag auf den nächsten Bankwerktag."
+          },
+          "go": "/payments"
+        },
+        {
+          "kind": "improved",
+          "icon": "bank",
+          "title": {
+            "en": "Pay day skips bank holidays",
+            "de-CH": "Zahltag meidet Bankfeiertage"
+          },
+          "body": {
+            "en": "In a new book the salary pay day moves past SIC closing days; an existing book keeps its own list.",
+            "de-CH": "In einem neuen Buch rückt der Zahltag über die SIC-Feiertage hinaus; ein bestehendes Buch behält seine Liste."
+          }
+        },
+        {
+          "kind": "fixed",
+          "icon": "bank",
+          "title": {
+            "en": "The liquidity plan drafts every run",
+            "de-CH": "Liquiditätsplan entwirft jeden Lauf"
+          },
+          "body": {
+            "en": "The plan checks each bill by the payment run's own rules, so one refused bill no longer stops the draft.",
+            "de-CH": "Der Plan prüft jede Rechnung nach den Regeln des Zahllaufs; eine abgelehnte Rechnung stoppt den Entwurf nicht."
+          }
+        }
+      ]
+    },
+    {
       "version": "1.0.0-beta.9",
       "date": "2026-12-13",
       "items": [

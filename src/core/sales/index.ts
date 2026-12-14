@@ -172,13 +172,18 @@ export {
   FrozenPaymentPartError,
   FROZEN_PAYMENT_PART_REASON,
   validateQrBill,
+  QR_NOTIFICATION_TEXT,
+  isQrNotification,
   buildQrrReference,
   isValidQrrReference,
+  isAllZeroQrrReference,
   buildScorReference,
   isValidScorReference,
   mod10RecursiveCheckDigit,
   iso11649CheckDigits,
   buildSwicoS1,
+  validateSwicoS1,
+  SwicoS1InputError,
   swicoEscape,
   bpToPercentString,
   formatQrAmount,
@@ -188,7 +193,7 @@ export {
   QrPayloadCharsetError,
   SWISS_QR_IG_VERSION,
 } from './qrbill.js';
-export type { BuildQrBillInput, QrBill, QrStructuredAddress, QrReferenceType, SwicoS1Input, QrGuardContext } from './qrbill.js';
+export type { BuildQrBillInput, QrBill, QrStructuredAddress, QrReferenceType, SwicoS1Input, SwicoS1Issue, QrGuardContext } from './qrbill.js';
 
 // A11, the SCANNABLE graphic. `qrbill.ts` says WHAT to encode; this says what the customer actually
 // scans, in the two forms that reach one: PDF content-stream operators for the invoice artifact, and

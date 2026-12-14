@@ -307,6 +307,7 @@
       "payroll.net_pay_iban_check": "warn",
       "payroll.net_pay_account": "2261",
       "payroll.pay_day": 26,
+      "payroll.pay_day_calendar": "own_list",
       "payroll.bank_holidays": "01-01,08-01,12-25,12-26",
       "payroll.advances": "on",
       "payroll.advance_deducted_by_provider": true,

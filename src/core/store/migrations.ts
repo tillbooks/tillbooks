@@ -1771,4 +1771,9 @@ export const DATA_MIGRATIONS: readonly DataMigration[] = [
     name: 'u3-default-pin-payroll.export_missing_ahv: every existing workspace keeps handing off a person without an AHV number with an empty field (allow); a new book refuses and names the person (D253)',
     apply: u3Pin('payroll.export_missing_ahv'),
   },
+  {
+    generation: 33,
+    name: 'u3-default-pin-payroll.pay_day_calendar: every existing workspace keeps moving the pay day off weekends and its own list only (own_list); a new book also skips the SIC closing days (D273)',
+    apply: u3Pin('payroll.pay_day_calendar'),
+  },
 ];

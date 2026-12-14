@@ -156,6 +156,7 @@
       "needs_fx_rate": "Für {pair} fehlt der Kurs vom {date}.",
       "permission_denied": "Dir fehlt die Berechtigung, Zahlungen zu buchen.",
       "reference_check_digit": "Prüfziffer stimmt nicht. Prüf die Referenz noch einmal.",
+      "qrr_all_zeros": "Eine QR-Referenz nur aus Nullen ist nicht zulässig.",
       "reference_unknown": "Diese Referenz gehört zu keinem offenen Posten in diesem Arbeitsbereich.",
       "currency_mismatch": "Eine Zahlung in {payCur} kann einen Beleg in {docCur} nicht begleichen.",
       "intent_required": "Die Zahlung wurde ohne ausdrückliche Absicht gesendet und darum nicht gebucht.",

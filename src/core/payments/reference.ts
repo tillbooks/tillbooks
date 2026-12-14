@@ -30,6 +30,7 @@
 
 import {
   mod10RecursiveCheckDigit,
+  isAllZeroQrrReference,
   isValidQrrReference,
   isValidScorReference,
   buildQrrReference,
@@ -55,7 +56,10 @@ export interface ClassifiedReference {
   value: string | null;
   /** False only for a structured reference whose check digits fail. Free text is always valid. */
   valid: boolean;
-  /** `reference_check_digit` when a structured reference failed its own check, else null. */
+  /**
+   * `reference_check_digit` when a structured reference failed its own check, `qrr_all_zeros` for the QRR of
+   * zeros only (its check digit is right, SIX forbids it: IG v2.3 ch. 2.12.1), else null.
+   */
   error: string | null;
 }
 
@@ -78,7 +82,8 @@ export function classifyReference(input: string | null | undefined): ClassifiedR
 
   if (/^\d{27}$/.test(compact)) {
     const valid = isValidQrrReference(compact);
-    return { kind: 'qrr', value: compact, valid, error: valid ? null : 'reference_check_digit' };
+    const error = valid ? null : isAllZeroQrrReference(compact) ? 'qrr_all_zeros' : 'reference_check_digit';
+    return { kind: 'qrr', value: compact, valid, error };
   }
   if (/^[Rr][Ff]/.test(compact)) {
     const upper = compact.toUpperCase();
@@ -91,6 +96,62 @@ export function classifyReference(input: string | null | undefined): ClassifiedR
     }
   }
   return { kind: 'free_text', value: trimmed, valid: true, error: null };
+}
+
+/** The reference fields of a supplier bill, as A17's read model and the open-payables read carry them. */
+export interface BillReferenceFields {
+  paymentReferenceKind?: string | null;
+  paymentReference?: string | null;
+  vendorReference?: string | null;
+}
+
+/**
+ * D237: the reference a payment run sends for a supplier bill. A stated payment reference (the capture or a
+ * person stated it) wins and is checked again, because one stored before 13.12.2026 may be the all-zero QRR
+ * SIX forbids (IG v2.3 ch. 2.12.1); a bill with none classifies its invoice number as it always did.
+ *
+ * ONE rule for the run's draft (`createPaymentBatch`) and for the two views that predict it
+ * (`listPayableOpenItems` and the liquidity plan's draft), so a view can never call a bill ready that the
+ * draft then refuses.
+ */
+export function classifyBillReference(bill: BillReferenceFields): ClassifiedReference {
+  const stated = bill.paymentReferenceKind ?? null;
+  if (stated === 'none') return { kind: 'none', value: null, valid: true, error: null };
+  if (stated === 'qrr' || stated === 'scor') {
+    const value = bill.paymentReference ?? null;
+    if (value === null) return { kind: stated, value: null, valid: false, error: 'reference_check_digit' };
+    if (stated === 'qrr') {
+      const valid = isValidQrrReference(value);
+      const error = valid ? null : isAllZeroQrrReference(value) ? 'qrr_all_zeros' : 'reference_check_digit';
+      return { kind: 'qrr', value, valid, error };
+    }
+    const valid = isValidScorReference(value);
+    return { kind: 'scor', value, valid, error: valid ? null : 'reference_check_digit' };
+  }
+  return classifyReference(bill.vendorReference ?? undefined);
+}
+
+/** Why a payment run refuses a bill's reference: the codes `createPaymentBatch` returns, by name. */
+export type BillReferenceRefusal = 'needs_qrr_reference' | 'invalid_reference' | 'invalid_scor_reference';
+
+/**
+ * D237: does a payment run refuse this bill's reference, given the creditor account it pays to? ONE rule for
+ * the run's draft (`createPaymentBatch`) and the liquidity plan's draft, so the plan never calls a bill
+ * draftable that the run then refuses (which would roll back every run of the plan draft).
+ *
+ * - An RF reference that fails its check digits is refused, stated or not: it is never sent as free text,
+ *   where the supplier cannot match it.
+ * - A QR-IBAN needs a valid QRR (SIX IG CH16/CH17); a QRR on a plain IBAN is refused, never downgraded.
+ */
+export function billReferenceRefusal(
+  bill: BillReferenceFields,
+  isQrIban: boolean,
+): { code: BillReferenceRefusal; classified: ClassifiedReference } | null {
+  const classified = classifyBillReference(bill);
+  if (classified.kind === 'scor' && !classified.valid) return { code: 'invalid_scor_reference', classified };
+  if (isQrIban) return classified.kind === 'qrr' && classified.valid ? null : { code: 'needs_qrr_reference', classified };
+  if (classified.kind === 'qrr') return { code: 'invalid_reference', classified };
+  return null;
 }
 
 /**

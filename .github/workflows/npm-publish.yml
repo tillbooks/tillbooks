@@ -1,0 +1,184 @@
+name: publish npm
+
+# Publish the `tillbooks` package to npm from public `main`, with no token and no second factor.
+#
+#   gh workflow run npm-publish.yml --repo tillbooks/tillbooks --ref main -f version=<v> [-f latest=true] [-f commit=<sha>]
+#
+# Auth is npm trusted publishing (GitHub Actions OIDC): npm trusts this exact workflow file in
+# tillbooks/tillbooks, set once on npmjs.com (package tillbooks, Settings, Trusted publisher: GitHub
+# Actions, organisation tillbooks, repository tillbooks, workflow npm-publish.yml, with "npm publish"
+# and "Allow npm dist-tag" ticked). No NPM_TOKEN secret exists and none is read. Provenance is
+# attached automatically because the repository and the package are public.
+#
+# Docs read 13.12.2026 (docs.npmjs.com/trusted-publishers): publishing needs npm CLI 11.5.1 or later
+# and Node 22.14.0 or later; `npm dist-tag` over OIDC needs npm 11.21.0 or later AND the "Allow npm
+# dist-tag" option on the trusted publisher, which is off by default. Only GitHub-hosted runners are
+# supported. package.json `repository.url` must point at this repository.
+#
+# The private-data scan of the tarball (`node ops/release.mjs scan-pack`) needs the private sources,
+# so it runs in the workshop BEFORE this dispatch, on a tarball packed from the same public commit.
+# Pass that commit as `commit` and this workflow refuses if main has moved since.
+#
+# This file is written in the private workshop (tillbooks/site) and ships to the public repo through
+# ops/publish-oss.mjs. Actions is disabled on the workshop, and the job is guarded to the public
+# repository anyway, so it stays inert anywhere else.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to publish, equal to package.json on main (e.g. 1.0.0-beta.10)'
+        required: true
+        type: string
+      latest:
+        description: 'Also point the "latest" dist-tag at this version'
+        required: false
+        type: boolean
+        default: false
+      commit:
+        description: 'Optional: the public main commit the tarball scan ran on; refuse if main differs'
+        required: false
+        type: string
+        default: ''
+
+# Workflow-wide: read only. Only the small publish job below may mint an OIDC token, and it runs no
+# third-party code: the build job (npm ci, lifecycle scripts, the Studio build) cannot publish.
+permissions:
+  contents: read
+
+concurrency:
+  group: npm-publish
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    if: github.repository == 'tillbooks/tillbooks'
+    outputs:
+      sha256: ${{ steps.pack.outputs.sha256 }}
+    env:
+      # Pin the npm CLI so a release of npm can never silently change what this workflow executes.
+      # 11.21.0 is the floor for `npm dist-tag` by OIDC. Bump deliberately.
+      NPM_CLI_VERSION: 11.21.3
+      VERSION: ${{ inputs.version }}
+      EXPECT_COMMIT: ${{ inputs.commit }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      # No registry-url: setup-node would then write an .npmrc that expects NODE_AUTH_TOKEN, and this
+      # workflow has no token. npm talks to registry.npmjs.org by default and authenticates by OIDC.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Install the pinned npm CLI
+        run: |
+          npm install -g "npm@${NPM_CLI_VERSION}"
+          npm --version
+      - name: Verify the commit, the version and that npm does not have it yet
+        run: |
+          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$'; then
+            echo "version '${VERSION}' is not a plain semver like 1.0.0-beta.10." >&2
+            exit 1
+          fi
+          head="$(git rev-parse HEAD)"
+          echo "public main is at ${head}"
+          if [ -n "$EXPECT_COMMIT" ] && [ "${head#"$EXPECT_COMMIT"}" = "$head" ]; then
+            echo "main is at ${head}, not at ${EXPECT_COMMIT} (the commit the tarball scan ran on)." >&2
+            exit 1
+          fi
+          pkg="$(node -p "require('./package.json').version")"
+          if [ "$pkg" != "$VERSION" ]; then
+            echo "package.json on main reads ${pkg}, the input asks for ${VERSION}." >&2
+            exit 1
+          fi
+          if out="$(npm view "tillbooks@${VERSION}" version 2>/dev/null)" && [ -n "$out" ]; then
+            echo "tillbooks@${VERSION} is already on npm; a version is published once." >&2
+            exit 1
+          fi
+          repo="$(node -p "(require('./package.json').repository||{}).url||''")"
+          case "$repo" in
+            *github.com/tillbooks/tillbooks.git|*github.com/tillbooks/tillbooks) ;;
+            *) echo "package.json repository.url is '${repo}'; trusted publishing needs github.com/tillbooks/tillbooks." >&2; exit 1 ;;
+          esac
+      - name: Install (root and Studio)
+        run: |
+          npm ci
+          (cd app && npm ci)
+      - name: Pack (prepack builds dist/ and the Studio)
+        id: pack
+        run: |
+          npm pack
+          ls -l "tillbooks-${VERSION}.tgz"
+          sha256sum "tillbooks-${VERSION}.tgz" | tee "tillbooks-${VERSION}.tgz.sha256"
+          echo "sha256=$(cut -d' ' -f1 "tillbooks-${VERSION}.tgz.sha256")" >> "$GITHUB_OUTPUT"
+      - name: Refuse anything outside package.json "files"
+        run: |
+          tar -tzf "tillbooks-${VERSION}.tgz" > tarball-files.txt
+          node -e '
+            const fs = require("node:fs")
+            const files = require("./package.json").files
+            const always = new Set(["package.json", "README.md", "LICENSE", "LICENSE.md", "CHANGELOG.md"])
+            const listed = fs.readFileSync("tarball-files.txt", "utf8").split("\n").filter(Boolean)
+            const bad = []
+            for (const entry of listed) {
+              if (!entry.startsWith("package/")) { bad.push(entry); continue }
+              const p = entry.slice("package/".length)
+              if (p === "" || p.endsWith("/")) continue
+              const ok = always.has(p) || files.some(f => f.endsWith("/") ? p.startsWith(f) : p === f)
+              if (!ok) bad.push(p)
+            }
+            if (bad.length) {
+              console.error("tarball holds files outside package.json files:\n  " + bad.join("\n  "))
+              process.exit(1)
+            }
+            console.log(`tarball clean against files: ${listed.length} entries`)
+          '
+      - uses: actions/upload-artifact@v6
+        with:
+          name: tillbooks-${{ inputs.version }}
+          path: |
+            tillbooks-${{ inputs.version }}.tgz
+            tillbooks-${{ inputs.version }}.tgz.sha256
+            tarball-files.txt
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    if: github.repository == 'tillbooks/tillbooks'
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      NPM_CLI_VERSION: 11.21.3
+      VERSION: ${{ inputs.version }}
+      SHA256: ${{ needs.build.outputs.sha256 }}
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Install the pinned npm CLI
+        run: |
+          npm install -g "npm@${NPM_CLI_VERSION}"
+          npm --version
+      - uses: actions/download-artifact@v7
+        with:
+          name: tillbooks-${{ inputs.version }}
+      - name: Check the tarball is the one the build job packed
+        run: |
+          echo "${SHA256}  tillbooks-${VERSION}.tgz" | sha256sum -c -
+      - name: Publish by OIDC
+        run: |
+          tag="$(node -e 'const v=process.argv[1]; console.log(v.includes("-") ? v.split("-")[1].split(".")[0] : "latest")' "$VERSION")"
+          echo "publishing tillbooks@${VERSION} under the \"${tag}\" dist-tag"
+          npm publish "tillbooks-${VERSION}.tgz" --tag "$tag" --access public
+      - name: Point "latest" at it
+        if: inputs.latest && contains(inputs.version, '-')
+        run: npm dist-tag add "tillbooks@${VERSION}" latest
+      - name: Show the dist-tags
+        run: |
+          for i in 1 2 3 4 5 6; do
+            if npm view "tillbooks@${VERSION}" version >/dev/null 2>&1; then break; fi
+            sleep 10
+          done
+          npm view tillbooks dist-tags

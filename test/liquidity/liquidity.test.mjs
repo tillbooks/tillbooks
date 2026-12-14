@@ -333,6 +333,285 @@ test('M8 (owner decision 30.09.2026): scheduled flows under the floor stop the p
   assert.equal(accepted.plan.skontoCapturedMinor, 0);
 });
 
+test('drafting reads the stated payment reference first, as the A18 draft does (D237): a valid one drafts, the all-zero QRR is refused by name', () => {
+  const QR_IBAN = 'CH4431999123000889012';
+  const run = (statedRef, key) => {
+    const w = world(undefined, 'Beispiel GmbH', key);
+    const db = w.deps.store.db;
+    // The plain-IBAN supplier pays to a QR-IBAN, and its bill states a QRR; its invoice number stays RE-bill-plain.
+    const a = db.prepare('UPDATE creditor_bank_profile SET iban = ?, is_qr_iban = 1 WHERE workspace_id = ? AND contact_id = (SELECT contact_id FROM vendor_bill WHERE id = ?)')
+      .run(QR_IBAN, w.workspaceId, w.plainBillId);
+    const b = db.prepare("UPDATE vendor_bill SET payment_reference_kind = 'qrr', payment_reference = ? WHERE workspace_id = ? AND id = ?")
+      .run(statedRef, w.workspaceId, w.plainBillId);
+    assert.deepEqual([a.changes, b.changes], [1, 1]);
+    const p = w.call('liquidity_plan_propose', { floorMinor: 1_000_000, idempotencyKey: `${key}-plan` });
+    return { w, d: w.call('liquidity_plan_draft_batches', { planId: p.planId, bankAccountId: w.bankAccountId, idempotencyKey: `${key}-draft` }) };
+  };
+  const good = run('210000000003139471430009017', 'qrr-good');
+  assert.equal(good.d.ok, true, JSON.stringify(good.d));
+  assert.ok(!good.d.notDrafted.some((n) => n.vendorBillId === good.w.plainBillId), JSON.stringify(good.d.notDrafted));
+  // The other bill takes Skonto and is refused too, so nothing is left to draft: the run answers by name.
+  const zeros = run('0'.repeat(27), 'qrr-zeros');
+  assert.equal(zeros.d.ok, false, JSON.stringify(zeros.d));
+  assert.equal(zeros.d.error, 'nothing_to_draft');
+  assert.ok(zeros.d.notDrafted.some((n) => n.vendorBillId === zeros.w.plainBillId && n.reason === 'needs_qrr_reference'), JSON.stringify(zeros.d.notDrafted));
+});
+
+test('drafting asks the run\'s own reference rule: a bad RF reference or a stated none on a QR-IBAN is a line in notDrafted, never an abort of every run (critic F1, F3)', () => {
+  const QR_IBAN = 'CH4431999123000889012';
+  const GOOD_QRR = '210000000003139471430009017';
+  const draft = (key, edit) => {
+    const w = world(undefined, 'Beispiel GmbH', key);
+    edit(w.deps.store.db, w);
+    const p = w.call('liquidity_plan_propose', { floorMinor: 1_000_000, idempotencyKey: `${key}-plan` });
+    return { w, d: w.call('liquidity_plan_draft_batches', { planId: p.planId, bankAccountId: w.bankAccountId, idempotencyKey: `${key}-draft` }) };
+  };
+  const reasonOf = ({ w, d }) => d.notDrafted?.find((n) => n.vendorBillId === w.plainBillId)?.reason ?? null;
+  // An unstated invoice number shaped like an RF reference that fails its check digits, on a plain IBAN.
+  const rf = draft('rf-bad', (db, w) => {
+    const r = db.prepare('UPDATE vendor_bill SET vendor_reference = ? WHERE workspace_id = ? AND id = ?').run('RF00ABC', w.workspaceId, w.plainBillId);
+    assert.equal(r.changes, 1);
+  });
+  assert.equal(rf.d.error, 'nothing_to_draft', JSON.stringify(rf.d));
+  assert.equal(reasonOf(rf), 'invalid_scor_reference', JSON.stringify(rf.d));
+  // A stated none on a QR-IBAN: the run would refuse it, so the plan does too.
+  const noneQr = draft('none-qr', (db, w) => {
+    db.prepare('UPDATE creditor_bank_profile SET iban = ?, is_qr_iban = 1 WHERE workspace_id = ? AND contact_id = (SELECT contact_id FROM vendor_bill WHERE id = ?)').run(QR_IBAN, w.workspaceId, w.plainBillId);
+    db.prepare("UPDATE vendor_bill SET vendor_reference = ?, payment_reference_kind = 'none', payment_reference = NULL WHERE workspace_id = ? AND id = ?").run(GOOD_QRR, w.workspaceId, w.plainBillId);
+  });
+  assert.equal(reasonOf(noneQr), 'needs_qrr_reference', JSON.stringify(noneQr.d));
+  // A stated none on a plain IBAN with a QRR-shaped invoice number: the run sends free text, so the plan drafts it.
+  const nonePlain = draft('none-plain', (db, w) => {
+    db.prepare("UPDATE vendor_bill SET vendor_reference = ?, payment_reference_kind = 'none', payment_reference = NULL WHERE workspace_id = ? AND id = ?").run(GOOD_QRR, w.workspaceId, w.plainBillId);
+  });
+  assert.equal(nonePlain.d.ok, true, JSON.stringify(nonePlain.d));
+  assert.equal(reasonOf(nonePlain), null, JSON.stringify(nonePlain.d));
+});
+
+/** A setting written as the settings store keeps it (the per-kind tests below need a non-default rule). */
+function putSetting(db, workspaceId, key, value) {
+  db.prepare(
+    "INSERT INTO workspace_setting (workspace_id, key, value_json, updated_at, updated_by) VALUES (?, ?, ?, '2026-07-01T00:00:00.000Z', 'test') ON CONFLICT (workspace_id, key) DO UPDATE SET value_json = excluded.value_json",
+  ).run(workspaceId, key, JSON.stringify(value));
+}
+
+/**
+ * D237 / A40: every kind of per-bill refusal the A18 run makes is a line in `notDrafted` with its reason, the
+ * other bill is still drafted (never an abort of every run), and `create_payment_batch` refuses the very bill
+ * the plan left out, with A18's own error: the plan asked the run's own rule, so the two agree bill for bill.
+ */
+const PER_BILL_REFUSALS = [
+  {
+    reason: 'bill_on_hold',
+    a18: 'bill_on_hold',
+    edit: (db, w) => db.prepare("UPDATE vendor_bill SET hold_reason = 'Reklamation' WHERE workspace_id = ? AND id = ?").run(w.workspaceId, w.plainBillId),
+  },
+  {
+    reason: 'direct_debit_supplier',
+    a18: 'direct_debit_supplier',
+    edit: (db, w) => db.prepare('UPDATE creditor_bank_profile SET direct_debit = 1 WHERE workspace_id = ? AND contact_id = ?').run(w.workspaceId, w.plainVendor),
+  },
+  {
+    reason: 'vendor_on_hold',
+    a18: 'vendor_on_hold',
+    edit: (db, w) => {
+      putSetting(db, w.workspaceId, 'creditor_payments.vendor_hold', 'honor');
+      return db.prepare("UPDATE creditor_bank_profile SET payment_hold_reason = 'Streit' WHERE workspace_id = ? AND contact_id = ?").run(w.workspaceId, w.plainVendor);
+    },
+  },
+  {
+    reason: 'iban_change_pending',
+    a18: 'iban_change_pending',
+    edit: (db, w) => db.prepare("UPDATE creditor_bank_profile SET pending_iban = 'CH5604835012345678009' WHERE workspace_id = ? AND contact_id = ?").run(w.workspaceId, w.plainVendor),
+  },
+  {
+    reason: 'iban_unconfirmed',
+    a18: 'iban_unconfirmed',
+    edit: (db, w) => db.prepare('UPDATE creditor_bank_profile SET confirmed = 0 WHERE workspace_id = ? AND contact_id = ?').run(w.workspaceId, w.plainVendor),
+  },
+  {
+    reason: 'creditor_name_missing',
+    a18: 'creditor_name_missing',
+    edit: (db, w) => db.prepare("UPDATE contact SET name = '   ' WHERE workspace_id = ? AND id = ?").run(w.workspaceId, w.plainVendor),
+  },
+  {
+    // Over 70 characters: refused whatever creditor_payments.text_outside_charset says (the default replaces).
+    reason: 'text_too_long',
+    a18: 'text_outside_charset',
+    edit: (db, w) => db.prepare('UPDATE contact SET name = ? WHERE workspace_id = ? AND id = ?').run('Server Hosting AG '.padEnd(71, 'x'), w.workspaceId, w.plainVendor),
+  },
+  {
+    reason: 'text_outside_charset',
+    a18: 'text_outside_charset',
+    edit: (db, w) => {
+      putSetting(db, w.workspaceId, 'creditor_payments.text_outside_charset', 'refuse');
+      return db.prepare('UPDATE contact SET name = ? WHERE workspace_id = ? AND id = ?').run('Server Hosting AG ✓', w.workspaceId, w.plainVendor);
+    },
+  },
+  {
+    // The Ustrd message (the invoice number beside no structured reference) under the same rule.
+    reason: 'text_outside_charset',
+    a18: 'text_outside_charset',
+    label: 'message',
+    edit: (db, w) => {
+      putSetting(db, w.workspaceId, 'creditor_payments.text_outside_charset', 'refuse');
+      return db.prepare('UPDATE vendor_bill SET vendor_reference = ? WHERE workspace_id = ? AND id = ?').run('RE-✓-17', w.workspaceId, w.plainBillId);
+    },
+  },
+  {
+    // A country that is not two capital letters (ISO 3166-1).
+    reason: 'invalid_creditor_address',
+    a18: 'invalid_input',
+    edit: (db, w) => db.prepare("UPDATE contact SET address_city = 'Zürich', address_country = 'CHE' WHERE workspace_id = ? AND id = ?").run(w.workspaceId, w.plainVendor),
+  },
+  {
+    // A town longer than TwnNm's 35 characters is the address's, not the name's.
+    reason: 'invalid_creditor_address',
+    a18: 'text_outside_charset',
+    label: 'town too long',
+    edit: (db, w) => db.prepare("UPDATE contact SET address_city = ?, address_country = 'CH' WHERE workspace_id = ? AND id = ?").run('Z'.repeat(36), w.workspaceId, w.plainVendor),
+  },
+  {
+    // D236 (ek-use-pay-gate): a bill linked to an order it differs from, under purchasing.match_pay_gate = hold.
+    reason: 'match_variance_held',
+    a18: 'match_variance_held',
+    edit: (db, w) => {
+      const studio = (name, input) => {
+        const r = getAction(name).run({ ...w.deps, actor: 'studio' }, { workspaceId: w.workspaceId, ...input });
+        assert.equal(r.ok, true, `${name}: ${JSON.stringify(r)}`);
+        return r;
+      };
+      const item = studio('create_item', { name: 'Serverstunde', defaultUnitPriceMinor: 1000, idempotencyKey: 'mh-i' }).item.id;
+      const location = studio('stock_location_upsert', { name: 'Lager', idempotencyKey: 'mh-l' }).location.id;
+      const po = studio('po_upsert', { supplierContactId: w.plainVendor, lines: [{ itemId: item, qty: 10, unitPriceRappen: 1000 }], idempotencyKey: 'mh-po' });
+      studio('po_send', { poId: po.poId, idempotencyKey: 'mh-send' });
+      const lineId = studio('po_get', { poId: po.poId }).lines[0].id;
+      studio('receipt_record', { poId: po.poId, locationId: location, lines: [{ poLineId: lineId, qty: 10 }], idempotencyKey: 'mh-r' });
+      putSetting(db, w.workspaceId, 'purchasing.match_pay_gate', 'hold');
+      return db
+        .prepare("INSERT INTO po_bill_link (workspace_id, bill_id, po_id, receipt_ids, source, created_by, created_at) VALUES (?, ?, ?, '[]', 'draft_from_po', 'studio', '2026-07-06')")
+        .run(w.workspaceId, w.plainBillId, po.poId);
+    },
+  },
+];
+
+for (const kind of PER_BILL_REFUSALS) {
+  test(`drafting leaves a bill the run refuses (${kind.reason}${kind.label ? `, ${kind.label}` : ''}) in notDrafted and drafts the rest; the run refuses that very bill`, () => {
+    const key = `pbr-${kind.reason}-${kind.label ?? 'x'}`.replace(/\W/g, '-');
+    const w = world(undefined, 'Beispiel GmbH', key);
+    const db = w.deps.store.db;
+    w.plainVendor = db.prepare('SELECT contact_id AS id FROM vendor_bill WHERE workspace_id = ? AND id = ?').get(w.workspaceId, w.plainBillId).id;
+    // A second supplier the run takes, so a refused line must leave the rest drafted, not abort every run.
+    const otherVendor = w.call('create_contact', { partyRole: 'vendor', name: 'Reinigung Muster AG', idempotencyKey: `${key}-v4` }).contact.id;
+    const other = w.call('record_expense', {
+      vendorId: otherVendor,
+      billDate: '2026-07-06',
+      dueDate: '2026-08-05',
+      amountMinor: 100_000,
+      amountIsGross: true,
+      currency: 'CHF',
+      taxCode: 'VST-M',
+      expenseAccountId: w.accId('6500'),
+      vendorReference: 'RE-other',
+      idempotencyKey: `${key}-other`,
+    });
+    assert.equal(other.ok, true, JSON.stringify(other));
+    getAction('set_creditor_bank_profile').run({ ...w.deps, actor: 'studio' }, { workspaceId: w.workspaceId, vendorId: otherVendor, iban: IBAN, idempotencyKey: `${key}-cbp-other` });
+
+    const changed = kind.edit(db, w);
+    assert.equal(changed.changes, 1, 'the edit reached its row');
+    const p = w.call('liquidity_plan_propose', { floorMinor: 1_000_000, idempotencyKey: `${key}-plan` });
+    assert.equal(p.ok, true, JSON.stringify(p));
+    const d = w.call('liquidity_plan_draft_batches', { planId: p.planId, bankAccountId: w.bankAccountId, idempotencyKey: `${key}-draft` });
+    assert.equal(d.ok, true, JSON.stringify(d));
+    assert.equal(d.notDrafted.find((n) => n.vendorBillId === w.plainBillId)?.reason, kind.reason, JSON.stringify(d.notDrafted));
+    const drafted = d.batches.flatMap((b) => b.itemIds);
+    assert.ok(drafted.includes(other.vendorBillId), JSON.stringify(d.batches));
+    assert.ok(!drafted.includes(w.plainBillId), JSON.stringify(d.batches));
+    // The run's own answer for that bill: refused, with A18's own error.
+    const run = w.call('create_payment_batch', { bankAccountId: w.bankAccountId, itemIds: [w.plainBillId], executionDate: '2026-08-03', idempotencyKey: `${key}-run` });
+    assert.equal(run.ok, false, JSON.stringify(run));
+    assert.equal(run.error, kind.a18, JSON.stringify(run));
+  });
+}
+
+for (const rule of ['refuse', 'next_banking_day']) {
+  test(`under creditor_payments.date_per_bill = on (non_banking_day = ${rule}) every item keeps the plan's date: a bill due on a Saturday never aborts the draft nor pays late (critic F1, F2)`, () => {
+    const key = `dpb-${rule}`.replace(/\W/g, '-');
+    const w = world(undefined, 'Beispiel GmbH', key);
+    const db = w.deps.store.db;
+    const v = w.call('create_contact', { partyRole: 'vendor', name: 'Reinigung Muster AG', idempotencyKey: `${key}-v4` }).contact.id;
+    const sat = w.call('record_expense', {
+      vendorId: v,
+      billDate: '2026-07-09',
+      dueDate: '2026-08-08', // a Saturday
+      amountMinor: 100_000,
+      amountIsGross: true,
+      currency: 'CHF',
+      taxCode: 'VST-M',
+      expenseAccountId: w.accId('6500'),
+      vendorReference: 'RE-sat',
+      idempotencyKey: `${key}-sat`,
+    });
+    assert.equal(sat.ok, true, JSON.stringify(sat));
+    getAction('set_creditor_bank_profile').run({ ...w.deps, actor: 'studio' }, { workspaceId: w.workspaceId, vendorId: v, iban: IBAN, idempotencyKey: `${key}-cbp` });
+    putSetting(db, w.workspaceId, 'creditor_payments.date_per_bill', 'on');
+    putSetting(db, w.workspaceId, 'creditor_payments.non_banking_day', rule);
+    const p = w.call('liquidity_plan_propose', { floorMinor: 1_000_000, idempotencyKey: `${key}-plan` });
+    assert.equal(p.ok, true, JSON.stringify(p));
+    const satLine = p.plan.lines.find((l) => l.vendorBillId === sat.vendorBillId);
+    assert.equal(satLine?.action, 'pay', JSON.stringify(satLine));
+    assert.ok(satLine.payDate < '2026-08-08', 'the plan pays before the due date');
+    const d = w.call('liquidity_plan_draft_batches', { planId: p.planId, bankAccountId: w.bankAccountId, idempotencyKey: `${key}-draft` });
+    assert.equal(d.ok, true, JSON.stringify(d));
+    const drafted = d.batches.flatMap((b) => b.itemIds);
+    assert.ok(drafted.includes(sat.vendorBillId) && drafted.includes(w.plainBillId), JSON.stringify(d.batches));
+    // Every item pays on its run's date, the plan's own: never the due date, never a day later.
+    const items = db
+      .prepare('SELECT i.vendor_bill_id, i.execution_date AS item, b.execution_date AS run FROM payment_batch_item i JOIN payment_batch b ON b.workspace_id = i.workspace_id AND b.id = i.batch_id WHERE i.workspace_id = ?')
+      .all(w.workspaceId);
+    assert.equal(items.length, 2, JSON.stringify(items));
+    for (const it of items) assert.ok(it.item === null || it.item === it.run, JSON.stringify(items));
+    assert.equal(items.find((it) => it.vendor_bill_id === sat.vendorBillId).run, satLine.payDate);
+  });
+}
+
+test('the plan asks the run\'s own per-bill rule, never a copy: a18Refusal calls billRunRefusal, the run builds its items with payeeOfBill', () => {
+  const strip = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+  const bodyOf = (src, header) => {
+    const at = src.indexOf(header);
+    assert.ok(at >= 0, `${header} not found`);
+    let depth = 0;
+    for (let i = src.indexOf('{', src.indexOf(')', at)); i < src.length; i += 1) {
+      if (src[i] === '{') depth += 1;
+      else if (src[i] === '}' && --depth === 0) return src.slice(at, i + 1);
+    }
+    throw new Error(`${header} has no end`);
+  };
+  const plan = strip(readFileSync(join(ROOT, 'src/core/liquidity/plan.ts'), 'utf8'));
+  const a18 = bodyOf(plan, 'function a18Refusal(');
+  assert.match(a18, /\bbillRunRefusal\(ctx, bill\.id\)/, 'a18Refusal asks the run\'s own rule');
+  // No rule of the run copied back in: no profile read, no reference rule, no currency set, no live-run lookup.
+  assert.doesNotMatch(a18, /creditor_bank_profile|is_qr_iban|billReferenceRefusal|classifyBillReference|BATCHABLE|liveBatchOfBill|matchHoldRefusal|getSetting|prepare\(/, a18);
+  assert.doesNotMatch(plan, /A18_BATCHABLE_CURRENCIES/, 'the copied currency set is gone');
+
+  const pain = strip(readFileSync(join(ROOT, 'src/core/banking/pain001.ts'), 'utf8'));
+  const prepare = bodyOf(pain, 'function prepareBatchItems(');
+  assert.match(prepare, /\bpayeeOfBill\(ctx, billId, bill\)/, 'the run builds its items with the shared rule');
+  assert.match(prepare, /\bopenBillOf\(ctx, billId\)/);
+  // The per-bill rules live in payeeOfBill alone, not again in prepareBatchItems.
+  assert.doesNotMatch(prepare, /creditor_name_missing|needs_creditor_iban|payBlock\(|matchHoldRefusal|billReferenceRefusal|paymentText\(|creditorAddressOf\(|liveBatchFor\(/, 'no per-bill rule left beside payeeOfBill');
+  const exported = bodyOf(pain, 'export function billRunRefusal(');
+  assert.match(exported, /\bopenBillOf\(ctx, billId\)/);
+  assert.match(exported, /\bpayeeOfBill\(ctx, billId, open\.bill\)/);
+});
+
+test('every reason the run refuses one bill for is a reason a line is not drafted (§H-ENUM)', async () => {
+  const { BILL_RUN_REFUSALS } = await import('../../dist/core/banking/pain001.js');
+  const { NOT_DRAFTED_REASONS } = await import('../../dist/core/liquidity/index.js');
+  for (const code of BILL_RUN_REFUSALS) assert.ok(NOT_DRAFTED_REASONS.includes(code), code);
+});
+
 test('drafting: one A18 draft run per date, the Skonto line refused by name, nothing posted', () => {
   const w = world();
   const p = w.call('liquidity_plan_propose', { floorMinor: 1_000_000, idempotencyKey: 'plan' });

@@ -495,7 +495,7 @@ export function suggestPaymentMatches(ctx: WorkspaceContext, input: SuggestMatch
     reference.kind === 'none' || reference.kind === 'free_text'
       ? null
       : !reference.valid
-        ? 'reference_check_digit'
+        ? (reference.error ?? 'reference_check_digit')
         : referenceMatchCount === 0
           ? 'reference_unknown'
           : 'matched';

@@ -292,3 +292,13 @@ test('free text is a ranking hint that never produces a reference reason', () =>
   assert.equal(res.reference.status, null);
   assert.equal(res.candidates[0].kind, 'exact_amount_customer');
 });
+
+test('P29: the all-zero QRR (SIX forbids it, IG v2.3 ch. 2.12.1) is reported by its own name in error and status', () => {
+  const t = setup();
+  issueInvoice(t.ctx, { contactId: t.customerId, key: 'zeros' });
+  const res = suggestPaymentMatches(t.ctx, { amountMinor: GROSS_MINOR, reference: '0'.repeat(27) });
+  assert.equal(res.ok, true);
+  assert.equal(res.reference.valid, false);
+  assert.equal(res.reference.error, 'qrr_all_zeros');
+  assert.equal(res.reference.status, 'qrr_all_zeros');
+});

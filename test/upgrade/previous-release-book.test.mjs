@@ -537,8 +537,15 @@ for (const release of RELEASES) {
     const released = answerOf(note, 'configPackage');
     if (released !== null) {
       const theirs = released.package;
-      const ours = callIn(note.workspaces.demo, 'config_export', {}).package;
-      assert.deepEqual(layersOf(ours), layersOf(theirs), 'the upgraded book exports another setup than the release exported');
+      const ours = layersOf(callIn(note.workspaces.demo, 'config_export', {}).package);
+      // A U3 pin the release had not met yet (a default change at a later generation) is a stored row the upgrade
+      // wrote on purpose, at the OLD default: it is the one thing the upgraded export may add (asserted above too).
+      for (const change of SETTING_DEFAULT_CHANGES.filter((c) => c.generation > note.schemaGeneration)) {
+        if (change.key in note.settings.demoStored || settingDef(change.key)?.askFirst === true) continue;
+        assert.deepEqual(ours.settings[change.key], change.from, `the U3 pin of ${change.key} is in the upgraded export at ${JSON.stringify(change.from)}`);
+        delete ours.settings[change.key];
+      }
+      assert.deepEqual(ours, layersOf(theirs), 'the upgraded book exports another setup than the release exported');
       const fresh = freshBook(t);
       const diff = fresh.call('config_diff', { package: theirs });
       assert.equal(diff.ok, true, JSON.stringify(diff).slice(0, 300));

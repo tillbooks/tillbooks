@@ -1024,7 +1024,11 @@ export function PaymentAllocator({ mode, paymentId, prefill, onClose, onPosted }
                   ? t('payment.reference.scor')
                   : undefined
             }
-            error={current?.reference?.valid === false ? t('payment.error.reference_check_digit') : undefined}
+            error={
+              current?.reference?.valid === false
+                ? t(current.reference.error === 'qrr_all_zeros' ? 'payment.error.qrr_all_zeros' : 'payment.error.reference_check_digit')
+                : undefined
+            }
           >
             <input className="field" value={reference} onChange={(event) => setReference(event.target.value)} />
           </Field>

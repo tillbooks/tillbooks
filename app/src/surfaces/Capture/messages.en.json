@@ -165,6 +165,7 @@
         "reference_missing": "The reference is missing.",
         "qrr_format": "A QR reference has exactly 27 digits.",
         "qrr_check_digit": "The check digit of the QR reference is wrong.",
+        "qrr_all_zeros": "A QR reference of zeros only is not allowed.",
         "scor_format": "A creditor reference starts with RF and has 5 to 25 characters.",
         "scor_check_digit": "The check digits of the creditor reference are wrong.",
         "non_reference_present": "With the reference type NON the reference must be empty.",

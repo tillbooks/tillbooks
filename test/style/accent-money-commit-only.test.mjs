@@ -76,7 +76,7 @@ export const PROVEN_POSTING_VERBS = [
     verb: 'mark_batch_paid',
     why: 'books one outgoing payment per item through A14 recordPayment',
     hops: [
-      { at: 'src/core/banking/pain001.ts:1851', fn: 'markBatchPaid', calls: 'recordPayment' },
+      { at: 'src/core/banking/pain001.ts:1942', fn: 'markBatchPaid', calls: 'recordPayment' },
       { at: 'src/core/payments/payment.ts:2725', fn: 'recordPayment', calls: 'postEntry' },
     ],
   },
@@ -102,7 +102,7 @@ export const PROVEN_POSTING_VERBS = [
     // Q02 (D242): the dial keys it `pay` (it hands out a payment file), and it books the payment itself.
     verb: 'payroll_net_pay',
     why: 'books the net-pay run (Debit the clearing account, Credit advances and the bank) through A02 on confirm',
-    hops: [{ at: 'src/core/payroll/payout.ts:1027', fn: 'payrollNetPay', calls: 'postEntryInternalChecked' }],
+    hops: [{ at: 'src/core/payroll/payout.ts:1037', fn: 'payrollNetPay', calls: 'postEntryInternalChecked' }],
   },
 ];
 
@@ -494,7 +494,7 @@ test('the proof check bites: a moved line, a wrong function and a non-posting la
   const wrongFn = checkProof({ verb: 'x', why: '', hops: [{ at: invoiceHop.at, fn: 'issueInvoice', calls: 'postEntry' }] }, read);
   assert.equal(wrongFn.length, 1, wrongFn.join('\n'));
   assert.match(wrongFn.join('\n'), /sits in buildInvoicePosting, not issueInvoice/);
-  const notPosting = checkProof({ verb: 'x', why: '', hops: [{ at: 'src/core/banking/pain001.ts:1851', fn: 'markBatchPaid', calls: 'recordPayment' }] }, read);
+  const notPosting = checkProof({ verb: 'x', why: '', hops: [{ at: 'src/core/banking/pain001.ts:1942', fn: 'markBatchPaid', calls: 'recordPayment' }] }, read);
   assert.match(notPosting.join('\n'), /the last hop calls recordPayment, not postEntry or reverseEntry/);
 });
 

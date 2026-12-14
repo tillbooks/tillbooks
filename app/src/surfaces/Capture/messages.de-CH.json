@@ -165,6 +165,7 @@
         "reference_missing": "Die Referenz fehlt.",
         "qrr_format": "Eine QR-Referenz hat genau 27 Ziffern.",
         "qrr_check_digit": "Die Prüfziffer der QR-Referenz stimmt nicht.",
+        "qrr_all_zeros": "Eine QR-Referenz nur aus Nullen ist nicht zulässig.",
         "scor_format": "Eine Creditor Reference beginnt mit RF und hat 5 bis 25 Zeichen.",
         "scor_check_digit": "Die Prüfziffern der Creditor Reference stimmen nicht.",
         "non_reference_present": "Beim Referenztyp NON muss die Referenz leer sein.",

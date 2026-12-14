@@ -27,9 +27,20 @@ export const NOT_DRAFTED_REASONS = [
   'needs_creditor_iban',
   'needs_qrr_reference',
   'invalid_reference',
+  'invalid_scor_reference',
   'unsupported_currency',
   'already_batched',
   'no_longer_open',
+  'match_variance_held',
+  'creditor_name_missing',
+  'bill_on_hold',
+  'direct_debit_supplier',
+  'vendor_on_hold',
+  'iban_change_pending',
+  'iban_unconfirmed',
+  'text_too_long',
+  'text_outside_charset',
+  'invalid_creditor_address',
 ] as const;
 export type NotDraftedReason = (typeof NOT_DRAFTED_REASONS)[number];
 

@@ -161,9 +161,25 @@ export function mod10RecursiveCheckDigit(digits: string): number {
   return (10 - carry) % 10;
 }
 
-/** True if a 27-digit QRR reference carries the correct trailing mod-10 recursive check digit. */
+/**
+ * True if `reference` is 27 digits and nothing but zeros. Such a reference passes the mod-10 check
+ * (26 zeros give check digit 0), but SIX forbids it: the QR reference "must not consist exclusively of
+ * zeros" (SIX, Implementation Guidelines QR-bill v2.3, ch. 2.12.1, as its delta guide states it; read 13.12.2026 at
+ * https://www.six-group.com/dam/download/banking-services/standardization/qr-bill/ig-qr-bill-delta-guide-v2.3-en.pdf).
+ * `buildQrrReference` yields exactly this for a seed with no digit, or only zeros (an invoice number
+ * such as "RE-000"), so the issuing paths must meet it here, in the one validator they all call.
+ */
+export function isAllZeroQrrReference(reference: string): boolean {
+  return /^0{27}$/.test(reference);
+}
+
+/**
+ * True if a 27-digit QRR reference carries the correct trailing mod-10 recursive check digit and is
+ * not the all-zero reference SIX forbids (see `isAllZeroQrrReference`).
+ */
 export function isValidQrrReference(reference: string): boolean {
   if (!/^\d{27}$/.test(reference)) return false;
+  if (isAllZeroQrrReference(reference)) return false;
   const base = reference.slice(0, 26);
   const check = Number(reference.slice(26));
   return mod10RecursiveCheckDigit(base) === check;
@@ -233,10 +249,12 @@ export function formatQrAmount(amountMinor: number): string {
 // --- Swico S1 billing information (StrdBkgInf), D31 --------------------------------------------
 
 export interface SwicoS1Input {
-  /** The invoice number (Swico tag /10/). */
-  invoiceNumber: string;
+  /** The invoice number (Swico tag /10/). Empty or absent: no /10/ (a tag without data is omitted, Swico S1 v1.2). */
+  invoiceNumber?: string | null;
   /** The invoice/document date, ISO `YYYY-MM-DD` (Swico tag /11/, emitted as YYMMDD). */
-  invoiceDate: string;
+  invoiceDate?: string | null;
+  /** The customer reference the payer gave (Swico tag /20/), free text. */
+  customerReference?: string | null;
   /** The MWST number in ESTV form (`CHE-###.###.### MWST`); the digits become Swico tag /30/. */
   vatNumber?: string | null;
   /**
@@ -245,15 +263,80 @@ export interface SwicoS1Input {
    * `swicoVatDetails` in invoice.ts, which is the only thing allowed to construct it.
    */
   vatRatePercent?: string | null;
+  /**
+   * The VAT date (Swico tag /31/): the date of the supply, or its start and end (a subscription), ISO
+   * `YYYY-MM-DD`, emitted as YYMMDD or YYMMDDYYMMDD. A malformed date omits the tag.
+   */
+  vatDate?: string | { start: string; end: string } | null;
+  /** Import VAT (Swico tag /33/): `rate:vat` or a `;` list of them, pure VAT amounts on an import. */
+  vatImport?: string | null;
   /** Payment conditions (Swico tag /40/), e.g. `0:30` (0% discount, 30 days). */
   paymentConditions?: string | null;
 }
 
-/** ISO `YYYY-MM-DD` to the Swico `YYMMDD` day form. Returns '' for a malformed date. */
-function toYyMmDd(iso: string): string {
-  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
-  if (m === null) return '';
+/**
+ * ISO `YYYY-MM-DD` (optionally followed by a time) to the Swico `YYMMDD` day form, or null for a malformed or
+ * impossible date (month 13, 30 February): a date the calendar does not have is refused, never shortened.
+ */
+function toYyMmDd(iso: string): string | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:$|T)/.exec(iso.trim());
+  if (m === null) return null;
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const day = new Date(Date.UTC(y, mo - 1, d));
+  if (day.getUTCFullYear() !== y || day.getUTCMonth() !== mo - 1 || day.getUTCDate() !== d) return null;
   return `${m[1]!.slice(2)}${m[2]}${m[3]}`;
+}
+
+/** The field of `SwicoS1Input` a problem belongs to, and why (critic F2 on 505bada8c: the builder never trusts). */
+export interface SwicoS1Issue {
+  field: 'invoiceDate' | 'vatDate' | 'vatRatePercent' | 'vatImport' | 'paymentConditions';
+  reason: 'invalid_date' | 'reversed_range' | 'invalid_syntax';
+}
+
+/** Thrown by `buildSwicoS1` for input that would otherwise be written wrong or dropped; carries every issue. */
+export class SwicoS1InputError extends Error {
+  constructor(readonly issues: SwicoS1Issue[]) {
+    super(`Swico S1 input refused: ${issues.map((i) => `${i.field} ${i.reason}`).join(', ')}`);
+    this.name = 'SwicoS1InputError';
+  }
+}
+
+/** A Swico number: digits with an optional fraction (and, for amounts, a sign for credit notes). */
+const SWICO_RATE = String.raw`\d+(?:\.\d+)?`;
+const SWICO_AMOUNT = String.raw`-?\d+(?:\.\d+)?`;
+/** /32/: one rate for the whole amount, or `rate:net` pairs joined by `;` (Swico S1 v1.2). */
+const VAT_DETAILS = new RegExp(`^(?:${SWICO_RATE}|${SWICO_RATE}:${SWICO_AMOUNT}(?:;${SWICO_RATE}:${SWICO_AMOUNT})*)$`);
+/** /33/: `rate:vat` pairs joined by `;`. */
+const VAT_IMPORT = new RegExp(`^${SWICO_RATE}:${SWICO_AMOUNT}(?:;${SWICO_RATE}:${SWICO_AMOUNT})*$`);
+/** /40/: `discount:days` pairs joined by `;`. */
+const CONDITIONS = new RegExp(`^${SWICO_RATE}:\\d+(?:;${SWICO_RATE}:\\d+)*$`);
+
+const present = (value: string | null | undefined): value is string => value != null && value.trim().length > 0;
+
+/**
+ * Every problem in a Swico S1 input, by field: an impossible or malformed date, a /31/ range whose end lies before
+ * its start, and /32/, /33/ or /40/ text that is not the Swico syntax. Empty fields are no problem (an omitted
+ * tag). The website shows these on its fields; `buildSwicoS1` refuses input that has any.
+ */
+export function validateSwicoS1(input: SwicoS1Input): SwicoS1Issue[] {
+  const issues: SwicoS1Issue[] = [];
+  if (present(input.invoiceDate) && toYyMmDd(input.invoiceDate) === null) issues.push({ field: 'invoiceDate', reason: 'invalid_date' });
+  if (input.vatDate != null) {
+    if (typeof input.vatDate === 'string') {
+      if (present(input.vatDate) && toYyMmDd(input.vatDate) === null) issues.push({ field: 'vatDate', reason: 'invalid_date' });
+    } else {
+      const start = toYyMmDd(input.vatDate.start);
+      const end = toYyMmDd(input.vatDate.end);
+      if (start === null || end === null) issues.push({ field: 'vatDate', reason: 'invalid_date' });
+      else if (input.vatDate.end.trim().slice(0, 10) < input.vatDate.start.trim().slice(0, 10)) {
+        issues.push({ field: 'vatDate', reason: 'reversed_range' });
+      }
+    }
+  }
+  if (present(input.vatRatePercent) && !VAT_DETAILS.test(input.vatRatePercent.trim())) issues.push({ field: 'vatRatePercent', reason: 'invalid_syntax' });
+  if (present(input.vatImport) && !VAT_IMPORT.test(input.vatImport.trim())) issues.push({ field: 'vatImport', reason: 'invalid_syntax' });
+  if (present(input.paymentConditions) && !CONDITIONS.test(input.paymentConditions.trim())) issues.push({ field: 'paymentConditions', reason: 'invalid_syntax' });
+  return issues;
 }
 
 /**
@@ -279,21 +362,34 @@ export function swicoEscape(value: string): string {
  */
 export function buildSwicoS1(input: SwicoS1Input): string {
   // Table 29: the /nn/ tags are emitted in ascending order and each appears at most once. The VALUES
-  // are escaped (`/` and `\`); the separators between tags are structure and stay literal.
-  const parts: string[] = ['//S1', `10/${swicoEscape(input.invoiceNumber)}`];
-  const date = toYyMmDd(input.invoiceDate);
-  if (date !== '') parts.push(`11/${date}`);
+  // are trimmed and escaped (`/` and `\`); the separators between tags are structure and stay literal. A tag
+  // without data is omitted ("ein Tag ohne Daten ist mit einem weggelassenen Tag gleichwertig", Swico S1 v1.2),
+  // and with no tag at all there is no billing information: '' (StrdBkgInf is then left out of the payload).
+  // Data that is present but wrong is never omitted or written: it throws, naming every field.
+  const issues = validateSwicoS1(input);
+  if (issues.length > 0) throw new SwicoS1InputError(issues);
+  const parts: string[] = [];
+  const text = (tag: string, value: string | null | undefined) => {
+    if (present(value)) parts.push(`${tag}/${swicoEscape(value.trim())}`);
+  };
+  text('10', input.invoiceNumber);
+  if (present(input.invoiceDate)) parts.push(`11/${toYyMmDd(input.invoiceDate)}`);
+  text('20', input.customerReference);
   if (input.vatNumber != null) {
     const digits = input.vatNumber.replace(/\D/g, '');
     if (digits.length > 0) parts.push(`30/${digits}`);
   }
-  if (input.vatRatePercent != null && input.vatRatePercent.length > 0) {
-    parts.push(`32/${swicoEscape(input.vatRatePercent)}`);
+  if (input.vatDate != null) {
+    if (typeof input.vatDate === 'string') {
+      if (present(input.vatDate)) parts.push(`31/${toYyMmDd(input.vatDate)}`);
+    } else {
+      parts.push(`31/${toYyMmDd(input.vatDate.start)}${toYyMmDd(input.vatDate.end)}`);
+    }
   }
-  if (input.paymentConditions != null && input.paymentConditions.length > 0) {
-    parts.push(`40/${swicoEscape(input.paymentConditions)}`);
-  }
-  return parts.join('/');
+  text('32', input.vatRatePercent);
+  text('33', input.vatImport);
+  text('40', input.paymentConditions);
+  return parts.length === 0 ? '' : ['//S1', ...parts].join('/');
 }
 
 /** Basis-point VAT rate (e.g. 810) to the Swico percent string (`8.1`), trimming trailing zeroes. */
@@ -500,6 +596,29 @@ export function buildQrBillPayload(ctx: QrGuardContext, input: BuildQrBillInput)
   };
 }
 
+// --- The notification ("DO NOT USE FOR PAYMENT", IG v2.3 §4.4) --------------------------------
+
+/**
+ * IG v2.3 §4.4 Table 10 (v2.4 adds Romansh, in force since 1.1.2026): a QR-bill that only notifies carries the
+ * amount 0.00 and, in "Additional information" (Ustrd), exactly this text in capitals. Deviating entries "may
+ * lead to misprocessing", so nothing else makes 0.00 valid.
+ */
+export const QR_NOTIFICATION_TEXT = Object.freeze({
+  de: 'NICHT ZUR ZAHLUNG VERWENDEN',
+  fr: 'NE PAS UTILISER POUR LE PAIEMENT',
+  it: 'NON UTILIZZARE PER IL PAGAMENTO',
+  en: 'DO NOT USE FOR PAYMENT',
+  rm: 'BETG DUVRAR PER IL PAJAMENT',
+} as const);
+
+/** True when the bill is a §4.4 notification: amount exactly 0.00 and Ustrd exactly one of the prescribed texts. */
+export function isQrNotification(input: Pick<BuildQrBillInput, 'amountMinor' | 'unstructuredMessage'>): boolean {
+  return (
+    input.amountMinor === 0 &&
+    (Object.values(QR_NOTIFICATION_TEXT) as string[]).includes(input.unstructuredMessage ?? '')
+  );
+}
+
 // --- Structural validation (validateQrBill) ----------------------------------------------------
 
 export interface QrValidationIssue {
@@ -566,13 +685,18 @@ export function validateQrBill(input: BuildQrBillInput): QrValidationIssue[] {
   const iban = input.iban.replace(/\s+/g, '').toUpperCase();
   if (!isQrCreditorIban(iban)) issues.push({ field: 'iban', reason: 'not_ch_li_iban' });
   if (!isQrCurrency(input.currency)) issues.push({ field: 'currency', reason: 'not_chf_or_eur' });
-  if (input.amountMinor !== null && (input.amountMinor < 1 || input.amountMinor > 99_999_999_999)) {
+  // 0.01 to 999 999 999.99, or exactly 0.00 for a §4.4 notification (never otherwise).
+  if (input.amountMinor !== null && (input.amountMinor < 1 || input.amountMinor > 99_999_999_999) && !isQrNotification(input)) {
     issues.push({ field: 'amount', reason: 'out_of_range' });
   }
   validateAddress('creditor', input.creditor, issues, true);
   if (input.debtor != null) validateAddress('debtor', input.debtor, issues, false);
 
-  if (input.referenceType === 'QRR' && !isValidQrrReference(input.reference)) {
+  if (input.referenceType === 'QRR' && isAllZeroQrrReference(input.reference)) {
+    // Named apart from a check-digit miss: the digit is right, the reference is forbidden. On an
+    // issued invoice it means the invoice number carries no digit other than zero (buildQrrReference).
+    issues.push({ field: 'reference', reason: 'qrr_all_zeros' });
+  } else if (input.referenceType === 'QRR' && !isValidQrrReference(input.reference)) {
     issues.push({ field: 'reference', reason: 'invalid_qrr_check_digit' });
   }
   if (input.referenceType === 'SCOR' && !isValidScorReference(input.reference)) {
