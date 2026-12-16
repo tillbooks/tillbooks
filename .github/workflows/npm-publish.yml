@@ -134,7 +134,7 @@ jobs:
             }
             console.log(`tarball clean against files: ${listed.length} entries`)
           '
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         with:
           name: tillbooks-${{ inputs.version }}
           path: |
