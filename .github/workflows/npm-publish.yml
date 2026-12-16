@@ -161,7 +161,7 @@ jobs:
         run: |
           npm install -g "npm@${NPM_CLI_VERSION}"
           npm --version
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: tillbooks-${{ inputs.version }}
       - name: Check the tarball is the one the build job packed
