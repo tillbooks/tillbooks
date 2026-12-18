@@ -386,7 +386,7 @@ describe('Items, archive', () => {
     await userEvent.click(
       within(row).getByRole('button', { name: 'Weitere Aktionen für Artikel Beratung' }),
     );
-    await userEvent.click(within(row).getByRole('menuitem', { name: 'Archivieren' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Archivieren' }));
     await waitFor(() => expect(archiveSpy).toHaveBeenCalledOnce());
     expect(archiveSpy.mock.calls[0][0]).toMatchObject({ workspaceId: 'ws_test', itemId: 'i1' });
   });

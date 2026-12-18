@@ -27,6 +27,7 @@ import type { SettlementFeedFetch, SettlementFeedPort } from '../core/context.js
 import { SETTLEMENT_TOKEN_SERVICE } from '../core/secrets/pasteSession.js';
 import { hostSecretSources } from './secret-sources-host.js';
 import { noteConnectionUse } from '../core/egress/connections.js';
+import { nodeChildEnv } from './node-child-env.js';
 
 /** The Keychain service of TILL's own feed tokens (one name, shared with the engine's paste references). */
 export const SETTLEMENT_KEYCHAIN_SERVICE = SETTLEMENT_TOKEN_SERVICE;
@@ -108,7 +109,7 @@ export function childFetch(req: { url: string; token: string; timeoutMs: number;
     timeout: req.timeoutMs + 5_000,
     maxBuffer: req.maxBytes * 2 + 65_536,
     // The child needs nothing of this process's environment but the proxy and certificate settings.
-    env: pickEnv(['PATH', 'HTTPS_PROXY', 'https_proxy', 'NO_PROXY', 'no_proxy', 'NODE_EXTRA_CA_CERTS']),
+    env: nodeChildEnv(pickEnv(['PATH', 'HTTPS_PROXY', 'https_proxy', 'NO_PROXY', 'no_proxy', 'NODE_EXTRA_CA_CERTS'])),
   });
   if (r.error !== undefined || r.status !== 0) return { kind: 'unreachable', reason: r.error !== undefined ? 'the fetch did not finish in time' : 'the fetch failed' };
   try {

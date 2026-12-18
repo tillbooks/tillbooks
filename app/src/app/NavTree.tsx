@@ -58,7 +58,7 @@ import {
 } from './nav';
 import { NavIcon } from './nav-icons';
 import { useRail, useRailOptional } from './nav-prefs';
-import { AgentBadge, AttentionBadge, BANK_ROUTE, SlotBoundary, useBankCount, useGroupCount, useRouteCount } from './chrome';
+import { AgentBadge, AttentionBadge, SlotBoundary, attentionBadgeName, useGroupCount, useRouteCount, type AttentionBadgeState } from './chrome';
 import { useKeyboardOptional } from './keyboard';
 import { MenuCustomiser, MenuUndoToast } from './MenuCustomiser';
 
@@ -234,8 +234,7 @@ export function NavTree({ onNavigate }: { onNavigate?: () => void }) {
   const openArea = areaNavIdOf(pathname);
   const treeRef = useRef<HTMLDivElement | null>(null);
   const { rail, active, expansion, favourites, look, sections } = useRail();
-  // D222: a favourite's count shows once, in the open Favoriten list (not again on its menu row).
-  const favouriteListOpen = look.sectionHeaders && !sections.favourites && look.favouritesView !== 'icons';
+  const favouriteListOpen = favouriteCountOnlyInList(look, sections);
   const { isExpanded, toggle } = expansion;
   const { isFavourite, toggleFavourite } = favourites;
   // "Suche" opens the command palette OVER the current surface instead of routing to the full-screen
@@ -489,7 +488,6 @@ export function NavTree({ onNavigate }: { onNavigate?: () => void }) {
           >
             <OverflowMenu
               label={t('nav.favourites.pageMore', { name: label })}
-              portal
               triggerTabIndex={item.navId === effectiveFocus ? 0 : -1}
               items={[{ key: 'pin', label: t(pinned ? 'nav.favourites.unpinItem' : 'nav.favourites.pinItem'), glyph: <NavIcon name={pinned ? 'starFilled' : 'star'} size={16} />, onSelect: () => toggleFavourite(item.navId) }]}
             />
@@ -565,7 +563,7 @@ export function NavTree({ onNavigate }: { onNavigate?: () => void }) {
           </span>
           {/* D222: a folded group shows what waits on its pages (`nav.folded_count`); D260: an open one what waits on
               the pages the person hid in it. */}
-          {variant === 'group' && <GroupCount navId={node.navId} expanded={expanded} />}
+          {variant === 'group' && <GroupCount navId={node.navId} expanded={expanded} groupName={t(node.labelKey)} />}
           <NavIcon
             name="chevron"
             size={16}
@@ -632,57 +630,84 @@ export function NavTree({ onNavigate }: { onNavigate?: () => void }) {
   );
 }
 
-/** D222: the count of what waits for one page, plain dim figures at the row's end (never a box on the word). */
-export function RouteCount({ path }: { path: string }) {
+/**
+ * D276: a menu figure with its words: on hover and focus (the tooltip, one part a line) and as its accessible name.
+ * The count itself stays the `.rail-count` element every rail, flyout and phone-bar rule places (a direct child of its
+ * row or icon); the hover words wrap only the figure inside it, so the tooltip's wrapper never moves the count.
+ */
+export function CountFigure({ badge, group = false }: { badge: AttentionBadgeState & { kind: 'count' }; group?: boolean }) {
   const t = useT();
-  const badge = useRouteCount(path);
-  // D271: the Bankzeilen count says what it counts on hover (`nav.bank_count`).
-  const bank = useBankCount(path === BANK_ROUTE);
-  if (badge.kind !== 'count') return null;
-  if (bank !== null) {
-    // The count itself stays the `.rail-count` element every rail, flyout and phone-bar rule places (a direct child of
-    // its row or icon); the hover words wrap only the figure inside it, so the tooltip's wrapper never moves the count.
-    return (
-      <span className="rail-count" role="img" aria-label={bank.words} data-count="bank">
-        <Tooltip content={bank.words}>
-          <span className="rail-count__figure" tabIndex={-1}>
-            {badge.shown}
-          </span>
-        </Tooltip>
-      </span>
-    );
-  }
+  const words = attentionBadgeName(t, badge) ?? badge.shown;
+  const lines = badge.lines ?? [words];
   return (
-    <span className="rail-count" role="img" aria-label={t('nav.count', { count: badge.shown })}>
-      {badge.shown}
+    <span className={group ? 'rail-count rail-count--group' : 'rail-count'} role="img" aria-label={words} data-count={group ? 'group' : 'page'}>
+      <Tooltip
+        content={
+          <span className="rail-count__words">
+            {lines.map((line, i) => (
+              <span key={i} className="rail-count__line">
+                {i === 0 && lines.length > 1 ? `${line}:` : line}
+              </span>
+            ))}
+          </span>
+        }
+        placement="bottom"
+        align="start"
+      >
+        <span className="rail-count__figure" tabIndex={-1}>
+          {badge.shown}
+        </span>
+      </Tooltip>
     </span>
   );
+}
+
+/** D222: the count of what waits for one page, plain dim figures at the row's end (never a box on the word). */
+export function RouteCount({ path }: { path: string }) {
+  const badge = useRouteCount(path);
+  if (badge.kind !== 'count') return null;
+  return <CountFigure badge={badge} />;
+}
+
+/**
+ * D222: a favourite's count shows once, in the open Favoriten list (not again on its menu row). D276
+ * (`nav.favourite_count_twice = on`, the default): it shows on its menu row too, so an opened group adds up. True
+ * when the Favoriten list carries a pinned page's count and its menu row does not.
+ */
+export function favouriteCountOnlyInList(
+  look: { sectionHeaders: boolean; favouritesView: string; favouriteCountTwice: boolean },
+  sections: { favourites: boolean },
+): boolean {
+  return look.sectionHeaders && !sections.favourites && look.favouritesView !== 'icons' && !look.favouriteCountTwice;
 }
 
 /**
  * D222: what waits on a folded group's pages (the engine's per-page counts of its own paths, added). D260: a page the
  * person hid lends its count to its group, folded or open, so hiding a page never hides what waits on it. A page of
  * a switched-off area does not (the book left it out, and switching the area off said what waited there).
+ * D276 (critic S3): the folded figure adds exactly the figures its opened rows show, under every setting. When a
+ * pinned page's count stands in Favoriten only (`favouriteCountOnlyInList`), its row shows none, so the group's figure
+ * and its words leave it out too (folded «Bank 2», opened «Bankkonten 2», the 4 in Favoriten).
  */
-function GroupCount({ navId, expanded }: { navId: string; expanded: boolean }) {
-  const t = useT();
-  const { rail, menu, bookHidden } = useRail();
+function GroupCount({ navId, expanded, groupName }: { navId: string; expanded: boolean; groupName: string }) {
+  const { rail, menu, bookHidden, favourites, look, sections } = useRail();
+  const onlyInList = favouriteCountOnlyInList(look, sections);
+  const { isFavourite } = favourites;
   const paths = useMemo(() => {
+    const counted = (id: string): boolean => !(onlyInList && isFavourite(id));
     const group = rail.find((g) => g.navId === navId);
-    const shown = group === undefined ? [] : group.items.flatMap((n) => (isNavParent(n) ? n.children.map((c) => c.path) : [n.path]));
-    const shownSet = new Set(shown);
+    const leaves = group === undefined ? [] : group.items.flatMap((n) => (isNavParent(n) ? n.children : [n]));
+    const shownSet = new Set(leaves.map((n) => n.path));
+    const shown = leaves.filter((n) => counted(n.navId)).map((n) => n.path);
     const rows = (menu.layout.containers[navId] ?? []).filter((row) => !bookHidden.has(row));
     const lent = rows
       .flatMap((row) => (isMenuParent(row) ? (menu.layout.containers[row] ?? []).filter((id) => !bookHidden.has(id)) : [row]))
+      .filter(counted)
       .flatMap((id) => surfaceByNavId(id)?.path ?? [])
       .filter((path) => !shownSet.has(path));
     return expanded ? lent : [...shown, ...lent];
-  }, [rail, navId, menu.layout, bookHidden, expanded]);
-  const shown = useGroupCount(paths);
-  if (shown === null) return null;
-  return (
-    <span className="rail-count rail-count--group" role="img" aria-label={t('nav.count', { count: shown })}>
-      {shown}
-    </span>
-  );
+  }, [rail, navId, menu.layout, bookHidden, expanded, onlyInList, isFavourite]);
+  const badge = useGroupCount(paths, groupName);
+  if (badge.kind !== 'count') return null;
+  return <CountFigure badge={badge} group />;
 }

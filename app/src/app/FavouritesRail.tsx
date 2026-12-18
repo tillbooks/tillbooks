@@ -242,7 +242,6 @@ function FavouriteRow({
           <OverflowMenu
             label={t('nav.favourites.more', { name: shown })}
             quiet
-            portal
             dense={calm}
             className="rail-fav-more"
             items={[

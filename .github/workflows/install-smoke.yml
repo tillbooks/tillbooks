@@ -1,0 +1,98 @@
+name: install smoke
+
+# Does the published package install and run on Windows, Linux and macOS, the way a person or an agent uses it?
+#
+#   gh workflow run install-smoke.yml --repo tillbooks/tillbooks --ref main [-f version=beta]
+#
+# Two jobs:
+# - installed: `npm install -g tillbooks@<version>` from npm, then scripts/smoke-installed.mjs: `till version`, the MCP
+#   handshake on stdio with tools/list and one read tool, `till up --no-open` serving the Studio, and the book file on
+#   disk. Windows, Linux and macOS side by side, so a Windows-only failure stands out against two passes.
+# - suite-windows: the repository's own node suites on Windows, as an inventory of what still assumes POSIX. It never
+#   fails the run (continue-on-error); its log is kept as an artifact for the fix pass.
+#
+# This file is written in the private workshop (tillbooks/site) and ships to the public repo through
+# ops/publish-oss.mjs. Actions is disabled on the workshop, and every job is guarded to the public repository, so it
+# stays inert anywhere else. It runs no secret and needs no token beyond read access.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'npm version or dist-tag to install (e.g. beta, 1.0.0-beta.10)'
+        required: false
+        type: string
+        default: 'beta'
+  schedule:
+    - cron: '17 5 * * 1' # Mondays, so a regression on one platform is seen within a week
+
+permissions:
+  contents: read
+
+concurrency:
+  group: install-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  installed:
+    if: github.repository == 'tillbooks/tillbooks'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Install tillbooks from npm
+        shell: bash
+        env:
+          TILL_VERSION: ${{ inputs.version || 'beta' }}
+        run: |
+          case "$TILL_VERSION" in
+            *[!A-Za-z0-9.+-]*|'') echo "refusing version '$TILL_VERSION'"; exit 2 ;;
+          esac
+          npm install -g --no-audit --no-fund "tillbooks@$TILL_VERSION"
+      - name: Smoke test the installed package
+        shell: bash
+        run: node scripts/smoke-installed.mjs --bin "$(npm root -g)/tillbooks/bin/till.mjs"
+
+  suite-windows:
+    if: github.repository == 'tillbooks/tillbooks'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Install and build
+        shell: bash
+        run: npm ci --no-audit --no-fund && npm run build
+      - name: Node suites on Windows (inventory, never fails the run)
+        shell: bash
+        env:
+          TILL_SUPPORT_DIR: ${{ runner.temp }}/till-support
+          TILL_TEST_CONCURRENCY: '2'
+          TILL_TEST_WALL_MS: '4800000'
+        run: |
+          set +e
+          node scripts/run-node-tests.mjs > suite-windows.log 2>&1
+          code=$?
+          grep -E '^# (pass|fail|cancelled)' suite-windows.log
+          grep -E '^not ok' suite-windows.log | head -100
+          exit $code
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: suite-windows-log
+          path: suite-windows.log
+          retention-days: 14

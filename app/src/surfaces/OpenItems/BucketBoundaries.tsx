@@ -48,9 +48,9 @@
  * than computing them.
  *
  * IT IS A POPOVER AND NOT A DRAWER, and the difference is enforced here rather than described. The
- * panel is rendered by the caller inside the element that holds the header overflow, and
- * `.oi-popover` is absolutely positioned against it, so it opens under the control that summoned it
- * instead of at the bottom of the surface. The first build rendered it as the last child of the
+ * panel is a `FloatingCard` in the overlay layer (a portal on `document.body`), fixed under the
+ * `anchorRef` the caller passes (the element that holds the header overflow), so it opens under the
+ * control that summoned it and no container can clip it. The first build rendered it as the last child of the
  * surface in normal flow with no `position` at all, which put it below the tiles and below the whole
  * table: the operator pressed the one write control A16 owns and nothing visibly happened.
  *
@@ -61,9 +61,9 @@
  * and it dismisses on Escape and on a press outside. That matches `HelpHint`, which is this repo's
  * other popover, rather than inventing a third dismissal vocabulary.
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 
-import { useKeepInView } from '../../lib/useKeepInView';
+import { FloatingCard } from '../../components/FloatingCard';
 
 import { useClient } from '../../lib/client-context';
 import { isErr, type Err } from '../../lib/client';
@@ -76,11 +76,13 @@ import { bucketLabel, boundaryErrorKey, parseBucketConfig, MAX_BOUNDARIES } from
 
 export interface BucketBoundariesProps {
   onClose: () => void;
+  /** The element the popover hangs under (the one holding the header overflow). */
+  anchorRef: RefObject<Element | null>;
   /** Called after a successful write, so the caller re-reads and the tiles re-partition in place. */
   onSaved: () => void;
 }
 
-export function BucketBoundaries({ onClose, onSaved }: BucketBoundariesProps) {
+export function BucketBoundaries({ onClose, onSaved, anchorRef }: BucketBoundariesProps) {
   const t = useT();
   const client = useClient();
   const workspaceId = useWorkspaceId();
@@ -93,8 +95,6 @@ export function BucketBoundaries({ onClose, onSaved }: BucketBoundariesProps) {
   const [saving, setSaving] = useState(false);
 
   const panelRef = useRef<HTMLDivElement | null>(null);
-  // The popover is mounted only while open; it hangs from the `.oi-popover-anchor` wrapper.
-  useKeepInView(panelRef, true);
   const titleRef = useRef<HTMLHeadingElement | null>(null);
 
   // Focus goes back where it came from. `OverflowMenu.selectItem` hands focus to its trigger BEFORE
@@ -241,11 +241,15 @@ export function BucketBoundaries({ onClose, onSaved }: BucketBoundariesProps) {
   const atCap = values.length >= MAX_BOUNDARIES;
 
   return (
-    <div
+    <FloatingCard
+      open
+      anchorRef={anchorRef}
+      cardRef={panelRef}
+      follow
+      onDismiss={onClose}
       className="oi-popover panel panel--pad"
-      role="dialog"
+      dialog
       aria-label={t('openItems.editBoundaries')}
-      ref={panelRef}
     >
       {/* `tabIndex={-1}`: a focus target, never a tab stop. The panel's name is announced on open
           without adding a stop to the surface's tab order. */}
@@ -366,6 +370,6 @@ export function BucketBoundaries({ onClose, onSaved }: BucketBoundariesProps) {
           </div>
         </>
       )}
-    </div>
+    </FloatingCard>
   );
 }

@@ -1316,7 +1316,7 @@ function OrdersWork({ tab }: { tab: 'orders' | 'notes' }) {
               })()
             }
           />
-          {canWrite && more.length > 0 && <OverflowMenu label={t('so.action.more')} items={more} portal />}
+          {canWrite && more.length > 0 && <OverflowMenu label={t('so.action.more')} items={more} />}
           <IconButton icon="close" small context={o.number} onClick={() => openOrder(null)} />
         </div>
         <dl className="so-facts">

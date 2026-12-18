@@ -964,7 +964,7 @@ describe('Preislisten, the two removals', () => {
     const prices = panel(container, 'prices');
 
     await userEvent.click(within(prices).getByRole('button', { name: 'Aktionen für den Preis von Beratung' }));
-    await userEvent.click(within(prices).getByRole('menuitem', { name: 'Preis entfernen' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Preis entfernen' }));
     expect(unsetSpy, 'the menu press alone must not remove anything').not.toHaveBeenCalled();
 
     const dialog = await screen.findByRole('alertdialog');
@@ -994,14 +994,14 @@ describe('Preislisten, the two removals', () => {
 
     const row = (await screen.findByRole('button', { name: 'Meier AG' })).closest('li') as HTMLElement;
     await userEvent.click(within(row).getByRole('button', { name: 'Aktionen für Preisliste Meier AG' }));
-    expect(within(row).getByRole('menuitem', { name: 'Preisliste löschen' })).toHaveClass('btn--danger');
-    await userEvent.click(within(row).getByRole('menuitem', { name: 'Preisliste löschen' }));
+    expect(screen.getByRole('menuitem', { name: 'Preisliste löschen' })).toHaveClass('btn--danger');
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Preisliste löschen' }));
     await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Abbrechen' }));
     expect(deleteSpy).not.toHaveBeenCalled();
 
     const prices = panel(container, 'prices');
     await userEvent.click(within(prices).getByRole('button', { name: 'Aktionen für den Preis von Beratung' }));
-    expect(within(prices).getByRole('menuitem', { name: 'Preis entfernen' })).toHaveClass('btn--danger');
+    expect(screen.getByRole('menuitem', { name: 'Preis entfernen' })).toHaveClass('btn--danger');
   });
 
   it('deletes a whole list, says its rows go with it, and drops the selection', async () => {
@@ -1020,7 +1020,7 @@ describe('Preislisten, the two removals', () => {
 
     const row = (await screen.findByRole('button', { name: 'Meier AG' })).closest('li') as HTMLElement;
     await userEvent.click(within(row).getByRole('button', { name: 'Aktionen für Preisliste Meier AG' }));
-    await userEvent.click(within(row).getByRole('menuitem', { name: 'Preisliste löschen' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Preisliste löschen' }));
 
     const dialog = await screen.findByRole('alertdialog');
     // The cascade is STATED, and so is what survives it: an issued document keeps its snapshotted price.
@@ -1045,7 +1045,7 @@ describe('Preislisten, the two removals', () => {
 
     const row = (screen.getByRole('button', { name: 'Meier AG' })).closest('li') as HTMLElement;
     await userEvent.click(within(row).getByRole('button', { name: 'Aktionen für Preisliste Meier AG' }));
-    await userEvent.click(within(row).getByRole('menuitem', { name: 'Preisliste löschen' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Preisliste löschen' }));
     await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Preisliste löschen' }));
 
     const alert = await screen.findByRole('alert');

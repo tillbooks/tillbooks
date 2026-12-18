@@ -129,7 +129,7 @@ export function BookBar({
         ))}
         {items.length > 0 ? (
           <span className="kasse-bar__more">
-            <OverflowMenu label={t('kasse.book.more')} items={items} portal />
+            <OverflowMenu label={t('kasse.book.more')} items={items} />
           </span>
         ) : null}
       </div>

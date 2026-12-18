@@ -513,7 +513,6 @@ function RowMenu({ party, amount, busy, items }: { party: string; amount: string
   return (
     <OverflowMenu
       quiet
-      portal
       icon="more"
       className="bank-row-menu"
       label={t('bankInbox.row.more', { party, amount })}

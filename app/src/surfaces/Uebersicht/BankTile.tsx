@@ -23,6 +23,8 @@ import { partyOf } from '../Bank/lookups';
 import { Fill } from './Fill';
 import { shortDate } from './listDate';
 import { NavIcon } from '../../app/nav-icons';
+import { useBankLead } from '../../app/chrome';
+import { Tooltip } from '../../components/Tooltip';
 import './BankTile.css';
 
 export interface BankTileFigures {
@@ -34,15 +36,25 @@ export interface BankTileFigures {
   needs?: number;
   sure?: number;
   noReceipt?: number;
+  /** D276: the open lines a pending Vorschlag names (zero from an older engine); with `sure` the tile's «mit Vorschlag». */
+  vorschlag?: number;
 }
 
 /** The `bank_inbox` tile's two figures, or null when the shape is not one this tile can read. */
 export function bankFigures(tile: unknown): BankTileFigures | null {
   if (tile === null || typeof tile !== 'object') return null;
-  const t = tile as { ok?: unknown; waiting?: unknown; open?: unknown; glyph?: unknown; needs?: unknown; sure?: unknown; noReceipt?: unknown };
+  const t = tile as { ok?: unknown; waiting?: unknown; open?: unknown; glyph?: unknown; needs?: unknown; sure?: unknown; noReceipt?: unknown; vorschlag?: unknown };
   if (t.ok !== true || typeof t.waiting !== 'number' || typeof t.open !== 'number') return null;
   const count = (v: unknown): number => (typeof v === 'number' && v > 0 ? v : 0);
-  return { waiting: t.waiting, open: t.open, glyph: typeof t.glyph === 'string' ? t.glyph : '', needs: count(t.needs), sure: count(t.sure), noReceipt: count(t.noReceipt) };
+  return {
+    waiting: t.waiting,
+    open: t.open,
+    glyph: typeof t.glyph === 'string' ? t.glyph : '',
+    needs: count(t.needs),
+    sure: count(t.sure),
+    noReceipt: count(t.noReceipt),
+    vorschlag: count(t.vorschlag),
+  };
 }
 
 /** The facets that fill a taller bank tile, in the band's order (D215 point 9). */
@@ -139,14 +151,33 @@ export function BankTile({
   const t = useT();
   const { open } = figures;
   const busy = open > 0;
+  // D276: the tile leads with the menu's figure and its words (`nav.bank_count`): «4 brauchen dich», the open lines
+  // and the proposals small under it. `waiting` is the engine's `bank_lines_waiting` rule, the menu's own figure.
+  // With nothing open the tile stays quiet («0 offen»), with no line of zeros under it.
+  const lead = useBankLead(open, (figures.sure ?? 0) + (figures.vorschlag ?? 0), variant === 'tile' && busy ? figures.waiting : null);
   const titleId = `uebersicht-bank-${variant}`;
   const filling = fill && variant === 'tile';
   const next = useNextLines(filling && open > 0, skip);
   // Each fact once: a state that holds every open line ("34 brauchen dich" under "34 offen") says nothing new.
-  const facets = FACETS.filter((f) => (figures[f] ?? 0) > 0 && (figures[f] ?? 0) !== open);
+  const facets = FACETS.filter((f) => (figures[f] ?? 0) > 0 && (figures[f] ?? 0) !== open && !(lead !== null && f === 'needs'));
   // D216 X4: one bold figure per card, the count; its word beside it in the quiet ink ("34 offen").
   const figure =
-    variant === 'tile' ? (
+    variant === 'tile' && lead !== null ? (
+      <span className="uebersicht-bank__lead">
+        <span className="uebersicht-bank__figure t-num">
+          <Tooltip content={lead.words} placement="bottom" align="start" anchor=".uebersicht-bank">
+            <span className="uebersicht-bank__count" tabIndex={-1} aria-hidden="true">
+              {lead.count}
+            </span>
+          </Tooltip>{' '}
+          <span className="uebersicht-bank__word" aria-hidden="true">
+            {lead.word}
+          </span>
+          <span className="visually-hidden">{lead.words}</span>
+        </span>
+        <span className="uebersicht-bank__sub t-num">{lead.sub}</span>
+      </span>
+    ) : variant === 'tile' ? (
       <p className="uebersicht-bank__figure t-num">
         <span className="uebersicht-bank__count">{open}</span> <span className="uebersicht-bank__word">{t('dashboard.bank.openWord')}</span>
       </p>

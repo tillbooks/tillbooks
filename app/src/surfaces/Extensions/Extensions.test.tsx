@@ -138,6 +138,8 @@ describe('Extensions', () => {
 
   it('pre-disables Install and shows the lock note for a role lacking manage_plugins', async () => {
     render(tree(baseCanned(READ_ONLY_CAPS)));
+    // The note is in the header's notes card (overlay layer, present while the chip is open).
+    await userEvent.click(await screen.findByRole('button', { name: /\d* ?notes?$/ }));
     expect(await screen.findByText(en.plugin.needsPermission)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: en.plugin.action.install })).toBeDisabled();
   });

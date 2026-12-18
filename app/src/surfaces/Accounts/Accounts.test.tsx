@@ -223,8 +223,8 @@ describe('Accounts, Archive-XOR-Delete exclusivity', () => {
     await userEvent.click(
       within(row).getByRole('button', { name: /Weitere Aktionen für Konto 1000/ }),
     );
-    expect(within(row).getByRole('menuitem', { name: 'Archivieren' })).toBeInTheDocument();
-    expect(within(row).queryByRole('menuitem', { name: 'Löschen' })).not.toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Archivieren' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Löschen' })).not.toBeInTheDocument();
   });
 
   it('offers Delete (not Archive) for a never-posted account, gated by a confirm', async () => {
@@ -234,8 +234,8 @@ describe('Accounts, Archive-XOR-Delete exclusivity', () => {
     await userEvent.click(
       within(row).getByRole('button', { name: /Weitere Aktionen für Konto 1020/ }),
     );
-    expect(within(row).queryByRole('menuitem', { name: 'Archivieren' })).not.toBeInTheDocument();
-    await userEvent.click(within(row).getByRole('menuitem', { name: 'Löschen' }));
+    expect(screen.queryByRole('menuitem', { name: 'Archivieren' })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Löschen' }));
 
     // Confirm dialog appears; delete has not fired yet.
     const dialog = await screen.findByRole('alertdialog');
@@ -388,13 +388,13 @@ describe('CostCenterSection', () => {
     await userEvent.click(
       within(inUseRow).getByRole('button', { name: /Weitere Aktionen für Kostenstelle/ }),
     );
-    expect(within(inUseRow).getByRole('menuitem', { name: 'Archivieren' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Archivieren' })).toBeInTheDocument();
     await userEvent.keyboard('{Escape}');
     const freeRow = within(section).getByText('Projekt Beta').closest('li') as HTMLElement;
     await userEvent.click(
       within(freeRow).getByRole('button', { name: /Weitere Aktionen für Kostenstelle/ }),
     );
-    expect(within(freeRow).getByRole('menuitem', { name: 'Löschen' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Löschen' })).toBeInTheDocument();
     await userEvent.keyboard('{Escape}');
 
     await userEvent.click(within(section).getByRole('button', { name: 'Neue Kostenstelle' }));

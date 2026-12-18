@@ -235,7 +235,6 @@
     "locked": "Zuerst ein Hauptbuch einrichten",
     "settingsEntry": "Alle Einstellungen dieses Arbeitsbereichs",
     "settingsRow": "Einstellungen",
-    "count": "{count} warten",
     "view": {
       "open": "Menü einstellen",
       "order": "Reihenfolge ändern"
@@ -252,6 +251,69 @@
       "open": {
         "one": "1 Bankzeile offen",
         "other": "{count} Bankzeilen offen"
+      }
+    },
+    "countPart": {
+      "page": {
+        "one": "1 wartet bei {page}",
+        "other": "{count} warten bei {page}"
+      },
+      "bankNeedsYou": {
+        "one": "1 Bankzeile braucht dich",
+        "other": "{count} Bankzeilen brauchen dich"
+      },
+      "bankOpen": {
+        "one": "1 Bankzeile offen",
+        "other": "{count} Bankzeilen offen"
+      },
+      "gap": {
+        "one": "1 Lücke in Bankkonten",
+        "other": "{count} Lücken in Bankkonten"
+      },
+      "fetchFailed": {
+        "one": "1 Abruf in Bankkonten fehlgeschlagen",
+        "other": "{count} Abrufe in Bankkonten fehlgeschlagen"
+      },
+      "activation": {
+        "one": "1 Schritt, bis die Bank bereit ist",
+        "other": "{count} Schritte, bis die Bank bereit ist"
+      },
+      "keysReview": {
+        "one": "1 Bankschlüssel prüfen",
+        "other": "{count} Bankschlüssel prüfen"
+      }
+    },
+    "countDetail": {
+      "gap": "Kontoauszug fehlt",
+      "fetchFailed": "heute nicht mehr abgeholt",
+      "activation": "INI und HIA senden, Brief unterschreiben",
+      "keysReview": "die Bank hat ihre Schlüssel geschickt"
+    },
+    "countGroup": {
+      "one": "1 wartet in {group}",
+      "other": "{count} warten in {group}"
+    },
+    "countPendenzen": {
+      "one": "1 Pendenz wartet auf dich",
+      "other": "{count} Pendenzen warten auf dich"
+    },
+    "bankTile": {
+      "needsYouWord": {
+        "one": "braucht dich",
+        "other": "brauchen dich"
+      },
+      "openWord": "offen",
+      "openPart": {
+        "one": "{count} offen",
+        "other": "{count} offen"
+      },
+      "proposalsPart": {
+        "one": "{count} mit Vorschlag",
+        "other": "{count} mit Vorschlag"
+      },
+      "needsPart": {
+        "one": "{count} braucht dich",
+        "other": "{count} brauchen dich"
       }
     }
   },
@@ -844,6 +906,60 @@
     "toast": {
       "dismiss": "Hinweis ausblenden",
       "installed": "{version} installiert"
+    },
+    "update": {
+      "available": "{version} verfügbar",
+      "context": "Neue Version von TILL",
+      "ask": "Nach neuen Versionen suchen?",
+      "yes": "Ja",
+      "no": "Nein",
+      "formatChange": "Dieses Update ändert das Buchformat, danach geht es nicht mehr zurück",
+      "notes": "Versionshinweise",
+      "notesFor": "Versionshinweise zu {version}",
+      "offToast": "Keine Suche. Einschalten im Versionsdialog",
+      "undo": "Rückgängig",
+      "copyCommand": "Befehl kopieren",
+      "agentSentence": "Aktualisiere TILL auf {version}",
+      "copyAgent": "Satz für deinen Agenten kopieren",
+      "later": "Später",
+      "skip": "Diese Version überspringen",
+      "sends": "Fragt npm nach der neusten Version von TILL, einmal am Tag oder so oft, wie du es einstellst. npm sieht dabei deine IP-Adresse und dass TILL läuft, sonst nichts. Deine Buchhaltung bleibt auf deinem Gerät.",
+      "sendsName": "Was wird gesendet?",
+      "checking": "Sucht nach Versionen",
+      "checkingLong": "Sucht nach neuen Versionen",
+      "current": "TILL ist aktuell",
+      "statusNew": "{version} verfügbar · geprüft {time}",
+      "statusCurrent": "Aktuell · zuletzt geprüft {time}",
+      "statusNever": "Noch nicht geprüft",
+      "statusOffline": "Nicht geprüft: keine Verbindung · letzter Erfolg {time}",
+      "statusOfflineNever": "Nicht geprüft: keine Verbindung",
+      "statusOff": "Suche aus",
+      "checkNow": "Jetzt suchen",
+      "whatsNew": "Was ist neu",
+      "howTo": "So aktualisierst du ({kind})",
+      "agentHint": "Satz für deinen Agenten",
+      "showAgain": "Wieder zeigen",
+      "notesIn": "Neuigkeiten in {version}",
+      "settings": "Einstellungen der Suche",
+      "howOften": "Wie oft",
+      "placeGroup": "Hinweis zeigen",
+      "allSettings": "Alle Einstellungen",
+      "kind": {
+        "npx": "npx",
+        "global": "global installiert",
+        "other": "TILL.app oder fester Stand"
+      },
+      "interval": {
+        "daily": "Täglich",
+        "6h": "Alle 6 Stunden",
+        "weekly": "Wöchentlich"
+      },
+      "place": {
+        "menu_foot": "Im Menü unten",
+        "header": "In der Kopfzeile",
+        "bottom_right": "Unten rechts",
+        "bottom_center": "Unten Mitte"
+      }
     }
   },
   "einkaufNav": {

@@ -315,6 +315,8 @@ export interface AttentionQueueSummary {
    */
   readonly labelKey: string;
   readonly area: string;
+  /** D276: the page the queue opens (its `deepLinkRoute`); the queues of one route add up to `routes[]`'s count. */
+  readonly route: string;
   /** D178: the queue's kind (additive; the summary's meaning is unchanged). */
   readonly kind?: AttentionKind;
   readonly count: number;

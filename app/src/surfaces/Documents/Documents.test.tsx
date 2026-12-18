@@ -162,7 +162,7 @@ describe('Documents list, row storno', () => {
     renderList({ ...happy(), transition_document: transitionSpy });
     const row = (await screen.findByText('O-2026-0001')).closest('tr') as HTMLElement;
     await userEvent.click(within(row).getByRole('button', { name: 'Aktionen für O-2026-0001' }));
-    await userEvent.click(within(row).getByRole('menuitem', { name: 'Stornieren' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Stornieren' }));
     // The confirm dialog gates the destructive act; nothing is sent until it is confirmed.
     const dialog = await screen.findByRole('alertdialog');
     expect(transitionSpy).not.toHaveBeenCalled();

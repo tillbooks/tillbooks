@@ -138,6 +138,8 @@ describe('DocumentTemplates', () => {
     render(tree({ ...baseCanned(), whoami: whoamiWith(['read_master_data']) }));
     expect(await screen.findByText('Briefpapier Standard')).toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole('button', { name: de.docTemplate.new })).toBeDisabled());
+    // The note is in the header's Hinweise card (overlay layer, present while the chip is open).
+    await userEvent.click(screen.getByRole('button', { name: /Hinweis/ }));
     expect(screen.getByText(de.docTemplate.needsPermission)).toBeInTheDocument();
     // K-21: the row's verbs sit behind its one overflow, disabled the ARIA way.
     await userEvent.click(screen.getByRole('button', { name: de.docTemplate.rowActions.replace('{name}', 'Briefpapier Standard') }));

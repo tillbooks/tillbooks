@@ -2,6 +2,61 @@
   "$comment": "What's new (spec O00, D199): shown once in the Studio after an update and on tillbooks.ch/changelog. One entry per released version, newest first; the first entry may be the one \"unreleased\" entry (no date) for develop builds, renamed to the version when it is released. Each entry holds 2 to 4 items: kind (new, improved or fixed), icon (a name from RELEASE_ICONS in notes.ts), a title of at most 40 characters with no final period, a body of ONE sentence of at most 110 characters ending in a period, both in en and de-CH (du, real umlauts, ss never the sharp s), no em dashes, through the humanizer. Optional go: a Studio route such as /journal. node ops/release.mjs bump refuses a version without an entry, and test/releases/whats-new.test.mjs fails when the running version has none.",
   "releases": [
     {
+      "version": "1.0.0-beta.11",
+      "date": "2026-12-16",
+      "items": [
+        {
+          "kind": "new",
+          "icon": "upgrade",
+          "title": {
+            "en": "Know when an update is out",
+            "de-CH": "Wissen, wann ein Update da ist"
+          },
+          "body": {
+            "en": "Say yes once and the foot of the menu shows a new version; the version dialog can also look right away.",
+            "de-CH": "Sag einmal ja, dann zeigt der Menüfuss eine neue Version; im Versionsdialog kannst du auch gleich suchen."
+          }
+        },
+        {
+          "kind": "improved",
+          "icon": "layout",
+          "title": {
+            "en": "Menu numbers say what they count",
+            "de-CH": "Zahlen im Menü sagen, was sie zählen"
+          },
+          "body": {
+            "en": "Point at a number to see what it counts; a folded group adds up exactly the numbers its rows show.",
+            "de-CH": "Zeig auf eine Zahl, dann siehst du, was sie zählt; eine zugeklappte Gruppe zählt genau ihre Zeilen zusammen."
+          }
+        },
+        {
+          "kind": "improved",
+          "icon": "bank",
+          "title": {
+            "en": "See each bank's last fetch",
+            "de-CH": "Letzter Abruf jeder Bank"
+          },
+          "body": {
+            "en": "One icon per bank in the bank inbox header shows when that bank was last fetched.",
+            "de-CH": "Ein Symbol pro Bank im Kopf des Bank-Eingangs zeigt, wann sie zuletzt abgerufen wurde."
+          },
+          "go": "/bank"
+        },
+        {
+          "kind": "fixed",
+          "icon": "layout",
+          "title": {
+            "en": "Menus are no longer cut off",
+            "de-CH": "Menüs werden nicht mehr abgeschnitten"
+          },
+          "body": {
+            "en": "Menus, hints and popups now open above the page, so a table or panel edge no longer cuts them off.",
+            "de-CH": "Menüs, Hinweise und Popups öffnen jetzt über der Seite, kein Tabellen- oder Panelrand schneidet sie ab."
+          }
+        }
+      ]
+    },
+    {
       "version": "1.0.0-beta.10",
       "date": "2026-12-14",
       "items": [

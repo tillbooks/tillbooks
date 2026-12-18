@@ -122,7 +122,8 @@ describe('D222: nav.counts, what waits for a page stands beside it', () => {
     // Verkauf is folded on the Bank page: Mahnwesen's 4 shows on the group's row, beside the chevron.
     const sales = group(view.container, 'sales');
     expect(sales?.getAttribute('aria-expanded')).toBe('false');
-    expect(sales?.querySelector('.rail-count')?.textContent).toBe('4');
+    // D276: the figure itself (its words ride along in its tooltip).
+    expect(sales?.querySelector('.rail-count__figure')?.textContent).toBe('4');
     // A page with nothing waiting shows nothing, never a zero.
     expect(leaf(view.container, 'umsatz')?.querySelector('.rail-count')).toBeNull();
   });
@@ -143,8 +144,8 @@ describe('D222: nav.counts, what waits for a page stands beside it', () => {
     expect(group(view.container, 'sales')?.querySelector('.rail-count')).toBeNull();
   });
 
-  it('a favourite shows its count once: in the open Favoriten list, not again on its menu row', async () => {
-    const view = await renderShell('/bank', { 'nav.favourites': [{ navId: 'bank-inbox' }] });
+  it('nav.favourite_count_twice = off: a favourite shows its count once, in the open Favoriten list (D276 keeps D222 as a value)', async () => {
+    const view = await renderShell('/bank', { 'nav.favourites': [{ navId: 'bank-inbox' }], 'nav.favourite_count_twice': 'off' });
     const favRow = view.container.querySelector('.rail-fav-list [data-fav-navid="bank-inbox"]') as HTMLElement;
     expect(favRow.querySelector('.rail-count__figure')?.textContent).toBe('134');
     expect(leaf(view.container, 'bank-inbox')?.querySelector('.rail-count')).toBeNull();
@@ -264,6 +265,7 @@ describe('D271: the Bankzeilen count is the Bank page\'s first group, its words 
   it('another page keeps its plain count and words', async () => {
     const view = await renderShell('/bank', { 'nav.favourites': [{ navId: 'dunning' }] });
     const fav = view.container.querySelector('.rail-fav-list [data-fav-navid="dunning"] .rail-count');
-    expect(fav?.getAttribute('aria-label')).toBe('4 warten');
+    // D276: the figure names its page in words (this fixture's queues name no route, like an older engine).
+    expect(fav?.getAttribute('aria-label')).toBe('4 warten bei Mahnwesen');
   });
 });

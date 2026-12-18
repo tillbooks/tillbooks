@@ -89,7 +89,7 @@ describe('ContactDrawer E00 attachments, the shared Dateien panel mounted on Sta
 /** Pick one of a task card's overflow verbs (K-21: only Erledigen stays in the open). */
 async function taskAction(row: HTMLElement, name: string): Promise<void> {
   await userEvent.click(within(row).getByRole('button', { name: /^Weitere Aktionen für Aufgabe/ }));
-  await userEvent.click(within(row).getByRole('menuitem', { name }));
+  await userEvent.click(screen.getByRole('menuitem', { name }));
 }
 
 /** Open the Verlauf tab, where the task section lives, and return the drawer element. */

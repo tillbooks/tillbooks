@@ -130,9 +130,12 @@ async function mark(name: string | RegExp) {
   return { trigger, wrap, tone: [...wrap.classList].find((c) => c.startsWith('bank-mark--'))?.slice('bank-mark--'.length) };
 }
 
-/** The card a mark controls, found by its id (a hidden card has no accessible name to query by). */
-function cardOf(trigger: HTMLElement): HTMLElement {
-  return document.getElementById(trigger.getAttribute('aria-controls') ?? '') as HTMLElement;
+/**
+ * The card a mark controls, found by its id. The card lives in the overlay layer (a portal on body) and exists
+ * only while open, so a CLOSED card is `null`: "closed" asserts the card is gone from the document.
+ */
+function cardOf(trigger: HTMLElement): HTMLElement | null {
+  return document.getElementById(trigger.getAttribute('aria-controls') ?? '');
 }
 
 /** The band's VISIBLE text: without the closed card and without screen-reader-only words. */
@@ -235,7 +238,7 @@ describe('the Bankeingang band', () => {
     expect(m.tone).toBe('success');
     expect(m.trigger).toHaveTextContent(/^ZKB$/);
     expect(m.wrap.querySelector('.bank-mark__dot')).not.toBeNull();
-    expect(cardOf(m.trigger)).not.toBeVisible();
+    expect(cardOf(m.trigger)).toBeNull();
     const c = await card('ZKB aktiv');
     expect(c).toHaveTextContent('Abgerufen heute 07:02, automatisch');
     expect(c).toHaveTextContent('Nächster automatischer Abruf: morgen 07:00');
@@ -265,7 +268,7 @@ describe('the Bankeingang band', () => {
     expect(group).toBeVisible();
     expect(action).toHaveAttribute('href', '/bank-accounts');
     await userEvent.keyboard('{Escape}');
-    expect(cardOf(trigger)).not.toBeVisible();
+    expect(cardOf(trigger)).toBeNull();
     expect(trigger).toHaveFocus();
     expect(trigger).toHaveAttribute('aria-expanded', 'false');
     await userEvent.tab({ shift: true });
@@ -276,8 +279,9 @@ describe('the Bankeingang band', () => {
   it('THE CARD survives the pointer crossing to its action (critic F4): a close delay, and a bridge over the gap', async () => {
     band(tile({ channels: [READY] }));
     const m = await mark('ZKB: Schlüssel prüfen');
-    const group = cardOf(m.trigger);
+    expect(cardOf(m.trigger)).toBeNull();
     await userEvent.hover(m.trigger);
+    const group = cardOf(m.trigger) as HTMLElement;
     expect(group).toBeVisible();
     // The pointer leaves the mark and reaches the card a moment later, as a hand does.
     await userEvent.unhover(m.trigger);
@@ -293,24 +297,25 @@ describe('the Bankeingang band', () => {
   it('THE CARD closes after the pointer truly left, and Escape closes a hover-opened card from anywhere', async () => {
     band(tile({ channels: [READY] }));
     const m = await mark('ZKB: Schlüssel prüfen');
-    const group = cardOf(m.trigger);
     await userEvent.hover(m.trigger);
+    expect(cardOf(m.trigger)).toBeVisible();
     await userEvent.unhover(m.trigger);
-    await waitFor(() => expect(group).not.toBeVisible());
+    await waitFor(() => expect(cardOf(m.trigger)).toBeNull());
     await userEvent.hover(m.trigger);
-    expect(group).toBeVisible();
+    expect(cardOf(m.trigger)).toBeVisible();
     expect(m.trigger).not.toHaveFocus();
     await userEvent.keyboard('{Escape}');
-    expect(group).not.toBeVisible();
+    expect(cardOf(m.trigger)).toBeNull();
   });
 
   it('THE CARD has a hover bridge over the gap below the mark (the rule, as text: jsdom lays nothing out)', () => {
     const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'BankBand.css'), 'utf8');
     const bridge = /\.bank-mark__card::before\s*\{[^}]*\}/.exec(css)?.[0] ?? '';
     expect(bridge).toMatch(/content:\s*''/);
-    expect(bridge).toMatch(/top:\s*calc\(-1 \* var\(--t-space-1\)\)/);
-    expect(bridge).toMatch(/height:\s*var\(--t-space-1\)/);
-    expect(css).toMatch(/\.bank-mark__card\s*\{[^}]*top:\s*calc\(100% \+ var\(--t-space-1\)\)/);
+    // The overlay layer hangs the card 4px under the mark; the bridge covers exactly that gap.
+    expect(bridge).toMatch(/top:\s*-4px/);
+    expect(bridge).toMatch(/height:\s*4px/);
+    expect(/\.bank-mark__card\s*\{[^}]*\}/.exec(css)?.[0] ?? '').not.toMatch(/position:\s*absolute/);
   });
 
   it('WAITING FOR ZKB (D143): the four pips at step 2, the daily check in words, and no refresh button', async () => {

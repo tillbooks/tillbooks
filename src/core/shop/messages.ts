@@ -191,6 +191,10 @@ export const SHOP_MESSAGES = {
     en: 'The store answered in a form TILL does not read.',
     'de-CH': 'Der Shop hat in einer Form geantwortet, die TILL nicht liest.',
   },
+  'shop.error.rate_limited': {
+    en: 'An agent may make TILL ask Shopify only so often per hour (the setting named in the answer). Try again later, reuse an earlier answer, or ask a person.',
+    'de-CH': 'Ein Agent darf TILL nur begrenzt oft pro Stunde bei Shopify nachfragen lassen (die Einstellung steht in der Antwort). Versuch es später, nutze eine frühere Antwort oder frag eine Person.',
+  },
   'shop.error.shopify_throttled': {
     en: 'Shopify asked TILL to slow down. The items done so far are in the shop; push again later to go on.',
     'de-CH': 'Shopify hat TILL gebeten, langsamer zu machen. Die bisherigen Artikel sind im Shop; übertrage später erneut, um weiterzumachen.',

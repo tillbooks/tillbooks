@@ -50,9 +50,9 @@ export function shopActions(h: ShopActionHelpers): readonly ActionDef[] {
     ctxAction(
       'shop_status',
       'read',
-      'The shop module (P00, off by default): whether it is on (shop.enabled) and pushes are allowed (shop.push.allowed), the shop channels with their state (connected, needs_attention with its reason, disconnected) and, for the connected channel, the access scopes the app holds against the ones TILL needs, each with its reason. Works with the module off. Reads only; no order or customer data.',
-      ctxSchema(),
-      (ctx) => shopStatus(ctx),
+      "The shop module (P00, off by default): whether it is on (shop.enabled) and pushes are allowed (shop.push.allowed), the shop channels with their state (connected, needs_attention with its reason, disconnected) and, for the connected channel, the access scopes the app holds against the ones TILL needs, each with its reason. TILL asks the store for the scopes at most once per shop.scope_check_interval (daily by default), again after a connect, and after a failed question again after shop.scope_check_retry_minutes (5 by default); each running TILL (Studio, MCP server) keeps its own answer. In between it answers what it last heard, with checkedAt, nextCheckAt and fromCache. refresh: true asks at once (never twice within half a minute), and only from a person's seat: an agent, a token or a plugin gets the kept answer, so ask the person. With refresh the answer says refresh: asked, held, not_connected or person_only. Works with the module off. Reads only; no order or customer data.",
+      ctxSchema({ refresh: { type: 'boolean' } }),
+      (ctx, input) => shopStatus(ctx, input),
     ),
     ctxAction(
       'shop_connect_shopify',
@@ -85,7 +85,7 @@ export function shopActions(h: ShopActionHelpers): readonly ActionDef[] {
     ctxAction(
       'shop_taxonomy_search',
       'read',
-      "Search Shopify's product taxonomy for a category, read live from the connected store (the taxonomy is not shipped with TILL). Answers category ids and full names for shop_item_set.",
+      "Search Shopify's product taxonomy for a category, read from the connected store (the taxonomy is not shipped with TILL). Answers category ids and full names for shop_item_set, with checkedAt and fromCache. The same query (case and spaces ignored) is answered from memory for shop.taxonomy.cache_days (7 by default). An agent, a token or a plugin may send at most shop.taxonomy.agent_searches_per_hour new queries an hour (30 by default; 0: memory only), counted per seat and per running TILL; past that it is refused rate_limited with retryAfterMs.",
       ctxSchema({ query: STR }, ['query']),
       (ctx, input) => shopTaxonomySearch(ctx, input),
     ),
@@ -113,7 +113,7 @@ export function shopActions(h: ShopActionHelpers): readonly ActionDef[] {
     ctxAction(
       'shop_push_preview',
       'read',
-      "Preview a push to a shop channel: per item in scope (shop.push.scope) new, changed (fields named), unchanged, archive, changed_in_shop or not_pushable, with net and gross per variant (price_resolve plus A05 VAT on the push day, never rounded away) and a previewSha256 the push must repeat. Reads the shop's current product only for changed items. Open to an agent.",
+      "Preview a push to a shop channel: per item in scope (shop.push.scope) new, changed (fields named), unchanged, archive, changed_in_shop or not_pushable, with net and gross per variant (price_resolve plus A05 VAT on the push day, never rounded away) and a previewSha256 the push must repeat. Reads the shop only to look up a new item's handle and the current product of a changed item; each such read is kept for shop.preview.store_read_minutes (10 by default), so a second preview inside that time reads nothing again (storeReads says how many reads this preview sent). Open to an agent: an agent, a token or a plugin may run at most shop.preview.agent_previews_per_hour previews an hour that need a fresh read (20 by default; 0: only previews answered from memory), counted per seat and per running TILL, else rate_limited with retryAfterMs. shop_push always reads the shop afresh; a preview built on an older read then ends in preview_stale, and the next preview in that running TILL reads anew.",
       ctxSchema({ channelId: STR, itemIds: STR_ARRAY }, ['channelId']),
       (ctx, input) => shopPushPreview(ctx, input),
     ),

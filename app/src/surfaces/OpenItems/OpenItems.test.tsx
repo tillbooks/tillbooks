@@ -382,15 +382,17 @@ describe('parked rows read the engine direction, never the sign of the amount', 
 
     const credit = screen.getByText('Guthaben').closest('tr') as HTMLElement;
     await userEvent.click(within(credit).getByRole('button', { name: /Aktionen für Guthaben/ }));
-    expect(within(credit).getByRole('menuitem', { name: 'Zuweisen' })).toBeInTheDocument();
-    expect(within(credit).queryByRole('menuitem', { name: 'Zahlung erfassen' })).not.toBeInTheDocument();
+    // The menu list is in the overlay layer (a portal on body), so it is read from the screen, not the row.
+    expect(screen.getByRole('menuitem', { name: 'Zuweisen' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Zahlung erfassen' })).not.toBeInTheDocument();
     await userEvent.keyboard('{Escape}');
 
     const invoice = screen.getByRole('link', { name: 'R-2026-0006' }).closest('tr') as HTMLElement;
     await userEvent.click(
       within(invoice).getByRole('button', { name: /Aktionen für R-2026-0006/ }),
     );
-    expect(within(invoice).getByRole('menuitem', { name: 'Zahlung erfassen' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Zahlung erfassen' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Zuweisen' })).not.toBeInTheDocument();
   });
 });
 
@@ -1158,20 +1160,17 @@ describe('the Fälligkeits-Aufteilung popover', () => {
     return css.slice(open + 1, close);
   }
 
-  it('hangs off the element that holds its trigger, and the stylesheet lifts it out of flow', async () => {
+  it('renders in the overlay layer, not inside the element that holds its trigger', async () => {
     await openPopover();
     const dialog = await screen.findByRole('dialog', { name: 'Aufteilung nach Fälligkeit anpassen' });
 
-    const anchor = dialog.closest('.oi-popover-anchor');
-    expect(anchor).not.toBeNull();
-    // The same element holds the overflow trigger, so the panel opens where the eye already is.
-    expect(anchor?.querySelector('.overflow-menu-trigger')).not.toBeNull();
+    // A container must never clip or cover it: it is a child of <body>, fixed to the trigger's holder.
+    expect(dialog.parentElement).toBe(document.body);
+    expect(dialog.style.position).toBe('fixed');
+    expect(document.querySelector('.oi-popover-anchor')?.querySelector('.overflow-menu-trigger')).not.toBeNull();
 
     expect(cssBlock('.oi-popover-anchor')).toMatch(/position:\s*relative/);
-    const popover = cssBlock('.oi-popover');
-    expect(popover).toMatch(/position:\s*absolute/);
-    // K-28: the stacking order is a token on the one overlay tier, never a literal.
-    expect(popover).toMatch(/z-index:\s*var\(--t-z-popover\)/);
+    expect(cssBlock('.oi-popover')).not.toMatch(/position:\s*absolute/);
   });
 
   it('moves focus into the panel on open', async () => {

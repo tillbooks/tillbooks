@@ -145,7 +145,7 @@ export function BillCorrections({ bill, accounts, costCenters, taxCodes, canPost
 
   return (
     <>
-      <OverflowMenu label={t('bills.fix.menu')} items={items} className="bill-frozen-more" portal />
+      <OverflowMenu label={t('bills.fix.menu')} items={items} className="bill-frozen-more" />
       {done !== null && (
         <p className="bill-fix-done" role="status">
           {done.mode === 'vat' && done.deltaMinor !== undefined

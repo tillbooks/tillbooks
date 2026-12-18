@@ -198,11 +198,10 @@ export function SurfaceHeader({
     };
   }, []);
 
-  // D216 U1 (judge round 4): the header row never wraps because the update chip joined it. On a desktop, when the
-  // row's own parts (the title, an in-row toolbar such as the Übersicht's period, the actions) leave no room for the
-  // chip, the chip yields: it shows its glyph and its two icons only (the words stay for a screen reader and on the
-  // icon's hover), so nothing moves when a custom period's date fields appear. It takes its words back once they fit
-  // again (the full width is remembered, so it never flips back and forth). A phone puts the chip on its own strip.
+  // D216 U1, amended 16.12.2026: when the row's own parts (the title, an in-row toolbar such as the Übersicht's period,
+  // the actions) leave no room for the notice, the notice takes its own line under the title row WITH its words (a
+  // question or a version without its words means nothing, owner 16.12.2026). It goes back into the row once its full
+  // width fits there again. A phone puts the notice on its own strip anyway.
   const [noticeCompact, setNoticeCompact] = useState(false);
   const compactRef = useRef(false);
   const fullChipWidth = useRef(0);
@@ -234,12 +233,13 @@ export function SurfaceHeader({
         }
         return;
       }
-      if (wrapped) return;
-      // Compact and on one row: take the words back only when the row has the room for them.
-      const before = [...header.children].filter((el) => el !== slot && el !== actions && el.getBoundingClientRect().top < line.bottom - 1 && el.getBoundingClientRect().right <= slot.getBoundingClientRect().left + 1);
-      const leftEdge = Math.max(...before.map((el) => el.getBoundingClientRect().right), line.right);
-      const free = slot.getBoundingClientRect().left - leftEdge - 16;
-      if (free >= fullChipWidth.current - chip.getBoundingClientRect().width) set(false);
+      // On its own line: come back into the row only when the title row has the notice's full width free.
+      if (actions !== null && actions.getBoundingClientRect().top >= line.bottom - 1) return;
+      const onRow = [...header.children].filter((el) => el !== slot && el !== actions && el.getBoundingClientRect().height > 0 && el.getBoundingClientRect().top < line.bottom - 1);
+      const leftEdge = Math.max(...onRow.map((el) => el.getBoundingClientRect().right), line.right);
+      const rightEdge = actions === null ? header.getBoundingClientRect().right : actions.getBoundingClientRect().left;
+      const free = rightEdge - leftEdge - 16;
+      if (free >= Math.max(fullChipWidth.current, chip.getBoundingClientRect().width)) set(false);
     };
     check();
     const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(check);

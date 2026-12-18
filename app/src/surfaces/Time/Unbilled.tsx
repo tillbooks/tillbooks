@@ -559,7 +559,6 @@ export function Unbilled({ embedded = false, onSummary }: { embedded?: boolean; 
             checked: groupBy === g,
             onSelect: () => setGroupBy(g),
           }))}
-          portal
         />
       ) : (
         <>

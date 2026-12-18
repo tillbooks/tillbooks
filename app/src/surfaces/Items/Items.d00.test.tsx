@@ -213,7 +213,7 @@ async function catalogReady(container: HTMLElement): Promise<void> {
 /** Open the per-row overflow menu and choose one action by its label. */
 async function rowAction(row: HTMLElement, name: string, action: string): Promise<void> {
   await userEvent.click(within(row).getByRole('button', { name: `Weitere Aktionen für Artikel ${name}` }));
-  await userEvent.click(within(row).getByRole('menuitem', { name: action }));
+  await userEvent.click(screen.getByRole('menuitem', { name: action }));
 }
 
 /**
@@ -254,7 +254,7 @@ async function categoryAction(container: HTMLElement, name: string, action: stri
   ) as HTMLElement | undefined;
   if (entry === undefined) throw new Error(`no sidebar category named "${name}"`);
   await userEvent.click(within(entry).getByRole('button', { name: `Aktionen für Kategorie ${name}` }));
-  await userEvent.click(within(entry).getByRole('menuitem', { name: action }));
+  await userEvent.click(screen.getByRole('menuitem', { name: action }));
 }
 
 afterEach(() => {
@@ -413,7 +413,7 @@ describe('D00 categories, the sidebar tree', () => {
       (e) => e.querySelector('.items-cat')?.textContent === 'Mineralwasser',
     ) as HTMLElement;
     await userEvent.click(within(entry).getByRole('button', { name: 'Aktionen für Kategorie Mineralwasser' }));
-    expect(within(entry).getAllByRole('menuitem').map((i) => i.textContent)).toEqual([
+    expect(screen.getAllByRole('menuitem').map((i) => i.textContent)).toEqual([
       'Umbenennen',
       'Kategorie löschen',
     ]);
@@ -634,7 +634,7 @@ describe('D00 variants, indented under their parent', () => {
     await userEvent.click(
       within(row).getByRole('button', { name: 'Weitere Aktionen für Artikel Altprodukt' }),
     );
-    const menu = within(row).getByRole('menu');
+    const menu = screen.getByRole('menu');
     expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent)).toEqual([
       'Wiederherstellen',
       'Löschen',
@@ -711,8 +711,8 @@ describe('D00 delete, fenced by the engine reference census', () => {
     await userEvent.click(within(row).getByRole('button', { name: 'Weitere Aktionen für Artikel Beratung' }));
     // `danger` is the class the shared menu renders for a destructive item; every other caller in the
     // Studio sets it and this one omitted it, so the one irreversible action was also the quietest.
-    expect(within(row).getByRole('menuitem', { name: 'Löschen' })).toHaveClass('btn--danger');
-    expect(within(row).getByRole('menuitem', { name: 'Archivieren' })).not.toHaveClass('btn--danger');
+    expect(screen.getByRole('menuitem', { name: 'Löschen' })).toHaveClass('btn--danger');
+    expect(screen.getByRole('menuitem', { name: 'Archivieren' })).not.toHaveClass('btn--danger');
   });
 
   it('reports item_referenced and LEAVES THE ROW STANDING, which is the whole point of the census', async () => {
@@ -785,12 +785,12 @@ describe('D00 delete, fenced by the engine reference census', () => {
       within(row).getByRole('button', { name: 'Weitere Aktionen für Artikel Beratung' }),
     );
     // Destructive last (D15/C2): the order the surface passes is the order the menu renders.
-    expect(within(row).getAllByRole('menuitem').map((i) => i.textContent)).toEqual([
+    expect(screen.getAllByRole('menuitem').map((i) => i.textContent)).toEqual([
       'Variante anlegen',
       'Archivieren',
       'Löschen',
     ]);
-    await userEvent.click(within(row).getByRole('menuitem', { name: 'Archivieren' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Archivieren' }));
 
     await waitFor(() => expect(archiveSpy).toHaveBeenCalledOnce());
     expect(archiveSpy.mock.calls[0][0]).toMatchObject({ itemId: 'i1' });

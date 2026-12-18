@@ -80,6 +80,7 @@ export const NAV_PREF = {
   favouriteHover: 'nav.favourite_hover',
   counts: 'nav.counts',
   foldedCount: 'nav.folded_count',
+  favouriteCountTwice: 'nav.favourite_count_twice',
   iconWords: 'nav.icon_words',
   phone: 'nav.phone',
   phoneBar: 'nav.phone_bar',
@@ -387,6 +388,8 @@ export function useNavLook(): {
   favouriteHover: FavouriteHover;
   counts: NavCounts;
   foldedCount: 'sum' | 'none';
+  /** D276: a favourite's count also on its row in the opened group (`on`, the default), or once in Favoriten (D222). */
+  favouriteCountTwice: boolean;
   iconWords: boolean;
   phone: 'bar' | 'drawer';
   menuScope: MenuScope;
@@ -413,6 +416,7 @@ export function useNavLook(): {
     favouriteHover: useLook(NAV_PREF.favouriteHover, FAVOURITE_HOVERS, 'calm'),
     counts: useLook(NAV_PREF.counts, NAV_COUNTS, 'all'),
     foldedCount: useLook(NAV_PREF.foldedCount, ['sum', 'none'] as const, 'sum'),
+    favouriteCountTwice: useLook(NAV_PREF.favouriteCountTwice, ['on', 'off'] as const, 'on') === 'on',
     iconWords: useLook(NAV_PREF.iconWords, ['on', 'off'] as const, 'on') === 'on',
     phone: useLook(NAV_PREF.phone, ['bar', 'drawer'] as const, 'bar'),
     menuScope: useLook(NAV_PREF.menuScope, MENU_SCOPES, 'compact'),

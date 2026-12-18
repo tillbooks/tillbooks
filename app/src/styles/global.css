@@ -3719,6 +3719,16 @@ textarea.field:disabled {
   color: var(--t-text-dim);
 }
 
+/* D276: a group's figure in words under the flyout's title. */
+.rail-flyout-words {
+  margin: 0;
+  padding: 0 var(--t-space-1);
+  font-size: var(--t-font-xs);
+  line-height: var(--t-lh-xs);
+  color: var(--t-text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
 .rail-flyout-label {
   padding: var(--t-space-0-5) var(--t-space-1);
   font-size: var(--t-font-md);
@@ -3929,6 +3939,16 @@ input[type='search']::-webkit-search-cancel-button {
 }
 .rail-count--group {
   margin-right: 0;
+}
+/* D276: a figure says what it counts on hover and focus, one part a line, under the figure; the figure takes the ink
+   under the pointer, so the hover lands on the number and not on the row's label. */
+.rail-count__figure:hover,
+.rail-count__figure:focus-visible {
+  color: var(--t-text);
+}
+.rail-count__words {
+  display: grid;
+  text-align: left;
 }
 .rail-count--group + .rail-chevron {
   margin-left: 0;
@@ -4356,9 +4376,52 @@ input[type='search']::-webkit-search-cancel-button {
 .rail-leaf-more:has([aria-expanded='true']) {
   opacity: 1;
 }
-.rail-leaf:hover:has(> .rail-leaf-more) > .rail-count,
-.rail-leaf:focus-within:has(> .rail-leaf-more) > .rail-count {
-  visibility: hidden;
+/* D276 fix (owner's pick: every number names what it counts on hover): on a row that shows a count, Mehr never takes
+   the count's place. Under the pointer (or focus) it steps in BESIDE the count, on its left, so the count stays where
+   it was, its words on its own hover, and Mehr is one step to its left. Before, Mehr covered the count (even at rest,
+   invisible), so a real pointer on the number met «Mehr» and the count's words were never reachable. */
+@media (hover: hover) {
+  .rail-leaf:has(> .rail-count, > .rail-badge) > .rail-leaf-more {
+    position: static;
+    order: 1;
+    flex: 0 0 auto;
+    display: none;
+    transform: none;
+    opacity: 1;
+  }
+
+  .rail-leaf:is(:hover, :focus-within):has(> .rail-count, > .rail-badge) > .rail-leaf-more,
+  .rail-leaf:has(> .rail-count, > .rail-badge) > .rail-leaf-more:has([aria-expanded='true']) {
+    display: inline-flex;
+  }
+
+  .rail-leaf:has(> .rail-leaf-more) > :is(.rail-count, .rail-badge) {
+    order: 2;
+  }
+
+  .rail-leaf:is(:hover, :focus-within):has(> .rail-leaf-more) > :is(.rail-count, .rail-badge) {
+    margin-left: 0;
+    padding-left: 0;
+  }
+
+  /* The same in Favoriten (calm): the count keeps a slot as wide as three digits at the row's end, and Mehr opens
+     left of that slot instead of over it. */
+  .rail-fav-list[data-fav-hover='calm'] {
+    --rail-fav-count-w: 28px;
+  }
+
+  .rail-fav-list[data-fav-hover='calm'] .rail-fav-slot:has(> .rail-count, > .rail-badge) {
+    min-width: var(--rail-fav-count-w);
+  }
+
+  .rail-fav-list[data-fav-hover='calm'] .rail-fav-row:is(:hover, :focus-within, :has([aria-expanded='true'])) .rail-fav-slot:has(> .rail-count, > .rail-badge),
+  .rail-fav-list[data-fav-hover='calm'] .rail-fav-row:is(:hover, :focus-within) .rail-fav-slot > .rail-badge {
+    visibility: visible;
+  }
+
+  .rail-fav-list[data-fav-hover='calm'] .rail-fav-row:has(.rail-fav-slot > :is(.rail-count, .rail-badge)) .rail-fav-controls {
+    right: calc(var(--t-space-2) + var(--rail-fav-count-w));
+  }
 }
 @media (hover: none) {
   /* Without a pointer the Mehr is always there, so it sits after the count instead of over it (judge r4: on the phone

@@ -156,7 +156,8 @@ describe('the F00 attention block', () => {
     const transport = watchReads(async () => ok({ visibleQueues: 2, total: 5, top: EBICS_TOP }));
     renderStrip(transport, { withBadge: true });
     expect(await screen.findByRole('heading', { name: '5 warten auf dich' })).toBeInTheDocument();
-    expect(screen.getByRole('img', { name: '5 offen' })).toHaveTextContent('5');
+    // D276: the count says what it counts, in words, as its name.
+    expect(screen.getByRole('img', { name: '5 Pendenzen warten auf dich' })).toHaveTextContent('5');
     expect(transport.asked.filter((a) => a === 'attention_summary')).toHaveLength(1);
   });
 

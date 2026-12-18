@@ -66,6 +66,7 @@ export const TOPIC_TABLE: readonly TopicMember[] = [
   area('allgemein', 'darstellung'),
   pref('allgemein', 'settings'),
   pref('allgemein', 'feedback'),
+  pref('allgemein', 'releases'),
   pref('menue', 'nav'),
   area('menue', 'bereiche'),
   // Seiten: every page's own view, one entry per page (the same rows as that page's gear).

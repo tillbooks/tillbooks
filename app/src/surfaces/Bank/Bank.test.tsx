@@ -402,8 +402,10 @@ describe('the bank inbox (B2)', () => {
     // The balance line is the account and its one figure; the full sentence is in its card (critic F10).
     const trust = screen.getByRole('region', { name: /Abgleich Zürichsee Geschäftskonto/ });
     expect(within(trust).getByText('Noch kein Kontoauszug')).toBeVisible();
+    // The card is in the overlay layer (a portal on body) and exists only while open.
+    expect(screen.queryByText('Kann nicht beurteilt werden: noch kein Kontoauszug.')).toBeNull();
     await userEvent.hover(within(trust).getByRole('button', { name: /Zahlen und Erklärung/ }));
-    expect(within(trust).getByText('Kann nicht beurteilt werden: noch kein Kontoauszug.')).toBeVisible();
+    expect(screen.getByText('Kann nicht beurteilt werden: noch kein Kontoauszug.')).toBeVisible();
     expect(document.querySelector('.bank-first input[type="file"]')).not.toBeNull();
   });
 
@@ -538,10 +540,13 @@ describe('the bank inbox (B2)', () => {
     const trust = await screen.findByRole('region', { name: /Abgleich Zürichsee Geschäftskonto/ });
     expect(within(trust).getByText('Keine Differenz')).toBeVisible();
     const info = within(trust).getByRole('button', { name: 'Abgleich Zürichsee Geschäftskonto: Zahlen und Erklärung' });
-    const card = document.getElementById(info.getAttribute('aria-controls') ?? '') as HTMLElement;
-    expect(card).not.toBeVisible();
+    // The card is in the overlay layer (a portal on body) and exists only while open.
+    const cardOfInfo = () => document.getElementById(info.getAttribute('aria-controls') ?? '');
+    expect(cardOfInfo()).toBeNull();
     await userEvent.hover(info);
+    const card = cardOfInfo() as HTMLElement;
     expect(card).toBeVisible();
+    expect(card.parentElement).toBe(document.body);
     const text = card.textContent ?? '';
     expect(text).toMatch(/10.782\.72/);
     expect(text).toMatch(/10.868\.70/);
@@ -553,7 +558,7 @@ describe('the bank inbox (B2)', () => {
     expect(text).not.toContain('Differenz');
     expect(within(card).queryAllByRole('link')).toHaveLength(0);
     await userEvent.keyboard('{Escape}');
-    expect(card).not.toBeVisible();
+    expect(cardOfInfo()).toBeNull();
   });
 
   it('names a difference in one line, and its card says what can cause it', async () => {
@@ -3096,6 +3101,9 @@ describe('D216 B2: the balance check as glyphs and counts (bank.status_chip = ic
     expect(chip.querySelector('.bank-chip__counts')).toHaveTextContent('21');
     // The words are said once: the card's first line, not the chip.
     expect(chip).not.toHaveTextContent('Konten mit Differenz');
+    // The card is in the overlay layer and exists only while open: hover the chip to read it.
+    expect(document.getElementById(chip.getAttribute('aria-controls') ?? '')).toBeNull();
+    await userEvent.hover(chip);
     const card = document.getElementById(chip.getAttribute('aria-controls') ?? '') as HTMLElement;
     expect(card.querySelector('.bank-trust__card-title')).toHaveTextContent('2 Konten mit Differenz · 1 ohne Kontoauszug');
   });

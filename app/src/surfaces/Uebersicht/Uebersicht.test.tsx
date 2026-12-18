@@ -640,8 +640,12 @@ describe('D142: the Bankeingang band on the wall, and drills that keep their par
     expect(within(grid).getByRole('heading', { name: /Bank/ })).toBeInTheDocument();
     // B5: ONE figure, stated once.
     // D216 X4: one bold figure, the count; its word beside it.
-    expect(grid.querySelector('.uebersicht-bank__figure')).toHaveTextContent('5 offen');
-    expect(grid.querySelector('.uebersicht-bank')?.textContent?.match(/5/g)).toHaveLength(1);
+    // D276: the menu's figure first («2 brauchen dich»), the open lines and the proposals small under it, each once.
+    expect(grid.querySelector('.uebersicht-bank__count')).toHaveTextContent(/^2$/);
+    expect(grid.querySelector('.uebersicht-bank__word')).toHaveTextContent('brauchen dich');
+    expect(grid.querySelector('.uebersicht-bank__figure .visually-hidden')).toHaveTextContent('2 Bankzeilen brauchen dich: ohne Konto, ohne Vorschlag');
+    expect(grid.querySelector('.uebersicht-bank__sub')).toHaveTextContent('5 offen · 3 mit Vorschlag');
+    expect(grid.querySelector('.uebersicht-bank__line')?.textContent?.match(/5/g)).toHaveLength(1);
     expect(grid.querySelector('.uebersicht-bank.is-waiting')).not.toBeNull();
     // The D142 band is the third place, not the default: no band above the wall.
     expect(document.querySelector('.bank-band')).toBeNull();

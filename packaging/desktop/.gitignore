@@ -1,0 +1,4 @@
+# Build inputs and outputs of the desktop app, never committed
+node_modules
+payload/
+out/

@@ -54,7 +54,7 @@ type SelfTestOutcome =
 const LIMIT_KEYS = ['os', 'machine', 'disk', 'sockets', 'connections', 'lsof', 'trust_us'] as const;
 
 /** The connections a person can set up, as `egress_status.connections` names them (the engine's closed set). */
-const CONNECTION_KINDS = ['settlement', 'shop', 'bank'] as const;
+const CONNECTION_KINDS = ['settlement', 'shop', 'bank', 'updates'] as const;
 type ConnectionKind = (typeof CONNECTION_KINDS)[number];
 
 /** One connection this TILL has used since it started: what `egress_status.connections` holds per row. */

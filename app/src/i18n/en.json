@@ -235,7 +235,6 @@
     "locked": "Set up a ledger first",
     "settingsEntry": "Every setting of this workspace",
     "settingsRow": "Settings",
-    "count": "{count} waiting",
     "view": {
       "open": "Adjust the menu",
       "order": "Change the order"
@@ -252,6 +251,69 @@
       "open": {
         "one": "1 bank line open",
         "other": "{count} bank lines open"
+      }
+    },
+    "countPart": {
+      "page": {
+        "one": "1 waiting on {page}",
+        "other": "{count} waiting on {page}"
+      },
+      "bankNeedsYou": {
+        "one": "1 bank line needs you",
+        "other": "{count} bank lines need you"
+      },
+      "bankOpen": {
+        "one": "1 bank line open",
+        "other": "{count} bank lines open"
+      },
+      "gap": {
+        "one": "1 gap in bank accounts",
+        "other": "{count} gaps in bank accounts"
+      },
+      "fetchFailed": {
+        "one": "1 fetch in bank accounts failed",
+        "other": "{count} fetches in bank accounts failed"
+      },
+      "activation": {
+        "one": "1 step until the bank is ready",
+        "other": "{count} steps until the bank is ready"
+      },
+      "keysReview": {
+        "one": "1 bank key to check",
+        "other": "{count} bank keys to check"
+      }
+    },
+    "countDetail": {
+      "gap": "statement missing",
+      "fetchFailed": "not fetched again today",
+      "activation": "send INI and HIA, sign the letter",
+      "keysReview": "the bank sent its keys"
+    },
+    "countGroup": {
+      "one": "1 waiting in {group}",
+      "other": "{count} waiting in {group}"
+    },
+    "countPendenzen": {
+      "one": "1 item waiting for you",
+      "other": "{count} items waiting for you"
+    },
+    "bankTile": {
+      "needsYouWord": {
+        "one": "needs you",
+        "other": "need you"
+      },
+      "openWord": "open",
+      "openPart": {
+        "one": "{count} open",
+        "other": "{count} open"
+      },
+      "proposalsPart": {
+        "one": "{count} with a proposal",
+        "other": "{count} with a proposal"
+      },
+      "needsPart": {
+        "one": "{count} needs you",
+        "other": "{count} need you"
       }
     }
   },
@@ -844,6 +906,60 @@
     "toast": {
       "dismiss": "Hide this note",
       "installed": "{version} installed"
+    },
+    "update": {
+      "available": "{version} available",
+      "context": "New version of TILL",
+      "ask": "Look for new versions?",
+      "yes": "Yes",
+      "no": "No",
+      "formatChange": "This update changes the book format, and there is no going back after it",
+      "notes": "Release notes",
+      "notesFor": "Release notes for {version}",
+      "offToast": "No checks. Turn them on in the version dialog",
+      "undo": "Undo",
+      "copyCommand": "Copy the command",
+      "agentSentence": "Update TILL to {version}",
+      "copyAgent": "Copy the sentence for your agent",
+      "later": "Later",
+      "skip": "Skip this version",
+      "sends": "Asks npm for the newest version of TILL, once a day or as often as you set. npm sees your IP address and that TILL runs, nothing else. Your books stay on your device.",
+      "sendsName": "What is sent?",
+      "checking": "Looking for versions",
+      "checkingLong": "Looking for new versions",
+      "current": "TILL is up to date",
+      "statusNew": "{version} available · checked {time}",
+      "statusCurrent": "Up to date · last checked {time}",
+      "statusNever": "Not checked yet",
+      "statusOffline": "Not checked: no connection · last success {time}",
+      "statusOfflineNever": "Not checked: no connection",
+      "statusOff": "Search off",
+      "checkNow": "Check now",
+      "whatsNew": "What is new",
+      "howTo": "How to update ({kind})",
+      "agentHint": "Sentence for your agent",
+      "showAgain": "Show again",
+      "notesIn": "What's new in {version}",
+      "settings": "Search settings",
+      "howOften": "How often",
+      "placeGroup": "Show the notice",
+      "allSettings": "All settings",
+      "kind": {
+        "npx": "npx",
+        "global": "installed globally",
+        "other": "TILL.app or a fixed version"
+      },
+      "interval": {
+        "daily": "Daily",
+        "6h": "Every 6 hours",
+        "weekly": "Weekly"
+      },
+      "place": {
+        "menu_foot": "In the menu, at the bottom",
+        "header": "In the page header",
+        "bottom_right": "Bottom right",
+        "bottom_center": "Bottom centre"
+      }
     }
   },
   "einkaufNav": {

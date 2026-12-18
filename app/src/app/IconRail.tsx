@@ -276,6 +276,13 @@ function IconEntryRow({
               <p className="rail-flyout-title" aria-hidden="true">
                 {label}
               </p>
+              {/* D276: the group's figure in words, one part a line, where the flyout opens. */}
+              {badge !== undefined && badge.kind === 'count' &&
+                (badge.lines ?? [badgeName ?? badge.shown]).map((line, i) => (
+                  <p key={i} className="rail-flyout-words" aria-hidden="true">
+                    {line}
+                  </p>
+                ))}
               <button
                 type="button"
                 className="rail-flyout-link"
@@ -308,7 +315,8 @@ function IconEntryRow({
 /** The `/attention` icon: the same live count the tree's row shows, read from the shared store. */
 function AttentionIconEntryRow(props: Omit<Parameters<typeof IconEntryRow>[0], 'badge'>) {
   const badge = useAttentionBadge();
-  return <IconEntryRow {...props} badge={badge} />;
+  // The icon's name already says «Pendenzen»: its figure reads «Pendenzen, 3 offen», not the page's name twice.
+  return <IconEntryRow {...props} badge={badge.kind === 'count' ? { kind: 'count', shown: badge.shown } : badge} />;
 }
 
 /** D222: a page's icon carries what waits for it (the engine's per-route count, `nav.counts`). */
@@ -318,11 +326,14 @@ function CountedIconEntryRow(props: Omit<Parameters<typeof IconEntryRow>[0], 'ba
   return <IconEntryRow {...rest} badge={badge} />;
 }
 
-/** D222: a group's icon carries what waits on its pages (`nav.folded_count`). */
+/** D222: a group's icon carries what waits on its pages (`nav.folded_count`); D276: with its words. */
 function GroupIconEntryRow(props: Omit<Parameters<typeof IconEntryRow>[0], 'badge'> & { paths: readonly string[] }) {
   const { paths, ...rest } = props;
-  const shown = useGroupCount(paths);
-  return <IconEntryRow {...rest} badge={shown === null ? { kind: 'none' } : { kind: 'count', shown }} />;
+  const t = useT();
+  const entry = rest.entry;
+  // D276: the same sum the tree's folded group shows, with its words (the group and each part).
+  const badge = useGroupCount(paths, entry.kind === 'link' && entry.label !== undefined ? entry.label : t(entry.labelKey));
+  return <IconEntryRow {...rest} badge={badge} />;
 }
 
 /** The collapsed rail body: the favourites, then the menu's icons, with their flyouts. Exactly one

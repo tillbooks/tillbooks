@@ -1206,6 +1206,19 @@
     order: 3;
     margin-left: var(--t-space-1);
   }
+
+  /* 16.12.2026 (owner: a bare «Ja / Nein» means nothing): when the row is full (`data-notice-compact`), the notice
+     keeps its words on its own line under the row; the title, the controls and the tools keep row 1. */
+  .uebersicht[data-header='one_row'] > .surface-header[data-notice-compact] > .surface-header-notice:not(:empty) {
+    order: 4;
+    flex: 0 0 100%;
+    margin-left: 0;
+  }
+
+  .uebersicht[data-header='one_row'] > .surface-header[data-notice-compact] > .surface-header-notice:not(:empty) + .surface-header-actions {
+    order: 2;
+    margin-left: auto;
+  }
 }
 
 .uebersicht-controls--head {

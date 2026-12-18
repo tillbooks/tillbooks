@@ -4614,6 +4614,43 @@ export const SETTINGS: readonly SettingDef[] = [
       'de-CH': 'Wie viele Versionen die Neuigkeiten zeigen. Ältere stehen auf tillbooks.ch/changelog.',
     },
   },
+  // O01 small notice (owner, 15.12.2026): whether TILL may ask npm once a day for a newer version. `ask` (default)
+  // and `off` send nothing; the Studio asks once on the first start and writes `on` or `off`. Human-only (it opens
+  // an outbound request) and not portable (per workspace, and the configuration package leaves it out: it is about the network, not the books).
+  {
+    key: 'releases.update_check',
+    schema: { type: 'enum', values: ['ask', 'on', 'off'] },
+    default: 'ask',
+    owningCapability: 'manage_settings',
+    dialCapability: 'customize',
+    area: { id: 'O00', label: { en: 'Updates', 'de-CH': 'Updates' } },
+    label: { en: 'Look for new versions', 'de-CH': 'Nach neuen Versionen suchen' },
+    description: {
+      en: 'on: TILL asks the npm registry whether a newer version is out, once a day or as releases.update_interval says. ask (default): the Studio asks once. off: TILL never asks.',
+      'de-CH': 'on: TILL fragt bei npm nach, ob es eine neuere Version gibt, einmal am Tag oder wie releases.update_interval sagt. ask (Standard): Das Studio fragt einmal. off: TILL fragt nie.',
+    },
+    humanOnly: true,
+    portable: 'computer',
+  },
+  // D276 (owner, 16.12.2026, the update notice in the menu foot): how often a running TILL asks npm again while the
+  // check is on, so a version published while TILL runs shows without a restart. Not portable for the same reason.
+  // Human-only like releases.update_check (critic S2): it sets how often that outbound request leaves the machine, so
+  // an agent's change is a Vorschlag a person approves.
+  {
+    key: 'releases.update_interval',
+    schema: { type: 'enum', values: ['daily', '6h', 'weekly'] },
+    default: 'daily',
+    owningCapability: 'manage_settings',
+    dialCapability: 'customize',
+    area: { id: 'O00', label: { en: 'Updates', 'de-CH': 'Updates' } },
+    label: { en: 'How often to look', 'de-CH': 'Wie oft suchen' },
+    description: {
+      en: 'While the search is on, how often TILL asks npm again while it runs. daily (default), 6h or weekly.',
+      'de-CH': 'Solange die Suche an ist: wie oft TILL während des Betriebs wieder bei npm nachfragt. daily (Standard), 6h oder weekly.',
+    },
+    humanOnly: true,
+    portable: 'computer',
+  },
   // --- P00, the shop module (D229, §6b) ------------------------------------------------------------
   // Off by default and separately: the module (shop.enabled) and its writes to the shop (shop.push.allowed,
   // human-only: a person opens the outward write). The money-path keys (what is sold or at what price) are
@@ -4785,6 +4822,104 @@ export const SETTINGS: readonly SettingDef[] = [
     description: {
       en: 'sanitize (default): the product text keeps paragraphs, line breaks, bold, italic, lists, headings and safe links; everything else, scripts first, is removed. plain_text: only the text goes to the shop.',
       'de-CH': 'sanitize (Standard): Der Produkttext behält Absätze, Zeilenumbrüche, fett, kursiv, Listen, Titel und sichere Links; alles andere, zuerst Skripte, wird entfernt. plain_text: Nur der Text geht an den Shop.',
+    },
+  },
+  // Shop read egress (16.12.2026, the D276 class): READ verbs open to an agent reach the store, shop_status (the
+  // app's scopes), shop_taxonomy_search and shop_push_preview. These keys bound how often. Human-only like releases.update_check:
+  // each sets how often an outbound request leaves the machine, so an agent's change is a Vorschlag a person approves.
+  // Not portable: they are about this computer's network, not the books.
+  {
+    key: 'shop.scope_check_interval',
+    schema: { type: 'enum', values: ['daily', '6h', 'weekly'] },
+    default: 'daily',
+    owningCapability: 'manage_settings',
+    dialCapability: 'customize',
+    humanOnly: true,
+    portable: 'computer',
+    area: { id: 'P00', label: { en: 'Shop', 'de-CH': 'Shop' } },
+    label: { en: 'How often to check the app scopes', 'de-CH': 'Wie oft die App-Berechtigungen prüfen' },
+    description: {
+      en: 'How often the shop status asks the store which scopes your app holds. daily (default), 6h or weekly. In between it answers what it last heard; a person can ask again at once. Each running TILL counts apart. Only a person can change this.',
+      'de-CH': 'Wie oft der Shop-Status beim Shop nachfragt, welche Berechtigungen deine App hat. daily (Standard), 6h oder weekly. Dazwischen antwortet er mit dem letzten Stand; eine Person kann sofort neu fragen. Jedes laufende TILL zählt für sich. Nur eine Person kann das ändern.',
+    },
+  },
+  // Critic finding 3 (16.12.2026): a FAILED scope question is kept only this long, not the whole interval, so one
+  // timeout does not show "scope unknown" for a day. 5 minutes by default: a Shopify timeout or throttle is usually
+  // over within a minute or two, and an agent loop against a store that stays down still sends at most 12 requests
+  // an hour per running TILL. At most 60, below the shortest interval (6h). A person's refresh asks at once anyway.
+  {
+    key: 'shop.scope_check_retry_minutes',
+    schema: { type: 'integer', min: 1, max: 60 },
+    default: 5,
+    owningCapability: 'manage_settings',
+    dialCapability: 'customize',
+    humanOnly: true,
+    portable: 'computer',
+    area: { id: 'P00', label: { en: 'Shop', 'de-CH': 'Shop' } },
+    label: { en: 'Retry a failed scope check after', 'de-CH': 'Fehlgeschlagene Berechtigungsprüfung wiederholen nach' },
+    description: {
+      en: 'How many minutes TILL waits before it asks the store again for the app scopes when the last question failed. Default: 5. A good answer is kept for the whole check interval. Only a person can change this.',
+      'de-CH': 'Wie viele Minuten TILL wartet, bis es den Shop nochmals nach den App-Berechtigungen fragt, wenn die letzte Frage fehlschlug. Standard: 5. Eine gute Antwort gilt das ganze Prüfintervall. Nur eine Person kann das ändern.',
+    },
+  },
+  {
+    key: 'shop.taxonomy.cache_days',
+    schema: { type: 'integer', min: 1, max: 90, unit: 'days' },
+    default: 7,
+    owningCapability: 'manage_settings',
+    dialCapability: 'customize',
+    humanOnly: true,
+    portable: 'computer',
+    area: { id: 'P00', label: { en: 'Shop', 'de-CH': 'Shop' } },
+    label: { en: 'Keep category search answers', 'de-CH': 'Antworten der Kategoriesuche behalten' },
+    description: {
+      en: 'How many days TILL keeps the answer to a category search and gives it again without asking Shopify. Default: 7. Shopify changes its categories at most once a quarter. Only a person can change this.',
+      'de-CH': 'Wie viele Tage TILL die Antwort einer Kategoriesuche behält und sie wieder gibt, ohne Shopify zu fragen. Standard: 7. Shopify ändert seine Kategorien höchstens einmal im Quartal. Nur eine Person kann das ändern.',
+    },
+  },
+  {
+    key: 'shop.taxonomy.agent_searches_per_hour',
+    schema: { type: 'integer', min: 0, max: 120, unit: 'items' },
+    default: 30,
+    owningCapability: 'manage_settings',
+    dialCapability: 'customize',
+    humanOnly: true,
+    portable: 'computer',
+    area: { id: 'P00', label: { en: 'Shop', 'de-CH': 'Shop' } },
+    label: { en: 'Category searches per hour for an agent', 'de-CH': 'Kategoriesuchen pro Stunde für einen Agenten' },
+    description: {
+      en: 'How many new category searches an agent may send to Shopify per hour, per agent seat and running TILL. Default: 30. 0: an agent gets only answers TILL already kept. Your own searches have no cap. Only a person can change this.',
+      'de-CH': 'Wie viele neue Kategoriesuchen ein Agent pro Stunde an Shopify schicken darf, pro Agentensitz und laufendem TILL. Standard: 30. 0: Ein Agent bekommt nur Antworten, die TILL schon behalten hat. Deine eigenen Suchen haben keine Grenze. Nur eine Person kann das ändern.',
+    },
+  },
+  {
+    key: 'shop.preview.store_read_minutes',
+    schema: { type: 'integer', min: 1, max: 60 },
+    default: 10,
+    owningCapability: 'manage_settings',
+    dialCapability: 'customize',
+    humanOnly: true,
+    portable: 'computer',
+    area: { id: 'P00', label: { en: 'Shop', 'de-CH': 'Shop' } },
+    label: { en: 'Keep what a preview read in the shop', 'de-CH': 'Was eine Vorschau im Shop las, behalten' },
+    description: {
+      en: 'How many minutes TILL keeps what a push preview read in the shop, so a second preview reads no product again. Default: 10. A push always reads the shop afresh and forgets what this running TILL kept. Only a person can change this.',
+      'de-CH': 'Wie viele Minuten TILL behält, was eine Vorschau im Shop gelesen hat, damit eine zweite Vorschau kein Produkt nochmals liest. Standard: 10. Eine Übertragung liest den Shop immer neu und vergisst, was dieses laufende TILL behalten hat. Nur eine Person kann das ändern.',
+    },
+  },
+  {
+    key: 'shop.preview.agent_previews_per_hour',
+    schema: { type: 'integer', min: 0, max: 120, unit: 'items' },
+    default: 20,
+    owningCapability: 'manage_settings',
+    dialCapability: 'customize',
+    humanOnly: true,
+    portable: 'computer',
+    area: { id: 'P00', label: { en: 'Shop', 'de-CH': 'Shop' } },
+    label: { en: 'Previews per hour for an agent', 'de-CH': 'Vorschauen pro Stunde für einen Agenten' },
+    description: {
+      en: 'How many push previews that read the shop anew an agent may run per hour, per agent seat and running TILL. Default: 20. 0: an agent gets only previews TILL can answer from what it kept. Your own previews have no cap. Only a person can change this.',
+      'de-CH': 'Wie viele Vorschauen, die den Shop neu lesen, ein Agent pro Stunde machen darf, pro Agentensitz und laufendem TILL. Standard: 20. 0: Ein Agent bekommt nur Vorschauen, die TILL aus dem Behaltenen beantworten kann. Deine eigenen Vorschauen haben keine Grenze. Nur eine Person kann das ändern.',
     },
   },
   // D234 W0 (B04 US-B04.12): time worked inside a Mandat's period but approved after that period was billed.

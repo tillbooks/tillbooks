@@ -8,6 +8,8 @@
  * P6: no hairline at rest; `data-stuck` (the hairline's hook in SurfaceHeader.css) arrives only once
  * the scroll region has scrolled content under the pinned header, and leaves again at the top.
  */
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, it, expect } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { axe } from 'jest-axe';
@@ -237,5 +239,26 @@ describe('SurfaceHeader: the back chevron and the settings link (D201, D204)', (
   it('has no axe violations with the back chevron and the settings icon', async () => {
     const { container } = renderRouted({ settingsHref: '/settings/bank' }, { pathname: '/bank', state: backState('/overview', 'Übersicht') });
     expect(await axe(container)).toHaveNoViolations();
+  });
+});
+
+describe('SurfaceHeader: a full row never takes the notice\'s words (owner, 16.12.2026)', () => {
+  // The owner saw a bare «Ja / Nein» on the Übersicht: the full-row rule hid the question «Nach neuen Versionen
+  // suchen?» and «<version> installiert». On a full row the notice now takes its own line, with its words.
+  const css = readFileSync(resolve(process.cwd(), 'src/components/SurfaceHeader.css'), 'utf8');
+  const compactRules = [...css.matchAll(/([^{}]*data-notice-compact[^{}]*)\{([^}]*)\}/g)].map((m) => ({ selector: m[1] ?? '', body: m[2] ?? '' }));
+
+  it('no full-row rule hides or clips a notice title', () => {
+    expect(compactRules.length).toBeGreaterThan(0);
+    for (const rule of compactRules) {
+      expect(rule.selector).not.toMatch(/whatsnew-toast-title/);
+      expect(rule.body).not.toMatch(/clip-path|display:\s*none|visibility:\s*hidden/);
+    }
+  });
+
+  it('on a full row the notice takes its own full-width line after the title row', () => {
+    const notice = compactRules.find((r) => /> \.surface-header-notice:not\(:empty\)\s*$/.test(r.selector.trim()));
+    expect(notice?.body).toMatch(/flex:\s*0 0 100%/);
+    expect(compactRules.some((r) => /flex-wrap:\s*wrap/.test(r.body))).toBe(true);
   });
 });

@@ -213,6 +213,7 @@ export function attentionSummary(
       queueId: r.provider.queueId,
       labelKey: r.provider.labelKey,
       area: r.provider.area,
+      route: r.provider.deepLinkRoute,
       ...(r.provider.kind !== undefined ? { kind: r.provider.kind } : {}),
       count: r.count,
       topUrgency: topUrgencyOf(r.items),

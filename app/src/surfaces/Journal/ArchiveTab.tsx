@@ -21,7 +21,7 @@
  */
 import { useCallback, useEffect, useRef, useState, type SVGProps } from 'react';
 
-import { useKeepInView } from '../../lib/useKeepInView';
+import { FloatingCard } from '../../components/FloatingCard';
 import { optionalReason, useAskReason } from '../../lib/useAskReason';
 
 /** D204 point 5: the year a purge of `from`..`to` (YYYY-MM) is confirmed with; null until both are periods. */
@@ -143,7 +143,7 @@ export function ArchiveTab({ workspaceId }: { workspaceId: string }) {
   const [periodsDenied, setPeriodsDenied] = useState(false);
   const [purgeOpen, setPurgeOpen] = useState(false);
   const purgeRef = useRef<HTMLDivElement | null>(null);
-  useKeepInView(purgeRef, purgeOpen);
+  const purgeAnchor = useRef<HTMLDivElement | null>(null);
   const [purgeForm, setPurgeForm] = useState({ from: '', to: '', year: '', reason: '' });
   const askReason = useAskReason();
   // D204 point 5: the year (or `2012-2013` for a range over two years) the person types to confirm.
@@ -316,7 +316,7 @@ export function ArchiveTab({ workspaceId }: { workspaceId: string }) {
               <div className="journal-archive-periods-head">
                 <h2 className="journal-archive-subtitle">{t('archive.periods.title')}</h2>
                 {/* The purge lives BEHIND the overflow, never beside the query (spec §6). */}
-                <div className="journal-archive-overflow">
+                <div className="journal-archive-overflow" ref={purgeAnchor}>
                   <OverflowMenu
                     label={t('archive.overflow')}
                     items={[
@@ -328,8 +328,7 @@ export function ArchiveTab({ workspaceId }: { workspaceId: string }) {
                       },
                     ]}
                   />
-                  {purgeOpen && (
-                    <div ref={purgeRef} className="journal-archive-purge panel" role="group" aria-label={t('archive.purge.action')}>
+                  <FloatingCard open={purgeOpen} anchorRef={purgeAnchor} cardRef={purgeRef} follow onDismiss={() => setPurgeOpen(false)} className="journal-archive-purge panel" role="group" aria-label={t('archive.purge.action')}>
                       <label className="journal-field">
                         {t('archive.purge.fromPeriod')}
                         <input
@@ -380,8 +379,7 @@ export function ArchiveTab({ workspaceId }: { workspaceId: string }) {
                       >
                         {t('archive.purge.confirm')}
                       </button>
-                    </div>
-                  )}
+                  </FloatingCard>
                 </div>
               </div>
               {purgeResult !== null && (

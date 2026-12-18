@@ -265,7 +265,7 @@ describe('D211: arranged like the Übersicht, per person and per area', () => {
     // Fertig: the hidden page leaves the page, the menu keeps it.
     await userEvent.click(screen.getByRole('button', { name: 'Fertig' }));
     expect(document.querySelector('[data-slot="creditor-payments"]')).toBeNull();
-    expect(document.querySelector('.surface-header-count')).toHaveTextContent('2');
+    expect(document.querySelector('.surface-header-count')).toBeNull(); // D276: no tile count in the title
 
     // Zurücksetzen (in the Mehr of the edit mode) returns to the menu order, and Rückgängig puts it back.
     await userEvent.click(screen.getByRole('button', { name: 'Anpassen' }));

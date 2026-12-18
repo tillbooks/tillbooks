@@ -968,7 +968,6 @@ export function Uebersicht() {
     <OverflowMenu
       icon="resize"
       quiet
-      portal
       className="uebersicht-bank-size"
       label={t('dashboard.edit.bankSize', { name: tileName(BANK) })}
       tooltip={t('dashboard.edit.bankSizeTip', { place: t(`dashboard.edit.bankPlace.${bankPlace}`) })}
@@ -1054,7 +1053,6 @@ export function Uebersicht() {
                     <OverflowMenu
                       icon="more"
                       quiet
-                      portal
                       label={t('dashboard.edit.more', { name })}
                       tooltip={t('dashboard.edit.moreTip', { name })}
                       items={[
@@ -1455,7 +1453,6 @@ export function Uebersicht() {
       <OverflowMenu
         icon="more"
         quiet
-        portal
         label={t('dashboard.edit.pageMore')}
         tooltip={t('dashboard.edit.pageMoreTip')}
         items={[

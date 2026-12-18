@@ -15,7 +15,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 
 import { useT } from '../../i18n';
-import { useKeepInView } from '../../lib/useKeepInView';
+import { FloatingCard } from '../FloatingCard';
 import { Tooltip } from '../Tooltip';
 import { IconButton } from '../IconButton';
 import { VOCABULARY } from '../icons';
@@ -51,7 +51,6 @@ export function ReceiptMark({ state, onAttach = null, peek, onAssignCandidate = 
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const panelId = useId();
-  useKeepInView(panelRef, open, wrapRef);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -61,7 +60,8 @@ export function ReceiptMark({ state, onAttach = null, peek, onAssignCandidate = 
       (buttonRef.current ?? wrapRef.current?.querySelector<HTMLButtonElement>('button[data-receipt]') ?? null)?.focus();
     };
     const onDown = (event: PointerEvent) => {
-      if (wrapRef.current !== null && event.target instanceof Node && wrapRef.current.contains(event.target)) return;
+      // The preview is in the overlay layer, outside the wrapper in the DOM: a press inside it is inside.
+      if (event.target instanceof Node && ((wrapRef.current?.contains(event.target) ?? false) || (panelRef.current?.contains(event.target) ?? false))) return;
       setOpen(false);
     };
     document.addEventListener('keydown', onKey);
@@ -126,8 +126,7 @@ export function ReceiptMark({ state, onAttach = null, peek, onAssignCandidate = 
           onClick={() => setOpen((o) => !o)}
         />
       )}
-      {open && (
-        <div ref={panelRef} id={panelId} className="bz-rc-peek" role="group" aria-label={words} data-bz-control="">
+      <FloatingCard open={open} anchorRef={wrapRef} cardRef={panelRef} onDismiss={() => setOpen(false)} id={panelId} className="bz-rc-peek" role="group" aria-label={words} data-bz-control="">
           {heads.map((h) => (
             <span key={h} className="bz-rc-peek__head">
               <ClipGlyph size={16} aria-hidden="true" />
@@ -147,8 +146,7 @@ export function ReceiptMark({ state, onAttach = null, peek, onAssignCandidate = 
               {t('lines.receipt.assign')}
             </button>
           )}
-        </div>
-      )}
+      </FloatingCard>
     </span>
   );
 }

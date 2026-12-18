@@ -63,6 +63,10 @@ export interface ModalProps {
    * close control.
    */
   initialFocus?: InitialFocus;
+  /** Controls in the head, before the close control (D276: the version dialog's settings cog). */
+  headActions?: ReactNode;
+  /** D276: the head sits on the panel itself, without the soft band and its rule (the version dialog). */
+  plainHead?: boolean;
 }
 
 export function Modal({ open, ...rest }: ModalProps) {
@@ -84,6 +88,8 @@ function ModalPanel({
   describedById,
   trapActive = true,
   initialFocus,
+  headActions,
+  plainHead = false,
 }: Omit<ModalProps, 'open'>) {
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
@@ -104,7 +110,7 @@ function ModalPanel({
       onClick={dismissOnScrim ? onClose : undefined}
     >
       <div
-        className="modal panel motion-reveal--center"
+        className={plainHead ? 'modal panel motion-reveal--center modal--plain-head' : 'modal panel motion-reveal--center'}
         role={dialogRole}
         aria-modal="true"
         aria-labelledby={titleId}
@@ -117,6 +123,7 @@ function ModalPanel({
           <h2 id={titleId} className="modal-title">
             {title}
           </h2>
+          {headActions}
           <button
             type="button"
             className="btn btn--ghost btn--icon"

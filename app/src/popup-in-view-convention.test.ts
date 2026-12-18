@@ -24,6 +24,13 @@
  * same goes for a stale entry: an entry whose rule is gone, or whose file no longer calls the hook,
  * fails rather than rotting into a false assurance.
  *
+ * THE SHARED OVERLAY LAYER (brand/DESIGN.md "One overlay layer", 15.12.2026). A component that renders its
+ * panel through `<FloatingCard>` is kept in view by FloatingCard itself, which calls `useAnchoredPlacement`
+ * and then `useKeepInView` on the card. So a `hook` entry is satisfied by calling the hook OR by rendering a
+ * FloatingCard, and a separate test proves FloatingCard still calls the hook, so this cannot rot into a
+ * false assurance. `components/Overlay.tsx` is only the portal host (it places nothing); every file that
+ * renders `<Overlay>` is held to the same rule as a file that calls `createPortal`.
+ *
  * A second scan covers the popups that never appear in a stylesheet because a component places them
  * with inline style (the portaled listbox, the date calendar): a `.tsx` that calls `createPortal` must
  * call `useKeepInView` or be named below with the reason it fills the window.
@@ -50,8 +57,6 @@ const REGISTRY: Record<string, How> = {
   '.hints-card': { how: 'hook', files: ['components/HintsChip.tsx'] },
   '.bank-info__card': { how: 'hook', files: ['surfaces/Bank/InfoCard.tsx'] },
   '.bank-period-toggle__card': { how: 'hook', files: ['surfaces/Bank/ListControls.tsx'] },
-  '.bank-mark__card': { how: 'hook', files: ['surfaces/Uebersicht/BankBand.tsx'] },
-  '.oi-popover': { how: 'hook', files: ['surfaces/OpenItems/BucketBoundaries.tsx'] },
   '.journal-archive-purge': { how: 'hook', files: ['surfaces/Journal/ArchiveTab.tsx'] },
   '.rail-identity-details': { how: 'hook', files: ['app/identity.tsx'] },
   '.combobox__list': { how: 'hook', files: ['components/AccountCombobox.tsx', 'surfaces/Documents/ItemPicker.tsx'] },
@@ -84,6 +89,9 @@ const REGISTRY: Record<string, How> = {
   '.settings-toast': { how: 'viewport', why: 'fixed to the window corner, width capped by the viewport' },
   '.att-dock': { how: 'not-popup', why: 'a sticky action bar in the scroll area, never leaves its container' },
 };
+
+/** Kept in view: the hook itself, or the shared FloatingCard, which calls it (proven below). */
+const KEEPS_IN_VIEW = /\buseKeepInView\(|<FloatingCard\b/;
 
 /** The overlay tiers that make a popup (a modal's scrim and a drawer use `--t-z-overlay` and fill the window). */
 const POPUP_Z = /z-index:\s*var\(--t-z-(menu|popover|listbox|rail|notice)\)/;
@@ -187,7 +195,7 @@ describe('popup convention: every popup is kept in view', () => {
       let renders = false;
       for (const file of entry.files) {
         const text = readFileSync(join(APP_SRC, file), 'utf8');
-        if (!/\buseKeepInView\(/.test(text)) bad.push(`${selector}: ${file} does not call useKeepInView`);
+        if (!KEEPS_IN_VIEW.test(text)) bad.push(`${selector}: ${file} neither calls useKeepInView nor renders a FloatingCard`);
         // The class reaches the DOM from this file, or from the shared primitive named beside it.
         if (text.includes(cls)) renders = true;
       }
@@ -197,6 +205,12 @@ describe('popup convention: every popup is kept in view', () => {
       }
     }
     expect(bad).toEqual([]);
+  });
+
+  it('the shared FloatingCard keeps its card in view itself (what lets a FloatingCard user count as a hook user)', () => {
+    const text = readFileSync(join(APP_SRC, 'components/FloatingCard.tsx'), 'utf8');
+    expect(text).toMatch(/\buseAnchoredPlacement\(/);
+    expect(text).toMatch(/\buseKeepInView\(/);
   });
 
   it('the non-hook entries carry a reason', () => {
@@ -227,11 +241,13 @@ describe('popup convention: every popup is kept in view', () => {
     for (const file of tsxFiles(APP_SRC)) {
       const rel = relative(APP_SRC, file);
       const text = readFileSync(file, 'utf8');
-      if (!/createPortal\(/.test(text)) continue;
-      if (/\buseKeepInView\(/.test(text)) continue;
+      // The portal host itself places nothing: what it hosts is held to this rule in the file that renders it.
+      if (rel === 'components/Overlay.tsx') continue;
+      if (!/createPortal\(|<Overlay\b/.test(text)) continue;
+      if (KEEPS_IN_VIEW.test(text)) continue;
       if (MODALS[rel] !== undefined) continue;
       bad.push(rel);
     }
-    expect(bad, 'a file portals a panel and never calls useKeepInView: use it, or name the file in MODALS with why it fills the window').toEqual([]);
+    expect(bad, 'a file portals a panel (createPortal or <Overlay>) and never calls useKeepInView nor renders a FloatingCard: use one, or name the file in MODALS with why it fills the window').toEqual([]);
   });
 });

@@ -111,6 +111,8 @@ const REVIEWED_NOT_MONEY = [
   'items.import.unknown_category', // a refused row or a new grouping; never a price, code or account (D00 S6)
   'items.import.preview_hours', // how long a checked file stays applicable; the commit re-checks every item (D00 S6)
   'stock.expired_lot', // whether an expired or held lot's issue warns or is refused; quantity only, never a value (lg-lot-expiry)
+  'releases.update_check',
+  'releases.update_interval', // D276: how often the running TILL asks npm while the check is on; nothing in the books moves
   'releases.whats_new_toast',
   'releases.whats_new_versions',
   'shop.enabled', // P00: whether the shop module answers at all; its writes are shop.push.allowed (money path)
@@ -118,6 +120,12 @@ const REVIEWED_NOT_MONEY = [
   'shop.push.on_archive', // what an archived product becomes in the shop; nothing in the books moves (human-only)
   'shop.stock.sync', // which scopes are asked for; stock sending is not built
   'shop.retention.after_disconnect_days', // how long remote ids are kept after a disconnect
+  'shop.scope_check_interval', // how often shop_status asks the store for the app's scopes (human-only)
+  'shop.scope_check_retry_minutes', // how soon a failed scope question is asked again (human-only)
+  'shop.taxonomy.cache_days', // how long a category search answer is kept (human-only)
+  'shop.taxonomy.agent_searches_per_hour', // how many new category searches an agent may send (human-only)
+  'shop.preview.store_read_minutes', // how long a preview's store reads are kept; a push reads fresh (human-only)
+  'shop.preview.agent_previews_per_hour', // how many store-reading previews an agent may run (human-only)
   'shop.push.body_html', // how the product text is cleaned
   'shop.push.remote_extras', // whether the merchant's own variants and files stay in the shop (human-only)
   'retainers.alert_percent', // D234 W1: when a Mandat period shows as a Pendenz; it never changes what a period bills

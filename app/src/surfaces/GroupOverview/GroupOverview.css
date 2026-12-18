@@ -250,3 +250,18 @@
     gap: var(--t-space-1);
   }
 }
+
+/* D276: the Bankzeilen tile leads with the menu's figure and its word beside it («4 brauchen dich»); the figure's words
+   open below it on hover and focus. */
+.group-tile .area-tile-lead {
+  display: flex;
+  align-items: baseline;
+  gap: var(--t-space-1);
+  white-space: nowrap;
+}
+.group-tile .area-tile-lead__word {
+  font-size: var(--t-font-md);
+  line-height: var(--t-lh-md);
+  font-weight: 500;
+  color: var(--t-text);
+}

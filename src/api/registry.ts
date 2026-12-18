@@ -359,6 +359,11 @@ export interface ApiDeps {
   diagnostics?: DiagnosticsPort | undefined;
   /** G08: the `~/.till/` directory, injected so tests never touch the developer's home. */
   supportDir?: string | undefined;
+  /**
+   * O01 small notice: the npm registry reader `get_update_status` asks once a day when `releases.update_check` is
+   * `on`. Absent means Node's fetch (`fetchReleaseFeed`); a suite injects a recorder so it never reaches the network.
+   */
+  releaseFeed?: import('../core/releases/updateCheck.js').ReleaseFeedPort | undefined;
   /** G04: the backup-bundle directory, injected so tests never write into the developer's home. */
   backupDir?: string | undefined;
   /**

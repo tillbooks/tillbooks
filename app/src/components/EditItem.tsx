@@ -134,7 +134,6 @@ export function EditItem({ id, name, mode, as: Tag, className, index, count, onM
               <OverflowMenu
                 icon="more"
                 quiet
-                portal
                 label={t('dashboard.edit.more', { name })}
                 tooltip={t('dashboard.edit.moreTip', { name })}
                 items={[...moves, ...menuItems]}

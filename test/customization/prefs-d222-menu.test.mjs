@@ -98,5 +98,27 @@ test('D271: the Bankzeilen count is a person setting, the first group (Brauchen 
   assert.equal(d.valueLabels?.open?.['de-CH'], 'Alle offenen');
   assert.ok(d.valueLabels?.needs_you?.en && d.valueLabels?.open?.en, 'both values in English');
   const keys = PREF_DEFS.filter((p) => p.area.id === 'nav').map((p) => p.key);
-  assert.equal(keys.indexOf('nav.bank_count'), keys.indexOf('nav.folded_count') + 1, 'right after the folded count');
+  assert.equal(keys.indexOf('nav.bank_count'), keys.indexOf('nav.favourite_count_twice') + 1, 'right after the favourite count');
+});
+
+test('D276: a favourite\'s count also on its row in the opened group is a person setting, on by default, D222 once as a value', () => {
+  const d = prefDef('nav.favourite_count_twice');
+  assert.ok(d !== undefined, 'nav.favourite_count_twice is registered');
+  assert.deepEqual(d.schema, { type: 'enum', values: ['on', 'off'] });
+  assert.equal(d.default, 'on');
+  assert.equal(d.scope, 'person');
+  assert.equal(d.area.id, 'nav');
+  for (const v of ['on', 'off']) {
+    assert.ok(d.valueLabels?.[v]?.en && d.valueLabels?.[v]?.['de-CH'], `${v}: both locales name it`);
+  }
+  assert.equal(d.valueLabels?.on?.['de-CH'], 'Auch in der Gruppe');
+  assert.equal(d.valueLabels?.off?.['de-CH'], 'Nur bei Favoriten');
+  const keys = PREF_DEFS.filter((p) => p.area.id === 'nav').map((p) => p.key);
+  assert.deepEqual(
+    keys.slice(keys.indexOf('nav.counts'), keys.indexOf('nav.counts') + 4),
+    ['nav.counts', 'nav.folded_count', 'nav.favourite_count_twice', 'nav.bank_count'],
+    'the count settings stand together, in order',
+  );
+  const navLabels = PREF_DEFS.filter((p) => p.area.id === 'nav').map((p) => p.label['de-CH']);
+  assert.equal(navLabels.filter((l) => l === d.label['de-CH']).length, 1, 'its label is unique in the menu area');
 });

@@ -12,7 +12,8 @@
       "title": "Von dir eingerichtete Verbindungen, seit dem Start dieses TILL genutzt",
       "settlement": "Abrechnungsquelle",
       "shop": "Shopify-Shop",
-      "bank": "Bank"
+      "bank": "Bank",
+      "updates": "Neue Versionen (npm)"
     },
     "action": {
       "run": "Jetzt prüfen"

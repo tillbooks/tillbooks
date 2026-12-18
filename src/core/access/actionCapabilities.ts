@@ -3114,6 +3114,8 @@ export const CAPABILITY_FOR_ACTION: Readonly<Record<string, CapabilityRule>> = {
   // O00 (D199): What's new reads and marks the install's notes (a reading preference, `read_master_data`).
   whats_new: 'read_master_data',
   whats_new_mark_seen: 'read_master_data',
+  // O01 small notice (owner, 15.12.2026): whether a newer version is out, from the install's cache (a read).
+  get_update_status: 'read_master_data',
   set_vorlage_schedule: ['post', 'read_sales'],
   clear_vorlage_schedule: 'post',
   vorlage_schedules: 'read_sales',

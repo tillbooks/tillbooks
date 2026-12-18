@@ -1,7 +1,7 @@
 {
   "generatedFrom": "src/api/registry.ts via scripts/generate-command-source.mjs",
   "note": "DO NOT EDIT BY HAND. Regenerate: npm run generate:commands. Guarded by command-source-drift.test.mjs.",
-  "verbCount": 1164,
+  "verbCount": 1165,
   "consequenceFamilies": {
     "catalog": {
       "en": "Changes your item master: prices, VAT codes or accounts that new lines are filled from. Issued documents keep theirs; you can change it back.",
@@ -5517,6 +5517,19 @@
     },
     {
       "name": "get_sync_contract",
+      "kind": "read",
+      "reqCount": 0,
+      "hasComplexInput": false,
+      "capabilities": [
+        "read_master_data"
+      ],
+      "gateDynamic": false,
+      "denylisted": false,
+      "dialCapability": null,
+      "consequence": null
+    },
+    {
+      "name": "get_update_status",
       "kind": "read",
       "reqCount": 0,
       "hasComplexInput": false,

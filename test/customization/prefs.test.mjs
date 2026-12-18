@@ -119,7 +119,7 @@ function world() {
 test('the live registry is well formed: the appearance area carries the colour scheme and the density', () => {
   assertPrefDefs(PREF_DEFS);
   // Pinned, literally (critic N4 L3): appearance (E0), then attention (N4), then the rail's nav (N6), then bank (N2), then overview (N5), then the area pages (D211), then the payments (D213), then the transaction lines (D215), then the settings pages (D214 point 8). A later area file appends here.
-  assert.deepEqual(PREF_AREAS.map((a) => a.id), ['appearance', 'attention', 'nav', 'bank', 'overview', 'area', 'payments', 'lines', 'settings', 'search', 'money', 'feedback', 'forms', 'items', 'sales_orders', 'deals', 'forecast', 'recurring', 'retainers', 'payroll', 'assets', 'cash', 'purchasing', 'goods_receipts', 'requisitions', 'projects', 'time', 'billing', 'inventory', 'payables', 'spesen', 'setup', 'tables', 'vat']);
+  assert.deepEqual(PREF_AREAS.map((a) => a.id), ['appearance', 'attention', 'nav', 'bank', 'overview', 'area', 'payments', 'lines', 'settings', 'search', 'money', 'feedback', 'forms', 'items', 'sales_orders', 'deals', 'forecast', 'recurring', 'retainers', 'payroll', 'assets', 'cash', 'purchasing', 'goods_receipts', 'requisitions', 'projects', 'time', 'billing', 'inventory', 'payables', 'spesen', 'setup', 'tables', 'vat', 'releases']);
   const theme = prefDef('appearance.theme');
   assert.deepEqual(theme.schema, { type: 'enum', values: ['light', 'dark', 'system'] });
   assert.equal(theme.default, 'system');
@@ -445,7 +445,7 @@ test('a preference with no stored value reads its default, and prefs_list says s
     assert.deepEqual(p.value, p.default);
     assert.equal(p.updatedAt, null);
   }
-  assert.deepEqual(listed.areas.map((a) => a.id), ['appearance', 'attention', 'nav', 'bank', 'overview', 'area', 'payments', 'lines', 'settings', 'search', 'money', 'feedback', 'forms', 'items', 'sales_orders', 'deals', 'forecast', 'recurring', 'retainers', 'payroll', 'assets', 'cash', 'purchasing', 'goods_receipts', 'requisitions', 'projects', 'time', 'billing', 'inventory', 'payables', 'spesen', 'setup', 'tables', 'vat']);
+  assert.deepEqual(listed.areas.map((a) => a.id), ['appearance', 'attention', 'nav', 'bank', 'overview', 'area', 'payments', 'lines', 'settings', 'search', 'money', 'feedback', 'forms', 'items', 'sales_orders', 'deals', 'forecast', 'recurring', 'retainers', 'payroll', 'assets', 'cash', 'purchasing', 'goods_receipts', 'requisitions', 'projects', 'time', 'billing', 'inventory', 'payables', 'spesen', 'setup', 'tables', 'vat', 'releases']);
   const got = w.call('prefs_get', { workspaceId: w.a, key: 'appearance.theme' });
   assert.equal(got.pref.value, 'system');
   assert.deepEqual(got.pref.valueLabels.dark, { en: 'Dark', 'de-CH': 'Dunkel' });
@@ -496,7 +496,7 @@ test('an unknown key is refused with the key it most likely meant; an unknown ar
   assert.equal(suggestPrefKey('theme'), 'appearance.theme', 'a bare name finds its key');
   assert.equal(suggestPrefKey('completely.unrelated.thing'), null, 'nothing close, no guess');
   const area = w.call('prefs_list', { workspaceId: w.a, area: 'apperance' });
-  assert.deepEqual([area.error, area.known], ['unknown_pref_area', ['appearance', 'attention', 'nav', 'bank', 'overview', 'area', 'payments', 'lines', 'settings', 'search', 'money', 'feedback', 'forms', 'items', 'sales_orders', 'deals', 'forecast', 'recurring', 'retainers', 'payroll', 'assets', 'cash', 'purchasing', 'goods_receipts', 'requisitions', 'projects', 'time', 'billing', 'inventory', 'payables', 'spesen', 'setup', 'tables', 'vat']]);
+  assert.deepEqual([area.error, area.known], ['unknown_pref_area', ['appearance', 'attention', 'nav', 'bank', 'overview', 'area', 'payments', 'lines', 'settings', 'search', 'money', 'feedback', 'forms', 'items', 'sales_orders', 'deals', 'forecast', 'recurring', 'retainers', 'payroll', 'assets', 'cash', 'purchasing', 'goods_receipts', 'requisitions', 'projects', 'time', 'billing', 'inventory', 'payables', 'spesen', 'setup', 'tables', 'vat', 'releases']]);
   assert.equal(w.call('prefs_reset', { workspaceId: w.a, area: 'nope' }).error, 'unknown_pref_area');
   assert.equal(w.call('prefs_get', { workspaceId: w.a, key: '' }).error, 'invalid_input');
 });

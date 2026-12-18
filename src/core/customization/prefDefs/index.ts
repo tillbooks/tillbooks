@@ -50,6 +50,7 @@ import { SPESEN_PREFS } from './spesen.js';
 import { SETUP_PREFS } from './setup.js';
 import { TABLES_PREFS } from './tables.js';
 import { VAT_PREFS } from './vat.js';
+import { RELEASES_PREFS } from './releases.js';
 import type { LocalisedText, PrefArea, PrefDef, PrefJsonSchema, PrefSchema, PrefScope, PrefValue } from './types.js';
 
 export type {
@@ -137,6 +138,8 @@ export const PREF_DEFS: readonly PrefDef[] = [
   ...TABLES_PREFS,
   // The MWST-Abrechnung screen (owner's pick, 12.12.2026): layout, form rows and look, steps, checks, receipt.
   ...VAT_PREFS,
+  // O01 small notice (owner, 15.12.2026): the version a person skipped on the update card.
+  ...RELEASES_PREFS,
 ];
 
 const KEY_SHAPE = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;

@@ -71,12 +71,14 @@ describe('D187 calm patterns', () => {
     );
     const chip = screen.getByRole('button', { name: /2 Hinweise/ });
     expect(chip).toHaveAttribute('aria-expanded', 'false');
-    expect(screen.getByText('Gib ihm eine engere Rolle.')).not.toBeVisible();
+    // The card is in the overlay layer and exists only while open: closed means absent from the document.
+    expect(screen.queryByText('Gib ihm eine engere Rolle.')).toBeNull();
     await user.click(chip);
     expect(chip).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByText('Gib ihm eine engere Rolle.')).toBeVisible();
     await user.keyboard('{Escape}');
     expect(chip).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText('Gib ihm eine engere Rolle.')).toBeNull();
   });
 
   it('Einstellungen A (18.11.2026): the explanation is the label\'s tip and description, and Auf Standard zurück shows only while changed', async () => {

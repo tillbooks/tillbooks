@@ -57,7 +57,9 @@ describe('GroupOverview: the tiles of one menu area (D201)', () => {
     expect(within(own).getByRole('link', { name: 'Kontakte' })).toHaveAttribute('href', '/contacts');
     expect(within(own).getAllByRole('link')).toHaveLength(4);
     expect(screen.queryByRole('list', { name: 'Lager' })).toBeNull();
-    expect(document.querySelector('.surface-header-count')).toHaveTextContent('4');
+    // D276 (owner 16.12.2026: the menu's numbers must align): the title carries no tile count; «Bank 5» beside the
+    // menu's «Bank 6» counted tiles, not what waits.
+    expect(document.querySelector('.surface-header-count')).toBeNull();
     // Every tile carries its page icon; no helper sentence sits on a tile.
     for (const tile of document.querySelectorAll('.group-tile')) {
       expect(tile.querySelector('.group-tile-icon svg')).not.toBeNull();
@@ -74,8 +76,8 @@ describe('GroupOverview: the tiles of one menu area (D201)', () => {
     const lager = screen.getByRole('list', { name: 'Lager' });
     expect(within(lager).getAllByRole('link')).toHaveLength(10);
     expect(screen.getByRole('list', { name: 'Anlagen' })).toBeInTheDocument();
-    // The header counts the pages: four of its own, ten under Lager, seven under Anlagen.
-    expect(document.querySelector('.surface-header-count')).toHaveTextContent('21');
+    // D276: the title carries no count of tiles (the menu's figures count what waits, not pages).
+    expect(document.querySelector('.surface-header-count')).toBeNull();
   });
 
   it('serves a nested parent too, with its own pages only', () => {

@@ -55,6 +55,8 @@ import { RailStatusMenu } from './RailStatusMenu';
 import { CardFinish } from './finish';
 import { usePref, type PrefValue } from '../lib/prefs';
 import { ReleaseToast } from '../components/WhatsNew';
+import { UpdateMenuMark, UpdateNotice } from '../components/UpdateNotice';
+import { menuFootSlotRef } from '../components/noticeSlot';
 import { IdentityChip, IdentityGate, ServedShellGate } from './identity';
 import { TenantRouteReset, WorkspaceResolver, useWorkspaceId } from './workspace';
 
@@ -349,7 +351,7 @@ function SettingsMenuRow({ onNavigate }: { onNavigate: () => void }) {
 /** D220 point 1 on the icon strip: the same row as one gear after the groups, lit on a settings page. */
 /** D222 point 7: the menu's own view settings, a menu below the icon in the menu head (the page-gear pattern), with
  *  "Reihenfolge ändern" (the menu editor) in its foot and the full set in Meine Einstellungen › Menü. */
-const NAV_VIEW_KEYS = ['nav.group_cue', 'nav.favourites_view', 'nav.favourite_hover', 'nav.counts', 'nav.folded_count', 'nav.icon_words', 'nav.peek_style', 'nav.section_headers', 'nav.edit_entry', 'nav.editor_off_areas'] as const;
+const NAV_VIEW_KEYS = ['nav.group_cue', 'nav.favourites_view', 'nav.favourite_hover', 'nav.counts', 'nav.folded_count', 'nav.favourite_count_twice', 'nav.icon_words', 'nav.peek_style', 'nav.section_headers', 'nav.edit_entry', 'nav.editor_off_areas'] as const;
 const EditGlyph = VOCABULARY.edit.glyph;
 function RailViewMenu() {
   const t = useT();
@@ -425,6 +427,8 @@ function PhoneBar({ drawerOpen, onMenu, onNavigate }: { drawerOpen: boolean; onM
       <button type="button" className="phone-bar-item" aria-expanded={drawerOpen} aria-controls="studio-rail" onClick={onMenu}>
         <span className="phone-bar-icon">
           <NavIcon name="menu" />
+          {/* D276: a dot while the update question or a newer version waits in the menu. */}
+          <UpdateMenuMark />
         </span>
         <span className="phone-bar-word">{t('nav.phoneBar.menu')}</span>
       </button>
@@ -642,6 +646,8 @@ function FrameBody() {
   // collapsed menu while it is open under a resting pointer (`nav.peek_footer = row`, the default).
   const stackedFooterEl = (
     <TooltipPortalContext.Provider value={true}>
+    {/* D276: the menu foot's notice slot (`appearance.toast_place = menu_foot`, the default), above the status row. */}
+    <div className="rail-notice" ref={menuFootSlotRef} />
     <div className="rail-footer rail-footer--stacked">
       {/* D216 M1, line 1: the icon buttons, left to right as in the strip: the build status, identity and bell
           (silent locally), feedback, light or dark, Menü anpassen, Einstellungen. */}
@@ -670,6 +676,8 @@ function FrameBody() {
 
   const rowFooter = stackedFooter ? stackedFooterEl : (
     <TooltipPortalContext.Provider value={true}>
+    {/* D276: the menu foot's notice slot, above the one-row footer. */}
+    <div className="rail-notice" ref={menuFootSlotRef} />
     <div className="rail-footer">
       {/* D24 variant A, calm (D204): the company is plain text, a switcher only with 2+ workspaces.
           Renders nothing while no workspace is selected. */}
@@ -763,6 +771,8 @@ function FrameBody() {
         onClick={() => setDrawerOpen((v) => !v)}
       >
         <span aria-hidden="true">☰</span>
+        {/* D276: a dot while the update question or a newer version waits in the menu. */}
+        <UpdateMenuMark />
       </button>
       {drawerOpen && <div className="rail-scrim" role="presentation" onClick={closeDrawer} />}
       <nav
@@ -954,6 +964,7 @@ function FrameBody() {
           <SearchPalette />
           {/* O00/O01 (D199): the one release toast (What's new, an update ready or running), silent otherwise. */}
           {!preWorkspace && <ReleaseToast />}
+          {!preWorkspace && <UpdateNotice />}
         </CapabilitiesProvider>
       </main>
       {/* The shortcut sheet, opened on `?`. Read surface, Esc closes and returns focus to the trigger. */}

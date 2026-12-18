@@ -480,7 +480,7 @@ function EditorRow({
             <NavIcon name="chevron" size={16} className="rail-chevron" />
           </button>
         )}
-        {offArea !== undefined ? offArea : <OverflowMenu label={t('nav.customise.more', { name })} items={items} quiet portal className="rail-edit-more" />}
+        {offArea !== undefined ? offArea : <OverflowMenu label={t('nav.customise.more', { name })} items={items} quiet className="rail-edit-more" />}
       </div>
       {moving && (
         <div
@@ -729,7 +729,7 @@ function FavouriteRow({
           {surface?.icon !== undefined && <NavIcon name={surface.icon} size={16} />}
         </span>
         <span className="rail-label rail-edit-label">{name}</span>
-        <OverflowMenu label={t('nav.customise.moreFavourite', { name })} items={items} quiet portal className="rail-edit-more" />
+        <OverflowMenu label={t('nav.customise.moreFavourite', { name })} items={items} quiet className="rail-edit-more" />
       </div>
     </li>
   );

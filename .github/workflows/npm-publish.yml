@@ -134,7 +134,7 @@ jobs:
             }
             console.log(`tarball clean against files: ${listed.length} entries`)
           '
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v6
         with:
           name: tillbooks-${{ inputs.version }}
           path: |
@@ -161,7 +161,7 @@ jobs:
         run: |
           npm install -g "npm@${NPM_CLI_VERSION}"
           npm --version
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@v7
         with:
           name: tillbooks-${{ inputs.version }}
       - name: Check the tarball is the one the build job packed
