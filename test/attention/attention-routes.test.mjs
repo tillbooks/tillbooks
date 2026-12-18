@@ -74,3 +74,24 @@ test('routes: with no readable queue the answer carries an empty list beside the
   assert.equal(res.total, null);
   assert.deepEqual(res.routes, []);
 });
+
+test('D276: each queue names the page it opens, so a menu figure can name its parts and add up to its route', () => {
+  const res = attentionSummary(fakeCtx(['read_sales']), {}, [
+    provider('bank_a', '/bank', 4),
+    provider('gap', '/bank-accounts', 2),
+    provider('fetch', '/bank-accounts', 1),
+  ]);
+  assert.equal(res.ok, true);
+  assert.deepEqual(
+    res.queues.map((q) => [q.queueId, q.route, q.count]),
+    [
+      ['bank_a', '/bank', 4],
+      ['gap', '/bank-accounts', 2],
+      ['fetch', '/bank-accounts', 1],
+    ],
+  );
+  for (const r of res.routes) {
+    const parts = res.queues.filter((q) => q.route === r.route).reduce((s, q) => s + q.count, 0);
+    assert.equal(parts, r.count, `${r.route}: its queues add up to the route's count`);
+  }
+});

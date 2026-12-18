@@ -307,10 +307,7 @@ a.bank-band__facet:hover {
 
 /* The card: the one overlay tier (K-28), elevated ground, one hairline, one shadow. */
 .bank-mark__card {
-  position: absolute;
-  top: calc(100% + var(--t-space-1));
-  right: 0;
-  z-index: var(--t-z-popover);
+  /* Placement and z-index are the overlay layer's (`FloatingCard`: a portal on body, fixed under the mark). */
   display: flex;
   flex-direction: column;
   gap: var(--t-space-1);
@@ -333,8 +330,9 @@ a.bank-band__facet:hover {
   position: absolute;
   left: 0;
   right: 0;
-  top: calc(-1 * var(--t-space-1));
-  height: var(--t-space-1);
+  /* The card hangs 4px under the mark (`useAnchoredPlacement`), so the bridge is exactly that tall. */
+  top: -4px;
+  height: 4px;
 }
 
 .bank-mark__card[hidden] {
@@ -420,10 +418,5 @@ a.bank-band__facet:hover {
   .bank-band__right {
     width: 100%;
     justify-content: space-between;
-  }
-
-  .bank-mark__card {
-    left: 0;
-    right: auto;
   }
 }

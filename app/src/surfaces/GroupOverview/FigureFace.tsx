@@ -13,6 +13,7 @@ import { formatMoney, formatPrefsNow, useT } from '../../i18n';
 import { CalendarGlyph, StatusNeutralGlyph, StatusPendingGlyph, StatusSuccessGlyph, StatusWarnGlyph, VOCABULARY, type GlyphProps } from '../../components/icons';
 import { LockGlyph } from '../../components/states/glyphs';
 import { Tooltip } from '../../components/Tooltip';
+import { useBankLead, useBankNeedsYou } from '../../app/chrome';
 import { bpNumber } from '../Uebersicht/Kpi';
 import type { AreaFigure, AreaFigureSub, AreaFigureValue } from './areaFigures';
 
@@ -107,6 +108,15 @@ function subValue(sub: AreaFigureSub): string | null {
   return null;
 }
 
+/** D276 fix: the sub codes whose word is a noun that follows its count («1 Lücke», «2 Lücken»), `subCount.<code>`. */
+const COUNT_WORDS: ReadonlySet<string> = new Set(['drafts', 'exceptions', 'proposals', 'gap', 'drift', 'difference']);
+
+/** The short word beside a sub line's number: its count's form when it counts a noun, else the code's one word. */
+function subWord(t: ReturnType<typeof useT>, sub: AreaFigureSub): string {
+  if (sub.n !== undefined && sub.minor === undefined && COUNT_WORDS.has(sub.code)) return t(`groupOverview.subCount.${sub.code}.${sub.n === 1 ? 'one' : 'other'}`);
+  return t(`groupOverview.sub.${sub.code}`);
+}
+
 /** The one line under the figure, or nothing (an unknown code, or a zero that says nothing). */
 export function SubLine({ sub }: { sub: AreaFigureSub | undefined }) {
   const t = useT();
@@ -136,10 +146,45 @@ export function SubLine({ sub }: { sub: AreaFigureSub | undefined }) {
         <span className="area-tile-sub__face" aria-hidden="true">
           <Glyph size={16} />
           <span className={sub.minor !== undefined ? 't-money' : 't-num'}>{value}</span>
-          <span>{t(`groupOverview.sub.${sub.code}`)}</span>
+          <span>{subWord(t, sub)}</span>
         </span>
       </Tooltip>
       <span className="visually-hidden">{words}</span>
     </span>
+  );
+}
+
+/**
+ * D276 (pick A «Gleiche Zahl, gleiche Worte»): the Bankzeilen tile leads with the menu's figure and its words
+ * (`nav.bank_count`): «4 brauchen dich», with «17 offen · 13 mit Vorschlag» small under it. Until the menu's figure is
+ * known it shows the engine's figure and line as before, so nothing is blank.
+ */
+export function BankInboxFigure({ figure }: { figure: AreaFigure }) {
+  const open = figure.value.kind === 'count' ? figure.value.n : 0;
+  const proposals = figure.sub?.code === 'proposals' ? (figure.sub.n ?? 0) : 0;
+  const lead = useBankLead(open, proposals, useBankNeedsYou());
+  if (figure.value.kind !== 'count' || lead === null) {
+    return (
+      <>
+        <FigureValue figure={figure} />
+        <SubLine sub={figure.sub} />
+      </>
+    );
+  }
+  return (
+    <>
+      <span className="area-tile-lead">
+        <Tooltip content={lead.words} placement="bottom" align="start" anchor=".group-tile">
+          <span className="area-tile-figure t-num" tabIndex={-1} aria-hidden="true">
+            {formatCount(lead.count)}
+          </span>
+        </Tooltip>
+        <span className="area-tile-lead__word" aria-hidden="true">
+          {lead.word}
+        </span>
+        <span className="visually-hidden">{lead.words}</span>
+      </span>
+      <span className="area-tile-sub t-num">{lead.sub}</span>
+    </>
   );
 }

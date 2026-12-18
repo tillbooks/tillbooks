@@ -1,0 +1,313 @@
+/* O01 small notice: the update chip shares the notice's look (`.whatsnew-toast`, WhatsNew.css); only the icon sits
+   in it, so it keeps no title padding. The card is in the overlay layer (FloatingCard). */
+.update-chip {
+  padding: 0;
+  gap: 0;
+}
+
+.update-chip[data-place='header'] {
+  padding: 0;
+}
+
+.update-ask {
+  gap: var(--t-space-0-5);
+}
+
+.update-card {
+  display: grid;
+  gap: var(--t-space-2);
+  width: max-content;
+  max-width: min(400px, calc(100vw - 32px));
+  padding: var(--t-space-3);
+  background: var(--t-bg-elev);
+  border: 1px solid var(--t-border);
+  border-radius: var(--t-radius-md);
+  box-shadow: var(--t-shadow-overlay);
+}
+
+.update-card-title {
+  margin: 0;
+  font-size: var(--t-font-md);
+  font-weight: 600;
+  color: var(--t-text);
+}
+
+.update-card-warn {
+  margin: 0;
+  font-size: var(--t-font-sm);
+  color: var(--t-text);
+}
+
+.update-card-link {
+  font-size: var(--t-font-sm);
+}
+
+.whatsnew-command.update-card-row {
+  margin-bottom: 0;
+}
+
+.update-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--t-space-1);
+}
+
+/* D276 (owner, 16.12.2026, option C «Im Menü unten»): the menu foot's notice, above the status row. The slot is
+   empty (and takes no room) while nothing is to say. */
+.rail-notice {
+  display: grid;
+  gap: var(--t-space-0-5);
+  padding: var(--t-space-1) var(--t-space-1) 0;
+  border-top: 1px solid var(--t-border);
+}
+
+.rail-notice:empty {
+  display: none;
+}
+
+/* The first-start question: a small card, its words first, then Ja and Nein side by side. */
+.update-foot-card {
+  display: grid;
+  gap: var(--t-space-1);
+  padding: var(--t-space-1);
+  border-radius: var(--t-radius-md);
+  background: var(--t-bg-elev);
+  box-shadow: var(--t-shadow-card);
+  font-size: var(--t-font-sm);
+  line-height: var(--t-lh-sm);
+  color: var(--t-text);
+}
+
+.update-foot-q {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--t-space-0-5);
+  font-weight: 500;
+}
+
+.update-foot-two {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--t-space-0-5);
+}
+
+.update-foot-two .btn {
+  justify-content: center;
+}
+
+/* The `?` that says what the check sends: a round mark, its words on hover and focus. */
+.update-qmark {
+  flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--t-radius-full);
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--t-border-strong);
+  color: var(--t-text-dim);
+  font: inherit;
+  font-size: var(--t-font-xs);
+  font-weight: 600;
+  cursor: help;
+}
+
+.update-qmark:hover,
+.update-qmark:focus-visible {
+  color: var(--t-text);
+  box-shadow: inset 0 0 0 1px var(--t-text-dim);
+}
+
+/* One line in words: «Sucht nach Versionen», «TILL ist aktuell», «1.0.0-beta.11 verfügbar». */
+.update-foot-line {
+  display: flex;
+  align-items: center;
+  gap: var(--t-space-1);
+  width: 100%;
+  min-height: var(--t-control-h);
+  padding: 0 var(--t-space-1);
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: transparent;
+  color: var(--t-text);
+  font: inherit;
+  font-size: var(--t-font-sm);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.update-foot-line svg {
+  flex: 0 0 auto;
+  color: var(--t-text-dim);
+}
+
+.update-foot-line .update-ok {
+  color: var(--t-success);
+}
+
+.update-foot-line--btn {
+  cursor: pointer;
+}
+
+.update-foot-line--btn:hover {
+  background: var(--t-bg-soft);
+}
+
+.update-foot-words {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 500;
+}
+
+.update-foot-line .update-foot-words--plain {
+  font-weight: 400;
+}
+
+.update-spin {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  border-radius: var(--t-radius-full);
+  border: 2px solid var(--t-border);
+  border-top-color: var(--t-text-dim);
+  animation: update-spin var(--t-motion-loop) linear infinite;
+}
+
+@keyframes update-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .update-spin {
+    animation: none;
+  }
+}
+
+/* The phone: one line in the page header, «1.0.0-beta.11 verfügbar»; a tap opens the version dialog. */
+.update-phone-line {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+  min-height: var(--t-control-h);
+  padding: 0 var(--t-space-1);
+  border: 0;
+  border-radius: var(--t-radius-sm);
+  background: transparent;
+  color: var(--t-text);
+  font: inherit;
+  font-size: var(--t-font-sm);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.update-phone-line:hover {
+  background: var(--t-bg-soft);
+}
+
+.update-phone-line svg {
+  color: var(--t-text-dim);
+}
+
+/* D276 fix (state 07): on the phone the line sits at the right end of the TOP row, beside the page title, as the
+   mockup's app bar has it, not on a row of its own under the page's actions. The actions wrap under the title row when
+   the line and they do not fit together. */
+@media (max-width: 767px) {
+  .surface-header > .surface-header-notice:not(:empty):has(> .update-phone-line) {
+    order: 1;
+    margin-top: 0;
+    margin-left: auto;
+  }
+
+  .surface-header > .surface-header-notice:has(> .update-phone-line) .update-phone-line {
+    padding-right: 0;
+  }
+}
+
+.update-phone-strip {
+  display: flex;
+  justify-content: flex-end;
+  padding: 0 var(--t-space-1);
+}
+
+/* The phone's Menü button: a dot while the question or a newer version waits; the words ride its name. */
+.update-menu-mark {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--t-radius-full);
+  background: var(--t-text);
+  box-shadow: 0 0 0 2px var(--t-bg-elev);
+}
+
+/* The collapsed menu and the status dot: a ring around the dot while a newer version waits. */
+.rail-env-dot[data-update='new'] {
+  box-shadow: 0 0 0 2px var(--t-bg-soft), 0 0 0 3.5px var(--t-text);
+}
+
+/* The update card's body, shared by the header chip's card and the version dialog. */
+.update-card-warn {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--t-space-1);
+}
+
+.update-card-warn svg {
+  flex: 0 0 auto;
+  margin-top: 1px;
+  color: var(--t-warn);
+}
+
+.update-card-sec {
+  display: grid;
+  gap: var(--t-space-0-5);
+}
+
+.update-card-h {
+  margin: 0;
+  font-size: var(--t-font-xs);
+  line-height: var(--t-lh-xs);
+  font-weight: 500;
+  color: var(--t-text-dim);
+}
+
+.update-card-agent {
+  display: inline-flex;
+  color: var(--t-text-dim);
+}
+
+.update-card-sentence {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* The status menu's version line names a newer version at its end, quietly. */
+.ws-switcher-item-trail {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--t-font-xs);
+  color: var(--t-text-dim);
+}
+
+.phone-bar-icon .update-menu-mark {
+  top: 2px;
+  right: auto;
+  left: calc(50% + 6px);
+}
+
+/* One rule above the whole foot, as in the mockup: while the notice shows, the status row loses its own. */
+.rail-notice:not(:empty) + .rail-footer {
+  border-top: 0;
+}

@@ -51,7 +51,7 @@ import { moveSlotTo, toggleSlot } from '../Uebersicht/layout';
 import { useAreaFigures, type AreaFigure, type AreaFiguresState } from './areaFigures';
 import { canHaveFigure } from './figurePages';
 import { areaArrangement, isArranged, isLarge, largeColumns, toggleSize, withArea, withoutArea, type AreaSlot } from './areaLayout';
-import { FigureValue, SubLine } from './FigureFace';
+import { BankInboxFigure, FigureValue, SubLine } from './FigureFace';
 import './GroupOverview.css';
 
 /** One block of tiles: the area's own pages (no heading), or a nested parent's pages under its name. */
@@ -125,7 +125,6 @@ export function GroupOverview({ areaId, states }: GroupOverviewProps) {
 
   const title = t(area.labelKey);
   const arranged = sections.map((s) => ({ section: s, slots: areaArrangement(layoutPref, s.key, s.items.map((i) => i.navId)) }));
-  const total = arranged.reduce((n, a) => n + a.slots.filter((s) => s.on).length, 0);
   const anyShown = arranged.some((a) => a.slots.some((slot) => (slot.on || editing) && a.section.items.some((i) => i.navId === slot.id && matches(i))));
   const from = backState(`${pathname}${search}`, title);
   const custom = sections.some((s) => isArranged(layoutPref, s.key));
@@ -180,7 +179,6 @@ export function GroupOverview({ areaId, states }: GroupOverviewProps) {
         <OverflowMenu
           icon="more"
           quiet
-          portal
           label={t('groupOverview.edit.more', { area: title })}
           tooltip={t('groupOverview.edit.moreTip')}
           items={[{ key: 'reset', label: t('groupOverview.edit.reset'), glyph: <ResetGlyph size={16} />, onSelect: reset, disabled: !custom }]}
@@ -199,7 +197,6 @@ export function GroupOverview({ areaId, states }: GroupOverviewProps) {
       <SurfaceHeader
         title={title}
         titleId={titleId}
-        count={total}
         help={<SurfaceHelp surface="GroupOverview" />}
         actions={actions}
         settingsHref="/my-settings"
@@ -349,8 +346,15 @@ function AreaSection({ section, label, slots, matches, figuresOn, prefsSettled, 
         <span className="group-tile-body">
           {v.figure !== null ? (
             <>
-              <FigureValue figure={v.figure} />
-              <SubLine sub={v.figure.sub} />
+              {v.item.navId === 'bank-inbox' ? (
+                // D276: the Bankzeilen tile leads with the menu's figure and its words.
+                <BankInboxFigure figure={v.figure} />
+              ) : (
+                <>
+                  <FigureValue figure={v.figure} />
+                  <SubLine sub={v.figure.sub} />
+                </>
+              )}
             </>
           ) : loading && v.expected ? (
             // The figure's room, held while the read is in flight: nothing moves when it lands.

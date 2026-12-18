@@ -45,3 +45,46 @@ export function useNoticeSlot(): HTMLElement | null {
 export function resetNoticeSlotForTests(): void {
   slot = null;
 }
+
+/*
+ * D276 (owner, 16.12.2026, `appearance.toast_place = menu_foot`, the default): THE MENU FOOT'S NOTICE SLOT.
+ *
+ * The rail's footer offers one more slot, above its status row: the update question as a small card, then the one
+ * line «<version> verfügbar» or «<version> installiert». Only one rail is on screen at a time (pinned, hover-open or
+ * the phone drawer), so one slot is in force; the collapsed strip offers none (it shows a ring on the status dot).
+ */
+let footSlot: HTMLElement | null = null;
+const footListeners = new Set<() => void>();
+
+function publishFoot(next: HTMLElement | null): void {
+  if (next === footSlot) return;
+  footSlot = next;
+  for (const l of footListeners) l();
+}
+
+/** The ref callback the rail footer puts on its notice slot. */
+export function menuFootSlotRef(el: HTMLElement | null): void {
+  if (el !== null) {
+    publishFoot(el);
+    return;
+  }
+  if (footSlot !== null && !footSlot.isConnected) publishFoot(null);
+}
+
+function subscribeFoot(l: () => void): () => void {
+  footListeners.add(l);
+  return () => footListeners.delete(l);
+}
+
+/** The menu foot's slot on screen, or null (the collapsed strip, or no rail). */
+export function useMenuFootSlot(): HTMLElement | null {
+  return useSyncExternalStore(
+    subscribeFoot,
+    () => (footSlot !== null && footSlot.isConnected ? footSlot : null),
+    () => null,
+  );
+}
+
+export function resetMenuFootSlotForTests(): void {
+  footSlot = null;
+}

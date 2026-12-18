@@ -24,8 +24,8 @@ test('D216: the round 4 Übersicht, menu and settings choices are person setting
     'settings.layout': [['two_columns', 'one_column', 'full_row'], 'one_column', 'settings'],
     'settings.rail': [['auto', 'words', 'icons'], 'auto', 'settings'],
     'search.typo_tolerance': [['one', 'off'], 'one', 'search'],
-    // The orchestrator's correction: the notice is a chip in the page header by default; the bottom places stay.
-    'appearance.toast_place': [['header', 'bottom_center', 'bottom_right'], 'header', 'appearance'],
+    // D276 (owner, 16.12.2026): the notice sits in the menu foot by default; the header and bottom places stay.
+    'appearance.toast_place': [['menu_foot', 'header', 'bottom_center', 'bottom_right'], 'menu_foot', 'appearance'],
     'appearance.calendar': [['studio', 'native'], 'studio', 'appearance'],
   };
   for (const [key, [values, fallback, area]] of Object.entries(pinned)) {

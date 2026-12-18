@@ -669,6 +669,8 @@ const EXPECTED_NAMES = [
   // O00 (D199), What's new.
   'whats_new',
   'whats_new_mark_seen',
+  // O01 small notice (owner, 15.12.2026): whether a newer version is out.
+  'get_update_status',
   // N00, the workspace brief and the Hausbuch (D183), spread in right after the per-person preferences.
   'workspace_brief',
   'hausbuch_notes',

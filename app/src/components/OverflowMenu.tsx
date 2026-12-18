@@ -30,11 +30,12 @@
  * `quiet` makes the trigger a ghost (K-21): a list with one overflow per row would otherwise draw a
  * bordered box on every line.
  */
-import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { createPortal } from 'react-dom';
+import { Fragment, useCallback, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 
 import { MoreGlyph, VOCABULARY, type VocabularyIcon } from './icons';
+import { Overlay } from './Overlay';
 import { Tooltip } from './Tooltip';
+import { UNPLACED, useAnchoredPlacement } from '../lib/useAnchoredPlacement';
 import { useKeepInView } from '../lib/useKeepInView';
 import './OverflowMenu.css';
 
@@ -91,12 +92,6 @@ export interface OverflowMenuProps {
   /** An extra class on the menu's root (a surface's reveal rules). */
   className?: string;
   /**
-   * D177: render the list in the overlay layer (a portal on `document.body`, fixed to the trigger), so a
-   * scrolling or clipping container (a table's panel) never cuts it. It opens below the trigger, or above
-   * it when there is no room below, right-aligned to the trigger's trailing edge.
-   */
-  portal?: boolean;
-  /**
    * D187: a WORD trigger instead of a glyph (a filter chip, "+ Filter"). The words are the visible name,
    * so no tooltip is added; `label` stays the accessible name. The menu then opens under the trigger's
    * leading edge.
@@ -115,7 +110,7 @@ const CheckMark = VOCABULARY.done.glyph;
 /** The check's slot keeps its width when empty, so the words of a group line up. */
 const CHECK_SLOT: CSSProperties = { display: 'inline-flex', width: 16, flex: '0 0 auto' };
 
-export function OverflowMenu({ label, items, disabled = false, quiet = true, icon, tooltip, className, portal = false, triggerLabel, triggerClassName, triggerTabIndex, dense = false }: OverflowMenuProps) {
+export function OverflowMenu({ label, items, disabled = false, quiet = true, icon, tooltip, className, triggerLabel, triggerClassName, triggerTabIndex, dense = false }: OverflowMenuProps) {
   const worded = triggerLabel !== undefined;
   const [open, setOpen] = useState(false);
   /** Index of the item currently holding focus. -1 while the menu is closed. */
@@ -124,9 +119,6 @@ export function OverflowMenu({ label, items, disabled = false, quiet = true, ico
   const rootRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const [place, setPlace] = useState<CSSProperties | null>(null);
-  // The portalled list is placed from the trigger rect; the in-flow one is `right: 0` of its wrapper. Both end in view.
-  useKeepInView(listRef, open && (!portal || place !== null), triggerRef);
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   const menuId = useId();
@@ -155,32 +147,11 @@ export function OverflowMenu({ label, items, disabled = false, quiet = true, ico
     setActiveIndex(-1);
   }, []);
 
-  // A portalled list is fixed to the trigger: below it, or above it when the viewport has no room below.
-  // A scroll or a resize closes it rather than leaving it hanging where the trigger was.
-  useLayoutEffect(() => {
-    if (!portal || !open) {
-      setPlace(null);
-      return undefined;
-    }
-    const rect = triggerRef.current?.getBoundingClientRect();
-    if (rect === undefined) return undefined;
-    const below = window.innerHeight - rect.bottom;
-    const estimate = items.length * 46 + 16;
-    const right = Math.max(8, window.innerWidth - rect.right);
-    const x: CSSProperties = worded ? { left: Math.max(8, rect.left), right: 'auto' } : { right, left: 'auto' };
-    setPlace(below >= estimate || below >= rect.top ? { position: 'fixed', top: rect.bottom + 4, ...x } : { position: 'fixed', bottom: window.innerHeight - rect.top + 4, top: 'auto', ...x });
-    const close = () => closeQuietly();
-    const onScroll = (event: Event) => {
-      if (listRef.current?.contains(event.target as Node) === true) return;
-      closeQuietly();
-    };
-    window.addEventListener('resize', close);
-    window.addEventListener('scroll', onScroll, true);
-    return () => {
-      window.removeEventListener('resize', close);
-      window.removeEventListener('scroll', onScroll, true);
-    };
-  }, [portal, open, items.length, closeQuietly, worded]);
+  // The list always renders in the overlay layer (a portal on `document.body`), fixed to the trigger: below
+  // it, or above it when the viewport has no room below. A scroll or a resize closes it rather than leaving
+  // it hanging where the trigger was. It is never in flow: a clipping container would cut it.
+  const place = useAnchoredPlacement(open, { anchorRef: triggerRef, floatingRef: listRef, estimate: items.length * 46 + 16, align: worded ? 'start' : 'end', onDismiss: closeQuietly });
+  useKeepInView(listRef, open && place !== null, triggerRef);
 
   // Roving focus: whenever the active index changes while open, move real DOM focus to match.
   useEffect(() => {
@@ -195,7 +166,7 @@ export function OverflowMenu({ label, items, disabled = false, quiet = true, ico
     function onPointerDown(event: MouseEvent) {
       const root = rootRef.current;
       const target = event.target as Node;
-      // A portalled list is outside the root in the DOM: a press inside it is still inside the menu.
+      // The list is in the overlay layer, outside the root in the DOM: a press inside it is still inside the menu.
       if (listRef.current?.contains(target) === true) return;
       if (root !== null && !root.contains(target)) closeQuietly();
     }
@@ -286,10 +257,10 @@ export function OverflowMenu({ label, items, disabled = false, quiet = true, ico
 
   const menuList = (
         <div
-          className={['overflow-menu-list', portal ? 'overflow-menu-list--portal' : '', worded ? 'overflow-menu-list--start' : '', dense ? 'overflow-menu-list--dense' : ''].filter(Boolean).join(' ')}
+          className={['overflow-menu-list', 'overflow-menu-list--portal', worded ? 'overflow-menu-list--start' : '', dense ? 'overflow-menu-list--dense' : ''].filter(Boolean).join(' ')}
           id={menuId}
           ref={listRef}
-          style={portal ? (place ?? { position: 'fixed', visibility: 'hidden' }) : undefined}
+          style={place ?? UNPLACED}
           role="menu"
           aria-labelledby={triggerId}
           onKeyDown={onMenuKeyDown}
@@ -339,7 +310,7 @@ export function OverflowMenu({ label, items, disabled = false, quiet = true, ico
     return (
       <div className={className === undefined ? 'overflow-menu' : `overflow-menu ${className}`} ref={rootRef}>
         {trigger}
-        {open && (portal ? createPortal(menuList, document.body) : menuList)}
+        {open && <Overlay>{menuList}</Overlay>}
       </div>
     );
   }
@@ -366,7 +337,7 @@ export function OverflowMenu({ label, items, disabled = false, quiet = true, ico
         {trigger}
       </Tooltip>
 
-      {open && (portal ? createPortal(menuList, document.body) : menuList)}
+      {open && <Overlay>{menuList}</Overlay>}
     </div>
   );
 }

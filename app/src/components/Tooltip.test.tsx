@@ -328,3 +328,31 @@ describe('Tooltip that would be cut or covered lifts into the overlay layer (12.
   });
 });
 
+
+describe('Tooltip placed against an ancestor (D276 fix: a tile figure opens its words under the whole tile)', () => {
+  const box = (x: number, y: number, w: number, h: number) => ({ x, y, left: x, top: y, width: w, height: h, right: x + w, bottom: y + h, toJSON: () => ({}) }) as DOMRect;
+  it('opens below the anchor ancestor, not below the trigger, so the tile\'s own next line stays readable', () => {
+    window.innerWidth = 1512;
+    window.innerHeight = 982;
+    const spy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute('role') === 'tooltip') return box(0, 0, 220, 36);
+      if (this.classList.contains('tile')) return box(900, 300, 260, 140);
+      return box(916, 340, 12, 24);
+    });
+    render(
+      <section className="tile">
+        <Tooltip content="4 Bankzeilen brauchen dich" placement="bottom" align="start" anchor=".tile">
+          <button type="button">4</button>
+        </Tooltip>
+        <p>17 offen · 13 mit Vorschlag</p>
+      </section>,
+    );
+    act(() => screen.getByRole('button', { name: '4' }).focus());
+    const tip = screen.getByRole('tooltip', { hidden: true });
+    spy.mockRestore();
+    expect(tip.parentElement).toBe(document.body);
+    expect(tip).toHaveClass('tooltip-bottom');
+    expect(tip.style.top).toBe('448px');
+    expect(tip.style.left).toBe('900px');
+  });
+});

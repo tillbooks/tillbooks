@@ -364,7 +364,7 @@ export function InlineRow({
         </td>
         <td className="bank-cell bank-cell--book">{check}</td>
         <td className="bank-cell bank-cell--ignore">
-          <OverflowMenu quiet portal icon="more" className="bank-row-menu bank-more" label={t('bankInbox.row.more', { party, amount: amountWords })} tooltip={t('bankInbox.inline.moreTip')} items={menu} disabled={busy} />
+          <OverflowMenu quiet icon="more" className="bank-row-menu bank-more" label={t('bankInbox.row.more', { party, amount: amountWords })} tooltip={t('bankInbox.inline.moreTip')} items={menu} disabled={busy} />
         </td>
       </tr>
       {after}

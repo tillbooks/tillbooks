@@ -35,6 +35,14 @@
       "difference": "Differenz",
       "billable": "verrechenbar"
     },
+    "subCount": {
+      "drafts": { "one": "Entwurf", "other": "Entwürfe" },
+      "exceptions": { "one": "Abweichung", "other": "Abweichungen" },
+      "proposals": { "one": "Vorschlag", "other": "Vorschläge" },
+      "gap": { "one": "Lücke", "other": "Lücken" },
+      "drift": { "one": "Differenz", "other": "Differenzen" },
+      "difference": { "one": "Differenz", "other": "Differenzen" }
+    },
     "subValue": {
       "proposals": "{value} mit Vorschlag",
       "this_month": "Monat {value}",

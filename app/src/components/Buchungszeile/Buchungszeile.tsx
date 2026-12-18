@@ -1187,5 +1187,5 @@ export function BzMoreMenu({ label, open, mode, actions, disabled = false, alway
     .filter((a) => all || RARE_ICON[a.key] === undefined)
     .map((a) => ({ key: a.key, label: a.label, onSelect: a.onSelect, ...(a.disabled === true ? { disabled: true } : {}) }));
   if (items.length === 0) return <span className="bz-acts__slot" aria-hidden="true" />;
-  return <OverflowMenu quiet portal icon="more" className="bz-more" label={label} tooltip={t('lines.act.moreTip')} items={items} disabled={disabled} />;
+  return <OverflowMenu quiet icon="more" className="bz-more" label={label} tooltip={t('lines.act.moreTip')} items={items} disabled={disabled} />;
 }

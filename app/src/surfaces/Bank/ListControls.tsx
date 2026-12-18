@@ -10,7 +10,7 @@
  */
 import { useEffect, useId, useRef, useState } from 'react';
 
-import { useKeepInView } from '../../lib/useKeepInView';
+import { FloatingCard } from '../../components/FloatingCard';
 
 import { formatDate, useT } from '../../i18n';
 import { CalendarGlyph } from '../../components/icons';
@@ -98,14 +98,15 @@ export function PeriodToggle({ from, to, onChange }: { from: string | null; to: 
   const id = useId();
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLSpanElement | null>(null);
-  const card = useRef<HTMLSpanElement | null>(null);
+  const card = useRef<HTMLDivElement | null>(null);
   const inverted = periodInverted(from, to);
   const shown = open || inverted;
-  useKeepInView(card, shown);
   useEffect(() => {
     if (!open) return undefined;
     const onDown = (event: MouseEvent) => {
-      if (wrap.current !== null && !wrap.current.contains(event.target as Node)) setOpen(false);
+      // The card is in the overlay layer, outside the wrapper in the DOM: a press inside it is not outside.
+      const target = event.target as Node;
+      if (wrap.current !== null && !wrap.current.contains(target) && card.current?.contains(target) !== true) setOpen(false);
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setOpen(false);
@@ -125,9 +126,9 @@ export function PeriodToggle({ from, to, onChange }: { from: string | null; to: 
         <CalendarGlyph size={16} />
         <span className="bank-period-toggle__words t-num">{words}</span>
       </button>
-      <span id={`${id}-card`} ref={card} className="bank-period-toggle__card" hidden={!shown}>
+      <FloatingCard open={shown} anchorRef={wrap} cardRef={card} align="start" onDismiss={() => setOpen(false)} id={`${id}-card`} className="bank-period-toggle__card">
         <PeriodFilter from={from} to={to} onChange={onChange} />
-      </span>
+      </FloatingCard>
     </span>
   );
 }

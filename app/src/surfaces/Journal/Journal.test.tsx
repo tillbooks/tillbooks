@@ -706,7 +706,7 @@ describe('EntryDrawer, reverse and drafts', () => {
     // A draft is editable: it offers Save draft and a deliberate second-click Delete behind overflow.
     expect(await within(dialog).findByRole('button', { name: 'Save draft' })).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole('button', { name: 'More actions' }));
-    await userEvent.click(await within(dialog).findByRole('menuitem', { name: 'Delete' }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
     // Deleting a draft is irreversible, so it goes through a confirm before delete_draft is called.
     const deleteConfirm = await screen.findByRole('alertdialog', { name: 'Delete this draft?' });
     expect(deleted).toHaveLength(0);

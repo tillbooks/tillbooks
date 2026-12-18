@@ -242,8 +242,13 @@ function pickEnv(keys: string[]): NodeJS.ProcessEnv {
   return env;
 }
 
-/** The child needs nothing of this process's environment but the proxy and certificate settings. */
-const CHILD_ENV_KEYS = ['PATH', 'HTTPS_PROXY', 'https_proxy', 'NO_PROXY', 'no_proxy', 'NODE_EXTRA_CA_CERTS'];
+/**
+ * The child needs nothing of this process's environment but the proxy and certificate settings, and
+ * ELECTRON_RUN_AS_NODE: in the desktop app process.execPath is Electron, which runs the script as Node
+ * only while that is set (the same variable src/api/node-child-env.ts carries; this module imports
+ * nothing but node: modules, so it lists the key itself).
+ */
+const CHILD_ENV_KEYS = ['PATH', 'HTTPS_PROXY', 'https_proxy', 'NO_PROXY', 'no_proxy', 'NODE_EXTRA_CA_CERTS', 'ELECTRON_RUN_AS_NODE'];
 
 function runChild(script: string, input: string, timeoutMs: number, maxBuffer: number, spawn: ShopSpawn): { ok: true; stdout: string } | { ok: false; reason: string } {
   const r = spawn(process.execPath, ['--input-type=commonjs', '-e', script], {

@@ -407,14 +407,9 @@
   flex: none;
 }
 
-/* One overlay tier (K-28): the popover layer token, the elevated ground, one hairline, one shadow. */
+/* One overlay tier (K-28): the elevated ground, one hairline, one shadow. Placement and the z-index are the
+   overlay layer's (`FloatingCard`: a portal on body, fixed under the anchor, right-aligned to it). */
 .oi-popover {
-  position: absolute;
-  top: calc(100% + var(--t-space-1));
-  /* Right-aligned to the trigger, because the trigger is at the surface's right edge and a panel
-     growing rightwards from there leaves the viewport. */
-  right: 0;
-  z-index: var(--t-z-popover);
   display: flex;
   flex-direction: column;
   gap: var(--t-space-2);

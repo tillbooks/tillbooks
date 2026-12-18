@@ -12,7 +12,8 @@
       "title": "Connections you set up, used since this TILL started",
       "settlement": "Settlement source",
       "shop": "Shopify store",
-      "bank": "Bank"
+      "bank": "Bank",
+      "updates": "New versions (npm)"
     },
     "action": {
       "run": "Check now"

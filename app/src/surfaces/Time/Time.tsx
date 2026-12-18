@@ -636,7 +636,7 @@ export function Time() {
                     ariaLabel={t('time.period.label')}
                   />
                 )}
-                <OverflowMenu label={t('time.action.menu', { period: periodLabel(period) })} items={phoneMenu} portal />
+                <OverflowMenu label={t('time.action.menu', { period: periodLabel(period) })} items={phoneMenu} />
               </>
             )}
             {tab === 'time' && !phone && (

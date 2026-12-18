@@ -295,7 +295,7 @@ describe('Members, the roster', () => {
     // and an operator should not discover that afterwards.
     withCapabilities({ ...baseCanned(), whoami: whoamiUnclaimed, list_members: ok({ members: [] }) });
     // D187 (Hinweise A): the notice is in the header's Hinweise, and beside Einladen, whose click it describes.
-    await screen.findByRole('button', { name: /Hinweis/ });
+    await userEvent.click(await screen.findByRole('button', { name: /Hinweis/ }));
     expect(screen.getAllByText(de.members.unclaimed).length).toBeGreaterThan(0);
   });
 });
@@ -566,6 +566,7 @@ describe('Members, the seated MCP agent (D50)', () => {
   it('says the agent holds everything, and stops saying it once the agent is narrowed', async () => {
     const { unmount } = withCapabilities(withAgent('owner'));
     await screen.findAllByRole('row');
+    await userEvent.click(await screen.findByRole('button', { name: /Hinweis/ }));
     expect(await screen.findByText(de.members.agentIsOwner)).toBeInTheDocument();
     unmount();
 
@@ -573,6 +574,10 @@ describe('Members, the seated MCP agent (D50)', () => {
     // there is nothing left to warn about and the screen goes quiet.
     withCapabilities(withAgent('viewer'));
     await screen.findAllByRole('row');
+    // The notice lives in the header's Hinweise card (overlay layer, present only while the chip is open): open
+    // the chip when there is one, so an absence is asserted against the OPEN card, never against a closed one.
+    const chip = screen.queryByRole('button', { name: /Hinweis/ });
+    if (chip !== null) await userEvent.click(chip);
     expect(screen.queryByText(de.members.agentIsOwner)).toBeNull();
   });
 
@@ -581,6 +586,10 @@ describe('Members, the seated MCP agent (D50)', () => {
     // role selector and no revoke button: telling them the agent is over-powered is noise.
     withCapabilities({ ...withAgent('owner'), whoami: whoamiViewer });
     await screen.findAllByRole('row');
+    // The notice lives in the header's Hinweise card (overlay layer, present only while the chip is open): open
+    // the chip when there is one, so an absence is asserted against the OPEN card, never against a closed one.
+    const chip = screen.queryByRole('button', { name: /Hinweis/ });
+    if (chip !== null) await userEvent.click(chip);
     expect(screen.queryByText(de.members.agentIsOwner)).toBeNull();
   });
 

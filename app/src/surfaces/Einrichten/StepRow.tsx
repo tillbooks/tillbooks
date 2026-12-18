@@ -106,7 +106,7 @@ export function StepRow({ step, open, onToggle, outcomes, asked, vatQuestion, on
           {step.how.route !== null && live && !isVat ? (
             <IconButton icon="open" small context={label} onClick={() => navigate(step.how.route!)} />
           ) : null}
-          {items.length > 0 ? <OverflowMenu label={t('einrichten.menu.label', { step: name })} items={items} portal /> : <span className="ein-step-menu-slot" />}
+          {items.length > 0 ? <OverflowMenu label={t('einrichten.menu.label', { step: name })} items={items} /> : <span className="ein-step-menu-slot" />}
         </span>
       </div>
       {panelOpen ? <StepPanel step={step} question={question} onLater={() => { setLater(true); if (open) onToggle(); }} onChanged={onChanged} /> : null}

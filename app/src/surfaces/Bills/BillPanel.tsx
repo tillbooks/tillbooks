@@ -314,7 +314,7 @@ export function BillPanel({ bill, workspaceId, baseCurrency, canPost, canPay, on
             />
           )}
           <IconButton icon="edit" small name={t('bills.panel.edit')} context="" onClick={() => onEdit(bill)} />
-          {more.length > 0 && <OverflowMenu label={t('bills.rowActionsFor', { row: bill.vendorReference ?? t('bills.noReference') })} items={more} portal />}
+          {more.length > 0 && <OverflowMenu label={t('bills.rowActionsFor', { row: bill.vendorReference ?? t('bills.noReference') })} items={more} />}
         </span>
       </div>
 

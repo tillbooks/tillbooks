@@ -105,6 +105,8 @@ describe('Hausbuch (N00)', () => {
     await screen.findByRole('rowheader', { name: 'Spesen immer mit Beleg buchen.' });
     expect(screen.queryByRole('button', { name: 'Notiz hinzufügen' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Bearbeiten' })).toBeNull();
+    // The line is in the header's Hinweise card (overlay layer, present while the chip is open).
+    await userEvent.click(screen.getByRole('button', { name: /Hinweis/ }));
     expect(screen.getByText(/Ändern braucht das Recht, Einstellungen zu verwalten/)).toBeInTheDocument();
     expect(screen.getByText(/2 Hausregeln zu Zahlungspartnern siehst du nicht/)).toBeInTheDocument();
   });

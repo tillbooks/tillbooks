@@ -14,7 +14,7 @@
 import { useEffect, useId, useRef, useState, type FocusEvent, type ReactNode } from 'react';
 
 import { ChevronRightGlyph } from '../../components/icons';
-import { useKeepInView } from '../../lib/useKeepInView';
+import { FloatingCard } from '../../components/FloatingCard';
 import { InfoGlyph } from './glyphs';
 
 /** How long the card waits after the pointer left before it closes. */
@@ -30,15 +30,16 @@ export interface InfoCardProps {
    * chip is the one button: its words are the label, the card opens from it as from the (i).
    */
   chip?: ReactNode;
+  /** The summary card: wider, so each account's name and figure read on one line. */
+  wide?: boolean;
 }
 
-export function InfoCard({ label, children, className, chip }: InfoCardProps) {
+export function InfoCard({ label, children, className, chip, wide = false }: InfoCardProps) {
   const cardId = useId();
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLSpanElement | null>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
   const card = useRef<HTMLDivElement | null>(null);
-  useKeepInView(card, open);
   // Escape returns focus to the trigger without reopening the card it just closed.
   const returning = useRef(false);
   const closeTimer = useRef<number | null>(null);
@@ -49,11 +50,13 @@ export function InfoCard({ label, children, className, chip }: InfoCardProps) {
       closeTimer.current = null;
     }
   };
+  // The card is in the overlay layer, outside the wrapper in the DOM: inside means either.
+  const inInfo = (node: Node | null): boolean => node !== null && ((wrap.current?.contains(node) ?? false) || (card.current?.contains(node) ?? false));
   const closeSoon = () => {
     cancelClose();
     closeTimer.current = window.setTimeout(() => {
       closeTimer.current = null;
-      if (wrap.current !== null && wrap.current.contains(document.activeElement)) return;
+      if (inInfo(document.activeElement)) return;
       setOpen(false);
     }, CLOSE_DELAY_MS);
   };
@@ -65,7 +68,7 @@ export function InfoCard({ label, children, className, chip }: InfoCardProps) {
       if (event.key !== 'Escape') return;
       cancelClose();
       setOpen(false);
-      if (wrap.current !== null && wrap.current.contains(document.activeElement) && document.activeElement !== trigger.current) {
+      if (inInfo(document.activeElement) && document.activeElement !== trigger.current) {
         returning.current = true;
         trigger.current?.focus();
       }
@@ -75,7 +78,7 @@ export function InfoCard({ label, children, className, chip }: InfoCardProps) {
   }, [open]);
 
   const onBlur = (event: FocusEvent) => {
-    if (wrap.current !== null && event.relatedTarget instanceof Node && wrap.current.contains(event.relatedTarget)) return;
+    if (event.relatedTarget instanceof Node && inInfo(event.relatedTarget)) return;
     setOpen(false);
   };
 
@@ -115,9 +118,9 @@ export function InfoCard({ label, children, className, chip }: InfoCardProps) {
           <InfoGlyph size={16} />
         )}
       </button>
-      <div id={cardId} ref={card} className="bank-info__card" role="group" aria-label={label} hidden={!open}>
+      <FloatingCard open={open} anchorRef={wrap} cardRef={card} align="start" onDismiss={() => setOpen(false)} id={cardId} className={wide ? 'bank-info__card bank-info__card--wide' : 'bank-info__card'} role="group" aria-label={label}>
         {children}
-      </div>
+      </FloatingCard>
     </span>
   );
 }

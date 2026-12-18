@@ -2,19 +2,19 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.tillbooks/tillbooks",
   "title": "TILL: Swiss accounting and bookkeeping, an open-source bexio alternative",
-  "description": "Agent-first ERP for Swiss SMEs: accounting, QR-bill, MWST/VAT. 50 MCP tools by default, 1164 in all.",
+  "description": "Agent-first ERP for Swiss SMEs: accounting, QR-bill, MWST/VAT. 51 MCP tools by default, 1165 in all.",
   "websiteUrl": "https://tillbooks.ch",
   "repository": {
     "url": "https://github.com/tillbooks/tillbooks",
     "source": "github"
   },
-  "version": "1.0.0-beta.10",
+  "version": "1.0.0-beta.11",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "tillbooks",
-      "version": "1.0.0-beta.10",
+      "version": "1.0.0-beta.11",
       "transport": {
         "type": "stdio"
       },
@@ -38,7 +38,7 @@
         },
         {
           "name": "TILL_MCP_PROFILE",
-          "description": "Which tools the server lists: essentials (the default, 50 everyday tools; get_api_catalog and call_tool reach almost every other verb) or full (all 1164 verbs).",
+          "description": "Which tools the server lists: essentials (the default, 51 everyday tools; get_api_catalog and call_tool reach almost every other verb) or full (all 1165 verbs).",
           "isRequired": false,
           "default": "essentials",
           "choices": ["essentials", "full"]

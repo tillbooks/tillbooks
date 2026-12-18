@@ -24,6 +24,9 @@ import workspacesFixture from '../surfaces/Setup/workspaces.fixture.json';
 
 const LIST: RestResponse = { status: 200, body: workspacesFixture as unknown as RestResponse['body'] };
 
+/** A `whoami` the way the engine sends it (a capability list), for tests whose fake engine knows no such verb. */
+const WHOAMI_ALL: RestResponse = { status: 200, body: { ok: true, actor: 'studio', provisioned: true, isMember: false, role: 'owner', capabilities: ['manage_settings'] } as unknown as RestResponse['body'] };
+
 function makeClient(routes: Record<string, RestResponse> = { list_workspaces: LIST }): TillClient {
   const transport: Transport = async (action) =>
     routes[action] ?? { status: 404, body: { ok: false, error: 'unknown_action' } };
@@ -261,7 +264,7 @@ describe('Shell rail: the collapsible tree (D118 A1)', () => {
     // D222 made `groups` the default; D216's whole menu over the page stays the value `pinned`.
     const engine = fakePrefsEngine();
     engine.put('ws_1', 'nav.peek_style', 'pinned');
-    await renderShell('/overview', { workspaceId: 'ws_1', prefs: true, client: new TillClient(async (action, input) => (action === 'list_workspaces' ? LIST : engine.transport(action, input))) });
+    await renderShell('/overview', { workspaceId: 'ws_1', prefs: true, client: new TillClient(async (action, input) => (action === 'list_workspaces' ? LIST : action === 'whoami' ? WHOAMI_ALL : engine.transport(action, input))) });
     await userEvent.click(screen.getByRole('button', { name: 'Navigation einklappen' }));
     const rail = document.getElementById('studio-rail') as HTMLElement;
     expect(rail).toHaveClass('rail--icon', 'rail--floating');

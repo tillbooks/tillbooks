@@ -18,6 +18,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 
 import { useT } from '../i18n';
+import { IconButton } from './IconButton';
 
 export interface CopyButtonProps {
   /** The exact string that lands on the clipboard. Unformatted: see the note above. */
@@ -33,6 +34,13 @@ export interface CopyButtonProps {
   className?: string;
   /** D216 Z2: a small glyph after the idle text (the reference's copy mark). Decorative. */
   trailing?: ReactNode;
+  /**
+   * D276: the copy icon alone (`IconButton`), its words on hover and focus: `label` is its name, `context` the
+   * tooltip's second line. After a click the name says «Kopiert» (or that copying failed) for two seconds.
+   */
+  icon?: boolean;
+  /** With `icon`: what is copied, in a few words (the tooltip's second line). */
+  context?: ReactNode;
 }
 
 type Outcome = 'idle' | 'copied' | 'failed';
@@ -40,7 +48,7 @@ type Outcome = 'idle' | 'copied' | 'failed';
 /** How long the confirmation stays before the button returns to its resting label. */
 const SETTLE_MS = 2000;
 
-export function CopyButton({ value, label, idleText, className, trailing }: CopyButtonProps) {
+export function CopyButton({ value, label, idleText, className, trailing, icon = false, context }: CopyButtonProps) {
   const t = useT();
   const [outcome, setOutcome] = useState<Outcome>('idle');
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -76,6 +84,19 @@ export function CopyButton({ value, label, idleText, className, trailing }: Copy
 
   const text =
     outcome === 'copied' ? t('copy.copied') : outcome === 'failed' ? t('copy.failed') : (idleText ?? t('copy.action'));
+
+  if (icon) {
+    return (
+      <IconButton
+        icon="copy"
+        small
+        name={outcome === 'idle' ? (label ?? t('copy.action')) : text}
+        context={context ?? ''}
+        className={className}
+        onClick={() => void copy()}
+      />
+    );
+  }
 
   return (
     <button

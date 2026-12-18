@@ -293,6 +293,7 @@ export function TrustSummary({ balances, onShowOpen, chip }: TrustSummaryProps) 
         <InfoCard
           label={t('bankInbox.trust.summary.cardLabel')}
           className="bank-trust-sum__info"
+          wide
           chip={
             <>
               <span className="bank-trust__headline">
@@ -328,7 +329,7 @@ export function TrustSummary({ balances, onShowOpen, chip }: TrustSummaryProps) 
         <ToneGlyph tone={tone} gaps={gapsInView} />
         <span className="bank-trust__words t-num">{headline}</span>
       </p>
-      <InfoCard label={t('bankInbox.trust.summary.cardLabel')} className="bank-trust-sum__info">
+      <InfoCard label={t('bankInbox.trust.summary.cardLabel')} className="bank-trust-sum__info" wide>
         <ul className="bank-trust-sum__list">
           {views.map(({ b }) => (
             <SummaryRow key={b.bankAccountId} balance={b} gaps={gapsByAccount.get(b.bankAccountId) ?? []} onShowOpen={() => onShowOpen(b.bankAccountId)} />

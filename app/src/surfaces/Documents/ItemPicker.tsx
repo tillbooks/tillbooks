@@ -11,6 +11,8 @@
  */
 import { useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 
+import { Overlay } from '../../components/Overlay';
+import { UNPLACED, useAnchoredPlacement } from '../../lib/useAnchoredPlacement';
 import { useKeepInView } from '../../lib/useKeepInView';
 
 import { useT } from '../../i18n';
@@ -67,7 +69,10 @@ export function ItemPicker({ value, onChange, onPick, items, onCreate, ariaLabel
   const optionCount = offerCreate ? 1 : matches.length;
   const shown = open && optionCount > 0;
   const listRef = useRef<HTMLUListElement | null>(null);
-  useKeepInView(listRef, shown);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  // The list is in the overlay layer (a portal on body), fixed under the field, so no container clips it.
+  const place = useAnchoredPlacement(shown, { anchorRef: rootRef, floatingRef: listRef, estimate: 280, align: 'start', follow: true, matchWidth: true, onDismiss: () => undefined });
+  useKeepInView(listRef, shown && place !== null, rootRef);
 
   function choose(index: number) {
     if (offerCreate) {
@@ -106,7 +111,7 @@ export function ItemPicker({ value, onChange, onPick, items, onCreate, ariaLabel
   }
 
   return (
-    <div className="combobox">
+    <div className="combobox" ref={rootRef}>
       <input
         type="text"
         className={`combobox__input ${className ?? 'field'}`}
@@ -129,7 +134,8 @@ export function ItemPicker({ value, onChange, onPick, items, onCreate, ariaLabel
         onKeyDown={onKeyDown}
       />
       {shown && (
-        <ul id={listId} ref={listRef} role="listbox" className="combobox__list" aria-label={t('itemPicker.list')}>
+        <Overlay>
+        <ul id={listId} ref={listRef} role="listbox" className="combobox__list" aria-label={t('itemPicker.list')} style={place ?? UNPLACED}>
           {offerCreate ? (
             <li
               id={`${listId}-0`}
@@ -163,6 +169,7 @@ export function ItemPicker({ value, onChange, onPick, items, onCreate, ariaLabel
             ))
           )}
         </ul>
+        </Overlay>
       )}
     </div>
   );

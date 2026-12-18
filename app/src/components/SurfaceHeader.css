@@ -291,14 +291,35 @@
   }
 }
 
-/* D216 U1 (judge round 4): the chip yields when the row is full (SurfaceHeader.tsx measures): its words leave the
-   view (a screen reader still reads them; the open icon's hover names the version), the glyph and the two icons
-   stay, so the row keeps one line and nothing under it moves. */
-.surface-header[data-notice-compact] .surface-header-notice .whatsnew-toast-title {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
+/* D216 U1, amended 16.12.2026 (owner: a bare «Ja / Nein» with no question is meaningless): when the row is full
+   (SurfaceHeader.tsx measures), the notice keeps its words and takes its own line under the title row, left-aligned,
+   inside the sticky header, so it covers nothing; the actions stay at the right of the title row. It goes back into
+   the row once its full width fits there again. Before, the words left the view and only glyphs stayed. */
+@media (min-width: 768px) {
+  .surface-header[data-notice-compact] {
+    flex-wrap: wrap;
+  }
+
+  /* The title row keeps the title and the actions on ONE line, as before: the titles share the row (basis 0)
+     instead of pushing the actions onto a line of their own. */
+  .surface-header[data-notice-compact] > .surface-header-titles {
+    flex: 1 1 0;
+  }
+
+  .surface-header[data-notice-compact] > .surface-header-notice:not(:empty) {
+    order: 5;
+    flex: 0 0 100%;
+    margin-left: 0;
+    margin-top: var(--t-space-1);
+    justify-content: flex-start;
+  }
+
+  .surface-header[data-notice-compact] > .surface-header-notice:not(:empty) + .surface-header-actions {
+    margin-left: auto;
+  }
+
+  /* A page's second header row (its search or period toolbar) stays under the notice line. */
+  .surface-header[data-notice-compact] > .surface-header-toolbar {
+    order: 6;
+  }
 }

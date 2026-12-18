@@ -122,18 +122,22 @@ export const APPEARANCE_PREFS: readonly PrefDef[] = [
   // nothing, ever: a compact chip in the page's header row beside its Mehr, on a phone a one-line strip under the app
   // bar that pushes the page down (`header`, the default). `bottom_center` keeps it at the bottom centre of the content
   // with room of its own at the page's end; `bottom_right` keeps the floating notice at the bottom right.
+  // D276 (owner, 16.12.2026, option C «Im Menü unten»): `menu_foot` is the default. The foot of the menu carries the
+  // notice in words above the status row (the question as a small card, then one line «<version> verfügbar»); the
+  // collapsed menu keeps a ring around the status dot, the phone a dot on its Menü button and the line in the header.
   {
     key: 'appearance.toast_place',
-    schema: { type: 'enum', values: ['header', 'bottom_center', 'bottom_right'] },
-    default: 'header',
+    schema: { type: 'enum', values: ['menu_foot', 'header', 'bottom_center', 'bottom_right'] },
+    default: 'menu_foot',
     scope: 'person',
     area: APPEARANCE,
     label: { en: 'Notices', 'de-CH': 'Hinweise' },
     description: {
-      en: 'A notice such as an installed update sits in the page header, at the bottom centre with room of its own, or floats at the bottom right.',
-      'de-CH': 'Ein Hinweis wie ein installiertes Update steht im Kopf der Seite, unten in der Mitte mit eigenem Platz, oder schwebt unten rechts.',
+      en: 'A notice such as a new or installed version sits in the foot of the menu, in the page header, at the bottom centre with room of its own, or floats at the bottom right.',
+      'de-CH': 'Ein Hinweis wie eine neue oder installierte Version steht unten im Menü, im Kopf der Seite, unten in der Mitte mit eigenem Platz, oder schwebt unten rechts.',
     },
     valueLabels: {
+      menu_foot: { en: 'In the menu, at the bottom', 'de-CH': 'Im Menü unten' },
       header: { en: 'In the header', 'de-CH': 'Im Kopf' },
       bottom_center: { en: 'Bottom centre', 'de-CH': 'Unten Mitte' },
       bottom_right: { en: 'Bottom right', 'de-CH': 'Unten rechts' },

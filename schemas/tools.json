@@ -1,7 +1,7 @@
 {
   "$comment": "Generated from the MCP server's own tool definitions. Do not edit. Field guide: site-docs/mcp/tools-json.mdx.",
   "name": "tillbooks",
-  "version": "1.0.0-beta.10",
+  "version": "1.0.0-beta.11",
   "mcp": {
     "protocolVersions": [
       "2025-11-25",
@@ -140,7 +140,7 @@
       "consequence": "Changes your item master: prices, VAT codes or accounts that new lines are filled from. Issued documents keep theirs; you can change it back."
     }
   ],
-  "toolCount": 1164,
+  "toolCount": 1165,
   "tools": [
     {
       "name": "accept_invite",
@@ -7017,8 +7017,8 @@
       "title": "Attention summary",
       "kind": "read",
       "essentials": false,
-      "description": "Pendenzen (the attention hub): everything waiting for a decision from the caller, in ONE call, composed live from the module queues the product already owns and never cached (pure read, G15 posts nothing and owns no tables). Returns { computedAt, visibleQueues, total, incomplete, queues:[{queueId, area, count, topUrgency}], routes:[{route, count}], top:[AttentionItem], failed:[queueId] }. Full text: till://verb/attention_summary",
-      "fullDescription": "Pendenzen (the attention hub): everything waiting for a decision from the caller, in ONE call, composed live from the module queues the product already owns and never cached (pure read, G15 posts nothing and owns no tables). Returns { computedAt, visibleQueues, total, incomplete, queues:[{queueId, area, count, topUrgency}], routes:[{route, count}], top:[AttentionItem], failed:[queueId] }. routes (D222) is what waits per owning page: the counts of the queues that open the same route, summed here, one entry per route with something waiting; they add up to total. 'top' is the ranked, same-entity-collapsed leading rows the human screen shows (urgency overdue>due>open, then a fixed queue rank, then since), so an agent and the screen read one payload. Each queue's 'count' is a true COUNT, never a truncated list length. HONESTY CONTRACT an agent may quote: a queue whose read capability the caller lacks is ABSENT from queues[] and top[] entirely (not a zero); a provider that throws is NAMED in failed[] with incomplete:true and contributes no count and no row; and 'total' is null (never 0) when visibleQueues is 0, because an actor told nothing was not told a total. topLimit defaults to 5. Each queues[] row also names its kind ('approve' | 'do' | 'note', D178). Registered queues: agent_action_bank (D178: pending Vorschläge whose drafted verb belongs to the bank, e.g. book_bank_line, ignore_bank_line, the payment and statement verbs -> /agent, area bank), agent_action (every other pending Vorschlag -> /agent, area system), qr_match (A21 unmatched incoming credits -> /reconciliation), review_flag (A25 flagged postings -> /journal), dunning_run (A15 proposed Mahnläufe -> /dunning), checklist_items_due (G22 checklist items due -> /checklisten), tasks_due (D210, open E03 tasks due within the setting attention.tasks_due_days, overdue included, 0 off -> /tasks, area tasks), bank_activation (EBICS steps before the bank is ready: send INI/HIA, sign the INI letter -> /bank-accounts) bank_keys_review (D143, the bank answered HPB: compare and confirm the bank keys -> /bank-accounts), bank_fetch_failed (D150, the latest automatic statement fetch failed and will not be retried that day, with the bank's code -> /bank-accounts), bank_statement_gap (D150, day-end statements are missing between two in the books, or a downloaded one waits behind a gap; the item names the numbers, the days and whether money is missing -> /bank-accounts) and bank_lines_waiting (D150, bank lines that need a person, per Bankkonto, without those a pending Vorschlag already names -> /bank). THE ROW CARRIES ITS DECISION (F-01): each AttentionItem names the exits its owning surface offers as decisionOptions[] ({id, verb, labelKey, role, input, humanConfirm?, reasonField?, capability?, deepLink?}), where verb is an EXISTING write (apply_qr_match, override_qr_match, approve_drafted_action, reject_drafted_action, issue_dunning_run, approve_entry, confirm_statement_gap) and input is the whole fixed input beyond workspaceId incl. a deterministic per-item idempotencyKey (replay-safe: call it twice, it writes once), except that an option with reasonField takes the caller's reason, which an agent seat rejecting under the owner's grant must send while the setting agent.reject_reason is required (the default is optional, D204; reason_required otherwise); plus suggestedInvoiceId (A21's live-scored invoice, null when none), reasonCode/reasonKey (why it is pending), consequenceKey/consequence (the D118 C4 sentence of the write from the dial map; null when the verb is not dial-governed) and proposedBy (the raw actor id of the proposer or reviewer, for the self-approve check) with proposedByKind ('agent' | 'studio' | 'member' | 'unknown') and proposedByName (a member's display name, else null), so a surface names the actor in words and never prints an id. The hub mints no verb and clears nothing itself: an agent acts by calling the option's verb with its input, under that verb's own gate and dial.",
+      "description": "Pendenzen (the attention hub): everything waiting for a decision from the caller, in ONE call, composed live from the module queues the product already owns and never cached (pure read, G15 posts nothing and owns no tables). Returns { computedAt, visibleQueues, total, incomplete, queues:[{queueId, area, route, count, topUrgency}], routes:[{route, count}], top:[AttentionItem], failed:[queueId] }. Full text: till://verb/attention_summary",
+      "fullDescription": "Pendenzen (the attention hub): everything waiting for a decision from the caller, in ONE call, composed live from the module queues the product already owns and never cached (pure read, G15 posts nothing and owns no tables). Returns { computedAt, visibleQueues, total, incomplete, queues:[{queueId, area, route, count, topUrgency}], routes:[{route, count}], top:[AttentionItem], failed:[queueId] }. routes (D222) is what waits per owning page: the counts of the queues that open the same route, summed here, one entry per route with something waiting; they add up to total, and each queues[] row names its route (D276), so a figure can be explained by its parts. 'top' is the ranked, same-entity-collapsed leading rows the human screen shows (urgency overdue>due>open, then a fixed queue rank, then since), so an agent and the screen read one payload. Each queue's 'count' is a true COUNT, never a truncated list length. HONESTY CONTRACT an agent may quote: a queue whose read capability the caller lacks is ABSENT from queues[] and top[] entirely (not a zero); a provider that throws is NAMED in failed[] with incomplete:true and contributes no count and no row; and 'total' is null (never 0) when visibleQueues is 0, because an actor told nothing was not told a total. topLimit defaults to 5. Each queues[] row also names its kind ('approve' | 'do' | 'note', D178). Registered queues: agent_action_bank (D178: pending Vorschläge whose drafted verb belongs to the bank, e.g. book_bank_line, ignore_bank_line, the payment and statement verbs -> /agent, area bank), agent_action (every other pending Vorschlag -> /agent, area system), qr_match (A21 unmatched incoming credits -> /reconciliation), review_flag (A25 flagged postings -> /journal), dunning_run (A15 proposed Mahnläufe -> /dunning), checklist_items_due (G22 checklist items due -> /checklisten), tasks_due (D210, open E03 tasks due within the setting attention.tasks_due_days, overdue included, 0 off -> /tasks, area tasks), bank_activation (EBICS steps before the bank is ready: send INI/HIA, sign the INI letter -> /bank-accounts) bank_keys_review (D143, the bank answered HPB: compare and confirm the bank keys -> /bank-accounts), bank_fetch_failed (D150, the latest automatic statement fetch failed and will not be retried that day, with the bank's code -> /bank-accounts), bank_statement_gap (D150, day-end statements are missing between two in the books, or a downloaded one waits behind a gap; the item names the numbers, the days and whether money is missing -> /bank-accounts) and bank_lines_waiting (D150, bank lines that need a person, per Bankkonto, without those a pending Vorschlag already names -> /bank). THE ROW CARRIES ITS DECISION (F-01): each AttentionItem names the exits its owning surface offers as decisionOptions[] ({id, verb, labelKey, role, input, humanConfirm?, reasonField?, capability?, deepLink?}), where verb is an EXISTING write (apply_qr_match, override_qr_match, approve_drafted_action, reject_drafted_action, issue_dunning_run, approve_entry, confirm_statement_gap) and input is the whole fixed input beyond workspaceId incl. a deterministic per-item idempotencyKey (replay-safe: call it twice, it writes once), except that an option with reasonField takes the caller's reason, which an agent seat rejecting under the owner's grant must send while the setting agent.reject_reason is required (the default is optional, D204; reason_required otherwise); plus suggestedInvoiceId (A21's live-scored invoice, null when none), reasonCode/reasonKey (why it is pending), consequenceKey/consequence (the D118 C4 sentence of the write from the dial map; null when the verb is not dial-governed) and proposedBy (the raw actor id of the proposer or reviewer, for the self-approve check) with proposedByKind ('agent' | 'studio' | 'member' | 'unknown') and proposedByName (a member's display name, else null), so a surface names the actor in words and never prints an id. The hub mints no verb and clears nothing itself: an agent acts by calling the option's verb with its input, under that verb's own gate and dial.",
       "annotations": {
         "title": "Attention summary",
         "readOnlyHint": true,
@@ -17714,7 +17714,7 @@
       "kind": "read",
       "essentials": false,
       "description": "The standing trust indicator (P5, observed never stored): the egress state of THIS process. state=local when the probe is installed and has observed zero outbound sockets this session, violated when it has seen one or more (with the offenders), unknown when the probe could not install (an unverified claim renders as unverified, never as optimism). socketsOpened is the observed count and since is when the observer started. Full text: till://verb/egress_status",
-      "fullDescription": "The standing trust indicator (P5, observed never stored): the egress state of THIS process. state=local when the probe is installed and has observed zero outbound sockets this session, violated when it has seen one or more (with the offenders), unknown when the probe could not install (an unverified claim renders as unverified, never as optimism). socketsOpened is the observed count and since is when the observer started. connections lists the connections a person set up (settlement, shop, bank) that this process has started a request on for this workspace: kind, host, count, firstAt and lastAt, noted by the function that starts each request, because those requests run in a child process or a worker thread where the socket count cannot see them. A connection in that list is not a violation, and it does not change state. Another TILL process (the stdio server an agent starts) keeps its own list. Scoped to the TILL process, NOT the Mac: the mail app uses the internet (that is how mail arrives); this reports only what TILL itself did. Reads egress.read.",
+      "fullDescription": "The standing trust indicator (P5, observed never stored): the egress state of THIS process. state=local when the probe is installed and has observed zero outbound sockets this session, violated when it has seen one or more (with the offenders), unknown when the probe could not install (an unverified claim renders as unverified, never as optimism). socketsOpened is the observed count and since is when the observer started. connections lists the connections a person set up (settlement, shop, bank, updates) that this process has started a request on for this workspace: kind, host, count, firstAt and lastAt, noted by the function that starts each request, because those requests run in a child process or a worker thread where the socket count cannot see them. A connection in that list is not a violation, and it does not change state. Another TILL process (the stdio server an agent starts) keeps its own list. Scoped to the TILL process, NOT the Mac: the mail app uses the internet (that is how mail arrives); this reports only what TILL itself did. Reads egress.read.",
       "annotations": {
         "title": "Egress status",
         "readOnlyHint": true,
@@ -23010,6 +23010,42 @@
           },
           "contractVersion": {
             "type": "string"
+          }
+        },
+        "required": [
+          "workspaceId"
+        ],
+        "additionalProperties": true
+      },
+      "consequenceTag": null,
+      "reversibility": null,
+      "capabilities": {
+        "required": [
+          "read_master_data"
+        ],
+        "dependsOnInput": false
+      }
+    },
+    {
+      "name": "get_update_status",
+      "title": "Get update status",
+      "kind": "read",
+      "essentials": true,
+      "description": "Say whether a newer TILL of this install's channel is out: installed, channel (beta for a pre-release install, else latest), latest, newer, formatChange (true when the newer version changes the book format so an older TILL can no longer open it, 'unknown' when the release does not say), releaseNotesUrl, command (the line that updates this install: the npx line for an npx run, `npm install -g` for a global install, null for TILL.app or a pinned or git runtime) and installKind, checkedAt, setting, and skipped (the person skipped this version). Full text: till://verb/get_update_status",
+      "fullDescription": "Say whether a newer TILL of this install's channel is out: installed, channel (beta for a pre-release install, else latest), latest, newer, formatChange (true when the newer version changes the book format so an older TILL can no longer open it, 'unknown' when the release does not say), releaseNotesUrl, command (the line that updates this install: the npx line for an npx run, `npm install -g` for a global install, null for TILL.app or a pinned or git runtime) and installKind, checkedAt, setting, and skipped (the person skipped this version). Also attemptedAt and lastCheckFailed (the last request did not answer, so checkedAt is the last success) and interval. Only while the setting releases.update_check is on does TILL ask the npm registry, at most once per releases.update_interval (daily by default, 6h or weekly); refresh: true asks at once (the person's Jetzt suchen, never twice within half a minute), and only from a person's seat: an agent, a token or a plugin gets the interval's answer, so tell the person to click Jetzt suchen. With refresh the answer says what became of it: refresh is asked, held (asked under half a minute ago), not_on (ask or off) or person_only. With ask or off nothing leaves the machine and latest is null. It only reports: it updates nothing and touches no book.",
+      "annotations": {
+        "title": "Get update status",
+        "readOnlyHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "workspaceId": {
+            "type": "string"
+          },
+          "refresh": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -59162,7 +59198,8 @@
       "title": "Shop push preview",
       "kind": "read",
       "essentials": false,
-      "description": "Preview a push to a shop channel: per item in scope (shop.push.scope) new, changed (fields named), unchanged, archive, changed_in_shop or not_pushable, with net and gross per variant (price_resolve plus A05 VAT on the push day, never rounded away) and a previewSha256 the push must repeat. Reads the shop's current product only for changed items. Open to an agent.",
+      "description": "Preview a push to a shop channel: per item in scope (shop.push.scope) new, changed (fields named), unchanged, archive, changed_in_shop or not_pushable, with net and gross per variant (price_resolve plus A05 VAT on the push day, never rounded away) and a previewSha256 the push must repeat. Full text: till://verb/shop_push_preview",
+      "fullDescription": "Preview a push to a shop channel: per item in scope (shop.push.scope) new, changed (fields named), unchanged, archive, changed_in_shop or not_pushable, with net and gross per variant (price_resolve plus A05 VAT on the push day, never rounded away) and a previewSha256 the push must repeat. Reads the shop only to look up a new item's handle and the current product of a changed item; each such read is kept for shop.preview.store_read_minutes (10 by default), so a second preview inside that time reads nothing again (storeReads says how many reads this preview sent). Open to an agent: an agent, a token or a plugin may run at most shop.preview.agent_previews_per_hour previews an hour that need a fresh read (20 by default; 0: only previews answered from memory), counted per seat and per running TILL, else rate_limited with retryAfterMs. shop_push always reads the shop afresh; a preview built on an older read then ends in preview_stale, and the next preview in that running TILL reads anew.",
       "annotations": {
         "title": "Shop push preview",
         "readOnlyHint": true,
@@ -59204,7 +59241,8 @@
       "title": "Shop status",
       "kind": "read",
       "essentials": false,
-      "description": "The shop module (P00, off by default): whether it is on (shop.enabled) and pushes are allowed (shop.push.allowed), the shop channels with their state (connected, needs_attention with its reason, disconnected) and, for the connected channel, the access scopes the app holds against the ones TILL needs, each with its reason. Works with the module off. Reads only; no order or customer data.",
+      "description": "The shop module (P00, off by default): whether it is on (shop.enabled) and pushes are allowed (shop.push.allowed), the shop channels with their state (connected, needs_attention with its reason, disconnected) and, for the connected channel, the access scopes the app holds against the ones TILL needs, each with its reason. Full text: till://verb/shop_status",
+      "fullDescription": "The shop module (P00, off by default): whether it is on (shop.enabled) and pushes are allowed (shop.push.allowed), the shop channels with their state (connected, needs_attention with its reason, disconnected) and, for the connected channel, the access scopes the app holds against the ones TILL needs, each with its reason. TILL asks the store for the scopes at most once per shop.scope_check_interval (daily by default), again after a connect, and after a failed question again after shop.scope_check_retry_minutes (5 by default); each running TILL (Studio, MCP server) keeps its own answer. In between it answers what it last heard, with checkedAt, nextCheckAt and fromCache. refresh: true asks at once (never twice within half a minute), and only from a person's seat: an agent, a token or a plugin gets the kept answer, so ask the person. With refresh the answer says refresh: asked, held, not_connected or person_only. Works with the module off. Reads only; no order or customer data.",
       "annotations": {
         "title": "Shop status",
         "readOnlyHint": true,
@@ -59215,6 +59253,9 @@
         "properties": {
           "workspaceId": {
             "type": "string"
+          },
+          "refresh": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -59236,7 +59277,7 @@
       "title": "Shop taxonomy search",
       "kind": "read",
       "essentials": false,
-      "description": "Search Shopify's product taxonomy for a category, read live from the connected store (the taxonomy is not shipped with TILL). Answers category ids and full names for shop_item_set.",
+      "description": "Search Shopify's product taxonomy for a category, read from the connected store (the taxonomy is not shipped with TILL). Answers category ids and full names for shop_item_set, with checkedAt and fromCache. The same query (case and spaces ignored) is answered from memory for shop.taxonomy.cache_days (7 by default). An agent, a token or a plugin may send at most shop.taxonomy.agent_searches_per_hour new queries an hour (30 by default; 0: memory only), counted per seat and per running TILL; past that it is refused rate_limited with retryAfterMs.",
       "annotations": {
         "title": "Shop taxonomy search",
         "readOnlyHint": true,

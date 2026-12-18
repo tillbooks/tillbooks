@@ -7,6 +7,7 @@
 import type { WorkspaceContext } from '../context.js';
 import { getSetting } from '../settings/index.js';
 import { SHOP_LANGUAGES, type ShopLanguage } from './enums.js';
+import { SCOPE_CHECK_INTERVALS, type ScopeCheckInterval } from './readCache.js';
 
 /** The §6b keys and their defaults (the decided rules, D172). */
 export const SHOP_SETTING_DEFAULTS = {
@@ -22,6 +23,12 @@ export const SHOP_SETTING_DEFAULTS = {
   'shop.retention.after_disconnect_days': 30,
   'shop.push.body_html': 'sanitize',
   'shop.push.remote_extras': 'keep',
+  'shop.scope_check_interval': 'daily',
+  'shop.scope_check_retry_minutes': 5,
+  'shop.taxonomy.cache_days': 7,
+  'shop.taxonomy.agent_searches_per_hour': 30,
+  'shop.preview.store_read_minutes': 10,
+  'shop.preview.agent_previews_per_hour': 20,
 } as const;
 
 export type ShopSettingKey = keyof typeof SHOP_SETTING_DEFAULTS;
@@ -83,4 +90,40 @@ export function priceSourceOf(ctx: WorkspaceContext): PriceSource {
 export function retentionDays(ctx: WorkspaceContext): number {
   const v = Number(shopSetting(ctx, 'shop.retention.after_disconnect_days'));
   return Number.isInteger(v) && v >= 0 && v <= 30 ? v : 30;
+}
+
+/** How long `shop_status` keeps the granted-scopes answer (`shop.scope_check_interval`), in ms. Malformed: daily. */
+export function scopeCheckIntervalMs(ctx: WorkspaceContext): number {
+  const v = String(shopSetting(ctx, 'shop.scope_check_interval'));
+  return v in SCOPE_CHECK_INTERVALS ? SCOPE_CHECK_INTERVALS[v as ScopeCheckInterval] : SCOPE_CHECK_INTERVALS.daily;
+}
+
+/** How long a FAILED scope question is kept (`shop.scope_check_retry_minutes`, 1 to 60), in ms. Malformed: 5 min. */
+export function scopeRetryMs(ctx: WorkspaceContext): number {
+  const v = Number(shopSetting(ctx, 'shop.scope_check_retry_minutes'));
+  return (Number.isInteger(v) && v >= 1 && v <= 60 ? v : 5) * 60_000;
+}
+
+/** How long a taxonomy answer is kept (`shop.taxonomy.cache_days`, 1 to 90), in ms. Malformed: 7 days. */
+export function taxonomyCacheMs(ctx: WorkspaceContext): number {
+  const v = Number(shopSetting(ctx, 'shop.taxonomy.cache_days'));
+  return (Number.isInteger(v) && v >= 1 && v <= 90 ? v : 7) * 86_400_000;
+}
+
+/** New taxonomy questions a governed seat may send per hour (`shop.taxonomy.agent_searches_per_hour`, 0 to 120). */
+export function agentTaxonomyPerHour(ctx: WorkspaceContext): number {
+  const v = Number(shopSetting(ctx, 'shop.taxonomy.agent_searches_per_hour'));
+  return Number.isInteger(v) && v >= 0 && v <= 120 ? v : 30;
+}
+
+/** How long a preview's store read is kept (`shop.preview.store_read_minutes`, 1 to 60), in ms. Malformed: 10 min. */
+export function previewReadMs(ctx: WorkspaceContext): number {
+  const v = Number(shopSetting(ctx, 'shop.preview.store_read_minutes'));
+  return (Number.isInteger(v) && v >= 1 && v <= 60 ? v : 10) * 60_000;
+}
+
+/** Previews needing a fresh store read a governed seat may run per hour (`shop.preview.agent_previews_per_hour`). */
+export function agentPreviewsPerHour(ctx: WorkspaceContext): number {
+  const v = Number(shopSetting(ctx, 'shop.preview.agent_previews_per_hour'));
+  return Number.isInteger(v) && v >= 0 && v <= 120 ? v : 20;
 }

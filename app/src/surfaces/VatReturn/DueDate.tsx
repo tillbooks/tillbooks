@@ -17,7 +17,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useT, formatDate } from '../../i18n';
 import { useClient } from '../../lib/client-context';
 import { isErr } from '../../lib/client';
-import { useKeepInView } from '../../lib/useKeepInView';
+import { FloatingCard } from '../../components/FloatingCard';
 import { Tooltip } from '../../components/Tooltip';
 import { IconButton } from '../../components/IconButton';
 import { DateField } from '../../components/DateField';
@@ -62,7 +62,8 @@ export function DueDate({ workspaceId, period, canExtend, onChanged, compact = f
       const target = event.target as HTMLElement;
       // The field's own calendar is portaled to the body: a click in it belongs to this popover.
       if (target.closest('.date-calendar') !== null) return;
-      if (wrapRef.current !== null && !wrapRef.current.contains(target)) setOpen(false);
+      // The popover is in the overlay layer, outside the wrapper in the DOM: a press inside it is not outside.
+      if (wrapRef.current !== null && !wrapRef.current.contains(target) && popRef.current?.contains(target) !== true) setOpen(false);
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setOpen(false);
@@ -76,7 +77,6 @@ export function DueDate({ workspaceId, period, canExtend, onChanged, compact = f
   }, [open]);
 
   // The popover hangs below the icon; wherever the pane is narrower, the shared hook moves it back inside.
-  useKeepInView(popRef, open);
 
   if (period.statutoryDueDate === null) return null;
   const statutory = period.statutoryDueDate;
@@ -148,8 +148,7 @@ export function DueDate({ workspaceId, period, canExtend, onChanged, compact = f
           }}
         />
       )}
-      {open && (
-        <div ref={popRef} className="vr-due-pop panel" role="group" aria-label={t('vat.return.due.extendLabel', { period: period.label })}>
+      <FloatingCard open={open} anchorRef={wrapRef} cardRef={popRef} align="start" follow onDismiss={() => setOpen(false)} className="vr-due-pop panel" role="group" aria-label={t('vat.return.due.extendLabel', { period: period.label })}>
           <label className="vr-due-pop-field">
             <span>{t('vat.return.due.until')}</span>
             <DateField
@@ -167,8 +166,7 @@ export function DueDate({ workspaceId, period, canExtend, onChanged, compact = f
               {refusalText(t, error, { own: 'vat.return.due.error', fallback: 'vat.return.due.error.failed' })}
             </span>
           )}
-        </div>
-      )}
+      </FloatingCard>
       {toast !== null && (
         <span className="vr-due-toast" role="status">
           {toast.words}

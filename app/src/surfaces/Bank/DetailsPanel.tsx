@@ -799,7 +799,6 @@ function Woher({ line, draft, lookups, vorschlag, onOpenRule, onPickRule, onOthe
       {showSwitch && (
         <MenuButton
           quiet
-          portal
           className="bank-woher__switch"
           label={t('bankInbox.woher.switch')}
           disabled={busy}
@@ -1034,7 +1033,7 @@ function Actions(props: DetailsPanelProps & { target: DraftTarget | null; figure
         )}
         {caps.attach && <IconButton icon="attach" small context={t('bankInbox.panel.attachContext', { party })} disabled={busy} onClick={props.onAttach} />}
         {/* D177 (UX judge, item 7): the foot is icons plus Buchen; the rare "Agent fragen" lives under Mehr. */}
-        <OverflowMenu quiet portal label={t('bankInbox.panel.more', { party })} items={[{ key: 'agent', label: t('bankInbox.menu.agent'), onSelect: props.onAgent }]} />
+        <OverflowMenu quiet label={t('bankInbox.panel.more', { party })} items={[{ key: 'agent', label: t('bankInbox.menu.agent'), onSelect: props.onAgent }]} />
       </span>
       {/* D178 N3 (A39 §20.6): Betrag / verteilt / Abweichung beside Buchen, which waits until the deviation is 0. */}
       {props.figures != null && <FootFigures figures={props.figures} currency={line.currency} />}

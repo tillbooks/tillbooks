@@ -1,0 +1,163 @@
+name: desktop release
+
+# Build the TILL desktop app for Windows and Linux and attach it to a GitHub release.
+#
+#   gh workflow run desktop-release.yml --repo tillbooks/tillbooks --ref main -f tag=<release tag>
+#
+# It also runs by itself when a release is published. What it builds (packaging/desktop, an Electron
+# port of the macOS TILL.app):
+#   windows-latest  TILL-windows-x64.appx (for the Microsoft Store, which re-signs it) and
+#                   TILL-windows-x64-setup.exe (direct download, unsigned for now)
+#   ubuntu-latest   TILL-linux-x86_64.AppImage and TILL-linux-amd64.deb
+# Each build packs this repository (`npm pack`, whose prepack builds dist/ and the Studio), installs its
+# production dependencies as the app's server payload, runs electron-builder, and then smoke-tests the
+# packaged app: its own Electron, as Node (ELECTRON_RUN_AS_NODE=1), opens SQLite and runs `till version`
+# from the payload it ships.
+#
+# The appx carries the identity Partner Center reserved for TILL (Partner Center > Apps and games >
+# TILL > Product management > Product identity). It is not secret, so it lives in repository VARIABLES,
+# not secrets: TILL_APPX_IDENTITY_NAME (Package/Identity/Name) and TILL_APPX_PUBLISHER
+# (Package/Identity/Publisher, "CN=..."), optionally TILL_APPX_APPLICATION_ID. While they are unset the
+# Windows job builds the setup.exe only and says so.
+#
+# This file is written in the private workshop (tillbooks/site) and ships to the public repo through
+# ops/publish-oss.mjs. Actions is disabled on the workshop, and every job is guarded to the public
+# repository, so it stays inert anywhere else. It reads no secret: the build jobs run read-only, and
+# only the small upload job, which runs no repository code, may write to the release.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'The GitHub release (tag) to build from and upload to, e.g. v1.0.0-beta.10'
+        required: true
+        type: string
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-release-${{ inputs.tag || github.event.release.tag_name }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.repository == 'tillbooks/tillbooks'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: win
+          - os: ubuntu-latest
+            platform: linux
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ inputs.tag || github.event.release.tag_name }}
+      TILL_APPX_IDENTITY_NAME: ${{ vars.TILL_APPX_IDENTITY_NAME }}
+      TILL_APPX_PUBLISHER: ${{ vars.TILL_APPX_PUBLISHER }}
+      TILL_APPX_APPLICATION_ID: ${{ vars.TILL_APPX_APPLICATION_ID }}
+    steps:
+      - name: Check the tag
+        shell: bash
+        run: |
+          case "$TAG" in
+            *[!A-Za-z0-9._+-]*|''|-*) echo "refusing tag '$TAG'"; exit 2 ;;
+          esac
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Install (root and Studio)
+        shell: bash
+        run: |
+          npm ci --no-audit --no-fund
+          (cd app && npm ci --no-audit --no-fund)
+      - name: Build the server payload
+        shell: bash
+        run: node packaging/desktop/build-payload.mjs
+      - name: Install the desktop tooling
+        shell: bash
+        working-directory: packaging/desktop
+        run: npm ci --no-audit --no-fund
+      - name: Build the Windows app
+        if: matrix.platform == 'win'
+        shell: bash
+        working-directory: packaging/desktop
+        run: |
+          targets="nsis"
+          if [ -n "$TILL_APPX_IDENTITY_NAME" ] && [ -n "$TILL_APPX_PUBLISHER" ]; then
+            targets="nsis appx"
+          else
+            echo "::warning::TILL_APPX_IDENTITY_NAME or TILL_APPX_PUBLISHER is not set: no appx is built (Partner Center > TILL > Product identity)."
+          fi
+          npx electron-builder --config electron-builder.config.cjs --win $targets --x64 --publish never
+      - name: Build the Linux app
+        if: matrix.platform == 'linux'
+        shell: bash
+        working-directory: packaging/desktop
+        run: npx electron-builder --config electron-builder.config.cjs --linux AppImage deb --x64 --publish never
+      - name: Smoke test the packaged server payload on the bundled Electron
+        shell: bash
+        working-directory: packaging/desktop/out
+        env:
+          ELECTRON_RUN_AS_NODE: '1'
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          if [ "$PLATFORM" = win ]; then
+            exe="win-unpacked/TILL.exe"; res="win-unpacked/resources"
+          else
+            exe="linux-unpacked/till-desktop"; res="linux-unpacked/resources"
+          fi
+          "$exe" -p 'process.versions.node + " electron " + process.versions.electron'
+          (cd "$res/app" && "$OLDPWD/$exe" -e 'const D=require("better-sqlite3");const d=new D(":memory:");console.log("sqlite", d.prepare("select sqlite_version() v").get().v)')
+          "$exe" "$res/app/bin/till.mjs" version
+      - name: Checksums
+        shell: bash
+        working-directory: packaging/desktop/out
+        run: |
+          ls -l TILL-*
+          for f in TILL-*; do
+            if command -v sha256sum >/dev/null; then sha256sum "$f"; else shasum -a 256 "$f"; fi > "$f.sha256"
+          done
+      - uses: actions/upload-artifact@v6
+        with:
+          name: till-desktop-${{ matrix.platform }}
+          path: packaging/desktop/out/TILL-*
+          if-no-files-found: error
+          retention-days: 14
+
+  upload:
+    needs: build
+    if: github.repository == 'tillbooks/tillbooks'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ inputs.tag || github.event.release.tag_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check the tag
+        run: |
+          case "$TAG" in
+            *[!A-Za-z0-9._+-]*|''|-*) echo "refusing tag '$TAG'"; exit 2 ;;
+          esac
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: till-desktop-*
+          merge-multiple: true
+          path: desktop
+      - name: Upload to the release
+        working-directory: desktop
+        run: |
+          ls -l
+          gh release upload "$TAG" TILL-* --clobber --repo "$GITHUB_REPOSITORY"

@@ -75,3 +75,10 @@
 /* The Reveal moment (D122 D-I): the modal lives in the middle, so it rises by `--t-travel` in
    `--t-motion-reveal`; its head, body and foot follow with the 30 ms stagger (motion.css,
    `.motion-reveal--center` and `data-motion-item`). The reduced-motion rule in tokens.css zeroes it. */
+
+/* D276: a dialog whose head sits on the panel itself (the version dialog, as its mockup): no soft band, no rule. */
+.modal--plain-head > .modal-head {
+  background: transparent;
+  border-bottom: 0;
+  padding-bottom: 0;
+}

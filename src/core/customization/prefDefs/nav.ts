@@ -417,6 +417,24 @@ export const NAV_PREFS: readonly PrefDef[] = [
     },
   },
   {
+    // D276 (owner's pick A "Gleiche Zahl, gleiche Worte", 16.12.2026): a favourite's count also stands on its row in the
+    // opened group, so the figures inside a group add up to the folded one (`on`), or once, in Favoriten (`off`, D222).
+    key: 'nav.favourite_count_twice',
+    schema: { type: 'enum', values: ['on', 'off'] },
+    default: 'on',
+    scope: 'person',
+    area: NAV,
+    label: { en: 'Count of a favourite in its group', 'de-CH': 'Zahl eines Favoriten in seiner Gruppe' },
+    description: {
+      en: 'A favourite\'s count also stands on its row in the opened group, so the counts there add up to the folded one, or only in Favoriten.',
+      'de-CH': 'Die Zahl eines Favoriten steht auch bei seiner Zeile in der aufgeklappten Gruppe, damit die Zahlen dort die zugeklappte ergeben, oder nur bei den Favoriten.',
+    },
+    valueLabels: {
+      on: { en: 'Also in the group', 'de-CH': 'Auch in der Gruppe' },
+      off: { en: 'Only in Favourites', 'de-CH': 'Nur bei Favoriten' },
+    },
+  },
+  {
     // D271 (owner's pick B "Zwei Stapel", 12.12.2026): the Bankzeilen count is the first group's count, the lines
     // that need you (no account, no proposal; `needs_you`), or every open line (`open`).
     key: 'nav.bank_count',

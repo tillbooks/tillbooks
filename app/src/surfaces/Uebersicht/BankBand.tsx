@@ -25,7 +25,8 @@
  */
 import { useCallback, useEffect, useId, useRef, useState, type FocusEvent, type ReactNode } from 'react';
 
-import { useKeepInView } from '../../lib/useKeepInView';
+import { FloatingCard } from '../../components/FloatingCard';
+import { BankGlyph } from '../../components/icons';
 import { Link } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
@@ -445,12 +446,16 @@ const STEP_KEYS = ['letter', 'activate', 'compare', 'daily'] as const;
 /** How long the card waits after the pointer left before it closes (critic F4). */
 const CLOSE_DELAY_MS = 250;
 
-function BankMark({ lamp, bank, accountName }: { lamp: Lamp; bank: string; accountName: (id: string) => string }) {
+/**
+ * One bank's mark: the status dot and the bank's short name, its words in the card on hover or focus.
+ * `iconOnly` (the /bank header, owner 15.12.2026: "icons wherever possible") draws the bank glyph in
+ * place of the name; the lamp's words (the label and the card) name the bank already.
+ */
+export function BankMark({ lamp, bank, accountName, iconOnly = false }: { lamp: Lamp; bank: string; accountName: (id: string) => string; iconOnly?: boolean }) {
   const t = useT();
   const cardId = useId();
   const cardRef = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
-  useKeepInView(cardRef, open);
   const wrap = useRef<HTMLSpanElement | null>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
   // Escape returns focus to the mark without reopening the card it just closed.
@@ -465,12 +470,14 @@ function BankMark({ lamp, bank, accountName }: { lamp: Lamp; bank: string; accou
       closeTimer.current = null;
     }
   };
+  // The card is in the overlay layer, outside the wrapper in the DOM: inside the mark means either.
+  const inMark = (node: Node | null): boolean => node !== null && ((wrap.current?.contains(node) ?? false) || (cardRef.current?.contains(node) ?? false));
   const closeSoon = () => {
     cancelClose();
     closeTimer.current = window.setTimeout(() => {
       closeTimer.current = null;
       // Focus inside the card keeps it open: a keyboard user is reading it.
-      if (wrap.current !== null && wrap.current.contains(document.activeElement)) return;
+      if (inMark(document.activeElement)) return;
       setOpen(false);
     }, CLOSE_DELAY_MS);
   };
@@ -489,7 +496,7 @@ function BankMark({ lamp, bank, accountName }: { lamp: Lamp; bank: string; accou
 
   const onBlur = (event: FocusEvent) => {
     // Focus moving INTO the card (its action) keeps it open: that is how a keyboard reaches the link.
-    if (wrap.current !== null && event.relatedTarget instanceof Node && wrap.current.contains(event.relatedTarget)) return;
+    if (event.relatedTarget instanceof Node && inMark(event.relatedTarget)) return;
     setOpen(false);
   };
 
@@ -544,10 +551,11 @@ function BankMark({ lamp, bank, accountName }: { lamp: Lamp; bank: string; accou
         aria-controls={cardId}
         onClick={() => setOpen(true)}
       >
+        {iconOnly ? <BankGlyph size={16} className="bank-mark__glyph" /> : null}
         {visual}
-        <span className="bank-mark__name">{bank}</span>
+        {iconOnly ? null : <span className="bank-mark__name">{bank}</span>}
       </button>
-      <div id={cardId} ref={cardRef} className="bank-mark__card" role="group" aria-label={lamp.label} hidden={!open}>
+      <FloatingCard open={open} anchorRef={wrap} cardRef={cardRef} onDismiss={() => setOpen(false)} id={cardId} className="bank-mark__card" role="group" aria-label={lamp.label}>
         <strong className="bank-mark__state">{lamp.label}</strong>
         {lamp.lines.map((line) => (
           <p key={line} className="bank-mark__line">
@@ -595,7 +603,7 @@ function BankMark({ lamp, bank, accountName }: { lamp: Lamp; bank: string; accou
             {l.label}
           </Link>
         ))}
-      </div>
+      </FloatingCard>
     </span>
   );
 }

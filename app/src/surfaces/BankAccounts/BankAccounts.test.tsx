@@ -450,10 +450,10 @@ describe('the row overflow, and what governs it', () => {
 
     // B13: absent because `openingEntryId` is set, so `opening_balance_already_set` is unreachable.
     expect(
-      within(qr).queryByRole('menuitem', { name: 'Eröffnungssaldo erfassen' }),
+      screen.queryByRole('menuitem', { name: 'Eröffnungssaldo erfassen' }),
     ).not.toBeInTheDocument();
-    expect(within(qr).getByRole('menuitem', { name: 'Bearbeiten' })).toBeInTheDocument();
-    expect(within(qr).getByRole('menuitem', { name: 'Archivieren' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Bearbeiten' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Archivieren' })).toBeInTheDocument();
   });
 
   it('offers it on a row that has no opening entry yet', async () => {
@@ -463,7 +463,7 @@ describe('the row overflow, and what governs it', () => {
       within(eur).getByRole('button', { name: 'Aktionen für Raiffeisen EUR' }),
     );
     expect(
-      within(eur).getByRole('menuitem', { name: 'Eröffnungssaldo erfassen' }),
+      screen.getByRole('menuitem', { name: 'Eröffnungssaldo erfassen' }),
     ).toBeInTheDocument();
   });
 
@@ -474,7 +474,7 @@ describe('the row overflow, and what governs it', () => {
       const row = screen.getByText(name).closest('tr') as HTMLElement;
       await userEvent.click(within(row).getByRole('button', { name: `Aktionen für ${name}` }));
       // A bank account is a durable reference for A20 and A21, unlike a never-posted chart account.
-      expect(within(row).queryByRole('menuitem', { name: 'Löschen' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('menuitem', { name: 'Löschen' })).not.toBeInTheDocument();
       await userEvent.keyboard('{Escape}');
     }
   });
@@ -488,8 +488,8 @@ describe('the row overflow, and what governs it', () => {
     await userEvent.click(
       within(row).getByRole('button', { name: 'Aktionen für Altes Kontokorrent' }),
     );
-    expect(within(row).getByRole('menuitem', { name: 'Wiederherstellen' })).toBeInTheDocument();
-    expect(within(row).queryByRole('menuitem', { name: 'Archivieren' })).not.toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Wiederherstellen' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Archivieren' })).not.toBeInTheDocument();
   });
 
   it('asks for archived rows only when the toggle says so', async () => {
@@ -518,7 +518,7 @@ describe('archiving', () => {
 
     const qr = (await screen.findByText('PostFinance QR')).closest('tr') as HTMLElement;
     await userEvent.click(within(qr).getByRole('button', { name: 'Aktionen für PostFinance QR' }));
-    await userEvent.click(within(qr).getByRole('menuitem', { name: 'Archivieren' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Archivieren' }));
 
     // A confirm dialog on a reversible act devalues the confirm on an irreversible one.
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
@@ -543,7 +543,7 @@ describe('archiving', () => {
     renderBank({ ...HAPPY, archive_bank_account: reject('permission_denied', 403) });
     const qr = (await screen.findByText('PostFinance QR')).closest('tr') as HTMLElement;
     await userEvent.click(within(qr).getByRole('button', { name: 'Aktionen für PostFinance QR' }));
-    await userEvent.click(within(qr).getByRole('menuitem', { name: 'Archivieren' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Archivieren' }));
 
     expect(
       await screen.findByText('Dir fehlt die Berechtigung, Bankkonten zu erfassen.'),

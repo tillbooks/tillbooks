@@ -57,6 +57,8 @@ import { createPortal } from 'react-dom';
 import { CheckGlyph } from './states/glyphs';
 import { ChevronDownGlyph, CloseGlyph } from './icons';
 import { useKeepInView } from '../lib/useKeepInView';
+import { UNPLACED, useAnchoredPlacement } from '../lib/useAnchoredPlacement';
+import { Overlay } from './Overlay';
 import './AccountCombobox.css';
 
 export interface ComboboxOption {
@@ -225,7 +227,8 @@ export function Combobox({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLUListElement | null>(null);
   // The in-field list hangs from the field; the inline one sits in flow inside a popover that is kept in view itself.
-  useKeepInView(listRef, open && !inline);
+  const place = useAnchoredPlacement(open && !inline, { anchorRef: rootRef, floatingRef: listRef, estimate: 288, align: 'start', follow: true, matchWidth: true, onDismiss: () => undefined });
+  useKeepInView(listRef, open && !inline && place !== null, rootRef);
 
   // A value set from outside (a default from the ledger, a reset) re-renders the display text,
   // but never while the person is typing.
@@ -289,6 +292,8 @@ export function Combobox({
   useEffect(() => {
     if (!open || inline) return undefined;
     const onDown = (e: PointerEvent) => {
+      // The list is in the overlay layer, outside the root in the DOM: a press inside it is not outside.
+      if (listRef.current?.contains(e.target as Node) === true) return;
       if (rootRef.current !== null && !rootRef.current.contains(e.target as Node)) settle();
     };
     document.addEventListener('pointerdown', onDown);
@@ -417,6 +422,56 @@ export function Combobox({
   let index = 0;
   const grouped = groups !== undefined && groups.length > 0;
 
+  // The in-field list is in the overlay layer (a portal on body, fixed under the field), so no container clips
+  // it; the inline one sits in flow inside a popover that is itself in the overlay layer.
+  const listEl = (
+      <ul id={listId} ref={listRef} role="listbox" aria-label={inline ? ariaLabel : undefined} className="combobox__list" hidden={!open} style={inline ? undefined : (place ?? UNPLACED)}>
+        {grouped
+          ? sections.map((section) => {
+              const rows = section.options.map((o) => renderOption(o, index++));
+              if (section.label === null) return rows;
+              const headingId = `${listId}-group-${section.key}`;
+              return (
+                // A list item may not BE a group (axe aria-allowed-role), so the item steps aside
+                // (role none) and the inner list is the group, labelled by its own first row.
+                <li key={`group-${section.key}`} role="none" className="combobox__group">
+                  <ul role="group" aria-labelledby={headingId} className="combobox__group-list">
+                    <li id={headingId} role="presentation" className="combobox__group-label">
+                      {section.label}
+                    </li>
+                    {rows}
+                  </ul>
+                </li>
+              );
+            })
+          : matches.map((o, i) => renderOption(o, i))}
+        {offersCreate && (
+          <li
+            key={CREATE_ID}
+            id={`${listId}-opt-${matches.length}`}
+            role="option"
+            aria-selected={false}
+            className={`combobox__option combobox__option--create${active === matches.length ? ' combobox__option--active' : ''}`}
+            onPointerDown={(e) => {
+              e.preventDefault();
+              onCreate?.(text.trim());
+              close();
+            }}
+            onPointerMove={() => setActive(matches.length)}
+          >
+            {createLabel !== undefined ? createLabel(text.trim()) : text.trim()}
+          </li>
+        )}
+        {/* Critic F5: a listbox may only hold options, so the no-match row IS one, disabled and never
+            selected; its id keeps aria-activedescendant from ever pointing past it. */}
+        {open && rowCount === 0 && noMatchLabel !== undefined && (
+          <li id={`${listId}-empty`} role="option" aria-disabled="true" aria-selected={false} className="combobox__empty">
+            {noMatchLabel}
+          </li>
+        )}
+      </ul>
+  );
+
   return (
     <div className={`combobox${inline ? ' combobox--inline' : ''}`} ref={rootRef}>
       <input
@@ -462,51 +517,7 @@ export function Combobox({
       {/* The inline list (the picker popover) is always visible, so it carries its own name for
           assistive tech; the in-field list keeps the original contract (named by its combobox) so a
           label query for the field still finds exactly one element. */}
-      <ul id={listId} ref={listRef} role="listbox" aria-label={inline ? ariaLabel : undefined} className="combobox__list" hidden={!open}>
-        {grouped
-          ? sections.map((section) => {
-              const rows = section.options.map((o) => renderOption(o, index++));
-              if (section.label === null) return rows;
-              const headingId = `${listId}-group-${section.key}`;
-              return (
-                // A list item may not BE a group (axe aria-allowed-role), so the item steps aside
-                // (role none) and the inner list is the group, labelled by its own first row.
-                <li key={`group-${section.key}`} role="none" className="combobox__group">
-                  <ul role="group" aria-labelledby={headingId} className="combobox__group-list">
-                    <li id={headingId} role="presentation" className="combobox__group-label">
-                      {section.label}
-                    </li>
-                    {rows}
-                  </ul>
-                </li>
-              );
-            })
-          : matches.map((o, i) => renderOption(o, i))}
-        {offersCreate && (
-          <li
-            key={CREATE_ID}
-            id={`${listId}-opt-${matches.length}`}
-            role="option"
-            aria-selected={false}
-            className={`combobox__option combobox__option--create${active === matches.length ? ' combobox__option--active' : ''}`}
-            onPointerDown={(e) => {
-              e.preventDefault();
-              onCreate?.(text.trim());
-              close();
-            }}
-            onPointerMove={() => setActive(matches.length)}
-          >
-            {createLabel !== undefined ? createLabel(text.trim()) : text.trim()}
-          </li>
-        )}
-        {/* Critic F5: a listbox may only hold options, so the no-match row IS one, disabled and never
-            selected; its id keeps aria-activedescendant from ever pointing past it. */}
-        {open && rowCount === 0 && noMatchLabel !== undefined && (
-          <li id={`${listId}-empty`} role="option" aria-disabled="true" aria-selected={false} className="combobox__empty">
-            {noMatchLabel}
-          </li>
-        )}
-      </ul>
+      {inline ? listEl : open && <Overlay>{listEl}</Overlay>}
     </div>
   );
 }

@@ -99,6 +99,7 @@ import * as path from 'node:path';
 import type { Result } from '../core/result.js';
 import { ok, err } from '../core/result.js';
 import { resolveDbPath, resolveSupportDir } from './db-path.js';
+import { nodeChildEnv } from './node-child-env.js';
 import {
   runPluginToolCall,
   type PluginInvoker,
@@ -504,7 +505,9 @@ function detectMechanism(override: SandboxMechanism | undefined): { mechanism: S
 /** Build the scrubbed child env: a minimal PATH (so libuv can exec node) and nothing inherited. */
 function scrubbedEnv(nodePath: string, extra: Record<string, string> | undefined): Record<string, string> {
   const parts = [path.dirname(nodePath), '/usr/bin', '/bin', '/usr/sbin', '/sbin'];
-  const base: Record<string, string> = { PATH: parts.join(path.delimiter) };
+  // The runtime variable only when the child is this very binary (the desktop app's Electron).
+  const plain: Record<string, string> = { PATH: parts.join(path.delimiter) };
+  const base = nodePath === process.execPath ? (nodeChildEnv(plain) as Record<string, string>) : plain;
   return extra === undefined ? base : { ...base, ...extra };
 }
 

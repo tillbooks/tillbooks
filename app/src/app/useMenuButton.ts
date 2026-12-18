@@ -19,6 +19,8 @@ export interface MenuButton {
   activeIndex: number;
   rootRef: MutableRefObject<HTMLDivElement | null>;
   triggerRef: MutableRefObject<HTMLButtonElement | null>;
+  /** The popup's own element: it renders in the overlay layer (outside `rootRef` in the DOM), so a press inside it is not outside. */
+  popRef: MutableRefObject<HTMLDivElement | null>;
   /** Open at `index`; a negative index opens at the last item. */
   openAt: (index: number) => void;
   /** Close and hand focus back to the trigger (every keyboard exit). */
@@ -42,6 +44,7 @@ export function useMenuButton(count: number): MenuButton {
   const [activeIndex, setActiveIndex] = useState(-1);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const popRef = useRef<HTMLDivElement | null>(null);
   const itemRefs = useRef<(HTMLElement | null)[]>([]);
 
   const openAt = useCallback(
@@ -75,6 +78,7 @@ export function useMenuButton(count: number): MenuButton {
     if (!open) return;
     function onPointerDown(event: MouseEvent) {
       const root = rootRef.current;
+      if (popRef.current?.contains(event.target as Node) === true) return;
       if (root !== null && !root.contains(event.target as Node)) closeQuietly();
     }
     document.addEventListener('mousedown', onPointerDown);
@@ -152,6 +156,7 @@ export function useMenuButton(count: number): MenuButton {
     activeIndex,
     rootRef,
     triggerRef,
+    popRef,
     openAt,
     closeAndRefocus,
     closeQuietly,

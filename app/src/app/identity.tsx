@@ -27,7 +27,7 @@ import { useT } from '../i18n';
 import { useCapabilities, type Whoami } from '../lib/capabilities';
 import { useClient } from '../lib/client-context';
 import { isErr } from '../lib/client';
-import { useKeepInView } from '../lib/useKeepInView';
+import { FloatingCard } from '../components/FloatingCard';
 import { useWorkspace } from './workspace';
 import { InboxGlyph, LockGlyph } from '../components/states/glyphs';
 import { ThemeToggle } from '../components/ThemeToggle';
@@ -103,7 +103,6 @@ export function IdentityChip({ iconOnly = false }: { iconOnly?: boolean }) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
-  useKeepInView(panelRef, open);
   const panelId = useId();
 
   // Close on an outside pointer press or Esc, returning focus to the chip on Esc (spec §6: the
@@ -111,7 +110,9 @@ export function IdentityChip({ iconOnly = false }: { iconOnly?: boolean }) {
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (event: PointerEvent): void => {
-      if (rootRef.current !== null && !rootRef.current.contains(event.target as Node)) setOpen(false);
+      const target = event.target as Node;
+      // The panel is in the overlay layer, outside the root in the DOM: a press inside it is not outside.
+      if (rootRef.current !== null && !rootRef.current.contains(target) && panelRef.current?.contains(target) !== true) setOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') {
@@ -156,8 +157,7 @@ export function IdentityChip({ iconOnly = false }: { iconOnly?: boolean }) {
           </span>
         )}
       </button>
-      {open && (
-        <div ref={panelRef} id={panelId} role="dialog" aria-label={t('identity.details.title')} className="rail-identity-details">
+      <FloatingCard open={open} anchorRef={rootRef} cardRef={panelRef} align="start" onDismiss={() => setOpen(false)} id={panelId} dialog aria-label={t('identity.details.title')} className="rail-identity-details">
           <dl className="rail-identity-dl">
             <dt>{t('identity.details.subject')}</dt>
             <dd>{subject}</dd>
@@ -173,8 +173,7 @@ export function IdentityChip({ iconOnly = false }: { iconOnly?: boolean }) {
             <dt>{t('identity.details.source')}</dt>
             <dd>{t('identity.details.source_served')}</dd>
           </dl>
-        </div>
-      )}
+      </FloatingCard>
     </div>
   );
 }

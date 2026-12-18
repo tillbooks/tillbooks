@@ -165,9 +165,10 @@ describe('D215 point 9: overview.item_height = row_filled, equal heights filled 
     for (const code of [...ar.querySelectorAll('.uebersicht-detail__row span')].filter((el) => el.textContent?.trim() === 'CHF')) {
       expect(code).toHaveClass('visually-hidden');
     }
-    // The bank tile fills with its open lines by state, only the states that hold a line.
+    // The bank tile fills with its open lines by state, only the states that hold a line. D276: the lines that need
+    // you lead the tile («3 brauchen dich»), so the fill no longer repeats them as a state.
     const inbox = slot('bank_inbox').querySelector('[data-fill]') as HTMLElement;
-    expect(inbox).toHaveTextContent('4 brauchen dich');
+    expect(inbox).not.toHaveTextContent('brauchen dich');
     expect(inbox).toHaveTextContent('9 sicher vorgeschlagen');
     expect(inbox).not.toHaveTextContent('ohne Beleg');
   });
@@ -301,13 +302,16 @@ describe('D215 point 9: overview.item_height = row_filled, equal heights filled 
 });
 
 
-describe('D215 point 12: overview.bank_button, the button beside "13 offen" when the tile has room', () => {
+describe('D215 point 12: overview.bank_button, the button beside "3 brauchen dich" when the tile has room', () => {
   it('by default (beside) the count and the button share one line the tile\'s own width decides', async () => {
     renderSurface(canned());
     await ready();
     const line = slot('bank_inbox').querySelector('.uebersicht-bank__line') as HTMLElement;
     expect(line).toHaveAttribute('data-button', 'beside');
-    expect(line.querySelector('.uebersicht-bank__figure')).toHaveTextContent('13 offen');
+    // D276: the tile leads with the menu's figure and its words, the open lines and the proposals small under it.
+    expect(line.querySelector('.uebersicht-bank__count')).toHaveTextContent(/^3$/);
+    expect(line.querySelector('.uebersicht-bank__word')).toHaveTextContent('brauchen dich');
+    expect(line.querySelector('.uebersicht-bank__sub')).toHaveTextContent('13 offen · 9 mit Vorschlag');
     // D216 U4: "Buchen" beside the count.
     expect(within(line).getByRole('link', { name: 'Buchen' })).toHaveAttribute('href', '/bank');
     // A container query on the tile, never the window: beside when the tile has room, under it when not.

@@ -250,3 +250,19 @@ describe('OverflowMenu', () => {
     expect(screen.getByRole('menu')).not.toHaveClass('overflow-menu-list--dense');
   });
 });
+
+describe('OverflowMenu in the overlay layer', () => {
+  it('opens its list under document.body, never inside a container with overflow: hidden', async () => {
+    const user = userEvent.setup();
+    render(
+      <div data-testid="clip" style={{ overflow: 'hidden', height: 20 }}>
+        <OverflowMenu label="Mehr" items={items()} />
+      </div>,
+    );
+    await user.click(screen.getByRole('button', { name: 'Mehr' }));
+    const list = screen.getByRole('menu');
+    expect(list.closest('[data-testid="clip"]')).toBeNull();
+    expect(list.parentElement).toBe(document.body);
+    expect(list.style.position).toBe('fixed');
+  });
+});

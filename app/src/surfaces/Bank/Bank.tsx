@@ -135,6 +135,7 @@ import { useAssignBeleg } from './useAssignBeleg';
 import { RuleOffer, parseMinedOffers, type MinedOffer } from './RuleOffer';
 import { readCandidates, type AutobookCandidatesOk } from './RuleAutopilot';
 import { MenuButton } from './MenuButton';
+import { FetchMarks } from './FetchMarks';
 import { controlAccountsIn } from './ControlAccountWarning';
 import type { RefusalAction } from './errors';
 import { FetchGlyph, FilterGlyph, SearchGlyph } from './glyphs';
@@ -1973,6 +1974,8 @@ export function Bank() {
               </button>
             )}
             <OverflowMenu label={t('bankInbox.header.more')} items={headerMenu} />
+            {/* Owner, 15.12.2026: per bank one icon, when it was last fetched and whether that worked (words on hover). */}
+            <FetchMarks workspaceId={workspaceId} fetchBusy={fetchBusy} />
             {noStatementAnywhere ? (
               <>
                 {activeFeeds.length > 0 && (

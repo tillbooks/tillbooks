@@ -108,6 +108,11 @@ export interface TooltipProps {
   descriptionId?: string;
   /** D177: keep the bubble closed (a menu the trigger opened is showing; the bubble would cover it). */
   suppressed?: boolean;
+  /**
+   * D276: a selector for the trigger's ancestor the bubble is placed against (above or below ITS box, in the overlay
+   * layer), so a tile's figure opens its words under the whole tile and never over the tile's own next line.
+   */
+  anchor?: string;
 }
 
 /** Props the tooltip injects onto its trigger child. Kept loose so any element type composes. */
@@ -138,14 +143,14 @@ function primaryCannotHover(): boolean {
   return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(hover: none)').matches;
 }
 
-export function Tooltip({ content, children, placement = 'top', align = 'center', descriptionId, suppressed = false }: TooltipProps) {
+export function Tooltip({ content, children, placement = 'top', align = 'center', descriptionId, suppressed = false, anchor }: TooltipProps) {
   const id = useId();
   const [open, setOpen] = useState<OpenedBy | null>(null);
   const inPortalSurface = useContext(TooltipPortalContext);
   // 12.12.2026 (popups always fully visible): a bubble that would be cut by a scrolling ancestor (the menu rail)
   // or lie under a neighbour (a sticky table head) lifts itself into the overlay layer for as long as it is open.
   const [lifted, setLifted] = useState(false);
-  const portal = inPortalSurface || lifted;
+  const portal = inPortalSurface || lifted || anchor !== undefined;
   const wrapRef = useRef<HTMLSpanElement | null>(null);
   const bubbleRef = useRef<HTMLSpanElement | null>(null);
   const [place, setPlace] = useState<{ style: CSSProperties; side: 'top' | 'bottom' | 'left' } | null>(null);
@@ -155,7 +160,8 @@ export function Tooltip({ content, children, placement = 'top', align = 'center'
   // when the viewport has no room, and held inside the viewport sideways.
   useLayoutEffect(() => {
     if (!portal || !shown) return;
-    const wrap = wrapRef.current?.getBoundingClientRect();
+    const own = wrapRef.current;
+    const wrap = (anchor === undefined ? own : (own?.closest(anchor) ?? own))?.getBoundingClientRect();
     const bubble = bubbleRef.current?.getBoundingClientRect();
     if (wrap === undefined || bubble === undefined) return;
     // 8px off its trigger (D177 final judge, LOW b): a bubble flush on the next row read as part of it.
@@ -179,7 +185,7 @@ export function Tooltip({ content, children, placement = 'top', align = 'center'
     }
     const left = Math.min(Math.max(EDGE, wrap.left + wrap.width / 2 - bubble.width / 2), Math.max(EDGE, window.innerWidth - bubble.width - EDGE));
     setPlace({ side, style: { ...fixed, top, left } });
-  }, [portal, shown, placement, align, content]);
+  }, [portal, shown, placement, align, content, anchor]);
   // Judge round 4 (U2 at 390): a bubble beside its trigger (no overlay layer) is held inside the viewport sideways
   // too; near the right edge "Benutzerdefiniert" was cut off. The nudge is the CSS `translate`, so it composes with
   // the bubble's own centring transform.

@@ -33,7 +33,7 @@
  * enabled (`canPost`, `canManage`, `canUnlock`, each tested `x !== false`). A denied READ renders the
  * shared padlock panel; a denied WRITE renders its own sentence where the operator attempted it.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 
 import { useClient } from '../../lib/client-context';
@@ -205,6 +205,8 @@ export function OpenItems() {
       .sort((a, b) => a.label.localeCompare(b.label, 'de-CH'));
   }, [view, customerParam, t]);
 
+  // Declared before the early returns below: a hook after them changes the hook count on a denied read.
+  const popoverAnchor = useRef<HTMLDivElement | null>(null);
   if (workspaceId === null) return <NoWorkspaceState />;
   if (denied) return <PermissionDenied body={t('openItems.error.permissionDenied.read')} />;
 
@@ -367,7 +369,7 @@ export function OpenItems() {
    * summoned it rather than at the bottom of the surface. Absent without `manage_settings` (A24).
    */
   const headerActions = canManageSettings ? (
-    <div className="oi-popover-anchor">
+    <div className="oi-popover-anchor" ref={popoverAnchor}>
       <OverflowMenu
         label={t('openItems.headerActions')}
         items={[
@@ -380,6 +382,7 @@ export function OpenItems() {
       />
       {boundariesOpen && (
         <BucketBoundaries
+          anchorRef={popoverAnchor}
           onClose={closeBoundaries}
           onSaved={() => {
             closeBoundaries();

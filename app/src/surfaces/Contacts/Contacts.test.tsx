@@ -194,7 +194,7 @@ describe('Contacts, archive', () => {
     await userEvent.click(
       within(row).getByRole('button', { name: 'Weitere Aktionen für Kontakt Muster AG' }),
     );
-    await userEvent.click(within(row).getByRole('menuitem', { name: 'Archivieren' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Archivieren' }));
     await waitFor(() => expect(archiveSpy).toHaveBeenCalledOnce());
     expect(archiveSpy.mock.calls[0][0]).toMatchObject({ workspaceId: 'ws_test', contactId: 'k1' });
   });

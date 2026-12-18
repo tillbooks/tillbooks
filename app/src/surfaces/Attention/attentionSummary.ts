@@ -58,7 +58,7 @@ export interface AttentionSummaryData {
   /** D222: what waits per owning page, summed by the engine (`attention_summary.routes[]`); empty from an older engine. */
   routes: { route: string; count: number }[];
   /** D271: what waits per queue (`attention_summary.queues[]`), so the Bankzeilen count can be one queue's; empty from an older engine. */
-  queues?: { queueId: string; count: number }[];
+  queues?: { queueId: string; count: number; route?: string }[];
 }
 
 export type AttentionSummaryState =
@@ -107,8 +107,11 @@ export function parseAttentionSummary(body: unknown): AttentionSummaryData | nul
     : [];
   const queues = Array.isArray(b.queues)
     ? b.queues.flatMap((q) => {
-        const o = q as { queueId?: unknown; count?: unknown } | null;
-        return o !== null && typeof o === 'object' && typeof o.queueId === 'string' && typeof o.count === 'number' ? [{ queueId: o.queueId, count: o.count }] : [];
+        const o = q as { queueId?: unknown; count?: unknown; route?: unknown } | null;
+        // D276: the page the queue opens, so a menu figure names its parts (absent from an older engine).
+        return o !== null && typeof o === 'object' && typeof o.queueId === 'string' && typeof o.count === 'number'
+          ? [{ queueId: o.queueId, count: o.count, ...(typeof o.route === 'string' ? { route: o.route } : {}) }]
+          : [];
       })
     : undefined;
   return { total, visibleQueues: typeof b.visibleQueues === 'number' ? b.visibleQueues : 0, top, routes, ...(queues !== undefined ? { queues } : {}) };

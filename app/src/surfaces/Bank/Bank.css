@@ -241,7 +241,7 @@
 
 /* The summary card is wider than one account's, so each account's name and figure read on one line;
    where the width still runs out the figure moves under the name whole, never cutting either. */
-.bank-trust-sum__info .bank-info__card {
+.bank-info__card.bank-info__card--wide {
   width: min(520px, calc(100vw - var(--t-space-4)));
 }
 
@@ -4256,4 +4256,22 @@ textarea.field.bank-panel__text-input {
    track its funnel overhung into the receipt column and sat on the clip (13.12). */
 .bank-ledger .hf-head > .bz-c--amount {
   grid-column: cur / span 2;
+}
+
+/* Owner, 15.12.2026: the fetch marks beside "Kontoauszug holen", icon only (the bank glyph and the lamp's
+   dot); the words open in the mark's card. */
+.bank-fetch-marks {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--t-space-0-5);
+}
+
+.bank-fetch-marks .bank-mark__trigger {
+  gap: var(--t-space-0-5);
+  min-height: 36px;
+  color: var(--t-text-dim);
+}
+
+.bank-fetch-marks .bank-mark__glyph {
+  flex: none;
 }

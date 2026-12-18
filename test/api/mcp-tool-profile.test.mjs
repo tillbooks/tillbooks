@@ -45,7 +45,9 @@ test('every essentials name is a registered verb, listed once, and the two doors
   assert.deepEqual(ESSENTIALS_TOOLS.filter((n) => !names.has(n)), [], 'an essentials name the registry does not carry');
   assert.equal(new Set(ESSENTIALS_TOOLS).size, ESSENTIALS_TOOLS.length, 'no name twice');
   for (const door of ['workspace_brief', 'get_api_catalog', 'call_tool', 'whoami']) assert.ok(ESSENTIALS_TOOLS.includes(door), door);
-  assert.ok(ESSENTIALS_TOOLS.length >= 35 && ESSENTIALS_TOOLS.length <= 50, `about forty (${ESSENTIALS_TOOLS.length})`);
+  // The ceiling moved from 50 to 52 on 15.12.2026: D213 (R7) gives every async verb its own listed door, and the
+  // O01 update check (`get_update_status`) is one. Two more doors is the room; past it, cut the list instead.
+  assert.ok(ESSENTIALS_TOOLS.length >= 35 && ESSENTIALS_TOOLS.length <= 52, `about forty (${ESSENTIALS_TOOLS.length})`);
   assert.equal(actionsForProfile('full'), ACTIONS);
   assert.equal(actionsForProfile('essentials').length, ESSENTIALS_TOOLS.length);
 });

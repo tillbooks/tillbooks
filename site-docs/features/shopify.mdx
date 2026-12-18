@@ -57,5 +57,18 @@ store. Nothing in your books moves.
 | Connect the store | no | yes |
 | Push to the store | no | yes |
 
+TILL bounds how often an agent's reads reach the store. Each limit counts per running TILL (the
+Studio and the MCP server count apart, and a restart starts over), and each hourly cap per agent
+seat (an agent, a token or a plugin). `shop_status` asks the store for the app's scopes at most once
+per `shop.scope_check_interval` (daily by default), and after a failed check again after
+`shop.scope_check_retry_minutes` (5 by default); only a person's `refresh: true` asks sooner.
+`shop_taxonomy_search` answers a query it saw within `shop.taxonomy.cache_days` (7 by default) from
+memory, and an agent seat may send at most `shop.taxonomy.agent_searches_per_hour` new queries an
+hour (30 by default), else `rate_limited`. `shop_push_preview` keeps what it read in the store for
+`shop.preview.store_read_minutes` (10 by default), and an agent seat may run at most
+`shop.preview.agent_previews_per_hour` previews an hour that read the store anew (20 by default).
+`shop_push` always reads the store afresh and forgets the kept preview reads in that running TILL. A
+preview that another running TILL built on an older read is refused at the push with `preview_stale`.
+
 An agent's call to connect or push is refused `human_only`. A stored automation rule can never connect,
 push or disconnect.

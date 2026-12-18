@@ -5,7 +5,49 @@ All notable changes to TILL are recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A pre-release such as a beta makes no
 compatibility promise yet, so back up before every upgrade.
 
-## [Unreleased]
+## [1.0.0-beta.11] - 2026-12-16
+
+TILL can now tell you when a newer version is out, if you allow it to look. The notice sits at the foot
+of the menu, never in a page header, and every number in the menu says what it counts. Shop reads are
+bounded, and menus and popups in the Studio open above the page. No database upgrade: the schema
+generation stays at 33.
+
+### Added
+
+- An opt-in update notice at the foot of the menu. On the first start it asks once whether TILL may
+  look on npm for a newer version; until you say yes nothing is sent. With your yes TILL looks again
+  while it runs (`releases.update_interval`: `daily` by default, `6h` or `weekly`) and shows one line
+  when a version is out. A click opens the version dialog with the notes, the update command for your
+  kind of install, «zuletzt geprüft» and «Jetzt suchen». A folded menu keeps a ring on the status dot;
+  a phone shows a dot on the menu button. The agent reads the same answer through `get_update_status`;
+  only a person's seat can force a fresh look (D276).
+- Every number in the menu names what it counts on hover and focus. A folded group shows the sum of
+  exactly the numbers its rows show, and a favourite's number also stands on its row in the opened group
+  (`nav.favourite_count_twice`). The Übersicht tile «Bankzeilen» leads with the same figure as the menu
+  (D276).
+- The bank inbox header shows one icon per bank. Hover it to see when the bank was last fetched, whether
+  that worked and when the next fetch runs.
+- `packaging/desktop` holds the source of a desktop app for Windows and Linux. It handles the window and
+  the server the way the Mac app does, and its builds attach to the GitHub release.
+
+### Changed
+
+- Shop reads are bounded. `shop_status` checks the store's scopes once per `shop.scope_check_interval`
+  (default `daily`; a failed check again after `shop.scope_check_retry_minutes`, default 5).
+  `shop_taxonomy_search` keeps answers for `shop.taxonomy.cache_days` (default 7) and caps an agent at
+  `shop.taxonomy.agent_searches_per_hour` (default 30). `shop_push_preview` keeps what it read for
+  `shop.preview.store_read_minutes` (default 10) and caps an agent at
+  `shop.preview.agent_previews_per_hour` (default 20). Every cap counts per running TILL and per agent
+  seat; a person's own reads have no cap, and a push always reads the shop afresh.
+
+### Fixed
+
+- On a full header row the update question and «installiert» lost their words and showed a bare
+  «Ja / Nein». The notice now lives in the menu and never shows without its words.
+- Menus, hints, pickers and popups in the Studio render in one overlay layer above the page, so a table,
+  a panel or a scrolling area no longer cuts them off or covers them.
+- A background helper the server starts (the settlement feed, a shop channel, a plugin) now starts as Node
+  when TILL runs inside a desktop app, instead of opening the app a second time.
 
 ## [1.0.0-beta.10] - 2026-12-14
 

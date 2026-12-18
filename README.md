@@ -15,8 +15,8 @@
 
 TILL is a free, open-source (MIT) ERP for Swiss small businesses: sales, purchasing, payments, stock,
 projects, books and MWST, QR-bills included. Your AI agent runs it over MCP, and the Studio (the app
-you work in) shows you what it did. `till mcp` lists 50 MCP tools by default, the ones a month of
-bookkeeping needs, and `call_tool` reaches almost all of the 1164 verbs. It works with Claude Desktop, Cursor and
+you work in) shows you what it did. `till mcp` lists 51 MCP tools by default, the ones a month of
+bookkeeping needs, and `call_tool` reaches almost all of the 1165 verbs. It works with Claude Desktop, Cursor and
 other MCP clients that can start a local stdio server. TILL runs on your own computer, or on a
 server you host yourself. Your books are a single SQLite file on that machine, and no server of ours
 holds a copy.
@@ -27,7 +27,7 @@ as drafts and contact details, runs without asking, and every call the agent mak
 The dial covers agents that connect to TILL. An agent that can drive your browser or run commands on
 your computer can act as you: give your agent TILL, not your browser or your shell.
 
-> **Public beta, version 1.0.0-beta.10.** Nomadik GmbH, the company behind TILL, keeps its own books
+> **Public beta, version 1.0.0-beta.11.** Nomadik GmbH, the company behind TILL, keeps its own books
 > in it. If you move your books to TILL, keep your old system running until the figures match, and
 > read [what the beta does not do yet](#what-the-beta-does-not-do-yet) first.
 
@@ -36,6 +36,10 @@ Try it in one line (Node.js 22+, macOS or Linux), then open the demo company:
 ```bash
 npm install -g tillbooks@beta && till up
 ```
+
+On a Mac with Apple silicon and no terminal at hand: download the signed Mac app (`TILL-macos.dmg`)
+from [tillbooks.ch/en/start](https://tillbooks.ch/en/start/) or from the newest
+[release](https://github.com/tillbooks/tillbooks/releases). It brings its own runtime, so you need no Node.js.
 
 If TILL could be useful to you, a star on GitHub helps other Swiss businesses find it.
 
@@ -170,21 +174,32 @@ plugin in [plugins/tillbooks](plugins/tillbooks).
   in one SQLite file on your machine, `~/.till/till.db` or the path in `TILL_DB_PATH`. Diagnostics,
   backups and feedback reports you create stay in `~/.till` or `TILL_SUPPORT_DIR`. TILL itself opens
   no outbound connection unless you set one up: the MCP server talks over stdio or over 127.0.0.1,
-  the Studio listens on 127.0.0.1 only, and three outbound connections exist once you set them up. A
+  the Studio listens on 127.0.0.1 only, and four outbound connections exist once you set them up. A
   settlement source you save (macOS only) is fetched over HTTPS from the address you entered, when
   you ask or, if you choose `settlement.pull_mode` = `daily`, once a day (retried if it fails). A
   Shopify store you connect (the shop module, `shop.enabled`, off by default, macOS only) is called
-  over HTTPS when you or your agent run a shop action. A bank you connect over EBICS is called over
+  over HTTPS when you or your agent run a shop action. The status check asks it at most once a day
+  (`shop.scope_check_interval`), and again 5 minutes after a failed check, unless a person asks
+  again. A category search repeated within a week is answered from memory, and each agent seat may
+  send at most 30 new category searches an hour (`shop.taxonomy.agent_searches_per_hour`). What a
+  preview reads in the store is kept for 10 minutes, and each agent seat may run at most 20 previews
+  an hour that read the store anew (`shop.preview.agent_previews_per_hour`). These limits count per
+  running TILL: the Studio and the MCP server count apart, and a restart starts over. A bank you
+  connect over EBICS is called over
   HTTPS at the address you entered for it: during the key exchange, whenever you fetch statements,
   and every day while TILL is running (`till up`, the command behind the Studio), with up to three
   attempts a day when the bank does not answer (you can turn the daily fetch off, and
   `TILL_EBICS_RUNTIME=off` removes the bank connection altogether).
+  The fourth is the version check: if you answer yes when the Studio asks whether to look for new
+  versions (`releases.update_check` is `ask` until you answer, `off` if you say no), TILL asks the
+  npm registry whether a newer version is out: once a day by default (every 6 hours or once a week under
+  `releases.update_interval`), and when you click «Jetzt suchen».
 - **Third-party sharing.** TILL shares nothing with anyone on its own. Two things leave your machine
   because other software sends them: `npm` or `npx` downloads the package from the npm registry,
   under npm's terms, and what your agent reads through TILL's tools becomes part of your
   conversation with your AI provider, under that provider's terms. Files TILL writes for you (an
   eCH-0217 return, a pain.001 payment file, an invoice PDF, a feedback report) leave only when you
-  upload or send them yourself. TILL sends three kinds of request itself, each only after you set it
+  upload or send them yourself. TILL sends four kinds of request itself, each only after you set it
   up. A settlement source you saved is asked for its settlements with the token you entered for it
   and the date range; nothing from your books goes out with it. The token is kept in the macOS
   Keychain unless you point TILL at one you keep elsewhere: for a token in 1Password, TILL starts
@@ -202,6 +217,8 @@ plugin in [plugins/tillbooks](plugins/tillbooks).
   EBICS receives your EBICS partner and user IDs, the public halves of the keys TILL made for the
   connection, and signed requests for your account statements. The private keys stay in the keystore
   file on your machine, and nothing from your books goes to the bank.
+  The version check you allowed asks `registry.npmjs.org` for the newest version number of TILL
+  and, when there is a newer one, for that version's package details. npm sees your IP address and that this computer runs TILL, as with any download from npm; nothing from your books goes with it.
 - **Data retention.** Your data stays on your disk until you delete it. Posted entries are
   append-only, as Swiss bookkeeping requires; a correction is a reversing entry. Deleting the
   database file and `~/.till` removes everything TILL stored. Keeping your books for the statutory

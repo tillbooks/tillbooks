@@ -293,6 +293,9 @@ export const ESSENTIALS_TOOLS: readonly string[] = [
   // D213 (R7): the verbs `call_tool` cannot dispatch for an agent keep their own listed door, or an
   // essentials connection would lose them. `bank_sync` runs off the main thread (`callToolExclusion` async).
   'bank_sync',
+  // O01 small notice (15.12.2026): `get_update_status` asks npm off the main thread (async) when the person
+  // switched the check on, so an agent can still say whether a newer TILL is out.
+  'get_update_status',
 ];
 
 /** The tools one profile advertises, in registry order. */

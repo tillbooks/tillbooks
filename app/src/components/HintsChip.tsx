@@ -18,7 +18,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 
 import { useT } from '../i18n';
 import { VOCABULARY } from './icons';
-import { useKeepInView } from '../lib/useKeepInView';
+import { FloatingCard } from './FloatingCard';
 import './HintsChip.css';
 
 const InfoGlyph = VOCABULARY.info.glyph;
@@ -44,14 +44,15 @@ export function HintsChip({ hints }: { hints: readonly Hint[] }) {
   const timer = useRef<number | undefined>(undefined);
   const cardId = useId();
   const cardRef = useRef<HTMLDivElement>(null);
-  useKeepInView(cardRef, open);
 
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
   useEffect(() => {
     if (!open) return undefined;
     const onDown = (event: MouseEvent) => {
-      if (rootRef.current !== null && !rootRef.current.contains(event.target as Node)) {
+      // The card is in the overlay layer: a press inside it is still inside the chip.
+      const target = event.target as Node;
+      if (rootRef.current !== null && !rootRef.current.contains(target) && cardRef.current?.contains(target) !== true) {
         setOpen(false);
         setPinned(false);
       }
@@ -102,7 +103,7 @@ export function HintsChip({ hints }: { hints: readonly Hint[] }) {
         <InfoGlyph size={14} />
         {hints.length === 1 ? t('calm.hintsOne') : t('calm.hints', { count: hints.length })}
       </button>
-      <div id={cardId} ref={cardRef} className="hints-card" hidden={!open}>
+      <FloatingCard open={open} anchorRef={rootRef} cardRef={cardRef} align="start" onDismiss={close} id={cardId} className="hints-card">
         {hints.map((hint) => (
           <div key={hint.key} className="hints-card-item">
             <p className="hints-card-title">{hint.title}</p>
@@ -110,7 +111,7 @@ export function HintsChip({ hints }: { hints: readonly Hint[] }) {
             {hint.action !== undefined && <div className="hints-card-action">{hint.action}</div>}
           </div>
         ))}
-      </div>
+      </FloatingCard>
     </span>
   );
 }

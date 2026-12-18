@@ -300,6 +300,9 @@ the body size.
   feedback dialog sit above a drawer, because Cmd+K and "Diesen Fehler melden" must work from
   inside one (the palette used to open under the drawer's scrim and take keystrokes invisibly); the
   Select listbox tops the stack because it opens from inside any of them.
+- **One overlay layer.** A floating surface (menu, list, popover, card, tooltip) always renders in the
+  overlay layer, a portal on `document.body` fixed to its trigger, never inside the container that opens
+  it; `app/src/floating-overlay-convention.test.ts` enforces it.
 
 ## Navigation and information architecture
 

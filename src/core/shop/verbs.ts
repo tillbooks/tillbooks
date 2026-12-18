@@ -6,6 +6,10 @@
  *  - No network call inside a transaction: the shop is called first, the local rows are written after, in one
  *    short transaction (`rememberIdempotent` holds only local writes).
  *  - Reads never write. The retention sweep (§3b T5) runs at the top of every WRITE verb.
+ *  - A read verb that reaches the store is bounded (`./readCache.ts`): `shop_status` asks for the app's scopes at
+ *    most once per `shop.scope_check_interval` (a person may force it), and `shop_taxonomy_search` answers a
+ *    repeated query from memory and caps an agent seat's new questions per hour. Every bound counts per running
+ *    TILL (an in-memory store, `./readCache.ts`): the Studio, the MCP server and a restart each count apart.
  *  - `shop_connect_shopify` and `shop_push` are a person's acts: a governed seat (an agent, a plugin call) and
  *    the system actor are refused `human_only` before anything runs (the `config_apply` precedent).
  *  - The credential never passes through here: a person pastes it on a one-time page (`redeemShopPaste`), the
@@ -38,7 +42,8 @@ import {
 } from './enums.js';
 import { shopErr, shopMessage, shopWords, type ShopMessageKey } from './messages.js';
 import { getSetting } from '../settings/index.js';
-import { pushScopeOf, priceSourceOf, retentionDays, shopEnabled, shopLanguages, shopPushAllowed, shopSetting } from './settings.js';
+import { agentPreviewsPerHour, agentTaxonomyPerHour, previewReadMs, pushScopeOf, priceSourceOf, retentionDays, scopeCheckIntervalMs, scopeRetryMs, shopEnabled, shopLanguages, shopPushAllowed, shopSetting, taxonomyCacheMs } from './settings.js';
+import { REFRESH_HOLD_MS, agentPreviewWait, countAgentPreview, forgetPreviewReads, keepPreviewRead, previewReadHit, forgetShopReads, keepScopeEntry, keepTaxonomy, normalizeTaxonomyQuery, scopeEntry, scopeEntryFresh, scopeEntryTtl, takeAgentAsk, taxonomyHit } from './readCache.js';
 import { readShopSource, toShopItem, unpushableReason, type ShopItem } from './model.js';
 import { changedFields, fieldDigests, itemDigest, previewDigest, previewState, pushFields, type PreviewItem } from './diff.js';
 import { collectionMembers, savedViewReadable, scopeItems } from './collections.js';
@@ -249,26 +254,67 @@ const SHOP_SCOPE_KEYS: Record<string, true> = Object.fromEntries(
   [...SHOP_READ_SCOPES, ...SHOP_WRITE_SCOPES, ...SHOP_STOCK_SCOPES].map((s) => [`shop.scope.${s}`, true]),
 );
 
-export function shopStatus(ctx: WorkspaceContext): Result {
+/**
+ * What became of `refresh: true` on `shop_status` (present only when the call asked): `asked` the store was asked at
+ * once (for an agent, a token or a plugin too, when nothing fresh was kept); `held` the last question is younger than
+ * half a minute; `not_connected` the module is off or no channel is connected, so nothing was asked; `person_only` the
+ * caller is not a person (an agent, a token, a plugin), so it got the kept answer of the interval (the D276 precedent).
+ */
+export type ShopScopeRefresh = 'asked' | 'held' | 'not_connected' | 'person_only';
+
+export function shopStatus(ctx: WorkspaceContext, input: { refresh?: unknown } = {}): Result {
+  if (input.refresh !== undefined && typeof input.refresh !== 'boolean') return shopErr('invalid_input', { field: 'refresh' });
+  const wantsRefresh = input.refresh === true;
+  // Read the seat before anything else (a plugin's call scope is open only while the bridge runs).
+  const personSeat = !isGovernedSeat(ctx.store, ctx.actor) && ctx.actor !== 'system';
   const enabled = shopEnabled(ctx);
   const channels = listChannels(ctx).map((c) => channelView(ctx, c));
   const needed = neededScopes(ctx);
   let scopes: Record<string, unknown> | null = null;
+  let refresh: ShopScopeRefresh = 'not_connected';
   const live = liveChannel(ctx);
   if (enabled && live !== null && live.status === 'connected' && ctx.shopChannel !== undefined) {
     const adapter = adapterOf(ctx, live);
     if (!isErr(adapter)) {
-      const granted = adapter.grantedScopes();
-      if (granted.ok) {
-        const { missing, surplus } = scopeCheck(needed, granted.value);
+      const nowIso = ctx.clock.now();
+      const nowMs = Date.parse(nowIso);
+      const intervalMs = scopeCheckIntervalMs(ctx);
+      const kept = scopeEntry(ctx, live.id);
+      const retryMs = scopeRetryMs(ctx);
+      const fresh = scopeEntryFresh(kept, nowMs, intervalMs, retryMs, live.connectedAt);
+      // Asked when nothing fresh is kept, or when a PERSON forces it and the last question is half a minute old.
+      const forced = fresh && wantsRefresh && personSeat && nowMs - Date.parse(kept.askedAt) >= REFRESH_HOLD_MS;
+      const ask = !fresh || forced;
+      refresh = ask ? 'asked' : 'held';
+      let entry = kept;
+      if (ask) {
+        const granted = adapter.grantedScopes();
+        entry = {
+          granted: granted.ok ? granted.value : null,
+          failure: granted.ok ? null : failureErr(ctx, live, granted.failure, false).error,
+          askedAt: nowIso,
+          connectedAt: live.connectedAt,
+        };
+        keepScopeEntry(ctx, live.id, entry);
+      }
+      const e = entry!;
+      const when = {
+        checkedAt: e.askedAt,
+        nextCheckAt: new Date(Date.parse(e.askedAt) + scopeEntryTtl(e, intervalMs, retryMs)).toISOString(),
+        interval: String(shopSetting(ctx, 'shop.scope_check_interval')),
+        fromCache: !ask,
+      };
+      if (e.granted !== null) {
+        const { missing, surplus } = scopeCheck(needed, e.granted);
         scopes = {
           channelId: live.id,
           needed: needed.map(scopeWords),
           missing: missing.map(scopeWords),
           surplus: surplus.map((s) => ({ scope: s, ...shopMessage('shop.scope.surplus') })),
+          ...when,
         };
       } else {
-        scopes = { channelId: live.id, needed: needed.map(scopeWords), ...shopMessage('shop.scope.unknown'), failure: failureErr(ctx, live, granted.failure, false).error };
+        scopes = { channelId: live.id, needed: needed.map(scopeWords), ...shopMessage('shop.scope.unknown'), failure: e.failure, ...when };
       }
     }
   }
@@ -278,6 +324,8 @@ export function shopStatus(ctx: WorkspaceContext): Result {
     transport: ctx.shopChannel !== undefined,
     channels,
     scopes,
+    // A governed seat's refresh never forces, but when nothing fresh was kept TILL asked anyway: say so.
+    ...(wantsRefresh ? { refresh: personSeat || refresh !== 'held' ? refresh : 'person_only' } : {}),
     help: (['shop.help.connects', 'shop.help.support_never_asks', 'shop.help.keychain_any_process', 'shop.help.staged_target_by_name'] as const).map((k) => shopMessage(k)),
   });
 }
@@ -459,6 +507,8 @@ export function shopConnectShopify(ctx: WorkspaceContext, input: ConnectInput): 
       at: now,
     });
     const channel = readChannel(ctx, id);
+    // A new connection asks the store afresh (the scope answer and taxonomy answers of earlier channels go).
+    forgetShopReads(ctx);
     const notices = [
       shopMessage('shop.notice.merchant_owns_app'),
       ...(firstEver ? [shopMessage('shop.notice.agent_sees')] : []),
@@ -495,6 +545,7 @@ export function shopDisconnect(ctx: WorkspaceContext, input: { channelId?: unkno
   }
   return ctx.store.rememberIdempotent(ctx.workspaceId, key, 'shop_disconnect', () => {
     if (channel.status !== 'disconnected') markDisconnected(ctx, channel.id, ctx.clock.now());
+    forgetShopReads(ctx, channel.id);
     const after = readChannel(ctx, channel.id);
     return ok({
       channel: after === null ? null : channelView(ctx, after),
@@ -667,18 +718,34 @@ export function shopItemSet(ctx: WorkspaceContext, input: { itemId?: unknown; pa
 // --- taxonomy ------------------------------------------------------------------------------------------------
 
 export function shopTaxonomySearch(ctx: WorkspaceContext, input: { query?: unknown }): Result {
+  // Read the seat before anything else, like shop_status.
+  const governed = isGovernedSeat(ctx.store, ctx.actor) || ctx.actor === 'system';
   const off = enabledOr(ctx);
   if (off !== null) return off;
   if (!isStr(input.query) || input.query.length > 100) return shopErr('invalid_input', { field: 'query' });
+  const normalized = normalizeTaxonomyQuery(input.query);
+  if (normalized.length === 0) return shopErr('invalid_input', { field: 'query' });
   const live = liveChannel(ctx);
   if (live === null) return shopErr('channel_not_connected');
   const channel = connectedChannel(ctx, live.id);
   if (isErr(channel)) return channel;
+  const nowIso = ctx.clock.now();
+  const nowMs = Date.parse(nowIso);
+  const hit = taxonomyHit(ctx, channel.id, normalized, nowMs, taxonomyCacheMs(ctx));
+  if (hit !== undefined) return ok({ query: input.query, categories: hit.categories, checkedAt: hit.askedAt, fromCache: true });
+  if (governed) {
+    const perHour = agentTaxonomyPerHour(ctx);
+    if (perHour === 0) return shopErr('rate_limited', { setting: 'shop.taxonomy.agent_searches_per_hour', limit: 0, retryAfterMs: null });
+    const wait = takeAgentAsk(ctx, ctx.actor, nowMs, perHour);
+    if (wait !== null) return shopErr('rate_limited', { setting: 'shop.taxonomy.agent_searches_per_hour', limit: perHour, retryAfterMs: wait });
+  }
   const adapter = adapterOf(ctx, channel);
   if (isErr(adapter)) return adapter;
+  // Shopify gets the query as typed; the normalized form only keys the memory.
   const r = adapter.taxonomySearch(input.query);
   if (!r.ok) return failureErr(ctx, channel, r.failure, false);
-  return ok({ query: input.query, categories: r.value });
+  keepTaxonomy(ctx, channel.id, normalized, r.value, nowIso);
+  return ok({ query: input.query, categories: r.value, checkedAt: nowIso, fromCache: false });
 }
 
 // --- collections ---------------------------------------------------------------------------------------------
@@ -833,11 +900,18 @@ function archiveStatusOf(ctx: WorkspaceContext): string {
 }
 
 /** The preview, computed. Reads the shop only for items whose content changed (to see a change made in the shop). */
-function computePreview(ctx: WorkspaceContext, channelIdIn: unknown, itemIdsIn: unknown, persistFailures = false): PreviewComputed | Err {
+function computePreview(
+  ctx: WorkspaceContext,
+  channelIdIn: unknown,
+  itemIdsIn: unknown,
+  persistFailures = false,
+  wrap?: (adapter: ShopChannelAdapter, channel: ShopChannelRow) => ShopChannelAdapter,
+): PreviewComputed | Err {
   const channel = connectedChannel(ctx, channelIdIn);
   if (isErr(channel)) return channel;
-  const adapter = adapterOf(ctx, channel);
-  if (isErr(adapter)) return adapter;
+  const plain = adapterOf(ctx, channel);
+  if (isErr(plain)) return plain;
+  const adapter = wrap !== undefined ? wrap(plain, channel) : plain;
   const pushed = itemsPushedTo(ctx, channel.id);
   let itemIds: string[];
   if (itemIdsIn !== undefined && itemIdsIn !== null) {
@@ -1020,12 +1094,55 @@ function countStates(entries: readonly PreviewItem[]): Record<string, number> {
   return out;
 }
 
+/** Thrown by the preview's read wrapper when a governed seat has no fresh preview left this hour. */
+class PreviewRateLimited extends Error {
+  constructor(readonly retryAfterMs: number) {
+    super('rate_limited');
+  }
+}
+
+/**
+ * The preview's store reads, bounded (`./readCache.ts`): each handle lookup and product read is kept per workspace and
+ * channel for `shop.preview.store_read_minutes`; a governed seat's preview that needs a fresh read takes one of its
+ * `shop.preview.agent_previews_per_hour`. Only the preview uses this; `shop_push` reads the store fresh.
+ */
 export function shopPushPreview(ctx: WorkspaceContext, input: { channelId?: unknown; itemIds?: unknown }): Result {
+  // Read the seat before anything else, like shop_status.
+  const governed = isGovernedSeat(ctx.store, ctx.actor) || ctx.actor === 'system';
   const off = enabledOr(ctx);
   if (off !== null) return off;
-  const p = computePreview(ctx, input.channelId, input.itemIds);
+  const nowMs = Date.parse(ctx.clock.now());
+  const ttlMs = previewReadMs(ctx);
+  const perHour = agentPreviewsPerHour(ctx);
+  let freshReads = 0;
+  let counted = false;
+  const wrap = (a: ShopChannelAdapter, channel: ShopChannelRow): ShopChannelAdapter => {
+    const kept = <T>(kind: 'h' | 'p', id: string, read: () => AdapterAnswer<T>): AdapterAnswer<T> => {
+      const key = `${channel.id}\u0000${kind}\u0000${id}`;
+      const hit = previewReadHit(ctx, key, nowMs, ttlMs);
+      if (hit !== undefined) return { ok: true, value: hit.hit as T };
+      if (governed && !counted) {
+        const wait = agentPreviewWait(ctx, ctx.actor, nowMs, perHour);
+        if (wait !== null) throw new PreviewRateLimited(wait);
+        countAgentPreview(ctx, ctx.actor, nowMs);
+        counted = true;
+      }
+      freshReads += 1;
+      const r = read();
+      if (r.ok) keepPreviewRead(ctx, key, r.value, nowMs);
+      return r;
+    };
+    return { ...a, productByHandle: (handle) => kept('h', handle, () => a.productByHandle(handle)), readProduct: (id) => kept('p', id, () => a.readProduct(id)) };
+  };
+  let p: PreviewComputed | Err;
+  try {
+    p = computePreview(ctx, input.channelId, input.itemIds, false, wrap);
+  } catch (e) {
+    if (e instanceof PreviewRateLimited) return shopErr('rate_limited', { setting: 'shop.preview.agent_previews_per_hour', limit: perHour, retryAfterMs: perHour <= 0 ? null : e.retryAfterMs });
+    throw e;
+  }
   if (isErr(p)) return p;
-  return ok(p.answer);
+  return ok({ ...p.answer, storeReads: freshReads, readsKeptMinutes: ttlMs / 60_000 });
 }
 
 // --- push ----------------------------------------------------------------------------------------------------
@@ -1083,6 +1200,8 @@ export function shopPush(ctx: WorkspaceContext, input: PushInput): Result {
   // A replay answers the stored run, byte for byte, and sends nothing.
   if (prior !== null) return ok(prior.answer);
 
+  // The push reads the store fresh, and forgets the preview's kept reads so the next preview does too.
+  if (isStr(input.channelId)) forgetPreviewReads(ctx, input.channelId);
   const preview = computePreview(ctx, input.channelId, undefined, true);
   if (isErr(preview)) return preview;
   const { channel, adapter, entries, priceMode, archiveStatus } = preview;
@@ -1106,7 +1225,10 @@ export function shopPush(ctx: WorkspaceContext, input: PushInput): Result {
     setChannelStatus(ctx, channel.id, 'needs_attention', 'store_currency_changed');
     return shopErr('store_currency_changed', { storeCurrency: fresh.value.currency.slice(0, 8), channelCurrency: channel.currency });
   }
-  if (channel.status === 'needs_attention') setChannelStatus(ctx, channel.id, 'connected', null);
+  if (channel.status === 'needs_attention') {
+    setChannelStatus(ctx, channel.id, 'connected', null);
+    forgetShopReads(ctx, channel.id);
+  }
   const startedAt = ctx.clock.now();
   if (!claimPush(ctx, channel.id, startedAt)) return shopErr('push_running', { channelId: channel.id });
 

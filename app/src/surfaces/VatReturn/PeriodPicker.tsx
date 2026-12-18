@@ -22,7 +22,7 @@
 import { useEffect, useRef, useState } from 'react';
 
 import { useT, formatDate } from '../../i18n';
-import { useKeepInView } from '../../lib/useKeepInView';
+import { FloatingCard } from '../../components/FloatingCard';
 import { Skeleton } from '../../components/states';
 import { LockGlyph } from './glyphs';
 import { periodTitle, statusOf, todayIso, type VatPeriod } from './model';
@@ -46,7 +46,9 @@ export function PeriodPicker({ periods, loading, failed, selected, onSelect, onR
   useEffect(() => {
     if (!open) return undefined;
     const onDocument = (event: MouseEvent) => {
-      if (wrapRef.current !== null && !wrapRef.current.contains(event.target as Node)) setOpen(false);
+      // The menu is in the overlay layer, outside the wrapper in the DOM: a press inside it is not outside.
+      const target = event.target as Node;
+      if (wrapRef.current !== null && !wrapRef.current.contains(target) && popRef.current?.contains(target) !== true) setOpen(false);
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setOpen(false);
@@ -59,9 +61,6 @@ export function PeriodPicker({ periods, loading, failed, selected, onSelect, onR
     };
   }, [open]);
 
-  // The menu hangs from the trigger at the LEFT of the header; wherever the pane is narrower than it,
-  // the shared hook moves it back inside (the defect this replaces: a fixed `right: 0` cut it off).
-  useKeepInView(popRef, open);
 
   const label = selected === null ? t('vat.return.pickPeriod') : periodTitle(selected);
 
@@ -76,8 +75,9 @@ export function PeriodPicker({ periods, loading, failed, selected, onSelect, onR
       >
         {t('vat.return.periodTrigger', { period: label })}
       </button>
-      {open && (
-        <div ref={popRef} className="vr-picker-pop panel" role="menu" aria-label={t('vat.return.periodMenu')}>
+      {/* The menu hangs from the trigger in the overlay layer; wherever the pane is narrower than it, the
+          shared placement moves it back inside (a fixed `right: 0` in flow once cut it off). */}
+      <FloatingCard open={open} anchorRef={wrapRef} cardRef={popRef} align="start" follow onDismiss={() => setOpen(false)} className="vr-picker-pop panel" role="menu" aria-label={t('vat.return.periodMenu')}>
           {loading && <Skeleton rows={3} height={24} />}
           {/* Never an empty dropdown: an error row with a retry, because a blank menu reads as
               "there is nothing to pick" and sends the operator looking in the wrong place. */}
@@ -131,8 +131,7 @@ export function PeriodPicker({ periods, loading, failed, selected, onSelect, onR
               })}
             </ul>
           )}
-        </div>
-      )}
+      </FloatingCard>
     </div>
   );
 }

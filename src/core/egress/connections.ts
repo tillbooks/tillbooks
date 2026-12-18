@@ -29,8 +29,11 @@
  * indicator that can be quieted is one that can be made to lie.
  */
 
-/** The closed set of connections a person can set up (§H-ENUM; the public copy names the same three). */
-export const OUTBOUND_CONNECTIONS = ['settlement', 'shop', 'bank'] as const;
+/**
+ * The closed set of connections a person can set up (§H-ENUM; the public copy names the same four). `updates` is the
+ * once-a-day npm version check (O01 small notice), on only after the person said yes (`releases.update_check`).
+ */
+export const OUTBOUND_CONNECTIONS = ['settlement', 'shop', 'bank', 'updates'] as const;
 export type OutboundConnection = (typeof OUTBOUND_CONNECTIONS)[number];
 
 export function isOutboundConnection(value: unknown): value is OutboundConnection {

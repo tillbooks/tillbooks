@@ -270,7 +270,6 @@ export function DataBackup({ headerSlot = null }: DataBackupProps = {}) {
         <OverflowMenu
           label={t('dataBackup.rowActions', { kind: t(`data.kind.${b.kind}`), date: formatDate(b.createdAt) })}
           disabled={busy}
-          portal
           items={[
             {
               key: 'delete',

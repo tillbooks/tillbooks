@@ -30,11 +30,11 @@
  * stays only for a caller that passes `onCollapse`. It is the
  * rail's shared menu button (`useMenuButton`), opening upward from the footer.
  */
-import { useId, useRef, useState } from 'react';
+import { useId, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 import { useT } from '../i18n';
-import { useKeepInView } from '../lib/useKeepInView';
+import { FloatingCard } from '../components/FloatingCard';
 import { useClient } from '../lib/client-context';
 import { Tooltip } from '../components/Tooltip';
 import type { EgressIndicatorState } from '../components/EgressIndicator';
@@ -49,7 +49,7 @@ import { useDensity } from './density';
 import { useThemeOptional } from './theme';
 import { useRailOptional } from './nav-prefs';
 import { useMenuButton } from './useMenuButton';
-import { VersionDialog } from '../components/WhatsNew';
+import { openVersionDialog, shouldShowNewer, useUpdateStore } from '../components/UpdateNotice.store';
 import { useWorkspaceId } from './workspace';
 
 interface MenuEntry {
@@ -61,6 +61,8 @@ interface MenuEntry {
   onSelect: () => void;
   /** Draw a separator ABOVE this entry. */
   separated?: boolean;
+  /** Quiet words at the row's end (D276: «1.0.0-beta.11 verfügbar» on the version line). */
+  trail?: string;
 }
 
 export interface RailStatusMenuProps {
@@ -88,8 +90,11 @@ export function RailStatusMenu({ onCollapse, egress = 'local', dotOnly = false }
   // D178 point 6: "Menü anpassen" opens the menu editor; absent outside the rail's model (its tests).
   const rail = useRailOptional();
   const [busy, setBusy] = useState(false);
-  // O00/O01 (D199): the version line opens What's new, the update command or the Upgrade button.
-  const [versionOpen, setVersionOpen] = useState(false);
+  // D276: a newer TILL rings the dot (the collapsed menu's only sign of it) and names itself on the version line,
+  // which opens the one version dialog (`VersionDialogHost`, mounted with the release toast).
+  const updateStore = useUpdateStore();
+  const newer = shouldShowNewer(updateStore) ? (updateStore.status?.latest ?? null) : null;
+  const newerWords = newer === null ? null : t('releases.update.available', { version: newer });
   const menuId = useId();
   const triggerId = useId();
 
@@ -147,20 +152,20 @@ export function RailStatusMenu({ onCollapse, egress = 'local', dotOnly = false }
     key: 'version',
     label: t('releases.menu', { version: typeof __TILL_VERSION__ === 'string' ? __TILL_VERSION__ : '' }).trim(),
     role: 'menuitem',
-    onSelect: () => setVersionOpen(true),
+    onSelect: () => openVersionDialog('main'),
     separated: true,
+    ...(newerWords !== null ? { trail: newerWords } : {}),
   });
 
   const menu = useMenuButton(entries.length);
-  const popRef = useRef<HTMLDivElement | null>(null);
-  useKeepInView(popRef, menu.open);
 
-  const label =
+  const baseLabel =
     envName === null
       ? t('shell.status.labelLocal', { egress: egressText })
       : faceWord === null
         ? t('shell.status.labelNoFace', { name: envName, egress: egressText })
         : t('shell.status.label', { face: faceWord, name: envName, egress: egressText });
+  const label = newerWords === null ? baseLabel : `${baseLabel}; ${newerWords}`;
 
   // The tooltip's words (the dot alone carries none): "Live · main", or the egress word with no landscape.
   const words =
@@ -185,11 +190,12 @@ export function RailStatusMenu({ onCollapse, egress = 'local', dotOnly = false }
           <>
             <span className="tooltip-name">{words}</span>
             <span className="tooltip-context">{egressText}</span>
+            {newerWords !== null ? <span className="tooltip-context">{newerWords}</span> : null}
           </>
         }
       >
         <span className="rail-env-btn" data-face={face ?? 'none'} role="img" aria-label={label} tabIndex={0}>
-          <span className="rail-env-dot" data-egress={egress} aria-hidden="true" />
+          <span className="rail-env-dot" data-egress={egress} data-update={newer !== null ? 'new' : undefined} aria-hidden="true" />
         </span>
       </Tooltip>
     );
@@ -202,6 +208,7 @@ export function RailStatusMenu({ onCollapse, egress = 'local', dotOnly = false }
           <>
             <span className="tooltip-name">{words}</span>
             <span className="tooltip-context">{egressText}</span>
+            {newerWords !== null ? <span className="tooltip-context">{newerWords}</span> : null}
           </>
         }
       >
@@ -218,12 +225,11 @@ export function RailStatusMenu({ onCollapse, egress = 'local', dotOnly = false }
           onClick={menu.onTriggerClick}
           onKeyDown={menu.onTriggerKeyDown}
         >
-          <span className="rail-env-dot" data-egress={egress} aria-hidden="true" />
+          <span className="rail-env-dot" data-egress={egress} data-update={newer !== null ? 'new' : undefined} aria-hidden="true" />
         </button>
       </Tooltip>
 
-      {menu.open && (
-        <div ref={popRef} className="ws-switcher-pop ws-switcher-pop--up">
+      <FloatingCard open={menu.open} anchorRef={menu.rootRef} cardRef={menu.popRef} align="stretch" onDismiss={menu.closeQuietly} className="ws-switcher-pop ws-switcher-pop--up">
           {/* The status lines sit OUTSIDE role="menu" (a menu owns items and separators only). */}
           <p className="rail-status-line">
             <span className="rail-env-dot" data-egress={egress} aria-hidden="true" />
@@ -247,9 +253,7 @@ export function RailStatusMenu({ onCollapse, egress = 'local', dotOnly = false }
               />
             ))}
           </div>
-        </div>
-      )}
-      {versionOpen && <VersionDialog onClose={() => setVersionOpen(false)} />}
+      </FloatingCard>
     </div>
   );
 }
@@ -276,6 +280,7 @@ function MenuRow({
         {...itemProps}
       >
         <span className="ws-switcher-item-name">{entry.label}</span>
+        {entry.trail !== undefined ? <span className="ws-switcher-item-trail">{entry.trail}</span> : null}
         {entry.role !== 'menuitem' && entry.checked === true && (
           <svg className="ws-switcher-item-check" width={16} height={16} viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
             <path d="M5 12.5l4.5 4.5L19 7.5" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
