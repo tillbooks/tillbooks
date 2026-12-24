@@ -67,7 +67,8 @@ makes Swiss books Swiss:
 - Purchasing: supplier bills with input VAT, purchase orders, goods receipt, expense claims, and
   pain.001 payment files that you release in your eBanking. TILL never sends a payment.
 - Bank: import the camt.053 statements from your eBanking. The bank inbox proposes a booking for
-  each line it can place, and you confirm it.
+  each line it can place, and you confirm it. When a EUR account settles a EUR invoice or supplier bill
+  in a CHF book, the bank balance tracks the EUR payment and the journal records its CHF value.
 - Contacts and CRM, products and stock (warehouses, lots and serial numbers, stock valuation),
   projects and time tracking, documents, reports.
 - Moving in: import from bexio's CSV and Excel exports (there is no bexio API connection), a trial

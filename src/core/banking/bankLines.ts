@@ -509,7 +509,23 @@ function validateClaims(ctx: WorkspaceContext, row: BankTxnRow, input: WriteLine
     if (held !== undefined) {
       throw new BankAbort(err('entry_already_linked', { entryId: leg.entryId, journalLineId: id, bankTxnId: held.txn }));
     }
-    legs.push({ lineId: leg.lineId, entryId: leg.entryId, signedMinor: leg.signedMinor, currency: leg.currency });
+    // A payment posts in the book's base currency. Only its own bank leg, with the
+    // exact signed base amount, can stand for the cash in the statement currency.
+    if (leg.currency !== row.currency) {
+      const payment = ctx.store.db.prepare(
+        `SELECT CASE direction WHEN 'incoming' THEN amount_minor ELSE -amount_minor END AS signedMinor
+           FROM payment
+          WHERE workspace_id = ? AND journal_entry_id = ? AND bank_account_id = ? AND currency = ?
+            AND status = 'posted'
+            AND (CASE direction WHEN 'incoming' THEN base_amount_minor ELSE -base_amount_minor END) = ?`,
+      ).get(ctx.workspaceId, leg.entryId, ledger, row.currency, leg.signedMinor) as { signedMinor: number } | undefined;
+      if (payment === undefined) {
+        throw new BankAbort(err('currency_mismatch', { bankTxnId: row.id, lineCurrency: row.currency, entryCurrency: leg.currency }));
+      }
+      legs.push({ lineId: leg.lineId, entryId: leg.entryId, signedMinor: payment.signedMinor, currency: row.currency });
+    } else {
+      legs.push({ lineId: leg.lineId, entryId: leg.entryId, signedMinor: leg.signedMinor, currency: leg.currency });
+    }
   }
   const claimed = legs.reduce((s, l) => s + l.signedMinor, 0);
   const expected = signedAmountOf(row) - (input.differenceMinor ?? 0);
