@@ -508,16 +508,29 @@ interface StatementRow {
 /** The linked account's balance at `asOf`, in the Bankkonto's own currency (D-A39.6). */
 export function ledgerBalanceInAccountCurrency(ctx: WorkspaceContext, account: Pick<AccountRow, 'ledger_account_id' | 'currency'>, asOf: string): number {
   const base = baseCurrencyOf(ctx);
-  const sql =
-    account.currency === base
-      ? `SELECT COALESCE(SUM(l.base_debit_minor - l.base_credit_minor), 0) AS net
-           FROM journal_line l JOIN journal_entry e ON e.id = l.entry_id
-          WHERE e.workspace_id = ? AND e.status = 'posted' AND l.account_id = ? AND e.date <= ?`
-      : `SELECT COALESCE(SUM(l.debit_minor - l.credit_minor), 0) AS net
-           FROM journal_line l JOIN journal_entry e ON e.id = l.entry_id
-          WHERE e.workspace_id = ? AND e.status = 'posted' AND l.account_id = ? AND e.date <= ? AND l.currency = ?`;
-  const params = account.currency === base ? [ctx.workspaceId, account.ledger_account_id, asOf] : [ctx.workspaceId, account.ledger_account_id, asOf, account.currency];
-  return (ctx.store.db.prepare(sql).get(...params) as { net: number }).net;
+  const params = [ctx.workspaceId, account.ledger_account_id, asOf];
+  if (account.currency === base) {
+    return (ctx.store.db.prepare(
+      `SELECT COALESCE(SUM(l.base_debit_minor - l.base_credit_minor), 0) AS net
+         FROM journal_line l JOIN journal_entry e ON e.id = l.entry_id
+        WHERE e.workspace_id = ? AND e.status = 'posted' AND l.account_id = ? AND e.date <= ?`,
+    ).get(...params) as { net: number }).net;
+  }
+  // Foreign journal entries already carry their own amounts. Settlements instead
+  // post in base currency. Count the cash with the sign and date of each posting,
+  // including a reversal dated before the payment.
+  return (ctx.store.db.prepare(
+    `SELECT COALESCE(SUM(l.debit_minor - l.credit_minor), 0) + (
+       SELECT COALESCE(SUM(CASE WHEN pl.debit_minor > 0 THEN p.amount_minor ELSE -p.amount_minor END), 0)
+         FROM payment p JOIN journal_entry pe ON pe.workspace_id = p.workspace_id
+              AND pe.id IN (p.journal_entry_id, p.reversal_entry_id)
+         JOIN journal_line pl ON pl.entry_id = pe.id AND pl.account_id = p.bank_account_id
+        WHERE p.workspace_id = ? AND p.bank_account_id = ? AND pe.date <= ? AND p.currency = ?
+          AND pe.status = 'posted' AND pl.currency <> p.currency
+     ) AS net
+       FROM journal_line l JOIN journal_entry e ON e.id = l.entry_id
+      WHERE e.workspace_id = ? AND e.status = 'posted' AND l.account_id = ? AND e.date <= ? AND l.currency = ?`,
+  ).get(...params, account.currency, ...params, account.currency) as { net: number }).net;
 }
 
 /**
