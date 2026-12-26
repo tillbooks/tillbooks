@@ -46,6 +46,8 @@ export interface NoteItem {
   readonly icon: ReleaseIcon;
   readonly title: LocalisedNote;
   readonly body: LocalisedNote;
+  /** True on a security repair (US-O01.7). A person writes it; TILL never infers it. */
+  readonly security?: boolean;
   /** A Studio route the item's "Show me" opens, e.g. `/journal`. */
   readonly go?: string;
 }
@@ -61,6 +63,16 @@ export interface ReleaseNote {
 const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const GO = /^\/[a-z0-9][a-z0-9/-]{0,63}$/;
+
+const SMALL_RELEASE = /^\d+\.\d+\.(?:[1-9]\d*|\d+-[A-Za-z]+\.\d+\.[1-9]\d*)$/;
+
+/**
+ * Whether a version is a SMALL RELEASE (owner, 24.12.2026): `1.0.0-beta.12.1` or `1.0.1`, repairs only, cut from the
+ * published version. It may carry one note where a full release needs two. `ops/patch-release.mjs` holds the same rule.
+ */
+export function isSmallRelease(version: string): boolean {
+  return SMALL_RELEASE.test(version);
+}
 
 export function isVersion(value: unknown): value is string {
   return typeof value === 'string' && SEMVER.test(value);
@@ -149,15 +161,18 @@ export function validateNotes(doc: unknown): string[] {
       if (typeof prev === 'string' && compareVersions(version, prev) >= 0) problems.push(`${at}: not newest first`);
     }
     const items = r.items;
-    if (!Array.isArray(items) || items.length < ITEMS_MIN || items.length > ITEMS_MAX) {
-      problems.push(`${at}: needs ${ITEMS_MIN} to ${ITEMS_MAX} "items"`);
+    const least = isSmallRelease(version) ? 1 : ITEMS_MIN;
+    if (!Array.isArray(items) || items.length < least || items.length > ITEMS_MAX) {
+      problems.push(`${at}: needs ${least} to ${ITEMS_MAX} "items"`);
       return;
     }
     items.forEach((rawItem: unknown, j: number) => {
-      const it = (rawItem ?? {}) as { kind?: unknown; icon?: unknown; go?: unknown; title?: Record<string, unknown>; body?: Record<string, unknown> };
+      const it = (rawItem ?? {}) as { kind?: unknown; icon?: unknown; security?: unknown; go?: unknown; title?: Record<string, unknown>; body?: Record<string, unknown> };
       const ia = `${at} items[${j}]`;
       if (!(KINDS as readonly unknown[]).includes(it.kind)) problems.push(`${ia}: "kind" must be one of ${KINDS.join(', ')}`);
       if (!(RELEASE_ICONS as readonly unknown[]).includes(it.icon)) problems.push(`${ia}: "icon" ${JSON.stringify(it.icon)} is not in RELEASE_ICONS`);
+      if (it.security !== undefined && typeof it.security !== 'boolean') problems.push(`${ia}: "security" must be true or false`);
+      if (it.security === true && it.kind !== 'fixed') problems.push(`${ia}: a security repair is of the kind "fixed"`);
       if (it.go !== undefined && (typeof it.go !== 'string' || !GO.test(it.go))) problems.push(`${ia}: "go" must be a Studio route such as /journal`);
       for (const locale of LOCALES) {
         checkText(problems, `${ia}: title.${locale}`, it.title?.[locale], locale, TITLE_MAX, (t) => (/[.!?]$/.test(t) ? 'ends with a period' : null));
@@ -176,6 +191,14 @@ export function validateNotes(doc: unknown): string[] {
 export function releasesOf(doc: unknown): ReleaseNote[] {
   const releases = (doc as { releases?: unknown } | null)?.releases;
   return Array.isArray(releases) ? (releases as ReleaseNote[]) : [];
+}
+
+/**
+ * The newest version whose notes name a security repair, or null. `package.json` carries it as `till.securityVersion`
+ * (`release.mjs bump` writes it), so an install that skipped that version still learns of it from any later one.
+ */
+export function newestSecurityVersion(notes: readonly ReleaseNote[] = BUNDLED_NOTES): string | null {
+  return notes.find((r) => isVersion(r.version) && r.items.some((it) => it.security === true))?.version ?? null;
 }
 
 /** The notes bundled with this build. */
@@ -198,11 +221,12 @@ export interface ResolvedItem {
   readonly title: string;
   readonly body: string;
   readonly go: string | null;
+  readonly security: boolean;
 }
 
 export function resolveItems(entry: ReleaseNote, locale: string): ResolvedItem[] {
   const pick = (text: LocalisedNote): string => (locale === 'de-CH' || locale.startsWith('de') ? text['de-CH'] : text.en);
-  return entry.items.map((it) => ({ kind: it.kind, icon: it.icon, title: pick(it.title), body: pick(it.body), go: it.go ?? null }));
+  return entry.items.map((it) => ({ kind: it.kind, icon: it.icon, title: pick(it.title), body: pick(it.body), go: it.go ?? null, security: it.security === true }));
 }
 
 /** A short, stable fingerprint of an entry's content (the unreleased entry is told apart by it). */

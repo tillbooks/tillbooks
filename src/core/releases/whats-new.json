@@ -1,6 +1,38 @@
 {
-  "$comment": "What's new (spec O00, D199): shown once in the Studio after an update and on tillbooks.ch/changelog. One entry per released version, newest first; the first entry may be the one \"unreleased\" entry (no date) for develop builds, renamed to the version when it is released. Each entry holds 2 to 4 items: kind (new, improved or fixed), icon (a name from RELEASE_ICONS in notes.ts), a title of at most 40 characters with no final period, a body of ONE sentence of at most 110 characters ending in a period, both in en and de-CH (du, real umlauts, ss never the sharp s), no em dashes, through the humanizer. Optional go: a Studio route such as /journal. node ops/release.mjs bump refuses a version without an entry, and test/releases/whats-new.test.mjs fails when the running version has none.",
+  "$comment": "What's new (spec O00, D199): shown once in the Studio after an update and on tillbooks.ch/changelog. One entry per released version, newest first; the first entry may be the one \"unreleased\" entry (no date) for develop builds, renamed to the version when it is released. Each entry holds 2 to 4 items (a small release such as 1.0.0-beta.12.1 or 1.0.1: 1 to 4, all of the kind fixed): kind (new, improved or fixed), icon (a name from RELEASE_ICONS in notes.ts), a title of at most 40 characters with no final period, a body of ONE sentence of at most 110 characters ending in a period, both in en and de-CH (du, real umlauts, ss never the sharp s), no em dashes, through the humanizer. Optional security: true on a security repair (kind fixed). Optional go: a Studio route such as /journal. node ops/release.mjs bump refuses a version without an entry, and test/releases/whats-new.test.mjs fails when the running version has none.",
   "releases": [
+    {
+      "version": "1.0.0-beta.11.1",
+      "date": "2026-12-25",
+      "items": [
+        {
+          "kind": "fixed",
+          "icon": "bank",
+          "title": {
+            "en": "A euro bill settles from a euro account",
+            "de-CH": "EUR-Rechnung über das EUR-Konto"
+          },
+          "body": {
+            "en": "A EUR bill picked for a EUR bank line now settles at any rate, and the bank balance counts it.",
+            "de-CH": "Eine EUR-Rechnung, für eine EUR-Bankzeile gewählt, wird bei jedem Kurs beglichen und zählt im Banksaldo."
+          },
+          "go": "/bank"
+        },
+        {
+          "kind": "fixed",
+          "icon": "shield",
+          "security": true,
+          "title": {
+            "en": "A QR text can no longer stall TILL",
+            "de-CH": "QR-Text hält TILL nicht mehr an"
+          },
+          "body": {
+            "en": "A QR-bill text with many line breaks is read at once and can no longer keep TILL busy until a restart.",
+            "de-CH": "Ein QR-Rechnungstext mit vielen Zeilenumbrüchen wird sofort gelesen und kann TILL nicht mehr blockieren."
+          }
+        }
+      ]
+    },
     {
       "version": "1.0.0-beta.11",
       "date": "2026-12-16",

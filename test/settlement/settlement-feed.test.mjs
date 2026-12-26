@@ -422,7 +422,7 @@ test('the default range runs from the watermark less 7 days to today, never befo
   setTemplate(t);
   const first = must(pullSettlement(t.fctx, { system: SYSTEM, processor: PROCESSOR, idempotencyKey: 'd1' }));
   assert.equal(first.from, '2026-07-01');
-  assert.equal(first.to, '2027-07-01', '366 days inclusive');
+  assert.equal(first.to, '2027-07-01', 'a year and a day, both ends counted');
   assert.equal(first.more, true);
   const second = must(pullSettlement(t.fctx, { system: SYSTEM, processor: PROCESSOR, idempotencyKey: 'd2' }));
   assert.equal(second.from, '2027-06-24', 'the watermark less 7 days');

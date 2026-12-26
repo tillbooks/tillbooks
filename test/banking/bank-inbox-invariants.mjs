@@ -90,14 +90,36 @@ export function legClaimViolations(store, workspaceId) {
       `SELECT d.link_id AS link, d.difference_minor AS diff,
               CASE WHEN t.credit_debit = 'CRDT' THEN t.amount_minor ELSE -t.amount_minor END AS line,
               (SELECT COUNT(*) FROM bank_line_claim c WHERE c.link_id = d.link_id AND c.released_at IS NULL) AS n,
-              (SELECT COALESCE(SUM(jl.debit_minor - jl.credit_minor), 0) FROM bank_line_claim c
-                 JOIN journal_line jl ON jl.id = c.journal_line_id WHERE c.link_id = d.link_id AND c.released_at IS NULL) AS claimed
+              (SELECT COALESCE(SUM(c.amount_minor), 0) FROM bank_line_claim c
+                WHERE c.link_id = d.link_id AND c.released_at IS NULL) AS claimed
          FROM bank_line_decision d JOIN bank_txn t ON t.id = d.bank_txn_id
         WHERE d.workspace_id = ? AND d.superseded_at IS NULL AND d.state IN ('booked', 'matched')`,
     )
     .all(workspaceId)) {
     if (d.n === 0) out.push(`decision ${d.link} is booked or matched but claims no leg`);
     else if (d.claimed !== d.line - (d.diff ?? 0)) out.push(`decision ${d.link} claims ${d.claimed} for a line of ${d.line} (difference ${d.diff ?? 0})`);
+  }
+  // Check each claim independently against the journal and, for FX, the original cash.
+  for (const c of db
+    .prepare(
+      `SELECT c.journal_line_id AS leg, c.amount_minor AS claimed, jl.debit_minor - jl.credit_minor AS posted,
+              jl.currency AS currency, t.currency AS bankCurrency, p.amount_minor AS cash, p.base_amount_minor AS base,
+              p.direction AS direction
+         FROM bank_line_claim c JOIN bank_txn t ON t.id = c.bank_txn_id
+         JOIN journal_line jl ON jl.id = c.journal_line_id
+         LEFT JOIN payment p ON p.workspace_id = c.workspace_id AND p.journal_entry_id = jl.entry_id
+              AND p.bank_account_id = jl.account_id AND p.currency = t.currency AND p.status = 'posted'
+        WHERE c.workspace_id = ? AND c.released_at IS NULL`,
+    )
+    .all(workspaceId)) {
+    if (c.currency === c.bankCurrency) {
+      if (c.claimed !== c.posted) out.push(`claim on leg ${c.leg} differs from its posting`);
+    } else {
+      const sign = c.direction === 'incoming' ? 1 : -1;
+      if (c.cash === null || c.claimed !== sign * c.cash || c.posted !== sign * c.base) {
+        out.push(`claim on leg ${c.leg} differs from its foreign payment`);
+      }
+    }
   }
   for (const o of db
     .prepare(

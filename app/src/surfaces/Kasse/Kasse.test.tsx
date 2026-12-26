@@ -71,7 +71,7 @@ function routes(layout: 'tabs' | 'statement', pos: 'on' | 'off' = 'off'): Record
     list_cash_registers: okBody({
       registers: [
         { id: 'laden', name: 'Kasse Laden Lindengrund', currency: 'CHF', ledgerAccountNumber: '1000', isDefault: true, archived: false },
-        { id: 'markt', name: 'Kasse Wochenmarkt', currency: 'CHF', ledgerAccountNumber: '1001', isDefault: false, archived: false },
+        { id: 'markt', name: 'Kasse Wochenmarkt', currency: 'CHF', ledgerAccountNumber: '1007', isDefault: false, archived: false },
       ],
     }),
     list_cash_reasons: okBody({ reasons: [] }),

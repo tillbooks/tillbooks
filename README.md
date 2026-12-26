@@ -27,7 +27,7 @@ as drafts and contact details, runs without asking, and every call the agent mak
 The dial covers agents that connect to TILL. An agent that can drive your browser or run commands on
 your computer can act as you: give your agent TILL, not your browser or your shell.
 
-> **Public beta, version 1.0.0-beta.11.** Nomadik GmbH, the company behind TILL, keeps its own books
+> **Public beta, version 1.0.0-beta.11.1.** Nomadik GmbH, the company behind TILL, keeps its own books
 > in it. If you move your books to TILL, keep your old system running until the figures match, and
 > read [what the beta does not do yet](#what-the-beta-does-not-do-yet) first.
 
@@ -67,7 +67,8 @@ makes Swiss books Swiss:
 - Purchasing: supplier bills with input VAT, purchase orders, goods receipt, expense claims, and
   pain.001 payment files that you release in your eBanking. TILL never sends a payment.
 - Bank: import the camt.053 statements from your eBanking. The bank inbox proposes a booking for
-  each line it can place, and you confirm it.
+  each line it can place, and you confirm it. When a EUR account settles a EUR invoice or supplier bill
+  in a CHF book, the bank balance tracks the EUR payment and the journal records its CHF value.
 - Contacts and CRM, products and stock (warehouses, lots and serial numbers, stock valuation),
   projects and time tracking, documents, reports.
 - Moving in: import from bexio's CSV and Excel exports (there is no bexio API connection), a trial

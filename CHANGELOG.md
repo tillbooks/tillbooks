@@ -5,6 +5,34 @@ All notable changes to TILL are recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A pre-release such as a beta makes no
 compatibility promise yet, so back up before every upgrade.
 
+## [1.0.0-beta.11.1] - 2026-12-25
+
+A small release with two repairs, cut from 1.0.0-beta.11. One of them closes a security hole, so please
+upgrade. No database upgrade: the schema generation stays
+at 33. Nothing to switch on, and no booking is changed.
+
+### Fixed
+
+- A EUR invoice or supplier bill picked for a EUR bank line now settles at any exchange rate. Before, a
+  EUR 100 bill paid from a EUR account in a CHF book was refused as `amount_mismatch` unless the rate was
+  exactly 1, and the euro balance stayed at zero. The bank balance now tracks the EUR payment and the
+  journal records its CHF value. Found and repaired by Andrej Lazić
+  ([#45](https://github.com/tillbooks/tillbooks/pull/45)).
+
+  Not in this release, coming with the next beta: ticking documents in the list for a EUR line, matching a
+  EUR payment you recorded before the statement came, and the EUR liquidity forecast. Until then, pick the
+  one invoice or bill in the field, or let your agent name it.
+- **Security:** a QR-bill text with a long run of line breaks no longer stalls TILL. Before, a text of 60
+  characters could keep the whole process busy for seconds, and a longer one until it was restarted. It
+  reaches TILL through a QR code that is read in, or through `capture_extract` from a member who may manage
+  files in served mode. No booking and no other data is read or changed by it. Every version from
+  1.0.0-beta.1 to 1.0.0-beta.11 has the hole. Reported privately; an advisory follows.
+
+### Changed
+
+- `get_update_status` and `whats_new` can now say that a newer version holds a security repair (a
+  read-only `security` field). This release is the first that carries one.
+
 ## [1.0.0-beta.11] - 2026-12-16
 
 TILL can now tell you when a newer version is out, if you allow it to look. The notice sits at the foot

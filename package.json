@@ -1,6 +1,6 @@
 {
   "name": "tillbooks",
-  "version": "1.0.0-beta.11",
+  "version": "1.0.0-beta.11.1",
   "mcpName": "io.github.tillbooks/tillbooks",
   "description": "Agent-first ERP for Swiss SMEs: accounting and bookkeeping, QR-bills, MWST/VAT, sales, purchasing, payments, stock and projects, in one local SQLite file. 51 MCP tools by default, and call_tool reaches almost all of the 1165 verbs. Your agent runs it, the Studio shows what it did. An open-source (MIT) bexio alternative.",
   "type": "module",
@@ -18,7 +18,8 @@
     "node": ">=22"
   },
   "till": {
-    "bookGeneration": 33
+    "bookGeneration": 33,
+    "securityVersion": "1.0.0-beta.11.1"
   },
   "keywords": [
     "accounting",

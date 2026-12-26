@@ -51,7 +51,7 @@ function bumped(version = TILL_PACKAGE_VERSION, by = 1) {
 
 /**
  * A registry recorder: every URL asked, and the answers it gives.
- * @param {{ latest?: string, generation?: number | null, failTags?: boolean, failDoc?: boolean }} opts
+ * @param {{ latest?: string, generation?: number | null, securityVersion?: unknown, failTags?: boolean, failDoc?: boolean }} opts
  */
 function recorder(opts = {}) {
   /** @type {string[]} */
@@ -67,7 +67,7 @@ function recorder(opts = {}) {
         return { [channel]: opts.latest ?? bumped() };
       }
       if (opts.failDoc) throw new Error('offline');
-      return opts.generation === null || opts.generation === undefined ? { name: 'tillbooks', version: opts.latest } : { name: 'tillbooks', till: { bookGeneration: opts.generation } };
+      return opts.generation === null || opts.generation === undefined ? { name: 'tillbooks', version: opts.latest } : { name: 'tillbooks', till: { bookGeneration: opts.generation, securityVersion: opts.securityVersion } };
     },
   };
 }
@@ -224,6 +224,28 @@ test('format line: no declared generation (an older release) and an unreadable d
   }
 });
 
+test('security: true when the way to the newest version holds a security repair this install lacks, never guessed', async () => {
+  const fix = bumped();
+  const later = bumped(TILL_PACKAGE_VERSION, 2);
+  for (const [opts, expected] of /** @type {const} */ ([
+    [{ latest: fix, securityVersion: fix }, true],
+    [{ latest: later, securityVersion: fix }, true], // the repair was skipped: the later version still says so
+    [{ latest: later, securityVersion: TILL_PACKAGE_VERSION }, false], // this install has the repair
+    [{ latest: later }, false],
+    [{ latest: later, securityVersion: 'soon' }, false],
+    [{ latest: later, securityVersion: fix, failDoc: true }, false],
+  ])) {
+    const fx = fixture(recorder({ generation: SCHEMA_GENERATION, ...opts }));
+    try {
+      assert.equal((await fx.status()).security, false, 'nothing is claimed before the check is on');
+      fx.setCheck('on');
+      assert.equal((await fx.status()).security, expected, JSON.stringify(opts));
+    } finally {
+      fx.done();
+    }
+  }
+});
+
 test('the same version on the channel is not newer, and its document is not fetched', async () => {
   const feed = recorder({ latest: TILL_PACKAGE_VERSION });
   const fx = fixture(feed);
@@ -309,7 +331,7 @@ test('the update line follows the install kind: npx run, global install, anythin
   assert.equal(updateCommand('latest', 'global'), 'npm install -g tillbooks@latest');
   assert.equal(updateCommand('beta', 'other'), null);
   /** @type {import('../../dist/core/releases/updateCheck.js').UpdateCache} */
-  const cache = { installed: '1.0.0-beta.1', channel: 'beta', attemptedAt: T0, checkedAt: T0, latest: '1.0.0-beta.2', bookGeneration: 1 };
+  const cache = { installed: '1.0.0-beta.1', channel: 'beta', attemptedAt: T0, checkedAt: T0, latest: '1.0.0-beta.2', bookGeneration: 1, securityVersion: null };
   /** @type {Array<[import('../../dist/core/releases/updateCheck.js').InstallKind, string | null]>} */
   const kinds = [['npx', 'npx -y tillbooks@beta up'], ['global', 'npm install -g tillbooks@beta'], ['other', null]];
   for (const [kind, command] of kinds) {

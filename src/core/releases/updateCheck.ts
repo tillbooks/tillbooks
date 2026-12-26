@@ -19,6 +19,11 @@
  * document. A target whose generation is higher than this build's opens the book into a format this build can no
  * longer read: the card says so. A target that declares none (every release before this one) or a document that
  * cannot be read says so too: the warning fails toward showing.
+ *
+ * A SECURITY REPAIR (US-O01.7). A release also declares the newest version that repaired a security hole
+ * (`till.securityVersion`, from the release notes). When that is newer than this install, the answer says
+ * `security: true`, also when the version on offer is a later one without a repair of its own. A release that declares
+ * none, or a document that cannot be read, never claims it.
  */
 
 import { execFile } from 'node:child_process';
@@ -121,6 +126,8 @@ export interface UpdateCache {
   readonly latest: string | null;
   /** The target's declared book generation, or null when it declares none or could not be read. */
   readonly bookGeneration: number | null;
+  /** The newest version with a security repair the target declares, or null. */
+  readonly securityVersion: string | null;
 }
 
 export interface UpdateStatus {
@@ -129,6 +136,8 @@ export interface UpdateStatus {
   readonly latest: string | null;
   readonly newer: boolean;
   readonly formatChange: FormatChange;
+  /** True when the way to `latest` holds a security repair this install lacks. */
+  readonly security: boolean;
   readonly releaseNotesUrl: string | null;
   /** The line that updates this install, or null when this install has no honest one (TILL.app, a pinned or git runtime). */
   readonly command: string | null;
@@ -194,6 +203,7 @@ export function readUpdateCache(supportDir: string | undefined): UpdateCache | n
       checkedAt: typeof checkedAt === 'string' ? checkedAt : null,
       latest: isVersion(latest) ? latest : null,
       bookGeneration: generationOf(raw.bookGeneration),
+      securityVersion: isVersion(raw.securityVersion) ? raw.securityVersion : null,
     };
   } catch {
     return null;
@@ -217,6 +227,12 @@ export function declaredGeneration(doc: unknown): number | null {
   return generationOf((till as { bookGeneration?: unknown }).bookGeneration);
 }
 
+/** The newest version with a security repair a version document declares (`till.securityVersion`), or null. */
+export function declaredSecurityVersion(doc: unknown): string | null {
+  const till = (doc as { till?: { securityVersion?: unknown } | null } | null)?.till;
+  return isVersion(till?.securityVersion) ? till.securityVersion : null;
+}
+
 /** true: the target writes a newer book format; 'unknown': it declares none or it could not be read. */
 export function formatChangeOf(targetGeneration: number | null, ownGeneration: number): FormatChange {
   if (targetGeneration === null) return 'unknown';
@@ -237,7 +253,7 @@ export function updateStatus(input: { installed: string; setting: UpdateCheckSet
   const base = { installed: input.installed, channel, installKind, command: updateCommand(channel, installKind), setting: input.setting, interval: input.interval ?? 'daily' };
   const cache = input.cache;
   const usable = input.setting === 'on' && cache !== null && cache.installed === input.installed && cache.channel === channel;
-  if (!usable) return { ...base, latest: null, newer: false, formatChange: false, releaseNotesUrl: null, checkedAt: null, attemptedAt: null, lastCheckFailed: false };
+  if (!usable) return { ...base, latest: null, newer: false, formatChange: false, security: false, releaseNotesUrl: null, checkedAt: null, attemptedAt: null, lastCheckFailed: false };
   const latest = cache.latest;
   const newer = latest !== null && isVersion(input.installed) && compareVersions(latest, input.installed) > 0;
   return {
@@ -245,6 +261,7 @@ export function updateStatus(input: { installed: string; setting: UpdateCheckSet
     latest,
     newer,
     formatChange: newer ? formatChangeOf(cache.bookGeneration, input.ownGeneration) : false,
+    security: newer && cache.securityVersion !== null && compareVersions(cache.securityVersion, input.installed) > 0,
     releaseNotesUrl: newer && latest !== null ? releaseNotesUrl(latest) : null,
     checkedAt: cache.checkedAt,
     attemptedAt: cache.attemptedAt,
@@ -288,6 +305,7 @@ export async function refreshUpdateCache(input: {
     checkedAt: kept?.checkedAt ?? null,
     latest: kept?.latest ?? null,
     bookGeneration: kept?.bookGeneration ?? null,
+    securityVersion: kept?.securityVersion ?? null,
   };
   try {
     writeUpdateCache(supportDir, attempt);
@@ -300,15 +318,19 @@ export async function refreshUpdateCache(input: {
     const latest = typeof tags === 'object' && tags !== null ? (tags as Record<string, unknown>)[channel] : undefined;
     if (!isVersion(latest)) return true;
     let bookGeneration: number | null = null;
+    let securityVersion: string | null = null;
     if (compareVersions(latest, input.installed) > 0) {
       try {
-        bookGeneration = declaredGeneration(await input.feed.getJson(versionDocUrl(latest), UPDATE_FETCH_TIMEOUT_MS));
+        const doc = await input.feed.getJson(versionDocUrl(latest), UPDATE_FETCH_TIMEOUT_MS);
+        bookGeneration = declaredGeneration(doc);
+        securityVersion = declaredSecurityVersion(doc);
       } catch {
-        // The version document failed: keep the earlier generation when it was declared for this very version.
+        // The version document failed: keep the earlier answers when they were declared for this very version.
         bookGeneration = latest === kept?.latest ? kept.bookGeneration : null;
+        securityVersion = latest === kept?.latest ? kept.securityVersion : null;
       }
     }
-    writeUpdateCache(supportDir, { ...attempt, checkedAt: input.now, latest, bookGeneration });
+    writeUpdateCache(supportDir, { ...attempt, checkedAt: input.now, latest, bookGeneration, securityVersion });
   } catch {
     // Network failure: the attempt stays written (the earlier answer, if any, stays; no retry before the next interval).
   }
