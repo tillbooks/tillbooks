@@ -102,7 +102,7 @@
     "@types/node": "^26.6.12",
     "jsqr": "^1.4.0",
     "recheck": "4.6.2",
-    "typescript": "^5.7.2"
+    "typescript": "^7.1.2"
   },
   "dependencies": {
     "@modelcontextprotocol/node": "2.1.2",
